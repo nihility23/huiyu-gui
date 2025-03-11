@@ -1,4 +1,10 @@
 
-pub trait Render{
-    pub fn render();
+struct TinySkiaRender{
+
+}
+
+impl Render for TinySkiaRender{
+    fn render(){
+        
+    }
 }
