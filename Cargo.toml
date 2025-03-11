@@ -1,0 +1,13 @@
+[workspace]
+resolver="2"
+members = [ "renders","widgets"]
+
+
+[workspace.package] # 共享的package配置项
+version = "0.0.1" 
+authors = ["nihility123"] 
+description = "A cross platform gui project" 
+documentation = ""
+
+[workspace.dependencies]
+
