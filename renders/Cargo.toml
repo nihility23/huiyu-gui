@@ -7,3 +7,4 @@ description.workspace = true
 documentation.workspace = true
 
 [dependencies]
+winit = "0.30.9"

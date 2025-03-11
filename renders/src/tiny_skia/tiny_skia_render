@@ -1,0 +1,4 @@
+
+pub trait Render{
+    pub fn render();
+}
