@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members = [ "common", "renders", "utils","widgets"]
+members = [ "common", "deploy", "renders", "utils","widgets"]
 
 
 [workspace.package] # 共享的package配置项

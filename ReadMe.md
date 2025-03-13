@@ -2,6 +2,7 @@
 - tiny-sika
 - winit
 - softbuffer 
+- quick-xml
 
 
 #### 即将实现的组件
