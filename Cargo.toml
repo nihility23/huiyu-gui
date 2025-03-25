@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members = [ "common", "deploy", "renders", "utils","widgets"]
+members = [ "core", "deploy", "render-tiny-skia"]
 
 
 [workspace.package] # 共享的package配置项
@@ -10,4 +10,9 @@ description = "A cross platform gui project"
 documentation = ""
 
 [workspace.dependencies]
+winit = "0.30.9"
+tiny-skia = "0.11.4"
+bytemuck = "1.22.0"
+kurbo = "0.11.1"
+softbuffer = "0.4.6"
 

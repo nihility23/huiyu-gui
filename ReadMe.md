@@ -27,8 +27,6 @@
   - [ ] splitter 拆分
 
 
-
-
 - [ ] 基础组件类
   - [ ] widget 基础部件
   - [ ] text_input 文本输入框
@@ -73,7 +71,7 @@
   - [ ] sytle
   
 
-- [ ] 其他类
+- [ ] 操作类
   - [ ] app 应用主类
   - [ ] animation 动画
   - [ ] focus 焦点

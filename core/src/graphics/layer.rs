@@ -1,0 +1,26 @@
+use crate::common::base::{Arc, Circle, Image, Line, Polygon, Rectangle, Triangle};
+use crate::graphics::layer;
+
+pub struct Layer{
+    pub rectangles: Vec<Rectangle>,
+    pub circles: Vec<Circle>,
+    pub triangles: Vec<Triangle>,
+    pub polygons: Vec<Rectangle>,
+    pub images: Vec<Image>,
+    pub lines: Vec<Line>,
+    pub arcs: Vec<Arc>,
+    pub texts: Vec<String>,
+    pub rounded_rectangles: Vec<Rectangle>,
+}
+
+pub trait  LayerTrait{
+    fn draw_rectangle();
+    fn draw_round_rectangle();
+    fn draw_arc();
+    fn draw_circle();
+    fn draw_polygon();
+    fn draw_text();
+    fn draw_image();
+
+    fn diff(layer:&Layer);
+}
