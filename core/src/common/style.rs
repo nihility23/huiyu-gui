@@ -53,6 +53,7 @@ pub struct Border{
     pub width: f32,
     pub color: Color,
     pub radius: Radius,
+    pub line_style: LineStyle,
 }
 
 /***
@@ -71,4 +72,9 @@ pub struct Shadow{
     pub width: f32,
     // 渐变
     pub gradient : Gradient,
+}
+
+pub enum LineStyle{
+    Solid,
+    Dashed(Dash),
 }
