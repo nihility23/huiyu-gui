@@ -1,0 +1,10 @@
+[package]
+name = "render-tiny-skia"
+edition = "2021"
+version.workspace = true
+authors.workspace = true
+description.workspace = true
+documentation.workspace = true
+
+[dependencies]
+tiny-skia = {workspace = true}
