@@ -3,6 +3,7 @@
     尺寸和位置
  */
 use crate::widget::widget::Widget;
+use crate::window::window::Window;
 
 pub struct Layout{
 
@@ -51,12 +52,29 @@ pub enum StyleSizeUnit{
     Vh(i32),
 }
 
+impl StyleSizeUnit{
+    pub fn get_value(&self,win: &Window) -> i32{
+        match self {
+            StyleSizeUnit::Px(x) => *x,
+            StyleSizeUnit::Pt(x) => *x,
+            StyleSizeUnit::Vw(x) => (*x)*win.width,
+            StyleSizeUnit::Vh(x) => (*x)*win.height,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LayoutBase{
     pub width: LayoutSize,
     pub height: LayoutSize,
-    pub padding: StyleSizeUnit,
-    pub margin: StyleSizeUnit,
+    pub padding_left: StyleSizeUnit,
+    pub padding_right: StyleSizeUnit,
+    pub padding_top: StyleSizeUnit,
+    pub padding_bottom: StyleSizeUnit,
+    pub margin_left: StyleSizeUnit,
+    pub margin_right: StyleSizeUnit,
+    pub margin_top: StyleSizeUnit,
+    pub margin_bottom: StyleSizeUnit,
     pub gravity: Gravity,
     pub layout_gravity: Gravity,
 }
