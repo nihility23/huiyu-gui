@@ -1,20 +1,36 @@
+use std::rc::Weak;
 use softbuffer::Surface;
+use winit::window::Window as WinitWindow;
+use crate::app::app::Application;
 
 pub struct Window{
-    pub width:i32,
-    pub height:i32,
+    // app : Weak<Application>,
+    // winitWindow: WinitWindow,
 
     // pub surface: Surface<>,
+    title: String,
 }
 
 impl Window{
-    pub fn new(width : i32, height: i32) -> Window{
+    pub fn new_with_size(width : i32, height: i32) -> Self{
         Window{
-            width,
-            height
+            title:String::from("Xihe-0.0.1")
         }
     }
 
+    pub fn with_title(mut self, title: &str) -> Self{
+        self.title = title.to_string();
+        self
+    }
+
+    pub fn with_pos(mut self, x : i32, y : i32) -> Self{
+
+        self
+    }
+
+    pub fn show_center(&self){
+
+    }
     pub fn show(&self){
 
     }
