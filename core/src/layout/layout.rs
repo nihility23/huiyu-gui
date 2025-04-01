@@ -2,41 +2,41 @@ use crate::common::layout::*;
 use crate::widget::widget::*;
 
 pub struct LinearLayout{
-    pub layout_base: LayoutBase,
+    pub layout: Layout,
     pub orientation: Orientation,
-    pub visual_components: Vec<VisualComponent>
+    pub components: Vec<Component>
 }
 
 pub struct GridLayout{
-    pub layout_base: LayoutBase,
+    pub layout: Layout,
 }
 
 pub struct AbsoluteLayout {
-    pub layout_base: LayoutBase,
+    pub layout: Layout,
 }
 
 impl LinearLayout{
     pub fn new() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Horizontal,
-            visual_components : Vec::new(),
-            layout_base: Default::default(),
+            components : Vec::new(),
+            layout: Default::default(),
         }
     }
 
     pub fn new_vertical_layout() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Vertical,
-            visual_components : Vec::new(),
-            layout_base: Default::default(),
+            components : Vec::new(),
+            layout: Default::default(),
         }
     }
 
     pub fn new_horizontal_layout() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Vertical,
-            visual_components : Vec::new(),
-            layout_base: Default::default(),
+            components : Vec::new(),
+            layout: Default::default(),
         }
     }
 
@@ -44,14 +44,14 @@ impl LinearLayout{
         self.orientation = orientation;
     }
 
-    pub fn set_layout_base(&mut self, layout_base: LayoutBase){
-        self.layout_base = layout_base;
+    pub fn set_layout(&mut self, layout: Layout){
+        self.layout = layout;
     }
 
     pub fn add_widget(&mut self, widget: Widget){
-        self.visual_components.push(VisualComponent::Widget(widget));
+        self.components.push(Component::Widget(widget));
     }
     pub fn add_layout(&mut self, layout: Layout){
-        self.visual_components.push(VisualComponent::Layout(layout));
+        self.components.push(Component::Layout(layout));
     }
 }

@@ -2,13 +2,28 @@
     布局相关的枚举/类
     尺寸和位置
  */
+use crate::common::layout::StyleSizeUnit::Px;
 use crate::widget::widget::Widget;
 use crate::window::window::Window;
 
-pub struct Layout{
 
+/***
+    渲染树根据该接口进行递归调用获取实际布局尺寸
+ */
+pub trait LayoutBase{
+    // 计算布局大小
+    fn calc_layout_bounds(&mut self)->Bounds;
 }
-pub enum VisualComponent{
+
+
+#[derive(Default,Clone,Copy)]
+pub struct Bounds{
+    pub x:f32,
+    pub y:f32,
+    pub width:f32,
+    pub height:f32,
+}
+pub enum Component{
     Widget(Widget),
     Layout(Layout),
 }
@@ -39,10 +54,8 @@ pub enum LayoutSize{
     Value(StyleSizeUnit),
 }
 
-#[derive(Default)]
 pub enum StyleSizeUnit{
     // 像素
-    #[default]
     Px(i32),
     // 绝对长度单位，1pt = 1/72 of 1in
     Pt(i32),
@@ -50,6 +63,12 @@ pub enum StyleSizeUnit{
     Vw(i32),
     // 相对长度单位。相对于视口*高度的 1%
     Vh(i32),
+}
+
+impl Default for StyleSizeUnit {
+    fn default() -> Self {
+        Px(0)
+    }
 }
 
 impl StyleSizeUnit{
@@ -64,7 +83,7 @@ impl StyleSizeUnit{
 }
 
 #[derive(Default)]
-pub struct LayoutBase{
+pub struct Layout{
     pub width: LayoutSize,
     pub height: LayoutSize,
     pub padding_left: StyleSizeUnit,
@@ -79,7 +98,7 @@ pub struct LayoutBase{
     pub layout_gravity: Gravity,
 }
 
-impl LayoutBase{
+impl Layout{
     pub fn new () -> Self {
         Self::default()
     }

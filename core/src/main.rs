@@ -1,3 +1,12 @@
+use crate::app::app::Application;
+use crate::window::window::Window;
+
+mod app;
+mod window;
 fn main() {
-    println!("Hello, world!");
+
+    let mut app = Application::new();
+    let window = Window::new(800,600);
+    window.show();
+    app.exec();
 }

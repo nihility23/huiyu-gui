@@ -1,14 +1,13 @@
-use crate::common::layout::{LayoutBase, VisualComponent};
-use crate::common::visible::{Bounds, Visible};
+use crate::common::layout::{Layout, Component, Bounds, LayoutBase};
 
-struct WidgetBase{
+trait WidgetBase : LayoutBase{
 
 }
 pub struct Widget {
     // 用户直接配置
-    layout_base: LayoutBase,
-    parent: Option<Box<VisualComponent>>,
-    children: Option<Vec<VisualComponent>>,
+    layout_base: Layout,
+    parent: Option<Box<Component>>,
+    children: Option<Vec<Component>>,
 
     // 布局后的实际定位信息，相对坐标/绝对坐标
     real_relative_bounds:Bounds,
@@ -18,20 +17,9 @@ pub struct Widget {
     clip_absolute_bounds:Bounds,
 }
 
-impl Visible for Widget {
-    fn get_real_visible_bounds(&self) -> Bounds {
+impl LayoutBase for Widget {
+    fn calc_layout_bounds(&mut self) -> Bounds {
         self.real_absolute_bounds
-    }
-
-    fn calculate_real_visible_bounds(&self) -> Bounds {
-        // 根据父节点获取子节点的可渲染起点
-        let (base_x, base_y) = self.get_real_base_pos();
-        Bounds{
-            x: base_x,
-            y: base_y,
-            width: 200.0,
-            height: 100.0
-        }
     }
 
 }
