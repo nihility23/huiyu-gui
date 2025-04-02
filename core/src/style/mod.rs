@@ -8,5 +8,6 @@ pub mod shadow;
 pub mod size;
 pub mod margin;
 pub mod padding;
-mod gravity;
-mod orientation;
+pub mod gravity;
+pub mod orientation;
+pub mod position;
