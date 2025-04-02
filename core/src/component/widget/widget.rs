@@ -3,7 +3,7 @@
 // trait WidgetBase : LayoutBase{
 //
 // }
-// pub struct Widget {
+pub struct Widget {
 //     // 用户直接配置
 //     layout_base: Layout,
 //     parent: Option<Box<Component>>,
@@ -15,7 +15,7 @@
 //     // 布局后需要剪切的区域
 //     clip_relative_bounds:Bounds,
 //     clip_absolute_bounds:Bounds,
-// }
+}
 //
 // impl LayoutBase for Widget {
 //     fn calc_layout_bounds(&mut self) -> Bounds {

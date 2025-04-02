@@ -1,6 +1,10 @@
 // use std::alloc::Layout;
 // use crate::common::layout::*;
 // use crate::component::widget::widget::Widget;
+
+pub struct Layout{
+
+}
 //
 // pub struct LinearLayout{
 //     pub layout: Layout,
