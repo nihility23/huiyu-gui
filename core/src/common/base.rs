@@ -1,4 +1,4 @@
-use crate::common::style::Border;
+use crate::style::border::Border;
 
 pub struct Point{
     pub x: f32,

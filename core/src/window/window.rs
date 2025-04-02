@@ -31,6 +31,23 @@ impl Window{
     pub fn show_center(&self){
 
     }
+
+    pub fn show_maximized(&self){
+
+    }
+
+    pub fn show_full_screen(&self){
+
+    }
+
+    pub fn get_width(&self) -> i32{
+        0
+    }
+    pub fn get_height(&self) -> i32{
+        0
+    }
+
+
     pub fn show(&self){
 
     }
