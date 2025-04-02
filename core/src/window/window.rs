@@ -3,6 +3,7 @@ use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use crate::app::app::Application;
 
+#[derive(Debug)]
 pub struct Window{
     // app : Weak<Application>,
     // winitWindow: WinitWindow,

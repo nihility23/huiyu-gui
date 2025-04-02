@@ -1,3 +1,4 @@
+use crate::graphics::basic_shape::point::Point;
 
 pub struct Arc{
     pub center: Point,

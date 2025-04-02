@@ -1,4 +1,4 @@
 pub mod layer;
-mod canvas;
-mod basic_shape;
-mod image;
+pub mod canvas;
+pub mod basic_shape;
+pub mod image;

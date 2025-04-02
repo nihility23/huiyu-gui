@@ -2,7 +2,7 @@
 /***
     背景
  */
-use crate::common::base::Image;
+use crate::graphics::image::Image;
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 
