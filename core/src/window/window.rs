@@ -30,7 +30,6 @@ impl Window{
     }
 
     pub fn show_center(&self){
-
     }
 
     pub fn show_maximized(&self){
