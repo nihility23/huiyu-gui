@@ -1,11 +1,12 @@
 use crate::window::window::Window;
 
-#[derive(Default)]
+#[derive(Default,Copy, Clone)]
 pub struct Size{
     pub width: SizeUnit,
-    pub height: f32,
+    pub height: SizeUnit,
 }
 
+#[derive(Copy, Clone)]
 pub enum SizeUnit{
     // 像素
     Px(i32),

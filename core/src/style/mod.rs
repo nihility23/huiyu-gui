@@ -11,3 +11,4 @@ pub mod padding;
 pub mod gravity;
 pub mod orientation;
 pub mod position;
+pub mod bounds;
