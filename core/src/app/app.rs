@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use crate::window::window::Window;
 use std::sync::{Arc, OnceLock};
 use winit::application::ApplicationHandler;
@@ -11,13 +12,13 @@ pub struct Global{
 
 #[derive(Debug)]
 pub struct Application{
-    windows: Vec<Arc<Window>>,
+    windows: HashMap<u64, Arc<Window>>,
 }
 
 impl Application{
 
     fn init()->Self{
-        Application{windows: vec![]}
+        Application{windows: HashMap::new()}
     }
     pub fn new() -> &'static mut Self {
         unsafe {
@@ -38,7 +39,7 @@ impl Application{
     }
 
     fn add_window(&mut self, window: Arc<Window>){
-        self.windows.push(window);
+        self.windows.insert(window.get_id(),window);
     }
 
     pub fn send_user_event(){

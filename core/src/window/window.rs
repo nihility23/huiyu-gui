@@ -5,6 +5,7 @@ use crate::app::app::Application;
 
 #[derive(Debug)]
 pub struct Window{
+    winit_window: WinitWindow,
     // app : Weak<Application>,
     // winitWindow: WinitWindow,
 
@@ -14,9 +15,11 @@ pub struct Window{
 
 impl Window{
     pub fn new_with_size(width : i32, height: i32) -> Self{
-        Window{
-            title:String::from("Xihe-0.0.1")
-        }
+
+    }
+
+    pub fn get_id(&self) -> u64{
+        self.winit_window.id().into()
     }
 
     pub fn with_title(mut self, title: &str) -> Self{
