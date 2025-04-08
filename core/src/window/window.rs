@@ -1,25 +1,29 @@
-use std::rc::Weak;
+use std::rc::Rc;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
-use crate::app::app::Application;
 
-#[derive(Debug)]
 pub struct Window{
-    winit_window: Option<WinitWindow>,
-    // pub surface: Surface<>,
-    title: String,
+    pub winit_window: Rc<WinitWindow>,
+    pub surface: Surface<Rc<WinitWindow>,Rc<WinitWindow>>,
+    pub title: String,
 }
 
 impl Window{
-    pub fn new_with_size(width : i32, height: i32) -> Self{
-        Self{
-            winit_window:None,
-            title:String::new(),
-        }
+    // pub fn new_with_size(width : i32, height: i32) -> Self{
+    //     Self{
+    //         winit_window:None,
+    //         title:String::new(),
+    //         surface:
+    //
+    //     }
+    // }
+
+    pub fn draw(&mut self){
+
     }
 
     pub fn get_id(&self) -> u64{
-        self.winit_window.as_ref().unwrap().id().into()
+        self.winit_window.id().into()
     }
 
     pub fn with_title(mut self, title: &str) -> Self{
