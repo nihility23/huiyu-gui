@@ -1,8 +1,8 @@
 
 #[derive(Default,Clone,Copy)]
 pub struct Margin{
-    pub left:f32,
-    pub right:f32,
-    pub top:f32,
-    pub bottom:f32,
+    pub left:i32,
+    pub right:i32,
+    pub top:i32,
+    pub bottom:i32,
 }

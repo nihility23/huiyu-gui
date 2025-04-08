@@ -17,10 +17,12 @@ pub enum Layout{
 
 #[derive(Default)]
 pub struct LayoutBase{
-    pub size: Size,
-    pub padding: Padding,
-    pub margin: Margin,
-    pub gravity: Gravity,
-    pub layout_gravity: Gravity,
-    pub weight: i32
+    pub size: Option<Size>,
+    pub padding: Option<Padding>,
+    pub margin: Option<Margin>,
+    pub gravity: Option<Gravity>,
+    pub layout_gravity: Option<Gravity>,
+    pub weight: Option<i32>,
+    pub min_size: Option<Size>,
+    pub max_size: Option<Size>,
 }

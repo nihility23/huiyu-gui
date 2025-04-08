@@ -8,6 +8,7 @@ use crate::style::gravity::Gravity;
 use crate::style::margin::Margin;
 use crate::style::padding::Padding;
 use crate::style::position::Position;
+use crate::style::radius::Radius;
 use crate::style::size::{Size, SizeUnit};
 
 pub trait Drawable{
@@ -27,123 +28,124 @@ pub trait WidgetBase : Drawable{
     // 宽高
     fn set_size(&mut self, size:Size);
 
-    fn get_size(&self) -> &Size;
+    fn get_size(&self) -> Option<Size>;
 
-    fn get_width(&self) -> SizeUnit;
+    fn get_width(&self) -> Option<SizeUnit>;
 
     fn set_width(&mut self, width: SizeUnit);
 
     fn set_height(&mut self, height: SizeUnit);
 
-    fn get_height(&self) -> SizeUnit;
+    fn get_height(&self) -> Option<SizeUnit>;
 
     // 内边距
     fn set_padding(&mut self, padding:Padding);
 
-    fn get_padding(&self) -> &Padding;
+    fn get_padding(&self) -> Option<Padding>;
 
     fn set_padding_left(&mut self, padding_left: i32);
     
     fn set_padding_right(&mut self, padding_left: i32);
     
-    fn set_padding_up(&mut self, padding_left: i32);
+    fn set_padding_top(&mut self, padding_left: i32);
     
     fn set_padding_bottom(&mut self, padding_left: i32);
 
-    fn get_padding_left(&self)->i32;
+    fn get_padding_left(&self)->Option<i32>;
 
-    fn get_padding_right(&self)->i32;
+    fn get_padding_right(&self)->Option<i32>;
 
-    fn get_padding_up(&self)->i32;
+    fn get_padding_top(&self)->Option<i32>;
 
-    fn get_padding_bottom(&self)->i32;
+    fn get_padding_bottom(&self)->Option<i32>;
 
     // 外边距
     fn set_margin(&mut self, margin:Margin);
 
-    fn get_margin(&self) -> &Margin;
+    fn get_margin(&self) -> Option<Margin>;
 
     fn set_margin_left(&mut self, margin_left:i32);
-    fn get_margin_left(&self)->i32;
+    fn get_margin_left(&self)->Option<i32>;
 
     fn set_margin_right(&mut self, margin_left:i32);
-    fn get_margin_right(&self)->i32;
+    fn get_margin_right(&self)->Option<i32>;
 
     fn set_margin_top(&mut self, margin_left:i32);
-    fn get_margin_top(&self)->i32;
+    fn get_margin_top(&self)->Option<i32>;
 
     fn set_margin_bottom(&mut self, margin_left:i32);
-    fn get_margin_bottom(&self)->i32;
+    fn get_margin_bottom(&self)->Option<i32>;
 
 
     // 背景
     fn set_background_color(&mut self, color: Color);
 
-    fn get_background_color(&self) -> &Color;
+    fn get_background_color(&self) -> Option<Color>;
 
     fn set_background_image(&mut self, image: Image);
 
-    fn get_background_image(&self) -> &Image;
+    fn get_background_image(&self) -> Option<Image>;
 
     // 边框
     fn set_border(&mut self, border:Border);
 
-    fn get_border(&self) -> &Border;
+    fn get_border(&self) -> Option<Border>;
 
     fn set_border_color(&mut self, color: Color);
 
-    fn get_border_color(&self) -> &Color;
+    fn get_border_color(&self) -> Option<Color>;
 
     fn set_border_width(&mut self, border_width: i32);
 
-    fn get_border_width(&self) -> i32;
+    fn get_border_width(&self) -> Option<i32>;
 
-    fn set_border_radius(&mut self, border_radius: i32);
+    fn set_border_radius(&mut self, border_radius: Radius);
 
-    fn get_border_radius(&self) -> i32;
+    fn get_border_radius(&self) -> Option<Radius>;
 
     // 位置
     fn set_position(&mut self, position:Position);
 
-    fn get_position(&self) -> Position;
+    fn get_position(&self) -> Option<Position>;
 
     // 权重
     fn set_weight(&mut self, weight:i32);
 
-    fn get_weight(&self) -> i32;
+    fn get_weight(&self) -> Option<i32>;
 
     // 重力
     fn set_gravity(&mut self, gravity:Gravity);
 
-    fn get_gravity(&self) -> Gravity;
+    fn get_gravity(&self) -> Option<Gravity>;
 
     // 相对于父重力
     fn set_layout_gravity(&mut self, gravity:Gravity);
 
-    fn get_layout_gravity(&self) -> Gravity;
+    fn get_layout_gravity(&self) -> Option<Gravity>;
 
-    // 经过绘图三部曲算出来的区域
+    // 经过绘图三部曲算出来的区域,肯定有值
     fn get_bounds(&self) -> Bounds;
 
     fn get_global_position(&self) -> Position;
 
-    fn get_local_position(&self)->Position;
+    fn get_local_position(&self) -> Position;
 
     fn get_real_size(&self)->Size;
 
-    fn get_parent()->Option<Self>;
-
-    fn get_children(&self)->Vec<Self>;
 }
 
 pub struct Widget {
     id: i64,
+    parent: Option<Box<dyn WidgetBase>>,
     // 用户直接配置
     layout_base: LayoutBase,
-    parent: Option<Box<dyn WidgetBase>>,
-    children: Option<Vec<dyn WidgetBase>>,
     bounds: Bounds,
-    background: Background,
+    background: Option<Background>,
+    border: Option<Border>,
+
+    real_size: Option<Size>,
+    real_position: Option<Position>,
+
 }
 
 impl WidgetBase for Widget {
@@ -156,211 +158,314 @@ impl WidgetBase for Widget {
     }
 
     fn set_size(&mut self, size: Size) {
-        self.layout_base.size = size;
+        self.layout_base.size = Some(size);
     }
 
-    fn get_size(&self) -> &Size {
-        &self.layout_base.size
+    fn get_size(&self) -> Option<Size> {
+        self.layout_base.size
     }
 
-    fn get_width(&self) -> SizeUnit {
-        self.layout_base.size.width
+    fn get_width(&self) -> Option<SizeUnit> {
+        if let Some(size) = self.layout_base.size {
+            return Some(size.width);
+        };
+        None
     }
 
     fn set_width(&mut self, width: SizeUnit) {
-        self.layout_base.size.width = width;
+        if self.layout_base.size.is_some() {
+            self.layout_base.size.unwrap().width = width;
+        }else{
+            self.layout_base.size = Some(Size{
+                width,
+                ..Default::default()
+            })
+        }
     }
 
     fn set_height(&mut self, height: SizeUnit) {
-        self.layout_base.size.height = height;
+        if self.layout_base.size.is_some() {
+            self.layout_base.size.unwrap().height = height;
+        }else{
+            self.layout_base.size = Some(Size{
+                height,
+                ..Default::default()
+            })
+        }
     }
 
-    fn get_height(&self) -> SizeUnit {
-        self.layout_base.size.height
+    fn get_height(&self) -> Option<SizeUnit> {
+        if let Some(size) = self.layout_base.size {
+            return Some(size.height);
+        }
+        None
     }
 
     fn set_padding(&mut self, padding: Padding) {
-        todo!()
+        self.layout_base.padding = Some(padding);
     }
 
-    fn get_padding(&self) -> &Padding {
-        todo!()
+    fn get_padding(&self) -> Option<Padding> {
+        self.layout_base.padding
     }
 
     fn set_padding_left(&mut self, padding_left: i32) {
-        todo!()
+        if let Some(padding) = self.layout_base.padding.as_mut() {
+            padding.left = padding_left;
+        }else {
+            self.layout_base.padding = Some(Padding{left: padding_left, ..Default::default()})
+        }
     }
 
-    fn set_padding_right(&mut self, padding_left: i32) {
-        todo!()
+    fn set_padding_right(&mut self, padding_right: i32) {
+        if let Some(padding) = self.layout_base.padding.as_mut() {
+            padding.right = padding_right;
+        }else {
+            self.layout_base.padding = Some(Padding{right: padding_right, ..Default::default()})
+        }
     }
 
-    fn set_padding_up(&mut self, padding_left: i32) {
-        todo!()
+    fn set_padding_top(&mut self, padding_top: i32) {
+        if let Some(padding) = self.layout_base.padding.as_mut() {
+            padding.top = padding_top;
+        }else {
+            self.layout_base.padding = Some(Padding{top: padding_top, ..Default::default()})
+        }
     }
 
-    fn set_padding_bottom(&mut self, padding_left: i32) {
-        todo!()
+    fn set_padding_bottom(&mut self, padding_bottom: i32) {
+        if let Some(padding) = self.layout_base.padding.as_mut() {
+            padding.bottom = padding_bottom;
+        }else {
+            self.layout_base.padding = Some(Padding{bottom: padding_bottom, ..Default::default()})
+        }
     }
 
-    fn get_padding_left(&self) -> i32 {
-        todo!()
+    fn get_padding_left(&self) -> Option<i32> {
+        if let Some(padding) = self.layout_base.padding {
+            return Some(padding.left);
+        }
+        None
     }
 
-    fn get_padding_right(&self) -> i32 {
-        todo!()
+    fn get_padding_right(&self) -> Option<i32> {
+        if let Some(padding) = self.layout_base.padding {
+            return Some(padding.right);
+        }
+        None
     }
 
-    fn get_padding_up(&self) -> i32 {
-        todo!()
+    fn get_padding_top(&self) -> Option<i32> {
+        if let Some(padding) = self.layout_base.padding {
+            return Some(padding.top);
+        }
+        None
     }
 
-    fn get_padding_bottom(&self) -> i32 {
-        todo!()
+    fn get_padding_bottom(&self) -> Option<i32> {
+        if let Some(padding) = self.layout_base.padding {
+            return Some(padding.bottom);
+        }
+        None
     }
 
     fn set_margin(&mut self, margin: Margin) {
-        todo!()
+        self.layout_base.margin = Some(margin);
     }
 
-    fn get_margin(&self) -> &Margin {
-        todo!()
+    fn get_margin(&self) -> Option<Margin> {
+        self.layout_base.margin
     }
 
     fn set_margin_left(&mut self, margin_left: i32) {
-        todo!()
+        if let Some(margin) = self.layout_base.margin.as_mut() {
+            margin.left = margin_left;
+        }else {
+            self.layout_base.margin = Some(Margin{left: margin_left, ..Default::default()})
+        }
     }
 
-    fn get_margin_left(&self) -> i32 {
-        todo!()
+    fn get_margin_left(&self) -> Option<i32> {
+        if let Some(margin) = self.layout_base.margin {
+            return Some(margin.left);
+        }
+        None
     }
 
-    fn set_margin_right(&mut self, margin_left: i32) {
-        todo!()
+    fn set_margin_right(&mut self, margin_right: i32) {
+        if let Some(margin) = self.layout_base.margin.as_mut() {
+            margin.right = margin_right;
+        }else {
+            self.layout_base.margin = Some(Margin{right: margin_right, ..Default::default()})
+        }
     }
 
-    fn get_margin_right(&self) -> i32 {
-        todo!()
+    fn get_margin_right(&self) -> Option<i32> {
+        if let Some(margin) = self.layout_base.margin {
+            return Some(margin.right);
+        }
+        None
     }
 
-    fn set_margin_top(&mut self, margin_left: i32) {
-        todo!()
+    fn set_margin_top(&mut self, margin_top: i32) {
+        if let Some(margin) = self.layout_base.margin.as_mut() {
+            margin.top = margin_top;
+        }else {
+            self.layout_base.margin = Some(Margin{top: margin_top, ..Default::default()})
+        }
     }
 
-    fn get_margin_top(&self) -> i32 {
-        todo!()
+    fn get_margin_top(&self) -> Option<i32> {
+        if let Some(margin) = self.layout_base.margin {
+            return Some(margin.top);
+        }
+        None
     }
 
-    fn set_margin_bottom(&mut self, margin_left: i32) {
-        todo!()
+    fn set_margin_bottom(&mut self, margin_bottom: i32) {
+        if let Some(margin) = self.layout_base.margin.as_mut() {
+            margin.bottom = margin_bottom;
+        }else {
+            self.layout_base.margin = Some(Margin{bottom: margin_bottom, ..Default::default()})
+        }
     }
 
-    fn get_margin_bottom(&self) -> i32 {
-        todo!()
+    fn get_margin_bottom(&self) -> Option<i32> {
+        if let Some(margin) = self.layout_base.margin {
+            return Some(margin.bottom);
+        }
+        None
     }
 
     fn set_background_color(&mut self, color: Color) {
-        todo!()
+        if let Some(background) = self.background.as_mut() {
+            background.color = Some(color);
+        }else {
+            self.background = Some(Background{color: Some(color), ..Default::default()})
+        }
     }
 
-    fn get_background_color(&self) -> &Color {
-        todo!()
+    fn get_background_color(&self) -> Option<Color> {
+        if let Some(background) = self.background.as_ref() {
+            return background.color.clone();
+        }
+        None
     }
 
     fn set_background_image(&mut self, image: Image) {
-        todo!()
+        if let Some(background) = self.background.as_mut() {
+            background.image = Some(image);
+        }else {
+            self.background = Some(Background{image: Some(image), ..Default::default()})
+        }
     }
 
-    fn get_background_image(&self) -> &Image {
-        todo!()
+    fn get_background_image(&self) -> Option<Image> {
+        if let Some(background) = self.background.as_ref() {
+            return background.image.clone();
+        }
+        None
     }
 
     fn set_border(&mut self, border: Border) {
-        todo!()
+        self.border = Some(border);
     }
 
-    fn get_border(&self) -> &Border {
-        todo!()
+    fn get_border(&self) -> Option<Border> {
+        self.border.clone()
     }
 
     fn set_border_color(&mut self, color: Color) {
-        todo!()
+        if let Some(border) = self.border.as_mut() {
+            border.color = color;
+        }else {
+            self.border = Some(Border{color: color, ..Default::default()})
+        }
     }
 
-    fn get_border_color(&self) -> &Color {
-        todo!()
+    fn get_border_color(&self) -> Option<Color> {
+        if let Some(border) = self.border.as_ref() {
+            return Some(border.color.clone());
+        }
+        None
     }
 
     fn set_border_width(&mut self, border_width: i32) {
-        todo!()
+        if let Some(border) = self.border.as_mut() {
+            border.width = border_width;
+        }else {
+            self.border = Some(Border{width: border_width, ..Default::default()})
+        }
     }
 
-    fn get_border_width(&self) -> i32 {
-        todo!()
+    fn get_border_width(&self) -> Option<i32> {
+        if let Some(border) = self.border.as_ref() {
+            return Some(border.width);
+        }
+        None
     }
 
-    fn set_border_radius(&mut self, border_radius: i32) {
-        todo!()
+    fn set_border_radius(&mut self, border_radius: Radius) {
+        if let Some(border) = self.border.as_mut() {
+            border.radius = border_radius;
+        }else {
+            self.border = Some(Border{radius: border_radius, ..Default::default()})
+        }
     }
 
-    fn get_border_radius(&self) -> i32 {
-        todo!()
+    fn get_border_radius(&self) -> Option<Radius> {
+        if let Some(border) = self.border.as_ref() {
+            return Some(border.radius);
+        }
+        None
     }
 
     fn set_position(&mut self, position: Position) {
-        todo!()
+
     }
 
-    fn get_position(&self) -> Position {
-        todo!()
+    fn get_position(&self) -> Option<Position> {
+        None
     }
 
     fn set_weight(&mut self, weight: i32) {
-        todo!()
+        self.layout_base.weight = Some(weight);
     }
 
-    fn get_weight(&self) -> i32 {
-        todo!()
+    fn get_weight(&self) -> Option<i32> {
+        self.layout_base.weight
     }
 
     fn set_gravity(&mut self, gravity: Gravity) {
-        todo!()
+        self.layout_base.gravity = Some(gravity);
     }
 
-    fn get_gravity(&self) -> Gravity {
-        todo!()
+    fn get_gravity(&self) -> Option<Gravity> {
+        self.layout_base.gravity
     }
 
     fn set_layout_gravity(&mut self, gravity: Gravity) {
-        todo!()
+        self.layout_base.layout_gravity = Some(gravity);
     }
 
-    fn get_layout_gravity(&self) -> Gravity {
-        todo!()
+    fn get_layout_gravity(&self) -> Option<Gravity> {
+        self.layout_base.layout_gravity
     }
 
     fn get_bounds(&self) -> Bounds {
-        todo!()
+        self.bounds
     }
 
     fn get_global_position(&self) -> Position {
-        todo!()
+        self.real_position.unwrap()
     }
 
     fn get_local_position(&self) -> Position {
-        todo!()
+        self.real_position.unwrap()
     }
 
     fn get_real_size(&self) -> Size {
-        todo!()
-    }
-
-    fn get_parent() -> Option<Self> {
-        todo!()
-    }
-
-    fn get_children(&self) -> Vec<Self> {
-        todo!()
+        self.real_size.unwrap()
     }
 }
 

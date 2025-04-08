@@ -1,5 +1,5 @@
 
-#[derive(Default)]
+#[derive(Default,Copy, Clone)]
 pub enum Gravity{
     #[default]
     Left,

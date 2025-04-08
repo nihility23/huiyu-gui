@@ -4,6 +4,7 @@
  */
 use crate::style::color::Color;
 
+#[derive(Copy, Clone)]
 pub enum  GradientCurve{
     // 线性
     Linear,
@@ -36,6 +37,7 @@ pub enum GradientType{
 /***
     渐变
  */
+#[derive(Clone)]
 pub struct Gradient{
     pub x: f32,
     pub y: f32,
