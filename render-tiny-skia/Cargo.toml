@@ -8,3 +8,4 @@ documentation.workspace = true
 
 [dependencies]
 tiny-skia = {workspace = true}
+#core = {path = "../core"}
