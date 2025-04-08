@@ -227,6 +227,8 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "kurbo",
+ "render",
+ "render-tiny-skia",
  "softbuffer",
  "winit",
 ]
@@ -1039,9 +1041,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "render"
+version = "0.0.1"
+
+[[package]]
 name = "render-tiny-skia"
 version = "0.0.1"
 dependencies = [
+ "render",
  "tiny-skia",
 ]
 

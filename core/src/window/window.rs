@@ -2,12 +2,13 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
+use render::render::renderer::Renderer;
 
 pub struct Window{
     pub winit_window: Rc<WinitWindow>,
     pub surface: Surface<Rc<WinitWindow>,Rc<WinitWindow>>,
     pub title: String,
-    // pub renderer: Box<dyn Renderer>,
+    pub renderer: Box<dyn Renderer>,
 }
 impl Window{
     // pub fn new_with_size(width : i32, height: i32) -> Self{

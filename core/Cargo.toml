@@ -12,7 +12,8 @@ winit = { workspace = true }
 bytemuck = {workspace = true}
 softbuffer = {workspace = true}
 
-#render-tiny-skia={path = "../render-tiny-skia",optional = true}
+render-tiny-skia={path = "../render-tiny-skia",optional = true}
+render={path = "../render"}
 
 [features]
-#default = ["render-tiny-skia"]
+default = ["render-tiny-skia"]
