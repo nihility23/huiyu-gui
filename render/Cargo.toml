@@ -7,6 +7,6 @@ description.workspace = true
 documentation.workspace = true
 
 [dependencies]
-
+softbuffer.workspace = true
 
 [features]

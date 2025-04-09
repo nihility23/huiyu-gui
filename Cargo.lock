@@ -1043,12 +1043,17 @@ dependencies = [
 [[package]]
 name = "render"
 version = "0.0.1"
+dependencies = [
+ "softbuffer",
+]
 
 [[package]]
 name = "render-tiny-skia"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "render",
+ "softbuffer",
  "tiny-skia",
 ]
 
