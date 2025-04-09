@@ -9,3 +9,9 @@ impl Renderer for TinySkiaRenderer{
         todo!()
     }
 }
+
+impl TinySkiaRenderer{
+    pub fn new() -> Self{
+        Self{}
+    }
+}

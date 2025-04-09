@@ -8,6 +8,8 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
+use crate::renderer::renderer;
+
 static mut GL: OnceLock<Application> = OnceLock::new();
 pub struct Global{
     app: Application,
@@ -45,6 +47,7 @@ impl Application{
     }
 
     pub fn send_user_event(&self, user_event: UserEvent){
+
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
@@ -65,6 +68,7 @@ impl Application{
             winit_window:rc_win.clone(),
             surface:Surface::new(&ctx, rc_win.clone()).unwrap(),
             title: String::new(),
+            renderer: Box::new(renderer::create_render())
         });
 
     }

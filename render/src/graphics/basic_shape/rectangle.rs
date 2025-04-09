@@ -1,4 +1,4 @@
-use crate::style::border::Border;
+// use core::style::border::Border;
 
 pub struct Rectangle{
     pub x: f32,
@@ -14,5 +14,5 @@ pub struct RoundedRectangle{
     pub width: f32,
     pub height: f32,
 
-    pub border: Border,
+    // pub border: Border,
 }

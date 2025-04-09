@@ -11,15 +11,6 @@ pub struct Window{
     pub renderer: Box<dyn Renderer>,
 }
 impl Window{
-    // pub fn new_with_size(width : i32, height: i32) -> Self{
-    //     Self{
-    //         winit_window:None,
-    //         title:String::new(),
-    //         surface:
-    //
-    //     }
-    // }
-
     pub fn draw(&mut self){
         let (width, height) = {
             let size = self.winit_window.inner_size();

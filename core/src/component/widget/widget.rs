@@ -1,5 +1,5 @@
 use crate::component::layout::layout_base::LayoutBase;
-use crate::graphics::image::Image;
+use render::graphics::image::Image;
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::bounds::Bounds;
