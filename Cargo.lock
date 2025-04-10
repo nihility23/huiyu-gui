@@ -226,6 +226,7 @@ name = "core"
 version = "0.0.1"
 dependencies = [
  "bytemuck",
+ "graphics",
  "kurbo",
  "render",
  "render-tiny-skia",
@@ -492,6 +493,10 @@ dependencies = [
  "libc",
  "wasi",
 ]
+
+[[package]]
+name = "graphics"
+version = "0.0.1"
 
 [[package]]
 name = "hashbrown"
@@ -1044,6 +1049,7 @@ dependencies = [
 name = "render"
 version = "0.0.1"
 dependencies = [
+ "graphics",
  "softbuffer",
 ]
 

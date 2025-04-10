@@ -1,6 +1,6 @@
-use crate::graphics::basic_shape::point::Point;
+use crate::basic_shape::point::Point;
 
-pub struct Sector{
+pub struct Arc{
     pub center: Point,
     pub radius: f32,
     pub start_angle: f32,

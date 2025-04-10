@@ -1,5 +1,5 @@
-use crate::graphics::basic_shape::{arc::Arc, circle::Circle, line::Line, rectangle::Rectangle, triangle::Triangle};
-use crate::graphics::image::Image;
+use crate::basic_shape::{arc::Arc, circle::Circle, line::Line, rectangle::Rectangle, triangle::Triangle};
+use crate::image::Image;
 
 pub struct Layer{
     pub rectangles: Vec<Rectangle>,

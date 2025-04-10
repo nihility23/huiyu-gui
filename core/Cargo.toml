@@ -14,6 +14,6 @@ softbuffer = {workspace = true}
 
 render-tiny-skia={path = "../render-tiny-skia",optional = true}
 render={path = "../render"}
-
+graphics={path = "../graphics"}
 [features]
 default = ["render-tiny-skia"]

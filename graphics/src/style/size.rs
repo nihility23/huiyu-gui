@@ -1,4 +1,3 @@
-use crate::window::window::Window;
 
 #[derive(Default,Copy, Clone)]
 pub struct Size{
@@ -24,13 +23,13 @@ impl Default for SizeUnit {
     }
 }
 
-impl SizeUnit{
-    pub fn get_value(&self,win: &Window) -> i32{
-        match self {
-            SizeUnit::Px(x) => *x,
-            SizeUnit::Pt(x) => *x,
-            SizeUnit::Vw(x) => (*x)*win.get_width(),
-            SizeUnit::Vh(x) => (*x)*win.get_height(),
-        }
-    }
-}
+// impl SizeUnit{
+//     pub fn get_value(&self,win: &Window) -> i32{
+//         match self {
+//             SizeUnit::Px(x) => *x,
+//             SizeUnit::Pt(x) => *x,
+//             SizeUnit::Vw(x) => (*x)*win.get_width(),
+//             SizeUnit::Vh(x) => (*x)*win.get_height(),
+//         }
+//     }
+// }

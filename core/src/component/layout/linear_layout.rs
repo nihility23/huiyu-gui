@@ -1,6 +1,6 @@
 use crate::component::layout::layout_base::LayoutBase;
 use crate::component::widget::widget::WidgetBase;
-use crate::style::orientation::Orientation;
+use graphics::style::orientation::Orientation;
 
 pub struct LinearLayout{
     pub layout_base: LayoutBase,

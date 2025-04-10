@@ -8,5 +8,6 @@ documentation.workspace = true
 
 [dependencies]
 softbuffer.workspace = true
+graphics = {path = "../graphics"}
 
 [features]

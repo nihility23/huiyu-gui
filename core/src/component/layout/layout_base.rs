@@ -1,12 +1,12 @@
-
+use graphics::style::gravity::Gravity;
+use graphics::style::margin::Margin;
+use graphics::style::padding::Padding;
+use graphics::style::size::Size;
 use crate::component::layout::absolute_layout::AbsoluteLayout;
 use crate::component::layout::grid_layout::GridLayout;
 use crate::component::layout::linear_layout::LinearLayout;
 use crate::component::layout::relative_layout::RelativeLayout;
-use crate::style::gravity::Gravity;
-use crate::style::margin::Margin;
-use crate::style::padding::Padding;
-use crate::style::size::Size;
+
 
 pub enum Layout{
     LinearLayout(LinearLayout),

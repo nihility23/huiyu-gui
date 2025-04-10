@@ -14,7 +14,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer{
         todo!()
     }
 
-    fn draw_rentangle(width: u32, height: u32) {
+    fn draw_rentangle(&mut self, width: u32, height: u32) {
         // let mut pixmap_mut = tiny_skia::PixmapMut::from_bytes(
         //     bytemuck::cast_slice_mut(buffer),
         //     width,
