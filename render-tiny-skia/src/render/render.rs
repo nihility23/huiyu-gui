@@ -1,7 +1,17 @@
 use softbuffer::Buffer;
 use tiny_skia::PixmapMut;
+use graphics::basic_shape::arc::Arc;
+use graphics::basic_shape::circle::Circle;
+use graphics::basic_shape::line::Line;
+use graphics::basic_shape::polygon::Polygon;
+use graphics::basic_shape::rectangle::Rectangle;
+use graphics::basic_shape::sector::Sector;
+use graphics::basic_shape::triangle::Triangle;
 use graphics::image::Image;
+use graphics::style::border::LineStyle;
 use graphics::style::color::Color;
+use graphics::style::gradient::Gradient;
+use graphics::style::radius::Radius;
 use render::render::renderer::Renderer;
 
 pub struct TinySkiaRenderer<'a, T, D>{
@@ -30,7 +40,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         let pm = self.pixmap_mut.as_mut().unwrap();
     }
 
+    fn draw_grad_rectangle(&mut self, rectangle: &Rectangle, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_round_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32, radius: &graphics::style::radius::Radius) {
+        todo!()
+    }
+
+    fn draw_round_grad_rectangle(&mut self, rectangle: &Rectangle, gradient: &Gradient, line_style: &LineStyle, line_width: i32, radius: &Radius) {
         todo!()
     }
 
@@ -38,7 +56,16 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_fill_grad_rectangle(&mut self, rectangle: &Rectangle, gradient: &Gradient) {
+        todo!()
+    }
+
     fn draw_fill_round_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, radius: &graphics::style::radius::Radius) {
+        todo!()
+    }
+
+
+    fn draw_fill_round_grad_rectangle(&mut self, rectangle: &Rectangle, gradient: &Gradient, radius: &Radius) {
         todo!()
     }
 
@@ -46,7 +73,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_border_round_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32, radius: &graphics::style::radius::Radius) {
+    fn draw_fill_border_grad_rectangle(&mut self, rectangle: &Rectangle, color: Color, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
+    fn draw_fill_border_round_rectangle(&mut self, rectangle: &Rectangle, color: Color, border_color: Color, line_style: &LineStyle, line_width: i32, radius: &Radius) {
+        todo!()
+    }
+
+    fn draw_fill_border_round_grad_rectangle(&mut self, rectangle: &Rectangle, gradient: &Gradient, border_gradient: &Gradient, line_style: &LineStyle, line_width: i32, radius: &Radius) {
         todo!()
     }
 
@@ -54,11 +89,19 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_grad_circle(&mut self, circle: &Circle, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_fill_circle(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color) {
         todo!()
     }
 
-    fn draw_fill_border_circle(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_fill_grad_circle(&mut self, circle: &Circle, gradient: &Gradient) {
+        todo!()
+    }
+
+    fn draw_fill_border_grad_circle(&mut self, circle: &Circle, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -66,7 +109,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_grad_triangle(&mut self, triangle: &Triangle, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_fill_triangle(&mut self, triangle: &graphics::basic_shape::triangle::Triangle, color: Color) {
+        todo!()
+    }
+
+    fn draw_fill_grad_triangle(&mut self, triangle: &Triangle, gradient: &Gradient) {
         todo!()
     }
 
@@ -74,7 +125,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_fill_border_grad_triangle(&mut self, triangle: &Triangle, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+        todo!()
+    }
+
+    fn draw_grad_polygon(&mut self, polygon: &Polygon, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -82,7 +141,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_fill_grad_polygon(&mut self, polygon: &Polygon, gradient: &Gradient) {
+        todo!()
+    }
+
     fn draw_fill_border_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+        todo!()
+    }
+
+    fn draw_fill_border_grad_polygon(&mut self, polygon: &Polygon, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -90,7 +157,15 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_grad_sector(&mut self, sector: &Sector, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_fill_sector(&mut self, sector: &graphics::basic_shape::sector::Sector, color: Color) {
+        todo!()
+    }
+
+    fn draw_fill_grad_sector(&mut self, sector: &Sector, gradient: &Gradient) {
         todo!()
     }
 
@@ -98,11 +173,23 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
+    fn draw_fill_border_grad_sector(&mut self, sector: &Sector, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_line(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
         todo!()
     }
 
+    fn draw_grad_line(&mut self, line: &Line, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
+        todo!()
+    }
+
     fn draw_arc(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+        todo!()
+    }
+
+    fn draw_grad_arc(&mut self, arc: &Arc, gradient: &Gradient, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -115,6 +202,10 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
     }
 
     fn draw_text(&mut self, text: &str, x: i32, y: i32, size: i32, color: Color) {
+        todo!()
+    }
+
+    fn draw_grad_text(&mut self, text: &str, x: i32, y: i32, size: i32, gradient: &Gradient) {
         todo!()
     }
 
