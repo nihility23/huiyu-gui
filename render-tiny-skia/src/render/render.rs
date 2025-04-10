@@ -36,7 +36,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_rectangle(&mut self, rectangle: &Rectangle, color: Color, line_style: &LineStyle, line_width: i32) {
         let pm = self.pixmap_mut.as_mut().unwrap();
     }
 
@@ -44,7 +44,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_round_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32, radius: &graphics::style::radius::Radius) {
+    fn draw_round_rectangle(&mut self, rectangle: &Rectangle, color: Color, line_style: &LineStyle, line_width: i32, radius: &graphics::style::radius::Radius) {
         todo!()
     }
 
@@ -52,7 +52,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color) {
+    fn draw_fill_rectangle(&mut self, rectangle: &Rectangle, color: Color) {
         todo!()
     }
 
@@ -60,7 +60,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_round_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, radius: &graphics::style::radius::Radius) {
+    fn draw_fill_round_rectangle(&mut self, rectangle: &Rectangle, color: Color, radius: &graphics::style::radius::Radius) {
         todo!()
     }
 
@@ -69,7 +69,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_border_rectangle(&mut self, rectangle: &graphics::basic_shape::rectangle::Rectangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_fill_border_rectangle(&mut self, rectangle: &Rectangle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -85,7 +85,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_circle(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_circle(&mut self, circle: &Circle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -93,7 +93,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_circle(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color) {
+    fn draw_fill_circle(&mut self, circle: &Circle, color: Color) {
         todo!()
     }
 
@@ -105,7 +105,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_triangle(&mut self, triangle: &graphics::basic_shape::triangle::Triangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_triangle(&mut self, triangle: &graphics::basic_shape::triangle::Triangle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -121,7 +121,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_border_triangle(&mut self, triangle: &graphics::basic_shape::triangle::Triangle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_fill_border_triangle(&mut self, triangle: &graphics::basic_shape::triangle::Triangle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -129,7 +129,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -145,7 +145,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_border_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_fill_border_polygon(&mut self, polygon: &graphics::basic_shape::polygon::Polygon, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -153,7 +153,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_sector(&mut self, sector: &graphics::basic_shape::sector::Sector, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_sector(&mut self, sector: &graphics::basic_shape::sector::Sector, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -169,7 +169,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_fill_border_sector(&mut self, sector: &graphics::basic_shape::sector::Sector, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_fill_border_sector(&mut self, sector: &graphics::basic_shape::sector::Sector, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -177,7 +177,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_line(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_line(&mut self, circle: &Circle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
@@ -185,7 +185,7 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<T, D>{
         todo!()
     }
 
-    fn draw_arc(&mut self, circle: &graphics::basic_shape::circle::Circle, color: Color, line_style: &graphics::style::border::LineStyle, line_width: i32) {
+    fn draw_arc(&mut self, circle: &Circle, color: Color, line_style: &LineStyle, line_width: i32) {
         todo!()
     }
 
