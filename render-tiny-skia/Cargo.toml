@@ -11,3 +11,4 @@ tiny-skia = {workspace = true}
 softbuffer = {workspace = true}
 bytemuck = {workspace = true}
 render = {path = "../render"}
+graphics = {path = "../graphics"}

@@ -1,4 +1,5 @@
 use crate::basic_shape::point::Point;
+use crate::style::color::Color;
 
 pub struct Sector{
     pub center: Point,

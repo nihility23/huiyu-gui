@@ -1,3 +1,4 @@
+use crate::style::color::Color;
 
 pub struct Point{
     pub x: f32,
