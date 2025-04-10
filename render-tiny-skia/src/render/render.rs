@@ -223,4 +223,12 @@ impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
             height
         }
     }
+
+    fn draw_stroke_path(){
+
+    }
+
+    fn draw_fill_path(){
+
+    }
 }

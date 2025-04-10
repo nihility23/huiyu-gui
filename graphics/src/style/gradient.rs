@@ -2,6 +2,7 @@
 /***
     渐变曲线（目前不在背景色提供，只在动画插值使用）
  */
+use crate::basic_shape::point::Point;
 use crate::style::color::Color;
 
 #[derive(Copy, Clone)]
@@ -39,13 +40,13 @@ pub enum GradientType{
  */
 #[derive(Clone)]
 pub struct Gradient{
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
+    pub p1: Point,
+    pub p2: Point,
 
     pub gradient_curve: GradientCurve,
+    // 颜色
     pub colors: Vec<Color>,
+    // 颜色到的比例最大1.0最小0.0
     pub rates: Vec<f32>,
 
 }
