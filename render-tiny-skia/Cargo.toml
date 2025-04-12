@@ -9,6 +9,7 @@ documentation.workspace = true
 [dependencies]
 tiny-skia = {workspace = true}
 softbuffer = {workspace = true}
+winit = {workspace = true}
 bytemuck = {workspace = true}
 render = {path = "../render"}
 graphics = {path = "../graphics"}

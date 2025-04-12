@@ -8,7 +8,7 @@ pub struct Window{
     pub winit_window: Rc<WinitWindow>,
     pub surface: Surface<Rc<WinitWindow>,Rc<WinitWindow>>,
     pub title: String,
-    pub renderer: Box<dyn Renderer<Rc<WinitWindow>, Rc<WinitWindow>>>,
+    pub renderer: Box<dyn Renderer>,
 }
 impl Window{
     pub fn draw(&mut self){

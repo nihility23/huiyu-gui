@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use graphics::basic_shape::circle::Circle;
 use graphics::basic_shape::point::Point;
 use graphics::basic_shape::polygon::Polygon;
@@ -9,12 +10,13 @@ use graphics::style::border::LineStyle;
 use graphics::style::color_style::ColorStyle;
 use graphics::style::radius::Radius;
 use softbuffer::Buffer;
+use winit::window::Window;
 use graphics::basic_shape::arc::Arc;
 use graphics::basic_shape::line::Line;
 use graphics::style::gradient::Gradient;
 
-pub trait Renderer<T,D>{
-    fn begin(&mut self, buffer: Buffer<T,D>);
+pub trait Renderer{
+    fn begin<'a>(&mut self, buffer: &'a mut Buffer<Rc<Window>,Rc<Window>>);
 
     fn render(&mut self);
 
@@ -49,5 +51,5 @@ pub trait Renderer<T,D>{
 
     fn draw_text(&mut self, text: &str, x: i32, y: i32, size: i32, colorStyle: ColorStyle);
 
-    fn flush(&mut self, buffer: Buffer<T,D>);
+    fn flush(&mut self, buffer: Buffer<Rc<Window>,Rc<Window>>);
 }

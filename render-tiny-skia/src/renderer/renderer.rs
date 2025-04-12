@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use graphics::basic_shape::arc::Arc;
 use graphics::basic_shape::circle::Circle;
 use graphics::basic_shape::line::Line;
@@ -13,19 +14,20 @@ use graphics::style::gradient::Gradient;
 use graphics::style::radius::Radius;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
-use tiny_skia::{FillRule, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Transform};
+use tiny_skia::{FillRule, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Shader, StrokeDash, Transform};
+use winit::window::Window;
 
-pub struct TinySkiaRenderer<'a, T, D>{
-    buffer: Option<Buffer<'a, T, D>>,
+pub struct TinySkiaRenderer<'a>{
+    buffer: Option<Buffer<'a,Rc<Window>,Rc<Window>>>,
     pixmap_mut: Option<PixmapMut<'a>>,
     width: u32,
     height: u32,
 }
 
-impl<T, D> Renderer<T, D> for TinySkiaRenderer<'_, T, D>{
-    fn begin(&mut self, buffer: Buffer<T, D>) {
+impl Renderer for TinySkiaRenderer<'_>{
+    fn begin<'a>(&mut self, buffer: &'a mut Buffer<Rc<Window>,Rc<Window>>) {
         // let pixmap_mut = PixmapMut::from_bytes(
-        //     bytemuck::cast_slice_mut(&mut buffer),
+        //     bytemuck::cast_slice_mut(buffer),
         //     self.width,
         //     self.height,
         // ).unwrap();
@@ -37,7 +39,10 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<'_, T, D>{
     }
 
     fn draw_rectangle(&mut self, rectangle: &Rectangle, color_style: ColorStyle, line_style: &LineStyle, line_width: i32) {
+        let rect_path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x,rectangle.y,rectangle.width,rectangle.height).unwrap());
+        let mut paint = Self::create_tiny_skia_paint(&color_style);
         let pm = self.pixmap_mut.as_mut().unwrap();
+        Self::draw_stroke_path(pm,&mut paint,&rect_path,line_style,line_width);
     }
 
     fn draw_round_rectangle(&mut self, rectangle: &Rectangle, color_style: ColorStyle, line_style: &LineStyle, line_width: i32, radius: &Radius) {
@@ -139,12 +144,12 @@ impl<T, D> Renderer<T, D> for TinySkiaRenderer<'_, T, D>{
         todo!()
     }
 
-    fn flush(&mut self, buffer: Buffer<T, D>) {
+    fn flush(&mut self, buffer: Buffer<Rc<Window>,Rc<Window>>) {
         todo!()
     }
 }
 
-impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
+impl TinySkiaRenderer<'_>{
     pub fn new(width: u32, height: u32) -> Self{
         Self{
             buffer:None,
@@ -158,19 +163,17 @@ impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
         pixels: &mut PixmapMut,
         paint: &mut Paint,
         path: &Path,
-        color: &tiny_skia::Color,
-        width: f32,
+        line_style: &LineStyle,
+        width: i32,
     ) {
-        paint.set_color(*color);
-
         pixels.stroke_path(
             path,
             paint,
             &tiny_skia::Stroke {
-                width,
+                width: width as f32,
                 ..Default::default()
             },
-            tiny_skia::Transform::identity(),
+            Transform::identity(),
             None,
         );
     }
@@ -179,9 +182,7 @@ impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
         pixels: &mut PixmapMut,
         paint: &mut Paint,
         path: &Path,
-        color: &tiny_skia::Color,
     ) {
-        paint.set_color(*color);
         pixels.fill_path(
             path,
             paint,
@@ -191,11 +192,13 @@ impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
         );
     }
 
-    fn create_tiny_skia_paint(color_style: &ColorStyle)->Paint {
+    fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint {
         let mut paint = Paint::default();
         paint.anti_alias = true;
         match color_style {
-            ColorStyle::Gradient(grad) => {}
+            ColorStyle::Gradient(grad) => {
+                paint.shader = Self::create_tiny_skia_gradient(grad).unwrap();
+            }
             ColorStyle::Color(color) => {
                 paint.set_color(tiny_skia::Color::from_rgba8(color.red,color.green,color.blue,color.alpha));
             }
@@ -204,7 +207,7 @@ impl<'a, T, D> TinySkiaRenderer<'a, T, D>{
     }
 
 
-    fn create_tiny_skia_gradient(gradient: &Gradient)->Option<LinearGradient>{
+    fn create_tiny_skia_gradient(gradient: &Gradient)-> Option<Shader>{
         // 定义\平渐\
         // LinearGradient::new(
         //     Point::from_xy(x, y),

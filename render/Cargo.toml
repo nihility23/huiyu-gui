@@ -8,6 +8,7 @@ documentation.workspace = true
 
 [dependencies]
 softbuffer.workspace = true
+winit.workspace = true
 graphics = {path = "../graphics"}
 
 [features]
