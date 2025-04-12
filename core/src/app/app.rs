@@ -68,7 +68,7 @@ impl Application{
             winit_window:rc_win.clone(),
             surface:Surface::new(&ctx, rc_win.clone()).unwrap(),
             title: String::new(),
-            renderer: Box::new(renderer::create_render())
+            renderer: Box::new(renderer::create_render(300,300))
         });
 
     }

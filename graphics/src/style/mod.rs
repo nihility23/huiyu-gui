@@ -12,3 +12,4 @@ pub mod gravity;
 pub mod orientation;
 pub mod position;
 pub mod bounds;
+pub mod color_style;
