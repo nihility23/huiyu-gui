@@ -11,5 +11,6 @@ tiny-skia = {workspace = true}
 softbuffer = {workspace = true}
 winit = {workspace = true}
 bytemuck = {workspace = true}
+kurbo = {workspace = true}
 render = {path = "../render"}
 graphics = {path = "../graphics"}

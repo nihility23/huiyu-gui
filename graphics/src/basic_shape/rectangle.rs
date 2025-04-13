@@ -4,17 +4,17 @@ use crate::style::color::Color;
 use crate::style::radius::Radius;
 
 pub struct Rectangle{
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 
 pub struct RoundedRectangle{
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
     pub radius: Radius,
 }
