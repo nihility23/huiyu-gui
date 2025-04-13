@@ -29,7 +29,7 @@ pub trait Renderer{
 
     fn draw_circle(&mut self, circle: &Circle, colorStyle: ColorStyle, line_style: &LineStyle, line_width: u32);
     fn draw_fill_circle(&mut self, circle: &Circle, colorStyle: ColorStyle);
-    fn draw_fill_border_grad_circle(&mut self, circle: &Circle, gradient: &Gradient, line_style: &LineStyle, line_width: u32);
+    fn draw_fill_border_circle(&mut self, circle: &Circle, colorStyle: ColorStyle, line_style: &LineStyle, line_width: u32);
 
     fn draw_triangle(&mut self, triangle: &Triangle, colorStyle: ColorStyle, line_style: &LineStyle, line_width: u32);
     fn draw_fill_triangle(&mut self, triangle: &Triangle, colorStyle: ColorStyle);

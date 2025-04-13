@@ -3,5 +3,5 @@ use crate::style::color::Color;
 
 pub struct Circle{
     pub center: Point,
-    pub radius: f32,
+    pub radius: u32,
 }

@@ -137,14 +137,21 @@ impl Renderer for TinySkiaRenderer<'_>{
     }
 
     fn draw_circle(&mut self, circle: &Circle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
+        // 圆形
+        let circle_path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
+        let mut paint = Self::create_tiny_skia_paint(&color_style);
+        let pm = self.pixmap_mut.as_mut().unwrap();
+        Self::draw_stroke_path(pm, &mut paint, &circle_path, line_style,line_width);
     }
 
     fn draw_fill_circle(&mut self, circle: &Circle, color_style: ColorStyle) {
-        todo!()
+        let circle_path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
+        let mut paint = Self::create_tiny_skia_paint(&color_style);
+        let pm = self.pixmap_mut.as_mut().unwrap();
+        Self::draw_fill_path(pm, &mut paint, &circle_path);
     }
 
-    fn draw_fill_border_grad_circle(&mut self, circle: &Circle, gradient: &Gradient, line_style: &LineStyle, line_width: u32) {
+    fn draw_fill_border_circle(&mut self, circle: &Circle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
         todo!()
     }
 
