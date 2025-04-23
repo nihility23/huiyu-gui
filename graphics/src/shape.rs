@@ -20,4 +20,5 @@ pub enum Shape{
     Sector(ShapeAttr<Sector>),
 }
 
-pub struct ShapeAttr<T>(T,DrawAttr);
+pub struct ShapeAttr<T>(pub T, pub DrawAttr);
+

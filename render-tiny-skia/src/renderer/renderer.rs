@@ -17,7 +17,7 @@ use softbuffer::Buffer;
 use std::rc::Rc;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Shader, Transform};
 use winit::window::Window;
-use graphics::attr::DrawAttr;
+use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 
 pub struct TinySkiaRenderer{
     width: u32,
@@ -36,7 +36,7 @@ impl Renderer for TinySkiaRenderer{
 
         for shape in self.shapes.iter(){
             match shape {
-                Shape::Rectangle(rectangle) => {}
+                Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
                 Shape::Polygon(polygon) => {}
                 Shape::Triangle(triangle) => {}
                 Shape::Circle(circle) => {}
@@ -69,10 +69,9 @@ impl TinySkiaRenderer{
 
     fn draw_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32,rectangle.y as f32,rectangle.width as f32,rectangle.height as f32).unwrap());
-        // if let Some(stroke) = draw_attr.stroke_attr {
-        //
-        // }
-        // Self::draw_stroke_path(pixmap_mut,&color_style,&path,line_style,line_width);
+        if let Some(stroke) = &draw_attr.stroke_attr {
+            Self::draw_stroke_path(pixmap_mut,&color_style,&path,line_style,line_width);
+        }
     }
 
     fn draw_round_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: &ColorStyle, line_style: &LineStyle, line_width: u32, radius: &Radius) {
@@ -347,17 +346,15 @@ impl TinySkiaRenderer{
 
     pub fn draw_stroke_path(
         pixels: &mut PixmapMut,
-        color_style: &ColorStyle,
         path: &Path,
-        line_style: &LineStyle,
-        width: u32,
+        stroke_attr: &StrokeAttr
     ) {
-        let paint = Self::create_tiny_skia_paint(&color_style);
+        let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         pixels.stroke_path(
             path,
             &paint,
             &tiny_skia::Stroke {
-                width: width as f32,
+                width: stroke_attr.line_width as f32,
                 ..Default::default()
             },
             Transform::identity(),
@@ -367,10 +364,10 @@ impl TinySkiaRenderer{
 
     pub fn draw_fill_path(
         pixels: &mut PixmapMut,
-        color_style: &ColorStyle,
         path: &Path,
+        fill_attr: &FillAttr
     ) {
-        let paint = Self::create_tiny_skia_paint(&color_style);
+        let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
         pixels.fill_path(
             path,
             &paint,
