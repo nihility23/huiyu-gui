@@ -1,6 +1,4 @@
-// use core::style::border::Border;
-
-use crate::style::color::Color;
+use crate::attr::DrawAttr;
 use crate::style::radius::Radius;
 
 pub struct Rectangle{
@@ -8,13 +6,9 @@ pub struct Rectangle{
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub radius: Option<Radius>,
 }
-
-
-pub struct RoundedRectangle{
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub radius: Radius,
+pub struct RectangleShape{
+    rectangles: Rectangle,
+    draw_attr: DrawAttr
 }
