@@ -2,6 +2,13 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
+use graphics::attr::{DrawAttr, FillAttr};
+use graphics::basic_shape::circle::Circle;
+use graphics::basic_shape::point::Point;
+use graphics::basic_shape::sector::Sector;
+use graphics::shape::{Shape, ShapeAttr};
+use graphics::style::color::Color;
+use graphics::style::color_style::ColorStyle;
 use render::render::renderer::Renderer;
 
 pub struct Window{
@@ -23,14 +30,14 @@ impl Window{
             )
             .unwrap();
 
-        let mut buffer = self.surface.buffer_mut().unwrap();
-        // 可能是方法把所有权拿走，但是这种写法cast_slice_mut方法也会获得所有权啊
-        // let mut pixmap_mut = softbuffer_to_pixmap_mut (&mut buffer, width, height);
-        // let mut pixmap_mut = tiny_skia::PixmapMut::from_bytes(
-        //     bytemuck::cast_slice_mut(&mut buffer),
-        //     width,
-        //     height,
-        // ).unwrap();
+        let buffer = self.surface.buffer_mut().unwrap();
+        let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
+        let circle = Circle::new(Point::new(100,200),20);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
+        let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
+        self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
+        self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
+        self.renderer.render(buffer);
     }
 
     pub fn get_id(&self) -> u64{

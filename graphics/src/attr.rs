@@ -43,14 +43,33 @@ impl StrokeAttr {
 }
 
 impl FillAttr{
-    fn new() -> FillAttr{
+    pub fn new() -> FillAttr{
         FillAttr{
             color_style: ColorStyle::default(),
         }
     }
 
-    fn color_style(mut self,color_style: ColorStyle) -> Self{
+    pub fn color_style(mut self,color_style: ColorStyle) -> Self{
         self.color_style = color_style;
+        self
+    }
+}
+
+impl DrawAttr {
+    pub fn new() -> Self{
+        Self{
+            stroke_attr: None,
+            fill_attr: None,
+        }
+    }
+
+    pub fn stroke_attr(mut self, stroke_attr: StrokeAttr) -> Self{
+        self.stroke_attr = Some(stroke_attr);
+        self
+    }
+
+    pub fn fill_attr(mut self, fill_attr: FillAttr) -> Self{
+        self.fill_attr = Some(fill_attr);
         self
     }
 }
