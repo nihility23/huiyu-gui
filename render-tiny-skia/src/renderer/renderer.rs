@@ -1,3 +1,4 @@
+use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use graphics::basic_shape::arc::Arc;
 use graphics::basic_shape::circle::Circle;
 use graphics::basic_shape::line::Line;
@@ -8,16 +9,14 @@ use graphics::basic_shape::sector::Sector;
 use graphics::basic_shape::triangle::Triangle;
 use graphics::image::Image;
 use graphics::shape::Shape;
-use graphics::style::border::LineStyle;
 use graphics::style::color_style::ColorStyle;
 use graphics::style::gradient::Gradient;
-use graphics::style::radius::Radius;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
 use std::rc::Rc;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
-use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 
 pub struct TinySkiaRenderer{
     width: u32,
@@ -37,21 +36,19 @@ impl Renderer for TinySkiaRenderer{
         for shape in self.shapes.iter(){
             match shape {
                 Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
-                Shape::Polygon(polygon) => {}
-                Shape::Triangle(triangle) => {}
-                Shape::Circle(circle) => {}
-                Shape::Line(line) => {}
-                Shape::Arc(arc) => {}
-                Shape::Ellipse(ellipse) => {}
-                Shape::EllipseA(ellipse) => {}
-                Shape::Sector(sector) => {}
+                Shape::Polygon(polygon) => {Self::draw_polygon(&mut pixmap_mut,&(polygon.0),&polygon.1)}
+                Shape::Triangle(triangle) => {Self::draw_triangle(&mut pixmap_mut,&(triangle.0),&triangle.1)}
+                Shape::Circle(circle) => {Self::draw_circle(&mut pixmap_mut,&(circle.0),&circle.1)}
+                Shape::Line(line) => {Self::draw_line(&mut pixmap_mut,&(line.0),&line.1)}
+                Shape::Arc(arc) => {Self::draw_arc(&mut pixmap_mut,&(arc.0),&arc.1)}
+                Shape::Ellipse(ellipse) => {Self::draw_ellipse(&mut pixmap_mut,&(ellipse.0),&ellipse.1)}
+                Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(&mut pixmap_mut,&(ellipseA.0),&ellipseA.1)}
+                Shape::Sector(sector) => {Self::draw_sector(&mut pixmap_mut,&(sector.0),&sector.1)}
             }
         }
 
         buffer.present().unwrap();
     }
-
-
 
     fn draw_shape(&mut self, shape: Shape) {
         self.shapes.push(shape);
@@ -68,18 +65,17 @@ impl TinySkiaRenderer{
     }
 
     fn draw_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, draw_attr: &DrawAttr) {
-        let path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32,rectangle.y as f32,rectangle.width as f32,rectangle.height as f32).unwrap());
-        if let Some(stroke) = &draw_attr.stroke_attr {
-            Self::draw_stroke_path(pixmap_mut,&color_style,&path,line_style,line_width);
+        let path;
+        if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
+            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32,rectangle.y as f32,rectangle.width as f32,rectangle.height as f32).unwrap());
+        }else {
+            path = Self::round_rectangle_path(rectangle);
         }
+        Self::draw_path(pixmap_mut, &path, draw_attr);
     }
 
-    fn draw_round_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: &ColorStyle, line_style: &LineStyle, line_width: u32, radius: &Radius) {
-        // 矩形
-        if radius.is_zero() {
-            // Self::draw_rectangle(pixmap_mut,rectangle, color_style, line_style, line_width);
-            return;
-        }
+    fn round_rectangle_path(rectangle: &Rectangle) -> Path {
+        let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(rectangle.x as f32, rectangle.y  as f32 + radius.top_left as f32);
         // 左上角
@@ -90,6 +86,7 @@ impl TinySkiaRenderer{
             rectangle.x as f32+ radius.top_left as f32,
             rectangle.y as f32,
             -180.0,
+            radius.top_left as f32,
             radius.top_left as f32,
             false,
             true,
@@ -104,6 +101,7 @@ impl TinySkiaRenderer{
             rectangle.y as f32 + radius.top_right as f32,
             -90.0,
             radius.top_right as f32,
+            radius.top_right as f32,
             false,
             true,
         );
@@ -116,6 +114,7 @@ impl TinySkiaRenderer{
             rectangle.x as f32 + rectangle.width as f32 - radius.bottom_right as f32,
             rectangle.y as f32 + rectangle.height as f32,
             0.0,
+            radius.bottom_right as f32,
             radius.bottom_right as f32,
             false,
             true,
@@ -130,57 +129,93 @@ impl TinySkiaRenderer{
             rectangle.y  as f32+ rectangle.height as f32 - radius.bottom_left as f32,
             -180.0,
             radius.bottom_left as f32,
+            radius.bottom_left as f32,
             false,
             true,
         );
         path_builder.line_to(rectangle.x as f32, rectangle.y as f32+ radius.bottom_left as f32);
-        Self::draw_stroke_path(pixmap_mut, &color_style, &path_builder.finish().unwrap(),line_style, line_width);
+        path_builder.close();
+        path_builder.finish().unwrap()
     }
+    
 
-    fn draw_fill_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: ColorStyle) {
-        let rect = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32,rectangle.width as f32, rectangle.height as f32).unwrap());
-
-        let paint=  Self::create_tiny_skia_paint(&color_style);
-
-        pixmap_mut.fill_path(
-            &rect,
-            &paint,
-            FillRule::default(),
-            Transform::identity(),
-            None,
-        );
-    }
-
-    fn draw_fill_round_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: ColorStyle, radius: &Radius) {
-        todo!()
-    }
-
-    fn draw_fill_border_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
-    }
-
-    fn draw_fill_border_round_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, color_style: ColorStyle, border_color_style: ColorStyle, line_style: &LineStyle, line_width: u32, radius: &Radius) {
-        todo!()
-    }
-
-    fn draw_circle(pixmap_mut: &mut PixmapMut, circle: &Circle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_circle(pixmap_mut: &mut PixmapMut, circle: &Circle, draw_attr: &DrawAttr) {
         // 圆形
         let path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
         let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path, line_style,line_width);
+        Self::draw_path(pm, &path, draw_attr);
     }
 
-    fn draw_fill_circle(pixmap_mut: &mut PixmapMut, circle: &Circle, color_style: ColorStyle) {
-        let circle_path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
+    fn draw_ellipse(pixmap_mut: &mut PixmapMut, ellipse: &Ellipse, draw_attr: &DrawAttr) {
+        // 圆形
+        let mut path_builder = PathBuilder::new();
+        path_builder.move_to(ellipse.center.x as f32 - ellipse.radius_a, ellipse.center.y  as f32);
+        // 左上角
+        Self::arc_to(
+            &mut path_builder,
+            ellipse.center.x as f32 - ellipse.radius_a ,
+            ellipse.center.y as f32,
+            ellipse.center.x as f32,
+            ellipse.center.y as f32- ellipse.radius_b,
+            -180.0,
+            ellipse.radius_a,
+            ellipse.radius_b,
+            false,
+            true,
+        );
+        // 右上角
+        Self::arc_to(
+            &mut path_builder,
+            ellipse.center.x as f32,
+            ellipse.center.y as f32- ellipse.radius_b,
+            ellipse.center.x as f32 + ellipse.radius_a,
+            ellipse.center.y as f32,
+            -90.0,
+            ellipse.radius_b,
+            ellipse.radius_a,
+            false,
+            true,
+        );
+        // 右下角
+        Self::arc_to(
+            &mut path_builder,
+            ellipse.center.x as f32 + ellipse.radius_a,
+            ellipse.center.y as f32,
+            ellipse.center.x as f32 ,
+            ellipse.center.y as f32 + ellipse.radius_b,
+            0.0,
+            ellipse.radius_a,
+            ellipse.radius_b,
+            false,
+            true,
+        );
+        // 左下角
+        Self::arc_to(
+            &mut path_builder,
+            ellipse.center.x as f32 ,
+            ellipse.center.y as f32 + ellipse.radius_b,
+            ellipse.center.x as f32 - ellipse.radius_a,
+            ellipse.center.y  as f32,
+            -180.0,
+            ellipse.radius_b,
+            ellipse.radius_a,
+            false,
+            true,
+        );
+        path_builder.close();
+        let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_fill_path(pm, &color_style, &circle_path);
+        Self::draw_path(pm, &path, draw_attr);
     }
 
-    fn draw_fill_border_circle(pixmap_mut: &mut PixmapMut, circle: &Circle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
+    fn draw_ellipseA(pixmap_mut: &mut PixmapMut, ellipse_a: &EllipseA, draw_attr: &DrawAttr) {
+        // 圆形
+        let path = PathBuilder::from_oval(Rect::from_xywh(ellipse_a.x as f32,ellipse_a.y as f32,ellipse_a.width as f32,ellipse_a.height as f32).unwrap()).unwrap();
+        let pm = pixmap_mut;
+        Self::draw_path(pm, &path, draw_attr);
     }
 
-    fn draw_triangle(pixmap_mut: &mut PixmapMut, triangle: &Triangle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_triangle(pixmap_mut: &mut PixmapMut, triangle: &Triangle, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(triangle.p1.x as f32, triangle.p1.y as f32);
         path_builder.line_to(triangle.p2.x as f32, triangle.p2.y as f32);
@@ -188,25 +223,10 @@ impl TinySkiaRenderer{
         path_builder.close();
         let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path,line_style, line_width);
+        Self::draw_path(pm, &path,draw_attr);
     }
 
-    fn draw_fill_triangle(pixmap_mut: &mut PixmapMut, triangle: &Triangle, color_style: ColorStyle) {
-        let mut path_builder = PathBuilder::new();
-        path_builder.move_to(triangle.p1.x as f32, triangle.p1.y as f32);
-        path_builder.line_to(triangle.p2.x as f32, triangle.p2.y as f32);
-        path_builder.line_to(triangle.p3.x as f32, triangle.p3.y as f32);
-        path_builder.close();
-        let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_fill_path(pm, &color_style, &path);
-    }
-
-    fn draw_fill_border_triangle(pixmap_mut: &mut PixmapMut, triangle: &Triangle, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
-    }
-
-    fn draw_polygon(pixmap_mut: &mut PixmapMut, polygon: &Polygon, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_polygon(pixmap_mut: &mut PixmapMut, polygon: &Polygon, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         let p = polygon.points.iter().next().unwrap();
         path_builder.move_to(p.x as f32 , p.y as f32);
@@ -216,27 +236,10 @@ impl TinySkiaRenderer{
         path_builder.close();
         let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path, line_style, line_width);
+        Self::draw_path(pm, &path,draw_attr);
     }
 
-    fn draw_fill_polygon(pixmap_mut: &mut PixmapMut, polygon: &Polygon, color_style: ColorStyle) {
-        let mut path_builder = PathBuilder::new();
-        let p = polygon.points.iter().next().unwrap();
-        path_builder.move_to(p.x as f32 , p.y as f32);
-        for p in polygon.points.iter() {
-            path_builder.line_to(p.x as f32 , p.y as f32);
-        }
-        path_builder.close();
-        let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_fill_path(pm, &color_style, &path);
-    }
-
-    fn draw_fill_border_polygon(pixmap_mut: &mut PixmapMut, polygon: &Polygon, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
-    }
-
-    fn draw_sector(pixmap_mut: &mut PixmapMut, sector: &Sector, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_sector(pixmap_mut: &mut PixmapMut, sector: &Sector, draw_attr: &DrawAttr) {
         let radius_f = sector.radius as f32;
         let center_x_f = sector.center.x as f32;
         let center_y_f = sector.center.y as f32;
@@ -255,33 +258,6 @@ impl TinySkiaRenderer{
             y_end,
             sector.start_angle as f64,
             radius_f,
-            false,
-            false,
-        );
-        path_builder.line_to(center_x_f,center_y_f);
-        let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path,line_style, line_width);
-    }
-
-    fn draw_fill_sector(pixmap_mut: &mut PixmapMut, sector: &Sector, color_style: ColorStyle) {
-        let radius_f = sector.radius as f32;
-        let center_x_f = sector.center.x as f32;
-        let center_y_f = sector.center.y as f32;
-        let mut path_builder = PathBuilder::new();
-        path_builder.move_to(center_x_f,center_y_f);
-        let x_start = center_x_f + radius_f * (sector.start_angle.to_radians().cos());
-        let y_start = center_y_f - radius_f * (sector.start_angle.to_radians().sin());
-        let x_end = center_x_f + radius_f * (sector.end_angle.to_radians().cos());
-        let y_end = center_y_f - radius_f * (sector.end_angle.to_radians().sin());
-        path_builder.line_to(x_start, y_start);
-        Self::arc_to(
-            &mut path_builder,
-            x_start,
-            y_start,
-            x_end,
-            y_end,
-            sector.start_angle as f64,
             radius_f,
             false,
             false,
@@ -289,24 +265,20 @@ impl TinySkiaRenderer{
         path_builder.line_to(center_x_f,center_y_f);
         let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_fill_path(pm, &color_style, &path);
+        Self::draw_path(pm, &path,draw_attr);
     }
 
-    fn draw_fill_border_sector(pixmap_mut: &mut PixmapMut, sector: &Sector, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
-        todo!()
-    }
-
-    fn draw_line(pixmap_mut: &mut PixmapMut, line: &Line, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_line(pixmap_mut: &mut PixmapMut, line: &Line, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(line.p1.x as f32, line.p1.y as f32);
         path_builder.line_to(line.p2.x as f32, line.p2.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path,line_style, line_width);
+        Self::draw_stroke_path(pm, &path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
-    fn draw_arc(pixmap_mut: &mut PixmapMut, arc: &Arc, color_style: ColorStyle, line_style: &LineStyle, line_width: u32) {
+    fn draw_arc(pixmap_mut: &mut PixmapMut, arc: &Arc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
         let center_x_f = arc.center.x as f32;
         let center_y_f = arc.center.y as f32;
@@ -324,12 +296,13 @@ impl TinySkiaRenderer{
             y_end,
             arc.start_angle as f64,
             radius_f,
+            radius_f,
             false,
             false,
         );
         let path = path_builder.finish().unwrap();
         let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &color_style, &path,line_style, line_width);
+        Self::draw_stroke_path(pm, &path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
     fn draw_point(pixmap_mut: &mut PixmapMut, point: &Point, color_style: ColorStyle) {
@@ -342,6 +315,15 @@ impl TinySkiaRenderer{
 
     fn draw_text(pixmap_mut: &mut PixmapMut, text: &str, x: i32, y: i32, size: i32, color_style: ColorStyle) {
         todo!()
+    }
+
+    pub fn draw_path(pixmap_mut: &mut PixmapMut, path: &Path, draw_attr: &DrawAttr) {
+        if let Some(fill_attr) = &draw_attr.fill_attr{
+            Self::draw_fill_path(pixmap_mut, path, fill_attr);
+        }
+        if let Some(stroke_path) = &draw_attr.stroke_attr{
+            Self::draw_stroke_path(pixmap_mut, path, stroke_path);
+        }
     }
 
     pub fn draw_stroke_path(
@@ -415,14 +397,15 @@ impl TinySkiaRenderer{
         x2: f32,
         y2: f32,
         start_angle: f64,
-        radius: f32,
+        radius_a: f32,
+        radius_b: f32,
         large_arc: bool,
         sweep: bool,
     ) {
         let svg_arc = kurbo::SvgArc {
             from: kurbo::Point::new(f64::from(x1), f64::from(y1)),
             to: kurbo::Point::new(f64::from(x2), f64::from(y2)),
-            radii: kurbo::Vec2::new(f64::from(radius), f64::from(radius)),
+            radii: kurbo::Vec2::new(f64::from(radius_a), f64::from(radius_b)),
             x_rotation: start_angle,
             large_arc,
             sweep,
