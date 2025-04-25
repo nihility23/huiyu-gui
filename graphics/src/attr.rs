@@ -6,6 +6,7 @@ pub struct DrawAttr{
     pub fill_attr: Option<FillAttr>,
 }
 
+#[derive(Debug)]
 pub struct StrokeAttr{
     pub color_style: ColorStyle,
     pub line_style: LineStyle,

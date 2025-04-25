@@ -5,7 +5,7 @@
 use crate::basic_shape::point::Point;
 use crate::style::color::Color;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone,Eq,PartialEq,Debug)]
 pub enum  GradientCurve{
     // 线性
     Linear,
@@ -38,7 +38,7 @@ pub enum GradientType{
 /***
     渐变
  */
-#[derive(Clone)]
+#[derive(Clone,Debug)]
 pub struct Gradient{
     pub p1: Point,
     pub p2: Point,
