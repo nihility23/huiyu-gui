@@ -17,6 +17,8 @@ use std::rc::Rc;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
 use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
+use graphics::style::color::Color;
+use util::util::time_util;
 
 pub struct TinySkiaRenderer{
     width: u32,
@@ -31,11 +33,14 @@ impl Renderer for TinySkiaRenderer{
         self.height = height;
     }
     fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
+        let s1 = time_util::get_current_timestamp();
         let mut pixmap_mut = PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
             self.width,
             self.height,
         ).unwrap();
+        let s2 = time_util::get_current_timestamp();
+        println!("create pixmap_mut cost {:.3?} ms",(s2 - s1));
 
         for shape in self.shapes.iter(){
             match shape {
@@ -51,7 +56,15 @@ impl Renderer for TinySkiaRenderer{
             }
         }
 
+        let s1 = time_util::get_current_time_micros();
+        Self::draw_rects(&mut pixmap_mut);
+        let s2 = time_util::get_current_time_micros();
+        println!("draw_rects cost {:.3?} mis",(s2 - s1));
+
+        let s1 = time_util::get_current_timestamp();
         buffer.present().unwrap();
+        let s2 = time_util::get_current_timestamp();
+        println!("buffer present cost {:.3?} ms",(s2 - s1));
     }
 
     fn draw_shape(&mut self, shape: Shape) {
@@ -319,6 +332,28 @@ impl TinySkiaRenderer{
 
     fn draw_text(pixmap_mut: &mut PixmapMut, text: &str, x: i32, y: i32, size: i32, color_style: ColorStyle) {
         todo!()
+    }
+
+    fn draw_rects(pixmap_mut: &mut PixmapMut){
+        let mut pb = PathBuilder::new();
+        let i:i32 = 0;
+        let start = 5;
+        let max = 100;
+        let width = 10.0;
+        let height = 10.0;
+        for i in 0..max{
+            for j in 0..max{
+                let (x,y) = ((start+i*15) as f32, (start+j*15) as f32);
+                pb.move_to(x,y);
+                pb.line_to(x+width,y);
+                pb.line_to(x+width,y+height);
+                pb.line_to(x,y+height);
+                pb.line_to(x,y);
+                pb.close()
+            }
+        }
+        let path = pb.finish().unwrap();
+        Self::draw_fill_path(pixmap_mut, &path, &FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,200,0))));
     }
 
     pub fn draw_path(pixmap_mut: &mut PixmapMut, path: &Path, draw_attr: &DrawAttr) {
