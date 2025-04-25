@@ -26,6 +26,10 @@ pub struct TinySkiaRenderer{
 
 impl Renderer for TinySkiaRenderer{
 
+     fn resize(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+    }
     fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
         let mut pixmap_mut = PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),

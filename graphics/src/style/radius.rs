@@ -27,6 +27,14 @@ impl Radius{
         }
     }
 
+    pub fn new_with_same(radius: u32) -> Self{
+        Self{
+            top_left: radius,
+            top_right: radius,
+            bottom_left: radius,
+            bottom_right: radius,
+        }
+    }
 
     pub fn is_zero(&self)-> bool{
         self.top_left == 0 && self.top_right == 0 && self.bottom_left == 0 && self.bottom_right == 0

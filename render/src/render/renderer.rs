@@ -4,6 +4,7 @@ use std::rc::Rc;
 use winit::window::Window;
 
 pub trait Renderer{
+    fn resize(&mut self, width: u32, height: u32);
     fn render(&mut self, buffer: Buffer<Rc<Window>,Rc<Window>>);
 
     fn draw_shape(&mut self, shape: Shape);

@@ -17,7 +17,7 @@ pub struct FillAttr{
 }
 
 impl StrokeAttr {
-    fn new() -> Self{
+    pub fn new() -> Self{
         Self{
             color_style: Default::default(),
             line_style: Default::default(),
@@ -25,17 +25,17 @@ impl StrokeAttr {
         }
     }
 
-    fn line_width(mut self,line_width : u32) -> Self{
+    pub fn line_width(mut self,line_width : u32) -> Self{
         self.line_width = line_width;
         self
     }
 
-    fn line_style(mut self,line_style: LineStyle) -> Self{
+    pub fn line_style(mut self,line_style: LineStyle) -> Self{
         self.line_style = line_style;
         self
     }
 
-    fn color_style(mut self,color_style: ColorStyle) -> Self{
+    pub fn color_style(mut self,color_style: ColorStyle) -> Self{
         self.color_style = color_style;
         self
     }

@@ -2,13 +2,15 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
-use graphics::attr::{DrawAttr, FillAttr};
+use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use graphics::basic_shape::circle::Circle;
 use graphics::basic_shape::point::Point;
+use graphics::basic_shape::rectangle::Rectangle;
 use graphics::basic_shape::sector::Sector;
 use graphics::shape::{Shape, ShapeAttr};
 use graphics::style::color::Color;
 use graphics::style::color_style::ColorStyle;
+use graphics::style::radius::Radius;
 use render::render::renderer::Renderer;
 
 pub struct Window{
@@ -29,15 +31,30 @@ impl Window{
                 NonZeroU32::new(height).unwrap(),
             )
             .unwrap();
-
+        self.renderer.resize(width, height);
         let buffer = self.surface.buffer_mut().unwrap();
         let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
         let circle = Circle::new(Point::new(100,200),20);
+        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(10,10,10,10));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
+        let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));
+        let max:i32 = 30;
+        for i in 0..max{
+            for j in 0..max{
+                let v = (i%255) as u8;
+                let rect1 = Rectangle::new_with_radius(i*50,j*40,50,30, Radius::new_with_same(15));
+                let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,v,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(v,0,255))));
+                self.renderer.draw_shape(Shape::Rectangle(ShapeAttr(rect1, draw_attr2)));
+            }
+        }
         self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
         self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
+        self.renderer.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr2)));
+        let start_time = get_current_timestamp();
         self.renderer.render(buffer);
+        let end_time = get_current_timestamp();
+        println!("render cost {:.3}ms", (end_time - start_time) as f64);
     }
 
     pub fn get_id(&self) -> u64{
@@ -76,4 +93,14 @@ impl Window{
     pub fn show(&self){
 
     }
+}
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn get_current_timestamp() -> u128 {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("SystemTime before UNIX EPOCH!");
+
+    duration.as_millis()
 }
