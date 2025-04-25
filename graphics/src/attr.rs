@@ -40,6 +40,10 @@ impl StrokeAttr {
         self
     }
 
+    pub fn is_equal(&self, other : &Self) -> bool{
+        false
+    }
+
 }
 
 impl FillAttr{

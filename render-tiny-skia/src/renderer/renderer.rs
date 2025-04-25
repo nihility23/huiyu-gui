@@ -23,7 +23,8 @@ use util::util::time_util;
 pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
-    shapes: Vec<Shape>
+    shapes: Vec<Shape>,
+    paths: Vec<Path>,
 }
 
 impl Renderer for TinySkiaRenderer{
@@ -57,7 +58,10 @@ impl Renderer for TinySkiaRenderer{
         }
 
         let s1 = time_util::get_current_time_micros();
-        Self::draw_rects(&mut pixmap_mut);
+        // Self::draw_rects(&mut pixmap_mut);
+        for path in self.paths.iter(){
+            Self::draw_fill_path(&mut pixmap_mut,path,&FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,0))));
+        }
         let s2 = time_util::get_current_time_micros();
         println!("draw_rects cost {:.3?} mis",(s2 - s1));
 
@@ -74,10 +78,31 @@ impl Renderer for TinySkiaRenderer{
 
 impl TinySkiaRenderer{
     pub fn new(width: u32, height: u32) -> Self{
+        let mut paths = vec![];
+        let i:i32 = 0;
+        let start = 5;
+        let max = 1000;
+        let rwidth = 10.0;
+        let rheight = 10.0;
+        for i in 0..max{
+            for j in 0..max{
+                let mut pb = PathBuilder::new();
+                let (x,y) = ((start+i*15) as f32, (start+j*15) as f32);
+                pb.move_to(x,y);
+                pb.line_to(x+rwidth,y);
+                pb.line_to(x+rwidth,y+rheight);
+                pb.line_to(x,y+rheight);
+                pb.line_to(x,y);
+                pb.close();
+                let path = pb.finish().unwrap();
+                paths.push(path);
+            }
+        }
         Self{
             width,
             height,
             shapes: vec![],
+            paths
         }
     }
 
@@ -338,7 +363,7 @@ impl TinySkiaRenderer{
         let mut pb = PathBuilder::new();
         let i:i32 = 0;
         let start = 5;
-        let max = 100;
+        let max = 1000;
         let width = 10.0;
         let height = 10.0;
         for i in 0..max{
