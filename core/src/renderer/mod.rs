@@ -1,2 +1,2 @@
 pub mod renderer;
-mod canvas;
+pub mod canvas;
