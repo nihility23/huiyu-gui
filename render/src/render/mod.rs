@@ -1,3 +1,4 @@
 pub mod renderer;
 pub mod composer;
-mod render_tree;
+pub mod render_tree;
+pub mod canvas;
