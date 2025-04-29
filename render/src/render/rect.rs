@@ -1,0 +1,36 @@
+
+pub struct Rect{
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Rect{
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self{
+        Self{
+            x,y,width,height
+        }
+    }
+
+    pub fn width(mut self, width: f32)->Self{
+        self.width = width;
+        self
+    }
+
+    pub fn height(mut self, height: f32)->Self{
+        self.height = height;
+        self
+    }
+
+    pub fn x(mut self, x: f32)->Self{
+        self.x = x;
+        self
+    }
+
+    pub fn y(mut self, y: f32)->Self{
+        self.y = y;
+        self
+    }
+
+}

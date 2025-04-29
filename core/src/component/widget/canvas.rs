@@ -3,26 +3,50 @@ use graphics::basic_shape::point::Point;
 use graphics::image::Image;
 use graphics::style::color_style::ColorStyle;
 use render::render::canvas::{CanvasTrait, Path};
+use render::render::rect::Rect;
 use render::render::transform::Transform;
 use crate::renderer::canvas::create_canvas_impl;
 
-pub struct Canvas {
-    canvas_impl: Box<dyn CanvasTrait>,
+struct CanvasState{
     draw_attr: Option<DrawAttr>,
     color_style: Option<ColorStyle>,
     anchor: Point,
     transform: Transform,
+    clip: Option<Rect>,
+}
+
+pub struct Canvas {
+    canvas_impl: Box<dyn CanvasTrait>,
+    states: Vec<CanvasState>,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        Self{
+            draw_attr: None,
+            color_style: None,
+            anchor: Point::default(),
+            transform: Transform::default(),
+            clip: None,
+        }
+    }
 }
 
 impl Canvas {
     fn new(width: u32, height: u32)->Self{
         Self{
             canvas_impl: Box::new(create_canvas_impl(width, height)),
-            draw_attr: None,
-            color_style: None,
-            anchor: Point::default(),
-            transform: Transform::default(),
+            states: vec![CanvasState::default()],
         }
+    }
+
+    fn save(&mut self){
+        let last_state = Clone::clone(self.states.last().unwrap());
+        self.states.push(last_state);
+    }
+
+    fn restore(&mut self){
+        self.states.pop();
     }
 }
 impl CanvasTrait for Canvas {
