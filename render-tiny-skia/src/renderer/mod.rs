@@ -1,3 +1,3 @@
 pub mod renderer;
 pub mod canvas;
-mod util;
+pub mod util;

@@ -28,7 +28,7 @@ pub struct TinySkiaRenderer{
 }
 
 impl Renderer for TinySkiaRenderer{
-
+    type Item = Rc<Window>;
      fn resize(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
@@ -78,31 +78,11 @@ impl Renderer for TinySkiaRenderer{
 
 impl TinySkiaRenderer{
     pub fn new(width: u32, height: u32) -> Self{
-        let mut paths = vec![];
-        let i:i32 = 0;
-        let start = 5;
-        let max = 1000;
-        let rwidth = 10.0;
-        let rheight = 10.0;
-        for i in 0..max{
-            for j in 0..max{
-                let mut pb = PathBuilder::new();
-                let (x,y) = ((start+i*15) as f32, (start+j*15) as f32);
-                pb.move_to(x,y);
-                pb.line_to(x+rwidth,y);
-                pb.line_to(x+rwidth,y+rheight);
-                pb.line_to(x,y+rheight);
-                pb.line_to(x,y);
-                pb.close();
-                let path = pb.finish().unwrap();
-                paths.push(path);
-            }
-        }
         Self{
             width,
             height,
             shapes: vec![],
-            paths
+            paths: vec![]
         }
     }
 

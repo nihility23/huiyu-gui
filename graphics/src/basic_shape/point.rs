@@ -1,6 +1,6 @@
 use crate::style::color::Color;
 
-#[derive(Clone,Eq,PartialEq,Debug)]
+#[derive(Clone,Eq,PartialEq,Debug, Default)]
 pub struct Point{
     pub x: i32,
     pub y: i32,
