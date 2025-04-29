@@ -1,5 +1,5 @@
 
-#[derive(Default)]
+#[derive(Default,Clone)]
 pub enum Transform{
     #[default]
     None,

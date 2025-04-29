@@ -1,18 +1,20 @@
 use crate::style::border::LineStyle;
 use crate::style::color_style::ColorStyle;
 
+#[derive(Debug, Clone)]
 pub struct DrawAttr{
     pub stroke_attr: Option<StrokeAttr>,
     pub fill_attr: Option<FillAttr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug,Clone)]
 pub struct StrokeAttr{
     pub color_style: ColorStyle,
     pub line_style: LineStyle,
     pub line_width: u32,
 }
 
+#[derive(Debug,Clone)]
 pub struct FillAttr{
     pub color_style: ColorStyle,
 }

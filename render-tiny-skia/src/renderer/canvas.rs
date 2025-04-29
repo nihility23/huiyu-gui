@@ -2,10 +2,11 @@ use tiny_skia::Pixmap;
 use graphics::attr::DrawAttr;
 use graphics::image::Image;
 use graphics::style::color_style::ColorStyle;
-use render::render::canvas::{CanvasTrait, Path};
+use render::render::canvas::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
 
 pub struct TinySkiaCanvas {
     pixmap: Pixmap,
+    canvas_state: CanvasState,
 }
 
 impl TinySkiaCanvas {
@@ -13,7 +14,13 @@ impl TinySkiaCanvas {
         let pixmap = Pixmap::new(width, height).unwrap();
         Self{
             pixmap,
+            canvas_state: CanvasState::default(),
         }
+    }
+}
+
+impl CanvasImplTrait for TinySkiaCanvas {
+    fn change_state(&mut self, canvas_state: &CanvasState) {
     }
 }
 

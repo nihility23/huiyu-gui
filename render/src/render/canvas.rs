@@ -1,6 +1,9 @@
 use graphics::attr::DrawAttr;
+use graphics::basic_shape::point::Point;
 use graphics::image::Image;
 use graphics::style::color_style::ColorStyle;
+use crate::render::rect::Rect;
+use crate::render::transform::Transform;
 
 pub trait CanvasTrait{
 
@@ -45,6 +48,30 @@ pub trait CanvasTrait{
     fn draw_image(&mut self, x: i32, y: i32, width:u32, height:u32, image: &Image);
 
     fn flush(&mut self);
+}
+
+#[derive(Clone)]
+pub struct CanvasState{
+    draw_attr: Option<DrawAttr>,
+    color_style: Option<ColorStyle>,
+    anchor: Point,
+    transform: Transform,
+    clip: Option<Rect>,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        Self{
+            draw_attr: None,
+            color_style: None,
+            anchor: Point::default(),
+            transform: Transform::default(),
+            clip: None,
+        }
+    }
+}
+pub trait CanvasImplTrait : CanvasTrait{
+    fn change_state(&mut self, canvas_state: &CanvasState);
 }
 
 pub struct PathBuilder {
