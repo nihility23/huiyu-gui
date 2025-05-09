@@ -14,7 +14,7 @@ use graphics::style::gradient::Gradient;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
 use std::rc::Rc;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Rect, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
 use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 use graphics::style::color::Color;
@@ -24,7 +24,7 @@ pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
     shapes: Vec<Shape>,
-    paths: Vec<Path>,
+    pixmap: Pixmap,
 }
 
 impl Renderer for TinySkiaRenderer{
@@ -32,17 +32,19 @@ impl Renderer for TinySkiaRenderer{
      fn resize(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
+        self.pixmap = Pixmap::new(width, height).unwrap();
     }
     fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
         let s1 = time_util::get_current_timestamp();
+        // let mut pixmap_mut = self.pixmap.as_mut();
+        let s2 = time_util::get_current_timestamp();
+        println!("create pixmap_mut cost {:.3?} ms",(s2 - s1));
         let mut pixmap_mut = PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
             self.width,
             self.height,
         ).unwrap();
-        let s2 = time_util::get_current_timestamp();
-        println!("create pixmap_mut cost {:.3?} ms",(s2 - s1));
-
+        // self.merge_and_render(&mut pixmap_mut);
         for shape in self.shapes.iter(){
             match shape {
                 Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
@@ -57,18 +59,7 @@ impl Renderer for TinySkiaRenderer{
             }
         }
 
-        let s1 = time_util::get_current_time_micros();
-        // Self::draw_rects(&mut pixmap_mut);
-        for path in self.paths.iter(){
-            Self::draw_fill_path(&mut pixmap_mut,path,&FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,0))));
-        }
-        let s2 = time_util::get_current_time_micros();
-        println!("draw_rects cost {:.3?} mis",(s2 - s1));
-
-        let s1 = time_util::get_current_timestamp();
         buffer.present().unwrap();
-        let s2 = time_util::get_current_timestamp();
-        println!("buffer present cost {:.3?} ms",(s2 - s1));
     }
 
     fn draw_shape(&mut self, shape: Shape) {
@@ -82,7 +73,27 @@ impl TinySkiaRenderer{
             width,
             height,
             shapes: vec![],
-            paths: vec![]
+            pixmap: Pixmap::new(width, height).unwrap(),
+        }
+    }
+
+    // 将能合并的图形合并绘制
+    fn merge_and_render(&self, pixmap_mut: &mut PixmapMut) {
+        // 能合并的图形为相同颜色和相同线条的图形
+
+        for shape in self.shapes.iter(){
+
+            // match shape {
+            //     Shape::Rectangle(rectangle) => { Self::draw_rectangle(pixmap_mut,&(rectangle.0),&rectangle.1)}
+            //     Shape::Polygon(polygon) => {Self::draw_polygon(pixmap_mut,&(polygon.0),&polygon.1)}
+            //     Shape::Triangle(triangle) => {Self::draw_triangle(pixmap_mut,&(triangle.0),&triangle.1)}
+            //     Shape::Circle(circle) => {Self::draw_circle(pixmap_mut,&(circle.0),&circle.1)}
+            //     Shape::Line(line) => {Self::draw_line(pixmap_mut,&(line.0),&line.1)}
+            //     Shape::Arc(arc) => {Self::draw_arc(pixmap_mut,&(arc.0),&arc.1)}
+            //     Shape::Ellipse(ellipse) => {Self::draw_ellipse(pixmap_mut,&(ellipse.0),&ellipse.1)}
+            //     Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(pixmap_mut,&(ellipseA.0),&ellipseA.1)}
+            //     Shape::Sector(sector) => {Self::draw_sector(pixmap_mut,&(sector.0),&sector.1)}
+            // }
         }
     }
 

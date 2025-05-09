@@ -1,5 +1,5 @@
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Rect{
     x: f32,
     y: f32,

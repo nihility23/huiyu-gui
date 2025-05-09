@@ -1,3 +1,4 @@
+use crate::rect::Rect;
 use crate::style::border::LineStyle;
 use crate::style::color_style::ColorStyle;
 
@@ -5,6 +6,7 @@ use crate::style::color_style::ColorStyle;
 pub struct DrawAttr{
     pub stroke_attr: Option<StrokeAttr>,
     pub fill_attr: Option<FillAttr>,
+    pub clip_mask: Option<Rect>
 }
 
 #[derive(Debug,Clone)]
@@ -67,6 +69,7 @@ impl DrawAttr {
         Self{
             stroke_attr: None,
             fill_attr: None,
+            clip_mask: None
         }
     }
 
