@@ -43,8 +43,8 @@ impl Window{
         let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));
 
-        self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
-        self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
+        // self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
+        // self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
         self.renderer.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr2)));
         let start_time = time_util::get_current_timestamp();
         self.renderer.render(buffer);

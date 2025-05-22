@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members = [ "core", "deploy", "graphics", "render", "render-tiny-skia", "util"]
+members = [ "build-tools", "core", "deploy", "graphics", "render", "render-tiny-skia", "ui", "util"]
 
 
 [workspace.package] # 共享的package配置项

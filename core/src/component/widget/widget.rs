@@ -135,16 +135,23 @@ pub trait WidgetBase : Drawable{
 }
 
 pub struct Widget {
+    // 唯一id
     id: i64,
+    // 父对象
     parent: Option<Box<dyn WidgetBase>>,
+
     // 用户直接配置
+    //// 布局相关
     layout_base: LayoutBase,
+    //// 位置大小
     bounds: Bounds,
+    //// 背景
     background: Option<Background>,
+    //// 边框
     border: Option<Border>,
 
-    real_size: Option<Size>,
-    real_position: Option<Position>,
+    // 布局后计算的位置和大小
+    real_size: Bounds,
 
 }
 

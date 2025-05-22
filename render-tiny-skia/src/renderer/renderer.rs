@@ -30,6 +30,9 @@ pub struct TinySkiaRenderer{
 impl Renderer for TinySkiaRenderer{
     type Item = Rc<Window>;
      fn resize(&mut self, width: u32, height: u32) {
+        if(self.width == width && self.height == height){
+            return;
+        }
         self.width = width;
         self.height = height;
         self.pixmap = Pixmap::new(width, height).unwrap();
@@ -46,6 +49,7 @@ impl Renderer for TinySkiaRenderer{
         ).unwrap();
         // self.merge_and_render(&mut pixmap_mut);
         for shape in self.shapes.iter(){
+            let s1 = time_util::get_current_time_micros();
             match shape {
                 Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
                 Shape::Polygon(polygon) => {Self::draw_polygon(&mut pixmap_mut,&(polygon.0),&polygon.1)}
@@ -57,6 +61,8 @@ impl Renderer for TinySkiaRenderer{
                 Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(&mut pixmap_mut,&(ellipseA.0),&ellipseA.1)}
                 Shape::Sector(sector) => {Self::draw_sector(&mut pixmap_mut,&(sector.0),&sector.1)}
             }
+            let s2 = time_util::get_current_time_micros();
+            println!("draw one shape cost {:.3?} us",(s2 - s1));
         }
 
         buffer.present().unwrap();
