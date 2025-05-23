@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ui>
+    <LinerLayout>
+        <widget>
+
+        </widget>
+        <button width="120" height="30" text="按钮">
+
+        </button>
+    </LinerLayout>
+
+</ui>
