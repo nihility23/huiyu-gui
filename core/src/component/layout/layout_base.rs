@@ -1,3 +1,4 @@
+use graphics::style::bounds::Bounds;
 use graphics::style::gravity::Gravity;
 use graphics::style::margin::Margin;
 use graphics::style::padding::Padding;
@@ -25,4 +26,8 @@ pub struct LayoutBase{
     pub weight: Option<i32>,
     pub min_size: Option<Size>,
     pub max_size: Option<Size>,
+}
+
+pub trait LayoutTrait{
+    fn computeBounds(base_bounds: Bounds)->Bounds;
 }

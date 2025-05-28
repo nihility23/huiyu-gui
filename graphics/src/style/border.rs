@@ -5,13 +5,14 @@
  */
 use crate::style::color::Color;
 use crate::style::radius::Radius;
+use crate::style::unit::{I32Unit, U32Unit};
 /***
     虚线
  */
 #[derive(Debug, Clone)]
 pub struct Dash{
-    pub dash_array: Vec<i32>,
-    pub dash_offset: i32,
+    pub dash_array: Vec<U32Unit>,
+    pub dash_offset: U32Unit,
 }
 
 /***
@@ -28,7 +29,7 @@ pub enum LineStyle{
  */
 #[derive(Debug, Clone)]
 pub struct Border{
-    pub width: i32,
+    pub width: U32Unit,
     pub color: Color,
     pub radius: Radius,
     pub line_style: LineStyle,
@@ -37,8 +38,8 @@ pub struct Border{
 impl Default for Dash{
     fn default()->Self{
         Self{
-            dash_array: vec![5,5],
-            dash_offset: 0,
+            dash_array: vec![U32Unit::Px(5),U32Unit::Px(5)],
+            dash_offset: U32Unit::Px(0),
         }
     }
 }
@@ -51,7 +52,7 @@ impl Default for LineStyle{
 impl Default for Border {
     fn default() -> Self {
         Self{
-            width:0,
+            width:U32Unit::default(),
             color: Color{red:0,green:0,blue:0,alpha:0},
             radius: Radius::default(),
             line_style: LineStyle::Solid,

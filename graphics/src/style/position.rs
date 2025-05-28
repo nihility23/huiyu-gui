@@ -1,6 +1,7 @@
+use crate::style::unit::I32Unit;
 
 #[derive(Copy, Clone)]
 pub struct Position {
-    pub x: i32,
-    pub y: i32,
+    pub x: I32Unit,
+    pub y: I32Unit,
 }

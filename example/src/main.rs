@@ -3,28 +3,28 @@ use roxmltree::{Document, Node};
 
 fn main() {
     println!("Hello, world!");
-    parse_xml();
+    // parse_xml();
 }
 
-fn parse_xml(){
-    let xml_path = env::current_exe().unwrap().parent().unwrap().join("ui").join("main.ui");
-    println!("{}", xml_path.display());
-    let xml_data = fs::read_to_string(xml_path).expect("Failed to read file");
-    println!("{}", xml_data);
-    // 解析XML文档
-    let doc = Document::parse(&xml_data).unwrap();
-    let root = doc.root_element();
-    parse_xml_element(&root, 0);
-}
-
-fn parse_xml_element(node: &Node, i : usize){
-    if(node.node_type()){}
-    println!("{}{:#?}","--".repeat(i), node.tag_name().name());
-    // println!("{:#?}", node.attributes());
-    if !node.has_children(){
-        return;
-    }
-    for child in node.children(){
-        parse_xml_element(&child, i+1);
-    }
-}
+// fn parse_xml(){
+//     let xml_path = env::current_exe().unwrap().parent().unwrap().join("ui").join("main.ui");
+//     println!("{}", xml_path.display());
+//     let xml_data = fs::read_to_string(xml_path).expect("Failed to read file");
+//     println!("{}", xml_data);
+//     // 解析XML文档
+//     let doc = Document::parse(&xml_data).unwrap();
+//     let root = doc.root_element();
+//     parse_xml_element(&root, 0);
+// }
+//
+// fn parse_xml_element(node: &Node, i : usize){
+//     if(node.node_type()){}
+//     println!("{}{:#?}","--".repeat(i), node.tag_name().name());
+//     // println!("{:#?}", node.attributes());
+//     if !node.has_children(){
+//         return;
+//     }
+//     for child in node.children(){
+//         parse_xml_element(&child, i+1);
+//     }
+// }

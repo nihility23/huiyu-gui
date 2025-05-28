@@ -13,14 +13,17 @@ use graphics::style::color_style::ColorStyle;
 use graphics::style::radius::Radius;
 use render::render::renderer::Renderer;
 use util::util::time_util;
+use crate::component::widget::widget::Widget;
 
-type Item = Rc<WinitWindow>;
+type WindowItem = Rc<WinitWindow>;
 
 pub struct Window{
-    pub winit_window: Rc<WinitWindow>,
-    pub surface: Surface<Item,Item>,
+    pub winit_window: WindowItem,
+    pub surface: Surface<WindowItem,WindowItem>,
     pub title: String,
-    pub renderer: Box<dyn Renderer<Item = Item>>,
+    pub renderer: Box<dyn Renderer<Item = WindowItem>>,
+
+    pub main_widget : Widget,
 }
 impl Window{
     pub fn draw(&mut self){

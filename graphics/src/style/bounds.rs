@@ -1,8 +1,9 @@
+use crate::style::unit::{I32Unit, U32Unit};
 
 #[derive(Copy, Clone)]
 pub struct Bounds{
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32
+    pub x: I32Unit,
+    pub y: I32Unit,
+    pub width: U32Unit,
+    pub height: U32Unit
 }

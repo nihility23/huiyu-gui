@@ -1,9 +1,9 @@
-
+use crate::style::unit::U32Unit;
 
 #[derive(Default,Clone,Copy)]
 pub struct Padding{
-    pub left:i32,
-    pub right:i32,
-    pub top:i32,
-    pub bottom:i32,
+    pub left:U32Unit,
+    pub right:U32Unit,
+    pub top:U32Unit,
+    pub bottom:U32Unit,
 }

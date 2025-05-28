@@ -1,24 +1,25 @@
+use crate::style::unit::{I32Unit, U32Unit};
 
 #[derive(Debug,Copy, Clone)]
 pub struct Radius{
-    pub top_left: u32,
-    pub top_right: u32,
-    pub bottom_left: u32,
-    pub bottom_right: u32,
+    pub top_left: U32Unit,
+    pub top_right: U32Unit,
+    pub bottom_left: U32Unit,
+    pub bottom_right: U32Unit,
 }
 
 impl Default for Radius{
     fn default() -> Radius{
         Radius{
-            top_left: 0,
-            top_right: 0,
-            bottom_left: 0,
-            bottom_right: 0,
+            top_left: U32Unit::default(),
+            top_right: U32Unit::default(),
+            bottom_left: U32Unit::default(),
+            bottom_right: U32Unit::default(),
         }
     }
 }
 impl Radius{
-    pub fn new(top_left: u32, top_right: u32, bottom_left: u32, bottom_right: u32) -> Self{
+    pub fn new(top_left: U32Unit, top_right: U32Unit, bottom_left: U32Unit, bottom_right: U32Unit) -> Self{
         Self{
             top_left,
             top_right,
@@ -27,7 +28,7 @@ impl Radius{
         }
     }
 
-    pub fn new_with_same(radius: u32) -> Self{
+    pub fn new_with_same(radius: U32Unit) -> Self{
         Self{
             top_left: radius,
             top_right: radius,
@@ -37,6 +38,6 @@ impl Radius{
     }
 
     pub fn is_zero(&self)-> bool{
-        self.top_left == 0 && self.top_right == 0 && self.bottom_left == 0 && self.bottom_right == 0
+        self.top_left.is_zero() && self.top_right.is_zero() && self.bottom_left.is_zero() && self.bottom_right.is_zero()
     }
 }

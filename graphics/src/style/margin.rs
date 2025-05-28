@@ -1,8 +1,9 @@
+use crate::style::unit::I32Unit;
 
 #[derive(Default,Clone,Copy)]
 pub struct Margin{
-    pub left:i32,
-    pub right:i32,
-    pub top:i32,
-    pub bottom:i32,
+    pub left:I32Unit,
+    pub right:I32Unit,
+    pub top:I32Unit,
+    pub bottom:I32Unit,
 }

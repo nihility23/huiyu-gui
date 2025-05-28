@@ -2,13 +2,14 @@
 #### 组件树例子
 
     Window
-      |__ Layout
+        |__ Widget
             |__ Layout
-                |__ Button
-                |__ TextInput
-            |__ Layout
-                |__ Button
-                |__ TextInput
+                |__ Layout
+                    |__ Button
+                    |__ TextInput
+                |__ Layout
+                    |__ Button
+                    |__ TextInput
 
 #### 组件树布局定位
     1.创建窗口大小为800*600
@@ -24,3 +25,8 @@
                 )
             2.wrap_content,由子组件决定
             3.指定具体数值：
+
+#### ui渲染流程
+    1.加载ui的xml文件，将其转化成组件树，处理布局还要绑定各种事件及处理逻辑，逻辑修改最终影响后续步骤
+    2.根据组件树，生成虚拟dom，只为布局使用
+    3.根据虚拟dom的生成渲染树，只为布局使用

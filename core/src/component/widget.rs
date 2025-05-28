@@ -1,5 +1,5 @@
 pub mod widget;
-mod button;
-mod label;
-mod text_input;
+pub mod button;
+pub mod label;
+pub mod text_input;
 pub mod canvas;

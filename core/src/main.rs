@@ -5,6 +5,8 @@ mod app;
 mod window;
 mod renderer;
 
+mod component;
+
 
 fn main() {
 
