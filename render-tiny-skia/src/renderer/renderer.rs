@@ -116,63 +116,63 @@ impl TinySkiaRenderer{
     fn round_rectangle_path(rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
-        path_builder.move_to(rectangle.x as f32, rectangle.y  as f32 + radius.top_left as f32);
+        path_builder.move_to(rectangle.x as f32, rectangle.y  as f32 + radius.top_left.to_f32());
         // 左上角
         Self::arc_to(
             &mut path_builder,
             rectangle.x as f32,
-            rectangle.y as f32 + radius.top_left as f32,
-            rectangle.x as f32+ radius.top_left as f32,
+            rectangle.y as f32 + radius.top_left.to_f32(),
+            rectangle.x as f32+ radius.top_left.to_f32(),
             rectangle.y as f32,
             -180.0,
-            radius.top_left as f32,
-            radius.top_left as f32,
+            radius.top_left.to_f32(),
+            radius.top_left.to_f32(),
             false,
             true,
         );
-        path_builder.line_to(rectangle.x  as f32+ rectangle.width  as f32- radius.top_right as f32, rectangle.y as f32);
+        path_builder.line_to(rectangle.x  as f32+ rectangle.width  as f32- radius.top_left.to_f32(), rectangle.y as f32);
         // 右上角
         Self::arc_to(
             &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32 - radius.top_right as f32,
+            rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(),
             rectangle.y as f32,
             rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + radius.top_right as f32,
+            rectangle.y as f32 + radius.top_left.to_f32(),
             -90.0,
-            radius.top_right as f32,
-            radius.top_right as f32,
+            radius.top_left.to_f32(),
+            radius.top_left.to_f32(),
             false,
             true,
         );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32, rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right as f32);
+        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32, rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32());
         // 右下角
         Self::arc_to(
             &mut path_builder,
             rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right as f32,
-            rectangle.x as f32 + rectangle.width as f32 - radius.bottom_right as f32,
+            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32(),
+            rectangle.x as f32 + rectangle.width as f32 - radius.bottom_right.to_f32(),
             rectangle.y as f32 + rectangle.height as f32,
             0.0,
-            radius.bottom_right as f32,
-            radius.bottom_right as f32,
+            radius.bottom_right.to_f32(),
+            radius.bottom_right.to_f32(),
             false,
             true,
         );
-        path_builder.line_to(rectangle.x as f32 + radius.bottom_left as f32, rectangle.y as f32+ rectangle.height as f32);
+        path_builder.line_to(rectangle.x as f32 + radius.bottom_left.to_f32(), rectangle.y as f32+ rectangle.height as f32);
         // 左下角
         Self::arc_to(
             &mut path_builder,
-            rectangle.x  as f32+ radius.bottom_left as f32,
+            rectangle.x  as f32+ radius.bottom_left.to_f32(),
             rectangle.y  as f32+ rectangle.height as f32,
             rectangle.x as f32,
-            rectangle.y  as f32+ rectangle.height as f32 - radius.bottom_left as f32,
+            rectangle.y  as f32+ rectangle.height as f32 - radius.bottom_left.to_f32(),
             -180.0,
-            radius.bottom_left as f32,
-            radius.bottom_left as f32,
+            radius.bottom_left.to_f32(),
+            radius.bottom_left.to_f32(),
             false,
             true,
         );
-        path_builder.line_to(rectangle.x as f32, rectangle.y as f32+ radius.bottom_left as f32);
+        path_builder.line_to(rectangle.x as f32, rectangle.y as f32+ radius.bottom_left.to_f32());
         path_builder.close();
         path_builder.finish().unwrap()
     }

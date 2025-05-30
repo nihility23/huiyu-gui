@@ -6,10 +6,8 @@ pub enum Unit<T>{
     Px(T),
     // 绝对长度单位，1pt = 1/72 of 1in
     Pt(T),
-    // 相对长度单位。相对于视口*宽度的 1%
-    Vw(T),
-    // 相对长度单位。相对于视口*高度的 1%
-    Vh(T),
+    // android上的单位
+    Dp(T)
 }
 
 impl Default for Unit<i32> {
@@ -32,8 +30,15 @@ impl Unit<i32> {
         match self {
             Unit::Px(x) => x == 0,
             Unit::Pt(x) => x == 0,
-            Unit::Vw(x) => x == 0,
-            Unit::Vh(x) => x == 0,
+            Unit::Dp(x) => x == 0,
+        }
+    }
+
+    pub fn to_f32(self) -> f32 {
+        match self {
+            Unit::Px(x) => x as f32,
+            Unit::Pt(x) => x as f32,
+            Unit::Dp(x) => x as f32,
         }
     }
 }
@@ -43,8 +48,15 @@ impl Unit<u32> {
         match self {
             Unit::Px(x) => x == 0,
             Unit::Pt(x) => x == 0,
-            Unit::Vw(x) => x == 0,
-            Unit::Vh(x) => x == 0,
+            Unit::Dp(x) => x == 0,
+        }
+    }
+
+    pub fn to_f32(self) -> f32 {
+        match self {
+            Unit::Px(x) => x as f32,
+            Unit::Pt(x) => x as f32,
+            Unit::Dp(x) => x as f32,
         }
     }
 }

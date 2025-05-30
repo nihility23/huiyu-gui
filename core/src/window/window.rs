@@ -11,6 +11,7 @@ use graphics::shape::{Shape, ShapeAttr};
 use graphics::style::color::Color;
 use graphics::style::color_style::ColorStyle;
 use graphics::style::radius::Radius;
+use graphics::style::unit::U32Unit;
 use render::render::renderer::Renderer;
 use util::util::time_util;
 use crate::component::widget::widget::Widget;
@@ -41,7 +42,7 @@ impl Window{
         let buffer = self.surface.buffer_mut().unwrap();
         let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
         let circle = Circle::new(Point::new(100,200),20);
-        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(10,10,10,10));
+        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(U32Unit::Px(10),U32Unit::Px(10),U32Unit::Px(10),U32Unit::Px(10)));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));
