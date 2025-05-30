@@ -7,4 +7,3 @@ description.workspace = true
 documentation.workspace = true
 
 [dependencies]
-num-traits = "0.2.19"
