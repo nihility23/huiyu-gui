@@ -92,5 +92,9 @@ impl Window{
     pub fn show(&self){
 
     }
+
+    pub fn get_dpi(&self) -> f64{
+        self.winit_window.scale_factor()*96.0
+    }
 }
 

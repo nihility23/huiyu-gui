@@ -111,6 +111,7 @@ impl ApplicationHandler<UserEvent> for Application {
             },
             WindowEvent::RedrawRequested => {
                 println!("The window redraw requested");
+                println!("dpi = {}",self.windows.get_mut(&window_id.into()).unwrap().get_dpi());
                 self.windows.get_mut(&window_id.into()).unwrap().draw()
 
             }
