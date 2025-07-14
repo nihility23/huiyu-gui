@@ -5,4 +5,5 @@ pub mod app;
 pub mod event;
 pub mod component;
 pub mod renderer;
+pub mod views;
 

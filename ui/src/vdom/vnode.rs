@@ -1,12 +1,60 @@
 use std::collections::HashMap;
 
-type Props = HashMap<String,String>;
 
 #[derive(Debug, Clone)]
+pub enum VTag{
+    Breadcrumb(String),
+    Button(String),
+    CheckBox(String),
+    Color(String),
+    Dialog(String),
+    Divider(String),
+    Dropdown(String),
+    GridLayout(String),
+    Html(String),
+    LinearLayout(String),
+    Link(String),
+    LoadingLoading(String),
+    Input(String),
+    Image(String),
+    Widget(String),
+    Carousel(String),
+    Message(String),
+    MessageBox(String),
+    Notification(String),
+    Pagination(String),
+    Popover(String),
+    Progress(String),
+    Radio(String),
+    RelativeLayout(String),
+    Select(String),
+    Slider(String),
+    Steps(String),
+    Switch(String),
+    Table(String),
+    Text(String),
+    TextArea(String),
+    Tooltip(String),
+    Tree(String),
+    Video(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum VNodeAttr{
+    width(i32),
+    height(i32),
+    x(i32),
+    y(i32),
+    id(String),
+    gravity(i32),
+    layout_gravity(i32),
+
+}
+#[derive(Debug, Clone)]
 pub struct VNode {
-    tag: Option<String>, // 标签名，如 "div", "span" 等
+    tag: VTag, // 标签名，如 "div", "span" 等
     key: Option<String>, // 唯一键，用于列表渲染的优化
-    props: Option<Props>, // 属性，如 id, class 等
+    props: Option<VNodeAttr>, // 属性，如 id, class 等
     children: Option<Vec<VNode>>, // 子节点
 }
 
