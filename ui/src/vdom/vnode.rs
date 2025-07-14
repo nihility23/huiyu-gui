@@ -3,10 +3,14 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub enum VTag{
+    Affix(String),
+    Badge(String),
     Breadcrumb(String),
     Button(String),
     CheckBox(String),
     Color(String),
+    DatePicker(String),
+    DateTimePicker(String),
     Dialog(String),
     Divider(String),
     Dropdown(String),
@@ -32,9 +36,12 @@ pub enum VTag{
     Steps(String),
     Switch(String),
     Table(String),
+    Tag(String),
+    TimePicker(String),
     Text(String),
     TextArea(String),
     Tooltip(String),
+    Transfer(String),
     Tree(String),
     Video(String),
 }
