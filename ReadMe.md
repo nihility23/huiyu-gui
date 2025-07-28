@@ -1,8 +1,15 @@
+#### 跨平台
+web: WebAssembly
+windows/linux/macOs: tiny-skia
+android: tiny-skia桥接(jni)
+ios: tiny-skia桥接(objc/swift)
+
 #### 涉及到的开源库
 - tiny-sika
 - winit
 - softbuffer 
 - quick-xml
+- ab_glyph
 
 
 #### 即将实现的组件
@@ -17,12 +24,12 @@
 
 - [ ] 布局类
   - [ ] layout 布局
-    - [ ] vertical_layout 垂直布局
-    - [ ] horizontal _layout 水平布局
+    - [ ] linear_layout 线性布局
     - [ ] grid_layout 网格布局
     - [ ] flex_layout 弹性布局
     - [ ] absolute_layout 绝对布局
     - [ ] relative_layout 相对布局
+    - [ ] frame_layout 帧布局
   - [ ] spacer 空白条
   - [ ] splitter 拆分
 
