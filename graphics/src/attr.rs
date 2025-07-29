@@ -1,12 +1,16 @@
 use crate::rect::Rect;
 use crate::style::border::LineStyle;
 use crate::style::color_style::ColorStyle;
+use crate::transformation::{Rotation, Scale, Transform};
 
 #[derive(Debug, Clone)]
 pub struct DrawAttr{
     pub stroke_attr: Option<StrokeAttr>,
     pub fill_attr: Option<FillAttr>,
-    pub clip_mask: Option<Rect>
+    pub clip_mask: Option<Rect>,
+    pub transform: Option<Transform>,
+    pub scale: Option<Scale>,
+    pub rotate: Option<Rotation>,
 }
 
 #[derive(Debug,Clone)]
