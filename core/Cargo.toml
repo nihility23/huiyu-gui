@@ -16,5 +16,6 @@ render-tiny-skia={path = "../render-tiny-skia",optional = true}
 render={path = "../render"}
 graphics={path = "../graphics"}
 util = {path = "../util"}
+ui = {path = "../ui"}
 [features]
 default = ["render-tiny-skia"]

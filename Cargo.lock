@@ -235,6 +235,7 @@ dependencies = [
  "render",
  "render-tiny-skia",
  "softbuffer",
+ "ui",
  "util",
  "winit",
 ]
@@ -534,6 +535,9 @@ dependencies = [
 [[package]]
 name = "graphics"
 version = "0.0.1"
+dependencies = [
+ "ui",
+]
 
 [[package]]
 name = "hashbrown"
@@ -607,12 +611,6 @@ dependencies = [
  "arrayvec",
  "smallvec",
 ]
-
-[[package]]
-name = "lazy_static"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "libc"
@@ -971,12 +969,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1105,17 +1097,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdom"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e219388d3503a3652eff78773f0b4ad16c75f002130574cf5c459f32f58eb2"
-dependencies = [
- "lazy_static",
- "paste",
- "thiserror",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1139,6 +1120,7 @@ version = "0.0.1"
 dependencies = [
  "graphics",
  "softbuffer",
+ "ui",
  "winit",
 ]
 
@@ -1152,6 +1134,7 @@ dependencies = [
  "render",
  "softbuffer",
  "tiny-skia",
+ "ui",
  "util",
  "winit",
 ]
@@ -1442,7 +1425,6 @@ name = "ui"
 version = "0.0.1"
 dependencies = [
  "rayon",
- "rdom",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
+use ui::style::radius::Radius;
 use crate::attr::DrawAttr;
-use crate::style::radius::Radius;
 
 pub struct Rectangle{
     pub x: i32,

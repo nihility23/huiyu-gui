@@ -1,7 +1,7 @@
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Shader, Transform};
 use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
-use graphics::style::color_style::ColorStyle;
-use graphics::style::gradient::Gradient;
+use ui::style::color_style::ColorStyle;
+use ui::style::gradient::Gradient;
 
 pub fn draw_path(pixmap_mut: &mut PixmapMut, path: &Path, draw_attr: &DrawAttr) {
     if let Some(fill_attr) = &draw_attr.fill_attr{

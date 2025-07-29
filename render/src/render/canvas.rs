@@ -1,8 +1,8 @@
 use graphics::attr::DrawAttr;
 use graphics::basic_shape::point::Point;
 use graphics::image::Image;
-use graphics::style::color_style::ColorStyle;
 use graphics::rect::Rect;
+use ui::style::color_style::ColorStyle;
 use crate::render::transform::Transform;
 
 pub trait CanvasTrait{

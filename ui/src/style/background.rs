@@ -2,7 +2,6 @@
 /***
     背景
  */
-use crate::image::Image;
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 
@@ -10,5 +9,5 @@ use crate::style::gradient::Gradient;
 pub struct  Background{
     pub color: Option<Color>,
     pub gradient: Option<Gradient>,
-    pub image: Option<Image>,
+    pub image_url: Option<String>,
 }

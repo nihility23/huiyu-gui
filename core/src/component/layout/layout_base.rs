@@ -1,8 +1,8 @@
-use graphics::style::bounds::Bounds;
-use graphics::style::gravity::Gravity;
-use graphics::style::margin::Margin;
-use graphics::style::padding::Padding;
-use graphics::style::size::Size;
+use ui::style::bounds::Bounds;
+use ui::style::gravity::Gravity;
+use ui::style::margin::Margin;
+use ui::style::padding::Padding;
+use ui::style::size::Size;
 use crate::component::layout::absolute_layout::AbsoluteLayout;
 use crate::component::layout::grid_layout::GridLayout;
 use crate::component::layout::linear_layout::LinearLayout;

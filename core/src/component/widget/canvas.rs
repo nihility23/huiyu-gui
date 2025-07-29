@@ -1,7 +1,7 @@
 use crate::renderer::canvas::create_canvas_impl;
 use graphics::attr::DrawAttr;
 use graphics::image::Image;
-use graphics::style::color_style::ColorStyle;
+use ui::style::color_style::ColorStyle;
 use render::render::canvas::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
 
 

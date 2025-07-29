@@ -7,7 +7,7 @@ fn main() {
 }
 
 // fn parse_xml(){
-//     let xml_path = env::current_exe().unwrap().parent().unwrap().join("ui").join("main.ui");
+//     let xml_path = env::current_exe().unwrap().parent().unwrap().join("xui").join("main.xui");
 //     println!("{}", xml_path.display());
 //     let xml_data = fs::read_to_string(xml_path).expect("Failed to read file");
 //     println!("{}", xml_data);

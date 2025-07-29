@@ -1,4 +1,3 @@
-use crate::style::color::Color;
 
 #[derive(Clone,Eq,PartialEq,Debug, Default)]
 pub struct Point{

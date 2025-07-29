@@ -9,15 +9,15 @@ use graphics::basic_shape::sector::Sector;
 use graphics::basic_shape::triangle::Triangle;
 use graphics::image::Image;
 use graphics::shape::Shape;
-use graphics::style::color_style::ColorStyle;
-use graphics::style::gradient::Gradient;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
 use std::rc::Rc;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
 use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
-use graphics::style::color::Color;
+use ui::style::color::Color;
+use ui::style::color_style::ColorStyle;
+use ui::style::gradient::Gradient;
 use util::util::time_util;
 
 pub struct TinySkiaRenderer{

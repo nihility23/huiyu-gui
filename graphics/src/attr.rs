@@ -1,6 +1,6 @@
+use ui::style::border::LineStyle;
+use ui::style::color_style::ColorStyle;
 use crate::rect::Rect;
-use crate::style::border::LineStyle;
-use crate::style::color_style::ColorStyle;
 use crate::transformation::{Rotation, Scale, Transform};
 
 #[derive(Debug, Clone)]
@@ -73,7 +73,10 @@ impl DrawAttr {
         Self{
             stroke_attr: None,
             fill_attr: None,
-            clip_mask: None
+            clip_mask: None,
+            transform: None,
+            scale: None,
+            rotate: None,
         }
     }
 

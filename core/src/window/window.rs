@@ -8,11 +8,11 @@ use graphics::basic_shape::point::Point;
 use graphics::basic_shape::rectangle::Rectangle;
 use graphics::basic_shape::sector::Sector;
 use graphics::shape::{Shape, ShapeAttr};
-use graphics::style::color::Color;
-use graphics::style::color_style::ColorStyle;
-use graphics::style::radius::Radius;
-use graphics::style::unit::U32Unit;
 use render::render::renderer::Renderer;
+use ui::style::color::Color;
+use ui::style::color_style::ColorStyle;
+use ui::style::radius::Radius;
+use ui::style::unit::U32Unit;
 use util::util::time_util;
 use crate::component::widget::widget::Widget;
 

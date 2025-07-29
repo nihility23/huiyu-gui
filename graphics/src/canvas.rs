@@ -1,5 +1,5 @@
-use crate::style::border::LineStyle;
-use crate::style::color::Color;
+use ui::style::border::LineStyle;
+use ui::style::color::Color;
 
 pub struct CanvasContext{
 

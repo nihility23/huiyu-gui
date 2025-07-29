@@ -10,5 +10,6 @@ documentation.workspace = true
 softbuffer.workspace = true
 winit.workspace = true
 graphics = {path = "../graphics"}
+ui = {path = "../ui"}
 
 [features]

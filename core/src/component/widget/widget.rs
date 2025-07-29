@@ -1,16 +1,16 @@
 use crate::component::layout::layout_base::LayoutBase;
 use graphics::image::Image;
-use graphics::style::background::Background;
-use graphics::style::border::Border;
-use graphics::style::bounds::Bounds;
-use graphics::style::color::Color;
-use graphics::style::gravity::Gravity;
-use graphics::style::margin::Margin;
-use graphics::style::padding::Padding;
-use graphics::style::position::Position;
-use graphics::style::radius::Radius;
-use graphics::style::size::{Size};
-use graphics::style::unit::{I32Unit, U32Unit};
+use ui::style::background::Background;
+use ui::style::border::Border;
+use ui::style::bounds::Bounds;
+use ui::style::color::Color;
+use ui::style::gravity::Gravity;
+use ui::style::margin::Margin;
+use ui::style::padding::Padding;
+use ui::style::position::Position;
+use ui::style::radius::Radius;
+use ui::style::size::{Size};
+use ui::style::unit::{I32Unit, U32Unit};
 
 pub trait Drawable{
     // 绘图三部曲

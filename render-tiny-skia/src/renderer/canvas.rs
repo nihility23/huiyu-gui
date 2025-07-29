@@ -1,8 +1,8 @@
 use tiny_skia::Pixmap;
 use graphics::attr::DrawAttr;
 use graphics::image::Image;
-use graphics::style::color_style::ColorStyle;
 use render::render::canvas::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
+use ui::style::color_style::ColorStyle;
 
 pub struct TinySkiaCanvas {
     pixmap: Pixmap,

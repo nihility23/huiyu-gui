@@ -8,4 +8,3 @@ documentation.workspace = true
 
 [dependencies]
 rayon = "1.10.0"
-rdom = "0.2.0"
