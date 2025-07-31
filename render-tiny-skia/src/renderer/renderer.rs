@@ -15,6 +15,7 @@ use std::rc::Rc;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
 use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
+use render::render::layer::Layer;
 use ui::style::color::Color;
 use ui::style::color_style::ColorStyle;
 use ui::style::gradient::Gradient;
@@ -23,7 +24,7 @@ use util::util::time_util;
 pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
-    shapes: Vec<Shape>,
+    layers: Vec<Layer>,
     pixmap: Pixmap,
 }
 
@@ -48,18 +49,20 @@ impl Renderer for TinySkiaRenderer{
             self.height,
         ).unwrap();
         // self.merge_and_render(&mut pixmap_mut);
-        for shape in self.shapes.iter(){
+        for layer in self.layers.iter(){
             let s1 = time_util::get_current_time_micros();
-            match shape {
-                Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
-                Shape::Polygon(polygon) => {Self::draw_polygon(&mut pixmap_mut,&(polygon.0),&polygon.1)}
-                Shape::Triangle(triangle) => {Self::draw_triangle(&mut pixmap_mut,&(triangle.0),&triangle.1)}
-                Shape::Circle(circle) => {Self::draw_circle(&mut pixmap_mut,&(circle.0),&circle.1)}
-                Shape::Line(line) => {Self::draw_line(&mut pixmap_mut,&(line.0),&line.1)}
-                Shape::Arc(arc) => {Self::draw_arc(&mut pixmap_mut,&(arc.0),&arc.1)}
-                Shape::Ellipse(ellipse) => {Self::draw_ellipse(&mut pixmap_mut,&(ellipse.0),&ellipse.1)}
-                Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(&mut pixmap_mut,&(ellipseA.0),&ellipseA.1)}
-                Shape::Sector(sector) => {Self::draw_sector(&mut pixmap_mut,&(sector.0),&sector.1)}
+            for shape in layer.shapes.iter(){
+                match shape {
+                    Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
+                    Shape::Polygon(polygon) => {Self::draw_polygon(&mut pixmap_mut,&(polygon.0),&polygon.1)}
+                    Shape::Triangle(triangle) => {Self::draw_triangle(&mut pixmap_mut,&(triangle.0),&triangle.1)}
+                    Shape::Circle(circle) => {Self::draw_circle(&mut pixmap_mut,&(circle.0),&circle.1)}
+                    Shape::Line(line) => {Self::draw_line(&mut pixmap_mut,&(line.0),&line.1)}
+                    Shape::Arc(arc) => {Self::draw_arc(&mut pixmap_mut,&(arc.0),&arc.1)}
+                    Shape::Ellipse(ellipse) => {Self::draw_ellipse(&mut pixmap_mut,&(ellipse.0),&ellipse.1)}
+                    Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(&mut pixmap_mut,&(ellipseA.0),&ellipseA.1)}
+                    Shape::Sector(sector) => {Self::draw_sector(&mut pixmap_mut,&(sector.0),&sector.1)}
+                }
             }
             let s2 = time_util::get_current_time_micros();
             println!("draw one shape cost {:.3?} us",(s2 - s1));
