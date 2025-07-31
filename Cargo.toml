@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members = [ "build-tools", "core", "deploy", "example", "graphics", "macros", "render", "render-tiny-skia", "ui", "util"]
+members = [ "build-tools", "core", "deploy", "example", "graphics", "ui_macros", "render", "render-tiny-skia", "ui", "util"]
 
 
 [workspace.package] # 共享的package配置项
@@ -15,4 +15,4 @@ tiny-skia = "0.11.4"
 bytemuck = "1.22.0"
 kurbo = "0.11.1"
 softbuffer = "0.4.6"
-
+chrono = "0.4.41"
