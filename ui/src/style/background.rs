@@ -5,7 +5,7 @@
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 
-#[derive(Default)]
+#[derive(Default,Debug,Clone,Debug)]
 pub struct  Background{
     pub color: Option<Color>,
     pub gradient: Option<Gradient>,

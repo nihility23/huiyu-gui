@@ -1,5 +1,13 @@
 use std::collections::HashMap;
-
+use crate::style::background::Background;
+use crate::style::border::Border;
+use crate::style::color::Color;
+use crate::style::gradient::Gradient;
+use crate::style::orientation::Orientation;
+use crate::style::gravity::Gravity;
+use crate::style::margin::Margin;
+use crate::style::padding::Padding;
+use crate::style::unit::Unit;
 
 #[derive(Debug, Clone)]
 pub enum VTag{
@@ -53,14 +61,21 @@ pub enum VTag{
 
 #[derive(Debug, Clone)]
 pub enum VNodeAttr{
-    width(i32),
-    height(i32),
-    x(i32),
-    y(i32),
+    width(Unit<i32>),
+    height(Unit<i32>),
+    x(Unit<i32>),
+    y(Unit<i32>),
     id(String),
-    gravity(i32),
-    layout_gravity(i32),
-
+    gravity(Gravity),
+    layout_gravity(Gravity),
+    orientation(Orientation),
+    margin(Margin),
+    padding(Padding),
+    border(Border),
+    background(Background),
+    color(Color),
+    gradient(Gradient),
+    weight(i32),
 }
 #[derive(Debug, Clone)]
 pub struct VNode {
@@ -68,6 +83,14 @@ pub struct VNode {
     key: Option<String>, // 唯一键，用于列表渲染的优化
     props: Option<VNodeAttr>, // 属性，如 id, class 等
     children: Option<Vec<VNode>>, // 子节点
+}
+
+pub fn get_vnode_attr_by_name(vnode_name: &str) -> Option<VNodeAttr>{
+    match vnode_name{
+
+    }
+
+    return Option::None
 }
 
 pub fn render(){

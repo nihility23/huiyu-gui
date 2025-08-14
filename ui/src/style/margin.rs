@@ -1,6 +1,6 @@
 use crate::style::unit::I32Unit;
 
-#[derive(Default,Clone,Copy)]
+#[derive(Default,Clone,Copy,Debug)]
 pub struct Margin{
     pub left:I32Unit,
     pub right:I32Unit,
