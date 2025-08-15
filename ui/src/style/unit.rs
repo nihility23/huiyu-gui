@@ -1,3 +1,5 @@
+use std::str::FromStr;
+use ui::style::unit::Unit::*;
 
 trait AllowedNum {
     fn is_zero(&self) -> bool;
@@ -33,6 +35,44 @@ pub enum Unit<T: AllowedNum >{
     Dp(T),
     // 框架特有单位,(字体时候代表Pt,桌面应用代表Px,android代表Dp)
     Xh(T),
+}
+
+impl<u32> Unit<u32> {
+    pub fn str_to_u32_unit(str: &str) -> Option<Unit<u32>>{
+        // 30px
+        if str.ends_with("px") {
+            return Some(Px(u32::from_str(str).unwrap()))
+        }
+        if str.ends_with("pt") {
+            return Some(Pt(u32::from_str(str).unwrap()))
+        }
+        if str.ends_with("dp") {
+            return Some(Dp(u32::from_str(str).unwrap()))
+        }
+        if str.ends_with("xh") {
+            return Some(Xh(u32::from_str(str).unwrap()))
+        }
+        None
+    }
+}
+
+impl<i32> Unit<i32> {
+    pub fn str_to_i32_unit(str: &str) -> Option<Unit<i32>>{
+        // 30px,-30px
+        if str.ends_with("px") {
+            return Some(Px(i32::from_str(str).unwrap()))
+        }
+        if str.ends_with("pt") {
+            return Some(Pt(i32::from_str(str).unwrap()))
+        }
+        if str.ends_with("dp") {
+            return Some(Dp(i32::from_str(str).unwrap()))
+        }
+        if str.ends_with("xh") {
+            return Some(Xh(i32::from_str(str).unwrap()))
+        }
+        None
+    }
 }
 
 impl Default for Unit<i32> {

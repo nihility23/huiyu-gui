@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use ui::vdom::vnode::VNodeAttr::{gradient, orientation};
+use crate::vdom::vnode::VNodeAttr::{height, width, x, y, gravity, layout_gravity, background, weight, margin, padding, border, color};
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -61,8 +63,8 @@ pub enum VTag{
 
 #[derive(Debug, Clone)]
 pub enum VNodeAttr{
-    width(Unit<i32>),
-    height(Unit<i32>),
+    width(Unit<u32>),
+    height(Unit<u32>),
     x(Unit<i32>),
     y(Unit<i32>),
     id(String),
@@ -75,19 +77,63 @@ pub enum VNodeAttr{
     background(Background),
     color(Color),
     gradient(Gradient),
-    weight(i32),
+    weight(u32),
 }
 #[derive(Debug, Clone)]
 pub struct VNode {
     tag: VTag, // 标签名，如 "div", "span" 等
     key: Option<String>, // 唯一键，用于列表渲染的优化
-    props: Option<VNodeAttr>, // 属性，如 id, class 等
+    props: Vec<VNodeAttr>, // 属性，如 id, class 等
     children: Option<Vec<VNode>>, // 子节点
 }
 
-pub fn get_vnode_attr_by_name(vnode_name: &str) -> Option<VNodeAttr>{
+pub fn get_vnode_attr_by_name(vnode_name: &str, vnode_value: &str) -> Option<VNodeAttr>{
     match vnode_name{
-
+        "width"=>{
+            Some(width(Unit::str_to_u32_unit(vnode_value).unwrap()))
+        },
+        "height"=>{
+            Some(height(Unit::str_to_u32_unit(vnode_value).unwrap()))
+        },
+        "x"=>{
+            Some(x(Unit::str_to_i32_unit(vnode_value).unwrap()))
+        },
+        "y"=>{
+            Some(y(Unit::str_to_i32_unit(vnode_value).unwrap()))
+        },
+        "gravity"=>{
+            Some(gravity(vnode_value.into()))
+        },
+        "layout_gravity"=>{
+            Some(layout_gravity(vnode_value.into()))
+        },
+        "orientation"=>{
+            Some(orientation(vnode_value.into()))
+        },
+        "margin"=>{
+            Some(margin(vnode_value.into()))
+        },
+        "padding"=>{
+            Some(padding(vnode_value.into()))
+        },
+        "border"=>{
+            Some(border(vnode_value.into()))
+        },
+        "color"=>{
+            Some(color(vnode_value.into()))
+        },
+        "gradient"=>{
+            Some(gradient(vnode_value.into()))
+        },
+        "weight"=>{
+            Some(weight(vnode_value.into()))
+        },
+        "background"=>{
+            Some(background(vnode_value.into()))
+        },
+        _=>{
+            None
+        }
     }
 
     return Option::None
