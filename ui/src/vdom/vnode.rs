@@ -1,15 +1,14 @@
-use std::collections::HashMap;
-use ui::vdom::vnode::VNodeAttr::{gradient, orientation};
-use crate::vdom::vnode::VNodeAttr::{height, width, x, y, gravity, layout_gravity, background, weight, margin, padding, border, color};
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
-use crate::style::orientation::Orientation;
 use crate::style::gravity::Gravity;
 use crate::style::margin::Margin;
+use crate::style::orientation::Orientation;
 use crate::style::padding::Padding;
-use crate::style::unit::Unit;
+use crate::style::unit::{I32Unit, U32Unit, Unit};
+use crate::vdom::vnode::VNodeAttr::{background, border, color, gravity, height, layout_gravity, margin, padding, weight, width, x, y};
+use crate::vdom::vnode::VNodeAttr::{gradient, orientation};
 
 #[derive(Debug, Clone)]
 pub enum VTag{
@@ -90,16 +89,16 @@ pub struct VNode {
 pub fn get_vnode_attr_by_name(vnode_name: &str, vnode_value: &str) -> Option<VNodeAttr>{
     match vnode_name{
         "width"=>{
-            Some(width(Unit::str_to_u32_unit(vnode_value).unwrap()))
+            Some(width(U32Unit::str_to_u32_unit(vnode_value).unwrap()))
         },
         "height"=>{
-            Some(height(Unit::str_to_u32_unit(vnode_value).unwrap()))
+            Some(height(U32Unit::str_to_u32_unit(vnode_value).unwrap()))
         },
         "x"=>{
-            Some(x(Unit::str_to_i32_unit(vnode_value).unwrap()))
+            Some(x(I32Unit::str_to_i32_unit(vnode_value).unwrap()))
         },
         "y"=>{
-            Some(y(Unit::str_to_i32_unit(vnode_value).unwrap()))
+            Some(y(I32Unit::str_to_i32_unit(vnode_value).unwrap()))
         },
         "gravity"=>{
             Some(gravity(vnode_value.into()))

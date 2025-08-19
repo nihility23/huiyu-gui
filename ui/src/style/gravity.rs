@@ -2,6 +2,7 @@
 #[derive(Default,Copy, Clone,Debug)]
 pub enum Gravity{
     #[default]
+    None,
     Left,
     Right,
     Center,
@@ -9,7 +10,6 @@ pub enum Gravity{
     CenterHorizontal,
     Top,
     Bottom,
-    None
 }
 
 impl From<&str> for Gravity{

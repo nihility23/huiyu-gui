@@ -7,7 +7,7 @@ static color_hsla_reg:Regex = Regex::new(r"hsla\((\d+),(\d+),(\d+),(\d+)\)").unw
 static color_hex_reg:Regex = Regex::new(r"#([a-fA-F]{3,6})").unwrap();
 static color_hexa_reg:Regex = Regex::new(r"#([a-fA-F]{8})").unwrap();
 
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+#[derive(Debug,Clone, Copy, PartialEq, Eq)]
 pub struct Color{
     pub red: u8,
     pub green: u8,
@@ -31,8 +31,25 @@ impl Color {
         let (r, g, b, a) = hsla_to_rgba(h,s,l,a);
         Color::rgba(r,g,b,a)
     }
-}
 
+    pub fn is_color(str : &str)->bool {
+        if color_hsl_reg.is_match(str)
+        || color_hsla_reg.is_match(str)
+        || color_rgb_reg.is_match(str)
+        || color_rgba_reg.is_match(str)
+        || color_hex_reg.is_match(str)
+        || color_hexa_reg.is_match(str)
+        {
+            return true
+        }
+        false
+    }
+}
+impl Default for Color {
+    fn default() -> Color {
+        Color{red:0,green:0,blue:0,alpha:255}
+    }
+}
 impl From<&str> for Color {
     fn from(s: &str) -> Color {
         let s1 = s.replace(' ', "").into();

@@ -1,9 +1,11 @@
 use std::str::FromStr;
-use ui::style::unit::Unit::*;
+use crate::style::unit::Unit::*;
 
 trait AllowedNum {
     fn is_zero(&self) -> bool;
     fn to_f32(&self) -> f32;
+
+    fn parse(str: &str) -> Self where Self: Sized;
 }
 impl AllowedNum for i32 {
     fn is_zero(&self) -> bool {
@@ -13,6 +15,11 @@ impl AllowedNum for i32 {
     fn to_f32(&self) -> f32 {
         *self as f32
     }
+
+    fn parse(str: &str) -> Self {
+        i32::from_str(str).unwrap()
+    }
+
 }
 impl AllowedNum for u32 {
     fn is_zero(&self) -> bool {
@@ -21,6 +28,10 @@ impl AllowedNum for u32 {
 
     fn to_f32(&self) -> f32 {
         *self as f32
+    }
+
+    fn parse(str: &str) -> Self {
+        u32::from_str(str).unwrap()
     }
 }
 
@@ -37,43 +48,7 @@ pub enum Unit<T: AllowedNum >{
     Xh(T),
 }
 
-impl<u32> Unit<u32> {
-    pub fn str_to_u32_unit(str: &str) -> Option<Unit<u32>>{
-        // 30px
-        if str.ends_with("px") {
-            return Some(Px(u32::from_str(str).unwrap()))
-        }
-        if str.ends_with("pt") {
-            return Some(Pt(u32::from_str(str).unwrap()))
-        }
-        if str.ends_with("dp") {
-            return Some(Dp(u32::from_str(str).unwrap()))
-        }
-        if str.ends_with("xh") {
-            return Some(Xh(u32::from_str(str).unwrap()))
-        }
-        None
-    }
-}
 
-impl<i32> Unit<i32> {
-    pub fn str_to_i32_unit(str: &str) -> Option<Unit<i32>>{
-        // 30px,-30px
-        if str.ends_with("px") {
-            return Some(Px(i32::from_str(str).unwrap()))
-        }
-        if str.ends_with("pt") {
-            return Some(Pt(i32::from_str(str).unwrap()))
-        }
-        if str.ends_with("dp") {
-            return Some(Dp(i32::from_str(str).unwrap()))
-        }
-        if str.ends_with("xh") {
-            return Some(Xh(i32::from_str(str).unwrap()))
-        }
-        None
-    }
-}
 
 impl Default for Unit<i32> {
     fn default() -> Self {
@@ -105,6 +80,43 @@ impl <T: AllowedNum>Unit<T> {
             Unit::Pt(x) => x.to_f32(),
             Unit::Dp(x) => x.to_f32(),
             Unit::Xh(x) => x.to_f32(),
+        }
+    }
+}
+
+impl U32Unit {
+    pub fn str_to_u32_unit(str: &str) -> Result<Unit<u32>,String>{
+        Unit::str_to_unit(str)
+    }
+}
+
+impl I32Unit {
+    pub fn str_to_i32_unit(str: &str) -> Result<Unit<i32>,String>{
+        Unit::str_to_unit(str)
+    }
+}
+
+impl Unit<dyn AllowedNum>{
+    pub fn str_to_unit(str: &str) -> Result<dyn AllowedNum,String>{
+        let trim_str = str.trim();
+        if util::util::str_util::is_number(trim_str){
+            return Ok(Xh(AllowedNum::parse(trim_str)));
+        }
+        if trim_str.len()<3{
+            return Err("Not a valid unit".to_string())
+        }
+        let value_str = trim_str[0..trim_str.len()-2].trim();
+        if !util::util::str_util::is_number(value_str){
+            return Err("Not a valid unit".to_string())
+        }
+        let value = AllowedNum::parse(trim_str);
+        let unit_str = trim_str[trim_str.len()-2..].trim();
+        match unit_str{
+            "px" => Ok(Px(value)),
+            "pt" => Ok(Pt(value)),
+            "dp" => Ok(Dp(value)),
+            "xh" => Ok(Xh(value)),
+            _=>Err("Not a valid i32 unit".to_string())
         }
     }
 }
