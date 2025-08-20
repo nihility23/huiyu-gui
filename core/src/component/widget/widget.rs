@@ -10,7 +10,7 @@ use ui::style::padding::Padding;
 use ui::style::position::Position;
 use ui::style::radius::Radius;
 use ui::style::size::{Size};
-use ui::style::unit::{I32Unit, U32Unit};
+use ui::style::unit::{Unit};
 
 pub trait Drawable{
     // 绘图三部曲
@@ -31,51 +31,51 @@ pub trait WidgetBase : Drawable{
 
     fn get_size(&self) -> Option<Size>;
 
-    fn get_width(&self) -> Option<U32Unit>;
+    fn get_width(&self) -> Option<Unit>;
 
-    fn set_width(&mut self, width: U32Unit);
+    fn set_width(&mut self, width: Unit);
 
-    fn set_height(&mut self, height: U32Unit);
+    fn set_height(&mut self, height: Unit);
 
-    fn get_height(&self) -> Option<U32Unit>;
+    fn get_height(&self) -> Option<Unit>;
 
     // 内边距
     fn set_padding(&mut self, padding:Padding);
 
     fn get_padding(&self) -> Option<Padding>;
 
-    fn set_padding_left(&mut self, padding_left: I32Unit);
+    fn set_padding_left(&mut self, padding_left: Unit);
     
-    fn set_padding_right(&mut self, padding_left: I32Unit);
+    fn set_padding_right(&mut self, padding_left: Unit);
     
-    fn set_padding_top(&mut self, padding_left: I32Unit);
+    fn set_padding_top(&mut self, padding_left: Unit);
     
-    fn set_padding_bottom(&mut self, padding_left: I32Unit);
+    fn set_padding_bottom(&mut self, padding_left: Unit);
 
-    fn get_padding_left(&self)->Option<I32Unit>;
+    fn get_padding_left(&self)->Option<Unit>;
 
-    fn get_padding_right(&self)->Option<I32Unit>;
+    fn get_padding_right(&self)->Option<Unit>;
 
-    fn get_padding_top(&self)->Option<I32Unit>;
+    fn get_padding_top(&self)->Option<Unit>;
 
-    fn get_padding_bottom(&self)->Option<I32Unit>;
+    fn get_padding_bottom(&self)->Option<Unit>;
 
     // 外边距
     fn set_margin(&mut self, margin:Margin);
 
     fn get_margin(&self) -> Option<Margin>;
 
-    fn set_margin_left(&mut self, margin_left:I32Unit);
-    fn get_margin_left(&self)->Option<I32Unit>;
+    fn set_margin_left(&mut self, margin_left:Unit);
+    fn get_margin_left(&self)->Option<Unit>;
 
-    fn set_margin_right(&mut self, margin_left:I32Unit);
-    fn get_margin_right(&self)->Option<I32Unit>;
+    fn set_margin_right(&mut self, margin_left:Unit);
+    fn get_margin_right(&self)->Option<Unit>;
 
-    fn set_margin_top(&mut self, margin_left:I32Unit);
-    fn get_margin_top(&self)->Option<I32Unit>;
+    fn set_margin_top(&mut self, margin_left:Unit);
+    fn get_margin_top(&self)->Option<Unit>;
 
-    fn set_margin_bottom(&mut self, margin_left:I32Unit);
-    fn get_margin_bottom(&self)->Option<I32Unit>;
+    fn set_margin_bottom(&mut self, margin_left:Unit);
+    fn get_margin_bottom(&self)->Option<Unit>;
 
 
     // 背景
@@ -96,9 +96,9 @@ pub trait WidgetBase : Drawable{
 
     fn get_border_color(&self) -> Option<Color>;
 
-    fn set_border_width(&mut self, border_width: I32Unit);
+    fn set_border_width(&mut self, border_width: Unit);
 
-    fn get_border_width(&self) -> Option<I32Unit>;
+    fn get_border_width(&self) -> Option<Unit>;
 
     fn set_border_radius(&mut self, border_radius: Radius);
 
@@ -110,9 +110,9 @@ pub trait WidgetBase : Drawable{
     fn get_position(&self) -> Option<Position>;
 
     // 权重
-    fn set_weight(&mut self, weight:I32Unit);
+    fn set_weight(&mut self, weight:Unit);
 
-    fn get_weight(&self) -> Option<I32Unit>;
+    fn get_weight(&self) -> Option<Unit>;
 
     // 重力
     fn set_gravity(&mut self, gravity:Gravity);
@@ -186,14 +186,14 @@ impl Widget{
 //         self.layout_base.size
 //     }
 //
-//     fn get_width(&self) -> Option<U32Unit> {
+//     fn get_width(&self) -> Option<Unit> {
 //         if let Some(size) = self.layout_base.size {
 //             return Some(size.width);
 //         };
 //         None
 //     }
 //
-//     fn set_width(&mut self, width: U32Unit) {
+//     fn set_width(&mut self, width: Unit) {
 //         if self.layout_base.size.is_some() {
 //             self.layout_base.size.unwrap().width = width;
 //         }else{
@@ -204,7 +204,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn set_height(&mut self, height: U32Unit) {
+//     fn set_height(&mut self, height: Unit) {
 //         if self.layout_base.size.is_some() {
 //             self.layout_base.size.unwrap().height = height;
 //         }else{
@@ -215,7 +215,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_height(&self) -> Option<U32Unit> {
+//     fn get_height(&self) -> Option<Unit> {
 //         if let Some(size) = self.layout_base.size {
 //             return Some(size.height);
 //         }
@@ -230,7 +230,7 @@ impl Widget{
 //         self.layout_base.padding
 //     }
 //
-//     fn set_padding_left(&mut self, padding_left: I32Unit) {
+//     fn set_padding_left(&mut self, padding_left: Unit) {
 //         if let Some(padding) = self.layout_base.padding.as_mut() {
 //             padding.left = padding_left;
 //         }else {
@@ -238,7 +238,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn set_padding_right(&mut self, padding_right: I32Unit) {
+//     fn set_padding_right(&mut self, padding_right: Unit) {
 //         if let Some(padding) = self.layout_base.padding.as_mut() {
 //             padding.right = padding_right;
 //         }else {
@@ -246,7 +246,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn set_padding_top(&mut self, padding_top: I32Unit) {
+//     fn set_padding_top(&mut self, padding_top: Unit) {
 //         if let Some(padding) = self.layout_base.padding.as_mut() {
 //             padding.top = padding_top;
 //         }else {
@@ -254,7 +254,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn set_padding_bottom(&mut self, padding_bottom: I32Unit) {
+//     fn set_padding_bottom(&mut self, padding_bottom: Unit) {
 //         if let Some(padding) = self.layout_base.padding.as_mut() {
 //             padding.bottom = padding_bottom;
 //         }else {
@@ -262,28 +262,28 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_padding_left(&self) -> Option<I32Unit> {
+//     fn get_padding_left(&self) -> Option<Unit> {
 //         if let Some(padding) = self.layout_base.padding {
 //             return Some(padding.left);
 //         }
 //         None
 //     }
 //
-//     fn get_padding_right(&self) -> Option<I32Unit> {
+//     fn get_padding_right(&self) -> Option<Unit> {
 //         if let Some(padding) = self.layout_base.padding {
 //             return Some(padding.right);
 //         }
 //         None
 //     }
 //
-//     fn get_padding_top(&self) -> Option<I32Unit> {
+//     fn get_padding_top(&self) -> Option<Unit> {
 //         if let Some(padding) = self.layout_base.padding {
 //             return Some(padding.top);
 //         }
 //         None
 //     }
 //
-//     fn get_padding_bottom(&self) -> Option<I32Unit> {
+//     fn get_padding_bottom(&self) -> Option<Unit> {
 //         if let Some(padding) = self.layout_base.padding {
 //             return Some(padding.bottom);
 //         }
@@ -298,7 +298,7 @@ impl Widget{
 //         self.layout_base.margin
 //     }
 //
-//     fn set_margin_left(&mut self, margin_left: I32Unit) {
+//     fn set_margin_left(&mut self, margin_left: Unit) {
 //         if let Some(margin) = self.layout_base.margin.as_mut() {
 //             margin.left = margin_left;
 //         }else {
@@ -306,14 +306,14 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_margin_left(&self) -> Option<I32Unit> {
+//     fn get_margin_left(&self) -> Option<Unit> {
 //         if let Some(margin) = self.layout_base.margin {
 //             return Some(margin.left);
 //         }
 //         None
 //     }
 //
-//     fn set_margin_right(&mut self, margin_right: I32Unit) {
+//     fn set_margin_right(&mut self, margin_right: Unit) {
 //         if let Some(margin) = self.layout_base.margin.as_mut() {
 //             margin.right = margin_right;
 //         }else {
@@ -321,14 +321,14 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_margin_right(&self) -> Option<I32Unit> {
+//     fn get_margin_right(&self) -> Option<Unit> {
 //         if let Some(margin) = self.layout_base.margin {
 //             return Some(margin.right);
 //         }
 //         None
 //     }
 //
-//     fn set_margin_top(&mut self, margin_top: I32Unit) {
+//     fn set_margin_top(&mut self, margin_top: Unit) {
 //         if let Some(margin) = self.layout_base.margin.as_mut() {
 //             margin.top = margin_top;
 //         }else {
@@ -336,14 +336,14 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_margin_top(&self) -> Option<I32Unit> {
+//     fn get_margin_top(&self) -> Option<Unit> {
 //         if let Some(margin) = self.layout_base.margin {
 //             return Some(margin.top);
 //         }
 //         None
 //     }
 //
-//     fn set_margin_bottom(&mut self, margin_bottom: I32Unit) {
+//     fn set_margin_bottom(&mut self, margin_bottom: Unit) {
 //         if let Some(margin) = self.layout_base.margin.as_mut() {
 //             margin.bottom = margin_bottom;
 //         }else {
@@ -351,7 +351,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_margin_bottom(&self) -> Option<I32Unit> {
+//     fn get_margin_bottom(&self) -> Option<Unit> {
 //         if let Some(margin) = self.layout_base.margin {
 //             return Some(margin.bottom);
 //         }
@@ -411,7 +411,7 @@ impl Widget{
 //         None
 //     }
 //
-//     fn set_border_width(&mut self, border_width: I32Unit) {
+//     fn set_border_width(&mut self, border_width: Unit) {
 //         if let Some(border) = self.border.as_mut() {
 //             border.width = border_width;
 //         }else {
@@ -419,7 +419,7 @@ impl Widget{
 //         }
 //     }
 //
-//     fn get_border_width(&self) -> Option<I32Unit> {
+//     fn get_border_width(&self) -> Option<Unit> {
 //         if let Some(border) = self.border.as_ref() {
 //             return Some(border.width);
 //         }
@@ -449,11 +449,11 @@ impl Widget{
 //         None
 //     }
 //
-//     fn set_weight(&mut self, weight: I32Unit) {
+//     fn set_weight(&mut self, weight: Unit) {
 //         self.layout_base.borrow().unwrap().weight = Some(weight);
 //     }
 //
-//     fn get_weight(&self) -> Option<I32Unit> {
+//     fn get_weight(&self) -> Option<Unit> {
 //         self.layout_base.weight
 //     }
 //

@@ -1,7 +1,7 @@
-use crate::style::unit::U32Unit;
+use crate::style::unit::Unit;
 
 #[derive(Default,Copy, Clone)]
 pub struct Size{
-    pub width: U32Unit,
-    pub height: U32Unit,
+    pub width: Unit,
+    pub height: Unit,
 }

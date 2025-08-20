@@ -1,25 +1,25 @@
-use crate::style::unit::U32Unit;
+use crate::style::unit::Unit;
 
 #[derive(Debug,Copy, Clone)]
 pub struct Radius{
-    pub top_left: U32Unit,
-    pub top_right: U32Unit,
-    pub bottom_left: U32Unit,
-    pub bottom_right: U32Unit,
+    pub top_left: Unit,
+    pub top_right: Unit,
+    pub bottom_left: Unit,
+    pub bottom_right: Unit,
 }
 
 impl Default for Radius{
     fn default() -> Radius{
         Radius{
-            top_left: U32Unit::default(),
-            top_right: U32Unit::default(),
-            bottom_left: U32Unit::default(),
-            bottom_right: U32Unit::default(),
+            top_left: Unit::default(),
+            top_right: Unit::default(),
+            bottom_left: Unit::default(),
+            bottom_right: Unit::default(),
         }
     }
 }
 impl Radius{
-    pub fn new(top_left: U32Unit, top_right: U32Unit, bottom_left: U32Unit, bottom_right: U32Unit) -> Self{
+    pub fn new(top_left: Unit, top_right: Unit, bottom_left: Unit, bottom_right: Unit) -> Self{
         Self{
             top_left,
             top_right,
@@ -28,7 +28,7 @@ impl Radius{
         }
     }
 
-    pub fn new_with_same(radius: U32Unit) -> Self{
+    pub fn new_with_same(radius: Unit) -> Self{
         Self{
             top_left: radius,
             top_right: radius,

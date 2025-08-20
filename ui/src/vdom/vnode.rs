@@ -6,7 +6,7 @@ use crate::style::gravity::Gravity;
 use crate::style::margin::Margin;
 use crate::style::orientation::Orientation;
 use crate::style::padding::Padding;
-use crate::style::unit::{I32Unit, U32Unit, Unit};
+use crate::style::unit::{Unit};
 use crate::vdom::vnode::VNodeAttr::{background, border, color, gravity, height, layout_gravity, margin, padding, weight, width, x, y};
 use crate::vdom::vnode::VNodeAttr::{gradient, orientation};
 
@@ -62,10 +62,10 @@ pub enum VTag{
 
 #[derive(Debug, Clone)]
 pub enum VNodeAttr{
-    width(Unit<u32>),
-    height(Unit<u32>),
-    x(Unit<i32>),
-    y(Unit<i32>),
+    width(Unit),
+    height(Unit),
+    x(Unit),
+    y(Unit),
     id(String),
     gravity(Gravity),
     layout_gravity(Gravity),
@@ -89,16 +89,16 @@ pub struct VNode {
 pub fn get_vnode_attr_by_name(vnode_name: &str, vnode_value: &str) -> Option<VNodeAttr>{
     match vnode_name{
         "width"=>{
-            Some(width(U32Unit::str_to_u32_unit(vnode_value).unwrap()))
+            Some(width(Unit::str_to_unit::<u32>(vnode_value).unwrap()))
         },
         "height"=>{
-            Some(height(U32Unit::str_to_u32_unit(vnode_value).unwrap()))
+            Some(height(Unit::str_to_unit::<u32>(vnode_value).unwrap()))
         },
         "x"=>{
-            Some(x(I32Unit::str_to_i32_unit(vnode_value).unwrap()))
+            Some(x(Unit::str_to_unit::<i32>(vnode_value).unwrap()))
         },
         "y"=>{
-            Some(y(I32Unit::str_to_i32_unit(vnode_value).unwrap()))
+            Some(y(Unit::str_to_unit::<i32>(vnode_value).unwrap()))
         },
         "gravity"=>{
             Some(gravity(vnode_value.into()))

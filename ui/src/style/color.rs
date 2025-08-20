@@ -1,18 +1,18 @@
-use regex::Regex;
-
-static color_rgb_reg:Regex = Regex::new(r"rgb\((\d+),(\d+),(\d+)\)").unwrap();
-static color_rgba_reg:Regex = Regex::new(r"rgba\((\d+),(\d+),(\d+),(\d+)\)").unwrap();
-static color_hsl_reg:Regex = Regex::new(r"hsl\((\d+),(\d+),(\d+)\)").unwrap();
-static color_hsla_reg:Regex = Regex::new(r"hsla\((\d+),(\d+),(\d+),(\d+)\)").unwrap();
-static color_hex_reg:Regex = Regex::new(r"#([a-fA-F]{3,6})").unwrap();
-static color_hexa_reg:Regex = Regex::new(r"#([a-fA-F]{8})").unwrap();
-
 #[derive(Debug,Clone, Copy, PartialEq, Eq)]
 pub struct Color{
     pub red: u8,
     pub green: u8,
     pub blue: u8,
     pub alpha: u8
+}
+
+pub enum ColorType{
+    rgb(u8, u8, u8, u8),
+    rgba(u8, u8, u8, u8),
+    hsl(Color, Color, Color),
+    hsla(Color, Color, Color, Color),
+    hex(Color, Color, Color),
+    hexa(Color, Color, Color, Color),
 }
 
 impl Color {
@@ -53,30 +53,32 @@ impl Default for Color {
 impl From<&str> for Color {
     fn from(s: &str) -> Color {
         let s1 = s.replace(' ', "").into();
-        if(color_rgb_reg.is_match(s1)) {
-            let caps = color_rgb_reg.captures(s1).unwrap();
-            return Self::rgb(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
-        }
-        if(color_hex_reg.is_match(s1)) {
-            let caps = color_hex_reg.captures(s1).unwrap();
-            return Self::rgb(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into());
-        }
-        if(color_hsl_reg.is_match(s1)) {
-            let caps = color_hsl_reg.captures(s1).unwrap();
-            return Self::hsl(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
-        }
-        if(color_rgba_reg.is_match(s1)) {
-            let caps = color_rgba_reg.captures(s1).unwrap();
-            return Self::rgba(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
-        }
-        if(color_hexa_reg.is_match(s1)) {
-            let caps = color_hexa_reg.captures(s1).unwrap();
-            return Self::rgba(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into(),u8::from_str_radix(caps[4].trim(), 16).unwrap().into());
-        }
-        if(color_hsla_reg.is_match(s1)) {
-            let caps = color_hsla_reg.captures(s1).unwrap();
-            return Self::hsla(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
-        }
+
+
+        // if(color_rgb_reg.is_match(s1)) {
+        //     let caps = color_rgb_reg.captures(s1).unwrap();
+        //     return Self::rgb(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
+        // }
+        // if(color_hex_reg.is_match(s1)) {
+        //     let caps = color_hex_reg.captures(s1).unwrap();
+        //     return Self::rgb(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into());
+        // }
+        // if(color_hsl_reg.is_match(s1)) {
+        //     let caps = color_hsl_reg.captures(s1).unwrap();
+        //     return Self::hsl(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
+        // }
+        // if(color_rgba_reg.is_match(s1)) {
+        //     let caps = color_rgba_reg.captures(s1).unwrap();
+        //     return Self::rgba(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
+        // }
+        // if(color_hexa_reg.is_match(s1)) {
+        //     let caps = color_hexa_reg.captures(s1).unwrap();
+        //     return Self::rgba(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into(),u8::from_str_radix(caps[4].trim(), 16).unwrap().into());
+        // }
+        // if(color_hsla_reg.is_match(s1)) {
+        //     let caps = color_hsla_reg.captures(s1).unwrap();
+        //     return Self::hsla(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
+        // }
         Color::rgb(0,0,0)
     }
 }
