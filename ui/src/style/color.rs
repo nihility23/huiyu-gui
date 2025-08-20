@@ -1,3 +1,4 @@
+
 #[derive(Debug,Clone, Copy, PartialEq, Eq)]
 pub struct Color{
     pub red: u8,
@@ -33,53 +34,84 @@ impl Color {
     }
 
     pub fn is_color(str : &str)->bool {
-        if color_hsl_reg.is_match(str)
-        || color_hsla_reg.is_match(str)
-        || color_rgb_reg.is_match(str)
-        || color_rgba_reg.is_match(str)
-        || color_hex_reg.is_match(str)
-        || color_hexa_reg.is_match(str)
-        {
-            return true
+        match Self::parse(str) {
+            Ok(_)=> true,
+            Err(_)=> false
         }
-        false
+    }
+
+    pub fn parse(str : &str) -> Result<Color,String> {
+        let str = str.replace(' ', "").into();
+        if(str.starts_with("#")){
+            return Self::parse_rgb(str);
+        }
+        if(str.starts_with("rgb")){
+            return Self::parse_rgb(str);
+        }
+        if(str.starts_with("hsl")){
+            return Self::parse_hsl(str);
+        }
+        Err(format!("{} is not a valid color", str))
+    }
+
+    fn parse_rgb(str : &str)-> Result<Color,String>{
+        let stripped = str.trim_start_matches("rgba?(").trim_end_matches(')');
+        let parts: Vec<&str> = stripped.split(',').map(|x| x.trim()).collect();
+
+        if parts.len() == 4 {
+            let r = u8::from_str_radix(parts[0],10).unwrap();
+            let g = u8::from_str_radix(parts[1],10).unwrap();
+            let b = u8::from_str_radix(parts[2],10).unwrap();
+            let a = f32::from_str_radix(parts[3],10).unwrap();
+            return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
+        }else if parts.len() == 3 {
+            let r = u8::from_str_radix(parts[0],10).unwrap();
+            let g = u8::from_str_radix(parts[1],10).unwrap();
+            let b = u8::from_str_radix(parts[2],10).unwrap();
+            return Ok(Color::rgb(r,g,b));
+        }
+        Err(format!("{} is not a valid color", str))
+    }
+    fn parse_hsl(str : &str)-> Result<Color,String>{
+        let stripped = str.trim_start_matches("hsla?(").trim_end_matches(')');
+        let parts: Vec<&str> = stripped.split(',').map(|x| x.trim()).collect();
+
+        if parts.len() == 4 {
+            let h = u16::from_str_radix(parts[0],10).unwrap();
+            let s = f32::from_str_radix(parts[1],10).unwrap();
+            let l = f32::from_str_radix(parts[2],10).unwrap();
+            let a = f32::from_str_radix(parts[3],10).unwrap();
+            let (r,g,b) = hsl_to_rgb(h,s,l);
+            return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
+        }else if parts.len() == 3 {
+            let h = u16::from_str_radix(parts[0],10).unwrap();
+            let s = f32::from_str_radix(parts[1],10).unwrap();
+            let l = f32::from_str_radix(parts[2],10).unwrap();
+            let (r,g,b) = hsl_to_rgb(h,s,l);
+            return Ok(Color::rgb(r,g,b));
+        }
+        Err(format!("{} is not a valid color", str))
+    }
+    fn parse_hex(str : &str)-> Result<Color,String>{
+        let hex = str.trim_start_matches('#');
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap();
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap();
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap();
+            return Ok(Color::rgb(r, g, b))
+        } else if hex.len() == 8 {
+            let r = u8::from_str_radix(&hex[0..2], 16).unwrap();
+            let g = u8::from_str_radix(&hex[2..4], 16).unwrap();
+            let b = u8::from_str_radix(&hex[4..6], 16).unwrap();
+            let a = u8::from_str_radix(&hex[6..8], 16).unwrap();
+            return Ok(Color::rgba(r, g, b, a ))
+        }
+        Err(format!("{} is not a valid color", str))
     }
 }
 impl Default for Color {
     fn default() -> Color {
         Color{red:0,green:0,blue:0,alpha:255}
-    }
-}
-impl From<&str> for Color {
-    fn from(s: &str) -> Color {
-        let s1 = s.replace(' ', "").into();
-
-
-        // if(color_rgb_reg.is_match(s1)) {
-        //     let caps = color_rgb_reg.captures(s1).unwrap();
-        //     return Self::rgb(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
-        // }
-        // if(color_hex_reg.is_match(s1)) {
-        //     let caps = color_hex_reg.captures(s1).unwrap();
-        //     return Self::rgb(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into());
-        // }
-        // if(color_hsl_reg.is_match(s1)) {
-        //     let caps = color_hsl_reg.captures(s1).unwrap();
-        //     return Self::hsl(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap());
-        // }
-        // if(color_rgba_reg.is_match(s1)) {
-        //     let caps = color_rgba_reg.captures(s1).unwrap();
-        //     return Self::rgba(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
-        // }
-        // if(color_hexa_reg.is_match(s1)) {
-        //     let caps = color_hexa_reg.captures(s1).unwrap();
-        //     return Self::rgba(u8::from_str_radix(caps[1].trim(), 16).unwrap().into(),u8::from_str_radix(caps[2].trim(), 16).unwrap().into(),u8::from_str_radix(caps[3].trim(), 16).unwrap().into(),u8::from_str_radix(caps[4].trim(), 16).unwrap().into());
-        // }
-        // if(color_hsla_reg.is_match(s1)) {
-        //     let caps = color_hsla_reg.captures(s1).unwrap();
-        //     return Self::hsla(caps[1].parse().unwrap(),caps[2].parse().unwrap(),caps[3].parse().unwrap(),caps[4].parse().unwrap());
-        // }
-        Color::rgb(0,0,0)
     }
 }
 
