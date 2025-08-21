@@ -42,16 +42,13 @@ impl Color {
 
     pub fn parse(str : &str) -> Result<Color,String> {
         let str = str.replace(' ', "").into();
-        if(str.starts_with("#")){
-            return Self::parse_rgb(str);
+        match str {
+            s if s.starts_with("#")=> {return Self::parse_hex(str);}
+            s if s.starts_with("rgb")=> {return Self::parse_rgb(str);}
+            s if s.starts_with("hsl")=> {return Self::parse_hsl(str);}
+            _=>Err(format!("{} is not a valid color", str))
         }
-        if(str.starts_with("rgb")){
-            return Self::parse_rgb(str);
-        }
-        if(str.starts_with("hsl")){
-            return Self::parse_hsl(str);
-        }
-        Err(format!("{} is not a valid color", str))
+
     }
 
     fn parse_rgb(str : &str)-> Result<Color,String>{
