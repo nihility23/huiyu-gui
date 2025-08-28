@@ -8,6 +8,9 @@ documentation.workspace = true
 
 [dependencies]
 lazy_static = "1.5.0"
+lombok = { workspace = true }
 rayon = "1.10.0"
 regex = "1.11.1"
-util = {path = "../util"}
+sxd-document = {workspace = true}
+
+util = { path = "../util" }

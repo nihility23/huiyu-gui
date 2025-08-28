@@ -15,6 +15,12 @@ impl IntType {
         }
     }
 
+    pub fn is_zero(&self) -> bool {
+        match self {
+            IntType::U32(x) => *x == 0,
+            IntType::I32(x) => *x == 0,
+        }
+    }
     pub fn parse<F>(s: &str) -> IntType{
         IntType::I32(s.parse().unwrap())
     }
@@ -23,7 +29,6 @@ impl IntType {
 pub trait IntTypeTrait{
     fn to_float(&self) -> f32;
     fn parse(s: &str) -> IntType;
-
     fn default()->IntType;
 }
 impl IntTypeTrait for u32{
@@ -99,6 +104,15 @@ impl Unit{
             "dp" => Ok(Dp(value)),
             "xh" => Ok(Xh(value)),
             _=>Err("Not a valid unit".to_string())
+        }
+    }
+
+    pub fn is_zero(&self)->bool{
+        match self {
+            Px(e)=> e.is_zero(),
+            Pt(e)=> e.is_zero(),
+            Dp(e)=> e.is_zero(),
+            Xh(e)=> e.is_zero(),
         }
     }
 }

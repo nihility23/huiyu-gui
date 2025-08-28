@@ -8,7 +8,7 @@
  */
 use crate::style::color::Color;
 use crate::style::radius::Radius;
-use crate::style::unit::Unit;
+use crate::style::unit::{IntType, Unit};
 
 #[derive(Debug, Clone)]
 pub struct Dash{
@@ -39,8 +39,8 @@ pub struct Border{
 impl Default for Dash{
     fn default()->Self{
         Self{
-            dash_array: vec![Unit::Px(5),Unit::Px(5)],
-            dash_offset: Unit::Px(0),
+            dash_array: vec![Unit::Px(IntType::I32(5)),Unit::Px(IntType::I32(5))],
+            dash_offset: Unit::Px(IntType::I32(5)),
         }
     }
 }
@@ -53,7 +53,7 @@ impl Default for LineStyle{
 impl Default for Border {
     fn default() -> Self {
         Self{
-            width:Unit::default(),
+            width:Unit::default::<i32>(),
             color: Color{red:0,green:0,blue:0,alpha:0},
             radius: Radius::default(),
             line_style: LineStyle::Solid,

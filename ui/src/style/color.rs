@@ -41,7 +41,7 @@ impl Color {
     }
 
     pub fn parse(str : &str) -> Result<Color,String> {
-        let str = str.replace(' ', "").into();
+        let str = str.replace(' ', "").as_str();
         match str {
             s if s.starts_with("#")=> {return Self::parse_hex(str);}
             s if s.starts_with("rgb")=> {return Self::parse_rgb(str);}
@@ -59,7 +59,7 @@ impl Color {
             let r = u8::from_str_radix(parts[0],10).unwrap();
             let g = u8::from_str_radix(parts[1],10).unwrap();
             let b = u8::from_str_radix(parts[2],10).unwrap();
-            let a = f32::from_str_radix(parts[3],10).unwrap();
+            let a = 0.5f32;//parts[3].parse::<f32>().unwrap();
             return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
         }else if parts.len() == 3 {
             let r = u8::from_str_radix(parts[0],10).unwrap();
@@ -75,15 +75,15 @@ impl Color {
 
         if parts.len() == 4 {
             let h = u16::from_str_radix(parts[0],10).unwrap();
-            let s = f32::from_str_radix(parts[1],10).unwrap();
-            let l = f32::from_str_radix(parts[2],10).unwrap();
-            let a = f32::from_str_radix(parts[3],10).unwrap();
+            let s = parts[1].parse::<f32>().unwrap();
+            let l = parts[2].parse::<f32>().unwrap();
+            let a = parts[3].parse::<f32>().unwrap();
             let (r,g,b) = hsl_to_rgb(h,s,l);
             return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
         }else if parts.len() == 3 {
             let h = u16::from_str_radix(parts[0],10).unwrap();
-            let s = f32::from_str_radix(parts[1],10).unwrap();
-            let l = f32::from_str_radix(parts[2],10).unwrap();
+            let s = parts[1].parse::<f32>().unwrap();
+            let l = parts[2].parse::<f32>().unwrap();
             let (r,g,b) = hsl_to_rgb(h,s,l);
             return Ok(Color::rgb(r,g,b));
         }
@@ -119,9 +119,9 @@ impl Default for Color {
 /// 返回: (r, g, b) 每个分量范围0-255
 pub fn hsl_to_rgb(h: u16, s: f32, l: f32) -> (u8, u8, u8) {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let x = c * (1.0 - ((h as f32/ 60.0) % 2.0 - 1.0).abs());
     let m = l - c / 2.0;
-
+    let h = h as f32;
     let (r, g, b) = match h {
         h if h < 60.0 => (c, x, 0.0),
         h if h < 120.0 => (x, c, 0.0),

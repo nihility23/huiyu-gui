@@ -1,3 +1,4 @@
+use lombok::{Builder, Data};
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -78,64 +79,206 @@ pub enum VNodeAttr{
     gradient(Gradient),
     weight(u32),
 }
-#[derive(Debug, Clone)]
+#[derive(Clone,Builder,Data)]
 pub struct VNode {
     tag: VTag, // 标签名，如 "div", "span" 等
     key: Option<String>, // 唯一键，用于列表渲染的优化
     props: Vec<VNodeAttr>, // 属性，如 id, class 等
-    children: Option<Vec<VNode>>, // 子节点
+    children: Vec<VNode>, // 子节点
 }
 
-pub fn get_vnode_attr_by_name(vnode_name: &str, vnode_value: &str) -> Option<VNodeAttr>{
-    match vnode_name{
+pub fn get_vtag_by_name(vtag_name : &str) -> Result<VTag, String> {
+    match vtag_name {
+        "Affix" => {
+            Ok(VTag::Affix("vtag".to_string()))
+        },
+        "Badge" => {
+            Ok(VTag::Badge("vtag".to_string()))
+        },
+        "Breadcrumb" => {
+            Ok(VTag::Breadcrumb("vtag".to_string()))
+        },
+        "Button" => {
+            Ok(VTag::Button("vtag".to_string()))
+        },
+        "Canvas" => {
+            Ok(VTag::Canvas("vtag".to_string()))
+        },
+        "CheckBox" => {
+            Ok(VTag::CheckBox("vtag".to_string()))
+        },
+        "Color" => {
+            Ok(VTag::Color("vtag".to_string()))
+        },
+        "DatePicker" => {
+            Ok(VTag::DatePicker("vtag".to_string()))
+        },
+        "DateTimePicker" => {
+            Ok(VTag::DateTimePicker("vtag".to_string()))
+        },
+        "Dialog" => {
+            Ok(VTag::Dialog("vtag".to_string()))
+        },
+        "Divider" => {
+            Ok(VTag::Divider("vtag".to_string()))
+        },
+        "Dropdown" => {
+            Ok(VTag::Dropdown("vtag".to_string()))
+        },
+        "Font" => {
+            Ok(VTag::Font("vtag".to_string()))
+        },
+        "Grid" => {
+            Ok(VTag::Grid("vtag".to_string()))
+        },
+        "GridLayout" => {
+            Ok(VTag::GridLayout("vtag".to_string()))
+        },
+        "Html" => {
+            Ok(VTag::Html("vtag".to_string()))
+        },
+        "LinearLayout" => {
+            Ok(VTag::LinearLayout("vtag".to_string()))
+        },
+        "Link" => {
+            Ok(VTag::Link("vtag".to_string()))
+        },
+        "LoadingLoading" => {
+            Ok(VTag::LoadingLoading("vtag".to_string()))
+        },
+        "Image" => {
+            Ok(VTag::Image("vtag".to_string()))
+        },
+        "Widget" => {
+            Ok(VTag::Widget("vtag".to_string()))
+        },
+        "Carousel" => {
+            Ok(VTag::Carousel("vtag".to_string()))
+        },
+        "Message" => {
+            Ok(VTag::Message("vtag".to_string()))
+        },
+        "MessageBox" => {
+            Ok(VTag::MessageBox("vtag".to_string()))
+        },
+        "Notification" => {
+            Ok(VTag::Notification("vtag".to_string()))
+        },
+        "Pagination" => {
+            Ok(VTag::Pagination("vtag".to_string()))
+        },
+        "Popover" => {
+            Ok(VTag::Popover("vtag".to_string()))
+        },
+        "Progress" => {
+            Ok(VTag::Progress("vtag".to_string()))
+        },
+        "Radio" => {
+            Ok(VTag::Radio("vtag".to_string()))
+        },
+        "RelativeLayout" => {
+            Ok(VTag::RelativeLayout("vtag".to_string()))
+        },
+        "Select" => {
+            Ok(VTag::Select("vtag".to_string()))
+        },
+        "Slider" => {
+            Ok(VTag::Slider("vtag".to_string()))
+        },
+        "Steps" => {
+            Ok(VTag::Steps("vtag".to_string()))
+        },
+        "Switch" => {
+            Ok(VTag::Switch("vtag".to_string()))
+        },
+        "Table" => {
+            Ok(VTag::Table("vtag".to_string()))
+        },
+        "Tag" => {
+            Ok(VTag::Tag("vtag".to_string()))
+        },
+        "TimePicker" => {
+            Ok(VTag::TimePicker("vtag".to_string()))
+        },
+        "Text" => {
+            Ok(VTag::Text("vtag".to_string()))
+        },
+        "TextArea" => {
+            Ok(VTag::TextArea("vtag".to_string()))
+        },
+        "TextInput" => {
+            Ok(VTag::TextInput("vtag".to_string()))
+        },
+        "Tooltip" => {
+            Ok(VTag::Tooltip("vtag".to_string()))
+        },
+        "Transfer" => {
+            Ok(VTag::Transfer("vtag".to_string()))
+        },
+        "Tree" => {
+            Ok(VTag::Tree("vtag".to_string()))
+        },
+        "Video" => {
+            Ok(VTag::Video("vtag".to_string()))
+        },
+
+        "Include" => {
+            Ok(VTag::Include("vtag".to_string()))
+        },
+
+        _ => Err("未知标签".to_string()),
+    }
+}
+
+pub fn get_vnode_attr_by_name(vnode_attr_name: &str, vnode_attr_value: &str) -> Result<VNodeAttr,String>{
+    match vnode_attr_name{
         "width"=>{
-            Some(width(Unit::str_to_unit::<u32>(vnode_value).unwrap()))
+            Ok(width(Unit::str_to_unit::<u32>(vnode_attr_value).unwrap()))
         },
         "height"=>{
-            Some(height(Unit::str_to_unit::<u32>(vnode_value).unwrap()))
+            Ok(height(Unit::str_to_unit::<u32>(vnode_attr_value).unwrap()))
         },
         "x"=>{
-            Some(x(Unit::str_to_unit::<i32>(vnode_value).unwrap()))
+            Ok(x(Unit::str_to_unit::<i32>(vnode_attr_value).unwrap()))
         },
         "y"=>{
-            Some(y(Unit::str_to_unit::<i32>(vnode_value).unwrap()))
+            Ok(y(Unit::str_to_unit::<i32>(vnode_attr_value).unwrap()))
         },
         "gravity"=>{
-            Some(gravity(vnode_value.into()))
+            Ok(gravity(vnode_attr_value.into()))
         },
         "layout_gravity"=>{
-            Some(layout_gravity(vnode_value.into()))
+            Ok(layout_gravity(vnode_attr_value.into()))
         },
         "orientation"=>{
-            Some(orientation(vnode_value.into()))
+            Ok(orientation(vnode_attr_value.into()))
         },
         "margin"=>{
-            Some(margin(vnode_value.into()))
+            Ok(margin(vnode_attr_value.into()))
         },
         "padding"=>{
-            Some(padding(vnode_value.into()))
+            Ok(padding(vnode_attr_value.into()))
         },
         "border"=>{
-            Some(border(vnode_value.into()))
+            Ok(border(vnode_attr_value.into()))
         },
         "color"=>{
-            Some(color(vnode_value.into()))
+            Ok(color(vnode_attr_value.into()))
         },
         "gradient"=>{
-            Some(gradient(vnode_value.into()))
+            Ok(gradient(vnode_attr_value.into()))
         },
         "weight"=>{
-            Some(weight(vnode_value.into()))
+            Ok(weight(vnode_attr_value.into()))
         },
         "background"=>{
-            Some(background(vnode_value.into()))
+            Ok(background(vnode_attr_value.into()))
         },
         _=>{
-            None
+            Err("未匹配".to_string())
         }
     }
 
-    return Option::None
 }
 
 pub fn render(){

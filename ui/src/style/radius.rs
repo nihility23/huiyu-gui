@@ -11,10 +11,10 @@ pub struct Radius{
 impl Default for Radius{
     fn default() -> Radius{
         Radius{
-            top_left: Unit::default(),
-            top_right: Unit::default(),
-            bottom_left: Unit::default(),
-            bottom_right: Unit::default(),
+            top_left: Unit::default::<i32>(),
+            top_right: Unit::default::<i32>(),
+            bottom_left: Unit::default::<i32>(),
+            bottom_right: Unit::default::<i32>(),
         }
     }
 }

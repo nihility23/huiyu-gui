@@ -2,8 +2,11 @@ use std::{env, fs};
 use roxmltree::{Document, Node};
 
 fn main() {
-    println!("Hello, world!");
+    // println!("Hello, world!");
     // parse_xml();
+    let ui_str = include_str!("../xui/main.ui");
+    let tree = ui::vdom::widget_tree::build_ui_tree(ui_str);
+    println!("{}", serde_json::to_string_pretty(ui_str).unwrap());
 }
 
 // fn parse_xml(){
