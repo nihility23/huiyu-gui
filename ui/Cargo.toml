@@ -11,6 +11,8 @@ lazy_static = "1.5.0"
 lombok = { workspace = true }
 rayon = "1.10.0"
 regex = "1.11.1"
+serde = { workspace = true, features = ["derive"] }
+serde_json = {workspace = true}
 sxd-document = {workspace = true}
 
 util = { path = "../util" }

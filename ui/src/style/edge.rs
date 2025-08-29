@@ -1,6 +1,6 @@
 use crate::style::unit::Unit;
 
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Edge{
     pub left:Unit,
     pub right:Unit,

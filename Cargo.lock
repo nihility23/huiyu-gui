@@ -1609,6 +1609,8 @@ dependencies = [
  "lombok",
  "rayon",
  "regex",
+ "serde",
+ "serde_json",
  "sxd-document",
  "util",
 ]

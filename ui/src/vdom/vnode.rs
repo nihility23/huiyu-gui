@@ -1,4 +1,5 @@
 use lombok::{Builder, Data};
+use serde::Serialize;
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -11,7 +12,7 @@ use crate::style::unit::{Unit};
 use crate::vdom::vnode::VNodeAttr::{background, border, color, gravity, height, layout_gravity, margin, padding, weight, width, x, y};
 use crate::vdom::vnode::VNodeAttr::{gradient, orientation};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum VTag{
     Affix(String),
     Badge(String),
@@ -58,10 +59,15 @@ pub enum VTag{
     Tree(String),
     Video(String),
 
+
     Include(String),
+
+    #[default]
+    None
+
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum VNodeAttr{
     width(Unit),
     height(Unit),
@@ -78,13 +84,26 @@ pub enum VNodeAttr{
     color(Color),
     gradient(Gradient),
     weight(u32),
+    #[default]
+    None
 }
-#[derive(Clone,Builder,Data)]
+#[derive(Clone, Builder, Debug)]
 pub struct VNode {
     tag: VTag, // 标签名，如 "div", "span" 等
     key: Option<String>, // 唯一键，用于列表渲染的优化
     props: Vec<VNodeAttr>, // 属性，如 id, class 等
     children: Vec<VNode>, // 子节点
+}
+
+impl Default for VNode{
+    fn default()->VNode{
+        VNode{
+            tag: VTag::default(),
+            key: None,
+            props: Vec::new(),
+            children: Vec::new(),
+        }
+    }
 }
 
 pub fn get_vtag_by_name(vtag_name : &str) -> Result<VTag, String> {
@@ -226,7 +245,7 @@ pub fn get_vtag_by_name(vtag_name : &str) -> Result<VTag, String> {
             Ok(VTag::Include("vtag".to_string()))
         },
 
-        _ => Err("未知标签".to_string()),
+        _ => Err(format!("未知标签: [{}]",vtag_name)),
     }
 }
 
@@ -269,7 +288,7 @@ pub fn get_vnode_attr_by_name(vnode_attr_name: &str, vnode_attr_value: &str) -> 
             Ok(gradient(vnode_attr_value.into()))
         },
         "weight"=>{
-            Ok(weight(vnode_attr_value.into()))
+            Ok(weight(vnode_attr_value.parse::<u32>().unwrap()))
         },
         "background"=>{
             Ok(background(vnode_attr_value.into()))

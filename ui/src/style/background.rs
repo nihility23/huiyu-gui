@@ -5,7 +5,7 @@
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 
-#[derive(Debug,Clone)]
+#[derive(Debug,Clone,PartialEq)]
 pub enum Background{
     color(Color),
     gradient(Gradient),

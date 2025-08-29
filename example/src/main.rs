@@ -4,9 +4,12 @@ use roxmltree::{Document, Node};
 fn main() {
     // println!("Hello, world!");
     // parse_xml();
-    let ui_str = include_str!("../xui/main.ui");
+    let ui_str = include_str!("../xui/main.xui");
     let tree = ui::vdom::widget_tree::build_ui_tree(ui_str);
-    println!("{}", serde_json::to_string_pretty(ui_str).unwrap());
+    match tree {
+        Ok(t) => {println!("{:?}",t)}
+        Err(e) => {println!("{:?}",e)}
+    }
 }
 
 // fn parse_xml(){

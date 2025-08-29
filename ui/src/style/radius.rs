@@ -1,6 +1,6 @@
 use crate::style::unit::Unit;
 
-#[derive(Debug,Copy, Clone)]
+#[derive(Debug,Copy, Clone, PartialEq)]
 pub struct Radius{
     pub top_left: Unit,
     pub top_right: Unit,

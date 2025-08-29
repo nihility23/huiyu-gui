@@ -41,7 +41,8 @@ impl Color {
     }
 
     pub fn parse(str : &str) -> Result<Color,String> {
-        let str = str.replace(' ', "").as_str();
+        let binding = str.replace(' ', "");
+        let str = binding.as_str();
         match str {
             s if s.starts_with("#")=> {return Self::parse_hex(str);}
             s if s.starts_with("rgb")=> {return Self::parse_rgb(str);}
@@ -112,6 +113,14 @@ impl Default for Color {
     }
 }
 
+impl From<&str> for Color {
+    fn from(str : &str) -> Color {
+        if let Ok(col) = Color::parse(str){
+            return col;
+        }
+        Color::default()
+    }
+}
 /// 将HSL颜色值转换为RGB颜色值
 /// h: 色相 (0-360)
 /// s: 饱和度 (0.0-1.0)

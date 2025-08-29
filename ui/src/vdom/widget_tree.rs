@@ -21,7 +21,7 @@ fn parse_ui_vnode(e: &Element)->Result<VNode,String> {
     for attr in e.attributes() {
         println!("属性: {}={}", attr.name().local_part(), attr.value());
         let vnode_attr = get_vnode_attr_by_name(attr.name().local_part(), attr.value());
-        if let Some(vnode_attr) = vnode_attr {
+        if let Ok(vnode_attr) = vnode_attr {
             vnode_attrs.push(vnode_attr);
         }
     }
@@ -34,6 +34,6 @@ fn parse_ui_vnode(e: &Element)->Result<VNode,String> {
         }
     }
 
-    Ok(VNode::builder().tag(vtag).props(vnode_attrs).children(children))
+    Ok(VNode::builder().tag(vtag?).props(vnode_attrs).children(children).build())
 
 }

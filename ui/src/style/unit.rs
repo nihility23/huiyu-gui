@@ -1,10 +1,17 @@
+use lombok::{Builder, Data};
 use util::util::str_util;
 use crate::style::unit::Unit::{Dp, Pt, Px, Xh};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum IntType{
     U32(u32),
     I32(i32),
+}
+
+impl Default for IntType {
+    fn default() -> Self {
+        IntType::U32(0)
+    }
 }
 
 impl IntType {
@@ -58,7 +65,7 @@ impl IntTypeTrait for i32{
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Unit{
     // 像素
     Px(IntType),
@@ -70,6 +77,11 @@ pub enum Unit{
     Xh(IntType),
 }
 
+impl Default for Unit {
+    fn default() -> Self {
+        Xh(IntType::default())
+    }
+}
 
 
 impl Unit{

@@ -1,5 +1,5 @@
 
-#[derive(Default,Debug,Clone)]
+#[derive(Default,Debug,Clone,PartialEq)]
 pub enum Orientation{
     #[default]
     Horizontal,

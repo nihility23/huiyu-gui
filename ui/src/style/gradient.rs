@@ -37,7 +37,7 @@ pub enum GradientType{
 /***
     渐变
  */
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,PartialEq)]
 pub struct Gradient{
     pub x1: i32,
     pub x2: i32,
@@ -47,7 +47,21 @@ pub struct Gradient{
     pub gradient_curve: GradientCurve,
     // 颜色
     pub colors: Vec<Color>,
-    // 颜色到的比例最大1.0最小0.0
+    // 每种颜色覆盖到的比例最大1.0最小0.0
     pub rates: Vec<f32>,
-
 }
+impl From<&str> for Gradient {
+    fn from(s: &str) -> Gradient {
+        Gradient{
+            x1: 0,
+            x2: 0,
+            y1: 0,
+            y2: 0,
+            gradient_curve: GradientCurve::EaseIn,
+            colors: Vec::new(),
+            rates: Vec::new(),
+        }
+    }
+}
+
+

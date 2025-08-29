@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<LinerLayout>
-    <widget>
+<LinearLayout>
+    <Widget>
 
-    </widget>
-    <button width="120" height="30" text="按钮">
+    </Widget>
+    <Button width="120" height="30" text="按钮">
 
-    </button>
-</LinerLayout>
+    </Button>
+</LinearLayout>
