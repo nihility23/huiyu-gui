@@ -1,6 +1,5 @@
-use lombok::{Builder, Data};
-use util::util::str_util;
 use crate::style::unit::Unit::{Dp, Pt, Px, Xh};
+use util::util::str_util;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum IntType{
@@ -10,7 +9,7 @@ pub enum IntType{
 
 impl Default for IntType {
     fn default() -> Self {
-        IntType::U32(0)
+        IntType::I32(0)
     }
 }
 
@@ -27,9 +26,6 @@ impl IntType {
             IntType::U32(x) => *x == 0,
             IntType::I32(x) => *x == 0,
         }
-    }
-    pub fn parse<F>(s: &str) -> IntType{
-        IntType::I32(s.parse().unwrap())
     }
 }
 

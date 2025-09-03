@@ -1605,6 +1605,7 @@ checksum = "a9b2228007eba4120145f785df0f6c92ea538f5a3635a612ecf4e334c8c1446d"
 name = "ui"
 version = "0.0.1"
 dependencies = [
+ "common",
  "lazy_static",
  "lombok",
  "rayon",

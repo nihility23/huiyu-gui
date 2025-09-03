@@ -10,9 +10,7 @@
 
 ‌静态UI叠加‌：用Stack+ZIndex
 ‌动态全局组件‌：用Overlay/OverlayEntry
-‌性能优化‌：用ClipRRect或PictureLayer‌
-4
-5。
-‌状态隔离‌：用OverlayPortal‌
+‌性能优化‌：用ClipRRect或PictureLayer
+‌状态隔离‌：用OverlayPortal
 
 

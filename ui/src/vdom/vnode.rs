@@ -1,5 +1,6 @@
 use lombok::{Builder, Data};
 use serde::Serialize;
+use common::error::error::{Error, UiError};
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -9,6 +10,7 @@ use crate::style::margin::Margin;
 use crate::style::orientation::Orientation;
 use crate::style::padding::Padding;
 use crate::style::unit::{Unit};
+use crate::vdom::vnode::LayoutUnit::match_parent;
 use crate::vdom::vnode::VNodeAttr::{background, border, color, gravity, height, layout_gravity, margin, padding, weight, width, x, y};
 use crate::vdom::vnode::VNodeAttr::{gradient, orientation};
 
@@ -27,7 +29,7 @@ pub enum VTag{
     Divider(String),
     Dropdown(String),
     Font(String),
-    Grid(String),
+    Grid(String),// row,col
     GridLayout(String),
     Html(String),
     LinearLayout(String),
@@ -67,10 +69,24 @@ pub enum VTag{
 
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum LayoutUnit{
+    match_parent,
+    wrap_content,
+    exact_value(Unit),
+    None,
+}
+
+impl Default for LayoutUnit {
+    fn default() -> Self {
+        LayoutUnit::None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum VNodeAttr{
-    width(Unit),
-    height(Unit),
+    width(LayoutUnit),
+    height(LayoutUnit),
     x(Unit),
     y(Unit),
     id(String),
@@ -87,6 +103,11 @@ pub enum VNodeAttr{
     #[default]
     None
 }
+
+impl VNodeAttr{
+
+}
+
 #[derive(Clone, Builder, Debug)]
 pub struct VNode {
     tag: VTag, // 标签名，如 "div", "span" 等
@@ -103,6 +124,69 @@ impl Default for VNode{
             props: Vec::new(),
             children: Vec::new(),
         }
+    }
+}
+
+impl VNode{
+    fn check_layout_attrs(&self)->Result<bool, Error>{
+        // 布局可以直接指定宽高，可以根据内容，可以根据权重，可以铺满父组件
+        // self.props.iter().map(|item|{item.})
+
+
+        Err(Error::UiError("属性缺失".to_string()))
+    }
+    fn check_attrs(&self)->Result<bool, Error>{
+        match self.tag {
+            VTag::Affix(_)=>{}
+            VTag::Badge(_)=>{}
+            VTag::Breadcrumb(_)=>{}
+            VTag::Button(_)=>{}
+            VTag::Canvas(_)=>{}
+            VTag::CheckBox(_)=>{}
+            VTag::Color(_)=>{}
+            VTag::DatePicker(_)=>{}
+            VTag::DateTimePicker(_)=>{}
+            VTag::Dialog(_)=>{}
+            VTag::Divider(_)=>{}
+            VTag::Dropdown(_)=>{}
+            VTag::Font(_)=>{}
+            VTag::Grid(_)=>{}
+            VTag::GridLayout(_)=>{}
+            VTag::Html(_)=>{}
+            VTag::LinearLayout(_)=>{}
+            VTag::Link(_)=>{}
+            VTag::LoadingLoading(_)=>{}
+            VTag::Image(_)=>{}
+            VTag::Widget(_)=>{}
+            VTag::Carousel(_)=>{}
+            VTag::Message(_)=>{}
+            VTag::MessageBox(_)=>{}
+            VTag::Notification(_)=>{}
+            VTag::Pagination(_)=>{}
+            VTag::Popover(_)=>{}
+            VTag::Progress(_)=>{}
+            VTag::Radio(_)=>{}
+            VTag::RelativeLayout(_)=>{}
+            VTag::Select(_)=>{}
+            VTag::Slider(_)=>{}
+            VTag::Steps(_)=>{}
+            VTag::Switch(_)=>{}
+            VTag::Table(_)=>{}
+            VTag::Tag(_)=>{}
+            VTag::TimePicker(_)=>{}
+            VTag::Text(_)=>{}
+            VTag::TextArea(_)=>{}
+            VTag::TextInput(_)=>{}
+            VTag::Tooltip(_)=>{}
+            VTag::Transfer(_)=>{}
+            VTag::Tree(_)=>{}
+            VTag::Video(_)=>{}
+            VTag::Include(_)=>{}
+            _=>{}
+        }
+
+
+        Err(Error::UiError("属性缺失".to_string()))
     }
 }
 
