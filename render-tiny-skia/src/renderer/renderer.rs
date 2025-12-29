@@ -72,7 +72,7 @@ impl Renderer for TinySkiaRenderer{
     }
 
     fn draw_shape(&mut self, shape: Shape) {
-        self.shapes.push(shape);
+        self.layers[0].shapes.push(shape);
     }
 }
 
@@ -81,7 +81,7 @@ impl TinySkiaRenderer{
         Self{
             width,
             height,
-            shapes: vec![],
+            layers: vec![],
             pixmap: Pixmap::new(width, height).unwrap(),
         }
     }
@@ -90,7 +90,7 @@ impl TinySkiaRenderer{
     fn merge_and_render(&self, pixmap_mut: &mut PixmapMut) {
         // 能合并的图形为相同颜色和相同线条的图形
 
-        for shape in self.shapes.iter(){
+        for layer in self.layers.iter(){
 
             // match shape {
             //     Shape::Rectangle(rectangle) => { Self::draw_rectangle(pixmap_mut,&(rectangle.0),&rectangle.1)}

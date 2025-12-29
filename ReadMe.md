@@ -1,8 +1,36 @@
+#### 整体实现思路及效果
+
+-[ ] 1.ui文件，xml形式
+-[ ] 2.xml布局强烈参考android布局方式，增加一些border等没有的属性，方便用户配置
+-[ ] 3.ui树，解析用户配置的ui
+-[ ] 4.根据ui树(组件层级属性描述信息)，生成实际功能的对象树，携带逻辑和渲染
+-[ ] 5.渲染和组件要组织好关系，能最大节省空间和性能，复用相关
+-[ ] 6.web导出方式要考虑
+-[ ] 7.嵌入html，目前没啥思路，webview不好处理事件
+-[ ] 8.多图层渲染混合
+-[ ] 9.不支持继承，使用组合复用，组合按钮等有button有text，对外布局考虑
+
+
+问题：开发方式可选如下：
+1.android(逻辑通过java代码,ui通过代码显示加载)
+2.qt(逻辑通过非脚本，ui通过宏自动嵌入widget类)
+3.vue(界面逻辑通过脚本,仿造后分三个关联文件：a.ui,a.rs,a.sty)
+4.makepad(打包工具扩展)
+5.cocos(每个平台有自己的文件夹)
+总结：
+上面5种方式各有优略，vue方式rs不适合脚本嵌入，qt和android方式，动态更新不方便，cocos每个平台单独开发，容易混乱
+普通项目：则android方式，但是ui文件不好处理
+自定义项目格式：打包费劲，框架引入不方便，自定义打包工具得非常完善
+
+cocos那种适合不通平台功能差不多，但是ui布局相差较大的项目,典型不同就是横屏和竖屏展现要不同
+其他类型的，布局不考虑的情况，每个文件夹这种麻烦，有些逻辑可能分不通平台情况下不通处理，如调用硬件等
+不分文件夹，可能出现代码非常混乱
+
 #### 跨平台
-web: WebAssembly
-windows/linux/macOs: tiny-skia
-android: tiny-skia桥接(jni)
-ios: tiny-skia桥接(objc/swift)
+-  web: WebAssembly
+-  windows/linux/macOs: tiny-skia
+-  android: tiny-skia桥接(jni)
+-  ios: tiny-skia桥接(objc/swift)
 
 #### 涉及到的开源库
 - tiny-sika

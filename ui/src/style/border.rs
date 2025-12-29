@@ -1,4 +1,4 @@
-
+use std::default::Default;
 
 /***
     边框
@@ -9,7 +9,7 @@
 use lombok::Builder;
 use crate::style::color::Color;
 use crate::style::radius::Radius;
-use crate::style::unit::{IntType, Unit};
+use crate::style::unit::{Unit};
 
 #[derive(Debug, Clone,PartialEq)]
 pub struct Dash{
@@ -40,15 +40,15 @@ pub struct Border{
 impl From<&str> for Border {
     fn from(value: &str) -> Self {
         let vs = value.split(" ").collect::<Vec<&str>>();
-        Border::builder().width(Unit::str_to_unit::<i32>(vs[0]).expect("REASON")).build()
+        Border::builder().width(Unit::str_to_unit(vs[0]).expect("REASON")).build()
     }
 }
 
 impl Default for Dash{
     fn default()->Self{
         Self{
-            dash_array: vec![Unit::Px(IntType::I32(5)),Unit::Px(IntType::I32(5))],
-            dash_offset: Unit::Px(IntType::I32(5)),
+            dash_array: vec![Unit::Px(5),Unit::Px(5)],
+            dash_offset: Unit::Px(5),
         }
     }
 }
@@ -61,7 +61,7 @@ impl Default for LineStyle{
 impl Default for Border {
     fn default() -> Self {
         Self{
-            width:Unit::default::<i32>(),
+            width:Unit::default(),
             color: Color{red:0,green:0,blue:0,alpha:0},
             radius: Radius::default(),
             line_style: LineStyle::Solid,

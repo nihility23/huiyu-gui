@@ -42,7 +42,7 @@ impl Window{
         let buffer = self.surface.buffer_mut().unwrap();
         let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
         let circle = Circle::new(Point::new(100,200),20);
-        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(Unit::Px(10),Unit::Px(10),Unit::Px(10),Unit::Px(10)));
+        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into())));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));

@@ -1,6 +1,7 @@
 use lombok::{Builder, Data};
 use serde::Serialize;
-use common::error::error::{Error, UiError};
+use common::error::error::{Error, };
+use common::error::error::Error::UiError;
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -335,17 +336,17 @@ pub fn get_vtag_by_name(vtag_name : &str) -> Result<VTag, String> {
 
 pub fn get_vnode_attr_by_name(vnode_attr_name: &str, vnode_attr_value: &str) -> Result<VNodeAttr,String>{
     match vnode_attr_name{
-        "width"=>{
-            Ok(width(Unit::str_to_unit::<u32>(vnode_attr_value).unwrap()))
-        },
-        "height"=>{
-            Ok(height(Unit::str_to_unit::<u32>(vnode_attr_value).unwrap()))
-        },
+        // "width"=>{
+        //     Ok(width(Unit::str_to_unit(vnode_attr_value).unwrap()))
+        // },
+        // "height"=>{
+        //     Ok(height(Unit::str_to_unit(vnode_attr_value).unwrap()))
+        // },
         "x"=>{
-            Ok(x(Unit::str_to_unit::<i32>(vnode_attr_value).unwrap()))
+            Ok(x(Unit::str_to_unit(vnode_attr_value).unwrap()))
         },
         "y"=>{
-            Ok(y(Unit::str_to_unit::<i32>(vnode_attr_value).unwrap()))
+            Ok(y(Unit::str_to_unit(vnode_attr_value).unwrap()))
         },
         "gravity"=>{
             Ok(gravity(vnode_attr_value.into()))
