@@ -8,12 +8,12 @@ pub struct Color{
 }
 
 pub enum ColorType{
-    rgb(u8, u8, u8, u8),
-    rgba(u8, u8, u8, u8),
-    hsl(Color, Color, Color),
-    hsla(Color, Color, Color, Color),
-    hex(Color, Color, Color),
-    hexa(Color, Color, Color, Color),
+    RGB,
+    RGBA,
+    HSL,
+    HSLA,
+    HEX,
+    HEXA,
 }
 
 impl Color {

@@ -8,9 +8,6 @@ pub struct Edge{
     pub bottom:Unit,
 }
 
-pub(crate) type Margin = Edge;
-pub(crate) type Padding = Edge;
-
 impl Edge{
     pub fn new(left:&str,right:&str,top:&str,bottom:&str) -> Self{
         Self{

@@ -1,6 +1,3 @@
-use std::{env, fs};
-use roxmltree::{Document, Node};
-
 fn main() {
     // println!("Hello, world!");
     // parse_xml();

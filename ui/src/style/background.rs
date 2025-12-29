@@ -7,9 +7,9 @@ use crate::style::gradient::Gradient;
 
 #[derive(Debug,Clone,PartialEq)]
 pub enum Background{
-    color(Color),
-    gradient(Gradient),
-    image_url(String),
+    Color(Color),
+    Gradient(Gradient),
+    ImageUrl(String),
 }
 
 impl From<&str> for Background {
@@ -17,12 +17,12 @@ impl From<&str> for Background {
         // if Color::is_color(s.trim()) {
         //     return
         // }
-        Background::color(Color::default())
+        Background::Color(Color::default())
     }
 }
 
 impl Default for Background {
     fn default() -> Background {
-        Background::color(Color::default())
+        Background::Color(Color::default())
     }
 }

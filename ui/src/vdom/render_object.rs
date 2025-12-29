@@ -29,5 +29,5 @@ pub trait  RenderObject{
     /**
      * 触摸检查
      */
-    fn hit_test(&self);
+    fn hit_check(&self);
 }

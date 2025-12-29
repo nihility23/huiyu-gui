@@ -8,3 +8,4 @@ documentation.workspace = true
 
 [dependencies]
 ui={path = "../ui"}
+serde = { version = "1.0.219", features = ["derive"] }

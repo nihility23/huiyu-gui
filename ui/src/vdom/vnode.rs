@@ -1,7 +1,3 @@
-use lombok::{Builder, Data};
-use serde::Serialize;
-use common::error::error::{Error, };
-use common::error::error::Error::UiError;
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -10,10 +6,9 @@ use crate::style::gravity::Gravity;
 use crate::style::margin::Margin;
 use crate::style::orientation::Orientation;
 use crate::style::padding::Padding;
-use crate::style::unit::{Unit};
-use crate::vdom::vnode::LayoutUnit::match_parent;
-use crate::vdom::vnode::VNodeAttr::{background, border, color, gravity, height, layout_gravity, margin, padding, weight, width, x, y};
-use crate::vdom::vnode::VNodeAttr::{gradient, orientation};
+use crate::style::unit::Unit;
+use common::error::error::Error;
+use lombok::Builder;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum VTag{
@@ -72,9 +67,9 @@ pub enum VTag{
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutUnit{
-    match_parent,
-    wrap_content,
-    exact_value(Unit),
+    MatchParent,
+    WrapContent,
+    ExactValue(Unit),
     None,
 }
 
@@ -84,23 +79,28 @@ impl Default for LayoutUnit {
     }
 }
 
+impl LayoutUnit{
+
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum VNodeAttr{
-    width(LayoutUnit),
-    height(LayoutUnit),
-    x(Unit),
-    y(Unit),
-    id(String),
-    gravity(Gravity),
-    layout_gravity(Gravity),
-    orientation(Orientation),
-    margin(Margin),
-    padding(Padding),
-    border(Border),
-    background(Background),
-    color(Color),
-    gradient(Gradient),
-    weight(u32),
+    Width(LayoutUnit),
+    Height(LayoutUnit),
+    X(Unit),
+    Y(Unit),
+    Id(String),
+    Gravity(Gravity),
+    LayoutGravity(Gravity),
+    Orientation(Orientation),
+    Margin(Margin),
+    Padding(Padding),
+    Border(Border),
+    Background(Background),
+    Color(Color),
+    Gradient(Gradient),
+    Weight(u32),
+    LayoutWidth(LayoutUnit),
     #[default]
     None
 }
@@ -342,41 +342,44 @@ pub fn get_vnode_attr_by_name(vnode_attr_name: &str, vnode_attr_value: &str) -> 
         // "height"=>{
         //     Ok(height(Unit::str_to_unit(vnode_attr_value).unwrap()))
         // },
+        "layout_width"=>{
+            Ok(VNodeAttr::LayoutWidth(LayoutUnit::WrapContent))
+        },
         "x"=>{
-            Ok(x(Unit::str_to_unit(vnode_attr_value).unwrap()))
+            Ok(VNodeAttr::X(Unit::str_to_unit(vnode_attr_value).unwrap()))
         },
         "y"=>{
-            Ok(y(Unit::str_to_unit(vnode_attr_value).unwrap()))
+            Ok(VNodeAttr::Y(Unit::str_to_unit(vnode_attr_value).unwrap()))
         },
         "gravity"=>{
-            Ok(gravity(vnode_attr_value.into()))
+            Ok(VNodeAttr::Gravity(vnode_attr_value.into()))
         },
         "layout_gravity"=>{
-            Ok(layout_gravity(vnode_attr_value.into()))
+            Ok(VNodeAttr::LayoutGravity(vnode_attr_value.into()))
         },
         "orientation"=>{
-            Ok(orientation(vnode_attr_value.into()))
+            Ok(VNodeAttr::Orientation(vnode_attr_value.into()))
         },
         "margin"=>{
-            Ok(margin(vnode_attr_value.into()))
+            Ok(VNodeAttr::Margin(vnode_attr_value.into()))
         },
         "padding"=>{
-            Ok(padding(vnode_attr_value.into()))
+            Ok(VNodeAttr::Padding(vnode_attr_value.into()))
         },
         "border"=>{
-            Ok(border(vnode_attr_value.into()))
+            Ok(VNodeAttr::Border(vnode_attr_value.into()))
         },
         "color"=>{
-            Ok(color(vnode_attr_value.into()))
+            Ok(VNodeAttr::Color(vnode_attr_value.into()))
         },
         "gradient"=>{
-            Ok(gradient(vnode_attr_value.into()))
+            Ok(VNodeAttr::Gradient(vnode_attr_value.into()))
         },
         "weight"=>{
-            Ok(weight(vnode_attr_value.parse::<u32>().unwrap()))
+            Ok(VNodeAttr::Weight(vnode_attr_value.parse::<u32>().unwrap()))
         },
         "background"=>{
-            Ok(background(vnode_attr_value.into()))
+            Ok(VNodeAttr::Background(vnode_attr_value.into()))
         },
         _=>{
             Err("未匹配".to_string())
@@ -386,9 +389,5 @@ pub fn get_vnode_attr_by_name(vnode_attr_name: &str, vnode_attr_value: &str) -> 
 }
 
 pub fn render(){
-
-}
-
-pub fn diff(node1: &VNode, node2: &VNode) {
 
 }
