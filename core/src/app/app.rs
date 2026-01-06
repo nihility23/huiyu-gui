@@ -1,4 +1,4 @@
-use crate::window::window::Window;
+use crate::window::window::{Window, WindowAttr};
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -68,7 +68,7 @@ impl Application{
         self.windows.insert(rc_win.clone().id().into(),Window{
             winit_window:rc_win.clone(),
             surface:Surface::new(&ctx, rc_win.clone()).unwrap(),
-            title: String::new(),
+            window_attr: WindowAttr::new(),
             renderer: Box::new(renderer::create_render(800,600)),
             main_widget: Widget::new(),
         });

@@ -16,16 +16,44 @@ use ui::style::unit::Unit;
 use util::util::time_util;
 use crate::component::widget::widget::Widget;
 
+
 type WindowItem = Rc<WinitWindow>;
+
+pub struct WindowAttr{
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+impl WindowAttr{
+    pub fn new()->Self{
+        Self{
+            title:String::new(),
+            width:0,
+            height:0,
+            min_width:0,
+            min_height:0,
+            max_width:0,
+            max_height:0,
+        }
+    }
+}
+
 
 pub struct Window{
     pub winit_window: WindowItem,
     pub surface: Surface<WindowItem,WindowItem>,
-    pub title: String,
     pub renderer: Box<dyn Renderer<Item = WindowItem>>,
-
     pub main_widget : Widget,
+    pub window_attr: WindowAttr
 }
+
+
+
 impl Window{
     pub fn draw(&mut self){
         let (width, height) = {
@@ -61,7 +89,7 @@ impl Window{
     }
 
     pub fn with_title(mut self, title: &str) -> Self{
-        self.title = title.to_string();
+        self.window_attr.title = title.to_string();
         self
     }
 
