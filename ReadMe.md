@@ -1,22 +1,25 @@
 #### 整体实现思路及效果
 
--[ ] 1.ui文件，xml形式
--[ ] 2.xml布局强烈参考android布局方式，增加一些border等没有的属性，方便用户配置
--[ ] 3.ui树，解析用户配置的ui
--[ ] 4.根据ui树(组件层级属性描述信息)，生成实际功能的对象树，携带逻辑和渲染
--[ ] 5.渲染和组件要组织好关系，能最大节省空间和性能，复用相关
--[ ] 6.web导出方式要考虑
--[ ] 7.嵌入html，目前没啥思路，webview不好处理事件
--[ ] 8.多图层渲染混合
--[ ] 9.不支持继承，使用组合复用，组合按钮等有button有text，对外布局考虑
+  - [ ] 1.ui文件，xml形式
+  - [ ] 2.xml布局强烈参考android布局方式，增加一些border等没有的属性，方便用户配置
+  - [ ] 3.ui树，解析用户配置的ui
+  - [ ] 4.根据ui树(组件层级属性描述信息)，生成实际功能的对象树，携带逻辑和渲染
+  - [ ] 5.渲染和组件要组织好关系，能最大节省空间和性能，复用相关
+  - [ ] 6.web导出通过wasm方式导出wasm文件
+  - [ ] 7.嵌入html，将来考虑wry等webview方式，可用性有待测试
+  - [ ] 8.多图层渲染混合
+  - [ ] 9.不支持继承，使用组合复用，组合按钮等有button有text，对外布局考虑
+  - [ ] 10.自定义控件
+  - [ ] 11.控件的整体api考虑
 
 
 问题：开发方式可选如下：
-1.android(逻辑通过java代码,ui通过代码显示加载)
-2.qt(逻辑通过非脚本，ui通过宏自动嵌入widget类)
-3.vue(界面逻辑通过脚本,仿造后分三个关联文件：a.ui,a.rs,a.sty)
-4.makepad(打包工具扩展)
-5.cocos(每个平台有自己的文件夹)
+- [ ] 1.android(逻辑通过java代码,ui通过代码显示加载)
+- [ ] 2.qt(逻辑通过非脚本，ui通过宏自动嵌入widget类)
+- [ ] 3.vue(界面逻辑通过脚本,仿造后分三个关联文件：a.ui,a.rs,a.sty)
+- [ ] 4.makepad(打包工具扩展)
+- [ ] 5.cocos(每个平台有自己的文件夹)不考虑
+
 总结：
 上面5种方式各有优略，vue方式rs不适合脚本嵌入，qt和android方式，动态更新不方便，cocos每个平台单独开发，容易混乱
 普通项目：则android方式，但是ui文件不好处理
@@ -28,25 +31,26 @@ cocos那种适合不通平台功能差不多，但是ui布局相差较大的项�
 
 #### 跨平台
 -  web: WebAssembly
--  windows/linux/macOs: tiny-skia
--  android: tiny-skia桥接(jni)
--  ios: tiny-skia桥接(objc/swift)
+-  windows/linux/macOs: winit
+-  android: winit
+-  ios: winit
 
 #### 涉及到的开源库
 - tiny-sika
 - winit
 - softbuffer 
 - quick-xml
-- ab_glyph
+- cosmic-text
+
 
 
 #### 即将实现的组件
 
 - [ ] 窗口类
   - [ ] modal
-  - [ ] dialog
-    - [ ] file_dialog
-  - [ ] window
+  - [ ] dialog 
+    - [ ] file_dialog 文件选择框，跨平台时候注意
+  - [ ] window 内置winit的window实现跨平台
 
 
 
@@ -58,7 +62,7 @@ cocos那种适合不通平台功能差不多，但是ui布局相差较大的项�
     - [ ] absolute_layout 绝对布局
     - [ ] relative_layout 相对布局
     - [ ] frame_layout 帧布局
-  - [ ] spacer 空白条
+  - [ ] spacer 空白条，类似qt中的弹簧
   - [ ] splitter 拆分
 
 
@@ -101,9 +105,10 @@ cocos那种适合不通平台功能差不多，但是ui布局相差较大的项�
 
 
 - [ ] 绘图渲染类
-  - [ ] canvas
-  - [ ] theme
-  - [ ] sytle
+  - [ ] canvas 收集绘制命令
+  - [ ] theme  主题
+  - [ ] sytle  样式
+  - [ ] render 真实绘制
   
 
 - [ ] 操作类
