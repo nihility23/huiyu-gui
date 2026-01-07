@@ -6,7 +6,7 @@ use ui::style::color_style::ColorStyle;
 
 pub struct TinySkiaCanvas {
     pixmap: Pixmap,
-    canvas_state: CanvasState,
+    canvas_state: Vec<CanvasState>,
 }
 
 impl TinySkiaCanvas {
@@ -14,7 +14,7 @@ impl TinySkiaCanvas {
         let pixmap = Pixmap::new(width, height).unwrap();
         Self{
             pixmap,
-            canvas_state: CanvasState::default(),
+            canvas_state: Vec::new(),
         }
     }
 }

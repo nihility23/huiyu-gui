@@ -1,16 +1,17 @@
 use ui::style::border::LineStyle;
 use ui::style::color_style::ColorStyle;
 use crate::rect::Rect;
-use crate::transformation::{Rotation, Scale, Transform};
+use crate::transform::Transform;
 
+/***
+    绘制相关所有属性，类似画笔
+ */
 #[derive(Debug, Clone)]
 pub struct DrawAttr{
     pub stroke_attr: Option<StrokeAttr>,
     pub fill_attr: Option<FillAttr>,
     pub clip_mask: Option<Rect>,
     pub transform: Option<Transform>,
-    pub scale: Option<Scale>,
-    pub rotate: Option<Rotation>,
 }
 
 #[derive(Debug,Clone)]
@@ -75,8 +76,6 @@ impl DrawAttr {
             fill_attr: None,
             clip_mask: None,
             transform: None,
-            scale: None,
-            rotate: None,
         }
     }
 

@@ -5,5 +5,5 @@ pub mod image;
 pub mod shape;
 pub mod attr;
 pub mod rect;
-mod transformation;
-mod size;
+pub mod size;
+pub mod transform;
