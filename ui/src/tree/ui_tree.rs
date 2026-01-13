@@ -1,4 +1,4 @@
-use crate::vdom::vnode::{VNode,get_vnode_attr_by_name, get_vtag_by_name};
+use crate::tree::vnode::{VNode, get_vnode_attr_by_name, get_vtag_by_name};
 use sxd_document::dom::Element;
 use sxd_document::parser;
 

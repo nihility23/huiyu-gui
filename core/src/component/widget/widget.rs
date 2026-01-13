@@ -1,4 +1,5 @@
-use crate::component::layout::layout_base::LayoutBase;
+use crate::operation::drawable::Drawable;
+use crate::component::layout::layout_base::{Layout, LayoutBase, LayoutMode};
 use graphics::image::Image;
 use ui::style::background::Background;
 use ui::style::border::Border;
@@ -12,16 +13,7 @@ use ui::style::radius::Radius;
 use ui::style::size::{Size};
 use ui::style::unit::{Unit};
 
-pub trait Drawable{
-    // 绘图三部曲
-    fn measure(&mut self)->Size;
-
-    fn layout(&mut self)->Position;
-
-    fn draw(&mut self);
-}
-
-pub trait WidgetBase : Drawable{
+pub trait WidgetBase : Drawable {
     // 用户设置区域
     fn set_id(&mut self,id:i64);
 
@@ -139,8 +131,7 @@ pub struct Widget {
     // 唯一id
     id: i64,
     // 父对象
-    parent: Option<Box<dyn WidgetBase>>,
-
+    // parent: Option<&'a Layout>,
     // 用户直接配置
     //// 布局相关
     layout_base: Option<LayoutBase>,
@@ -150,17 +141,13 @@ pub struct Widget {
     background: Option<Background>,
     //// 边框
     border: Option<Border>,
-
-    // 布局后计算的位置和大小
-    // real_size: Bounds,
-
 }
 
 impl Widget{
     pub fn new()->Self{
         Self{
             id:0,
-            parent: None,
+            // parent: None,
             layout_base: None,
             bounds: None,
             background: None,
@@ -491,7 +478,7 @@ impl Widget{
 // }
 
 impl Drawable for Widget {
-    fn measure(&mut self) -> Size {
+    fn measure(&mut self, width_mode: LayoutMode, height_mode: LayoutMode) -> Size {
         todo!()
     }
 

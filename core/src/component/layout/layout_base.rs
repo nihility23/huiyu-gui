@@ -4,16 +4,24 @@ use ui::style::margin::Margin;
 use ui::style::padding::Padding;
 use ui::style::size::Size;
 use crate::component::layout::absolute_layout::AbsoluteLayout;
+use crate::component::layout::constraint_layout::ConstraintLayout;
 use crate::component::layout::grid_layout::GridLayout;
 use crate::component::layout::linear_layout::LinearLayout;
 use crate::component::layout::relative_layout::RelativeLayout;
-
+use crate::component::widget::widget::WidgetBase;
 
 pub enum Layout{
     LinearLayout(LinearLayout),
     RelativeLayout(RelativeLayout),
     GridLayout(GridLayout),
     AbsoluteLayout(AbsoluteLayout),
+    ConstraintLayout(ConstraintLayout)
+}
+
+pub enum LayoutNode{
+    Layout(Layout),
+    Widget(Box<dyn WidgetBase>),
+    None
 }
 
 #[derive(Default)]
@@ -28,6 +36,9 @@ pub struct LayoutBase{
     pub max_size: Option<Size>,
 }
 
-pub trait LayoutTrait{
-    fn computeBounds(base_bounds: Bounds)->Bounds;
+
+pub enum LayoutMode{
+    Exactly(u32),
+    AtMost(u32),
+    None
 }

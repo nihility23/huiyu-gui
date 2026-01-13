@@ -19,3 +19,5 @@ pub fn ui_extend_macro(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     expanded.into()
 }
+
+// widget宏，扩展WidgetBase的接口，内置一个Widget对象，用于存储相关配置

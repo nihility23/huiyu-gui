@@ -8,6 +8,7 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
+use crate::component::layout::layout_base::LayoutNode;
 use crate::component::widget::widget::Widget;
 use crate::renderer::renderer;
 
@@ -70,7 +71,7 @@ impl Application{
             surface:Surface::new(&ctx, rc_win.clone()).unwrap(),
             window_attr: WindowAttr::new(),
             renderer: Box::new(renderer::create_render(800,600)),
-            main_widget: Widget::new(),
+            root: LayoutNode::None,
         });
 
     }

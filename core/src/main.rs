@@ -6,6 +6,7 @@ mod window;
 mod renderer;
 
 mod component;
+mod operation;
 
 
 fn main() {

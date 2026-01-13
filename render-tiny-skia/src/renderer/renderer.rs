@@ -81,7 +81,7 @@ impl TinySkiaRenderer{
         Self{
             width,
             height,
-            layers: vec![],
+            layers: vec![Layer::new(width,height,vec![])],
             pixmap: Pixmap::new(width, height).unwrap(),
         }
     }

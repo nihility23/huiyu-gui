@@ -1,18 +1,37 @@
-use crate::component::layout::layout_base::LayoutBase;
-use crate::component::widget::widget::WidgetBase;
+use crate::component::layout::layout_base::{Layout, LayoutBase, LayoutMode, LayoutNode};
 use ui::style::orientation::Orientation;
+use ui::style::position::Position;
+use ui::style::size::Size;
+use crate::operation::drawable::Drawable;
 
 pub struct LinearLayout{
     pub layout_base: LayoutBase,
     pub orientation: Orientation,
-    pub widgets: Vec<Box<dyn WidgetBase>>
+    pub layout_nodes: Vec<LayoutNode>
+}
+
+impl Drawable for LinearLayout{
+    fn measure(&mut self, width_mode: LayoutMode, height_mode: LayoutMode) -> Size {
+        // 计算宽高
+        
+        
+        return Size{}
+    }
+
+    fn layout(&mut self) -> Position {
+        todo!()
+    }
+
+    fn draw(&mut self) {
+        todo!()
+    }
 }
 
 impl LinearLayout{
     pub fn new() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Horizontal,
-            widgets : Vec::new(),
+            layout_nodes : Vec::new(),
             layout_base: Default::default(),
         }
     }
@@ -20,7 +39,7 @@ impl LinearLayout{
     pub fn new_vertical_layout() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Vertical,
-            widgets : Vec::new(),
+            layout_nodes : Vec::new(),
             layout_base: Default::default(),
         }
     }
@@ -28,7 +47,7 @@ impl LinearLayout{
     pub fn new_horizontal_layout() -> LinearLayout{
         LinearLayout{
             orientation: Orientation::Vertical,
-            widgets : Vec::new(),
+            layout_nodes : Vec::new(),
             layout_base: Default::default(),
         }
     }

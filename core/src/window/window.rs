@@ -14,6 +14,7 @@ use ui::style::color_style::ColorStyle;
 use ui::style::radius::Radius;
 use ui::style::unit::Unit;
 use util::util::time_util;
+use crate::component::layout::layout_base::LayoutNode;
 use crate::component::widget::widget::Widget;
 
 
@@ -48,7 +49,7 @@ pub struct Window{
     pub winit_window: WindowItem,
     pub surface: Surface<WindowItem,WindowItem>,
     pub renderer: Box<dyn Renderer<Item = WindowItem>>,
-    pub main_widget : Widget,
+    pub root : LayoutNode,
     pub window_attr: WindowAttr
 }
 
