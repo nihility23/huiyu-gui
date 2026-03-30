@@ -53,8 +53,6 @@ pub struct Window{
     pub window_attr: WindowAttr
 }
 
-
-
 impl Window{
     pub fn draw(&mut self){
         let (width, height) = {

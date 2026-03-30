@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use graphics::basic_shape::arc::Arc;
 use graphics::basic_shape::circle::Circle;
@@ -12,6 +13,7 @@ use graphics::shape::Shape;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
 use std::rc::Rc;
+use std::time::Instant;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
 use winit::window::Window;
 use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
@@ -25,7 +27,7 @@ pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
     layers: Vec<Layer>,
-    pixmap: Pixmap,
+    pixmap: RefCell<Pixmap>,
 }
 
 impl Renderer for TinySkiaRenderer{
@@ -36,36 +38,26 @@ impl Renderer for TinySkiaRenderer{
         }
         self.width = width;
         self.height = height;
-        self.pixmap = Pixmap::new(width, height).unwrap();
+        self.pixmap = RefCell::new(Pixmap::new(width, height).unwrap());
     }
-    fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
-        let s1 = time_util::get_current_timestamp();
-        // let mut pixmap_mut = self.pixmap.as_mut();
-        let s2 = time_util::get_current_timestamp();
-        println!("create pixmap_mut cost {:.3?} ms",(s2 - s1));
-        let mut pixmap_mut = PixmapMut::from_bytes(
-            bytemuck::cast_slice_mut(&mut buffer),
-            self.width,
-            self.height,
-        ).unwrap();
-        // self.merge_and_render(&mut pixmap_mut);
+    fn render(&mut self, buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
+        let start = Instant::now();
         for layer in self.layers.iter(){
-            let s1 = time_util::get_current_time_micros();
             for shape in layer.shapes.iter(){
                 match shape {
-                    Shape::Rectangle(rectangle) => { Self::draw_rectangle(&mut pixmap_mut,&(rectangle.0),&rectangle.1)}
-                    Shape::Polygon(polygon) => {Self::draw_polygon(&mut pixmap_mut,&(polygon.0),&polygon.1)}
-                    Shape::Triangle(triangle) => {Self::draw_triangle(&mut pixmap_mut,&(triangle.0),&triangle.1)}
-                    Shape::Circle(circle) => {Self::draw_circle(&mut pixmap_mut,&(circle.0),&circle.1)}
-                    Shape::Line(line) => {Self::draw_line(&mut pixmap_mut,&(line.0),&line.1)}
-                    Shape::Arc(arc) => {Self::draw_arc(&mut pixmap_mut,&(arc.0),&arc.1)}
-                    Shape::Ellipse(ellipse) => {Self::draw_ellipse(&mut pixmap_mut,&(ellipse.0),&ellipse.1)}
-                    Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(&mut pixmap_mut,&(ellipseA.0),&ellipseA.1)}
-                    Shape::Sector(sector) => {Self::draw_sector(&mut pixmap_mut,&(sector.0),&sector.1)}
+                    Shape::Rectangle(rectangle) => { self.draw_rectangle(&(rectangle.0),&rectangle.1)}
+                    Shape::Polygon(polygon) => {self.draw_polygon(&(polygon.0),&polygon.1)}
+                    Shape::Triangle(triangle) => {self.draw_triangle(&(triangle.0),&triangle.1)}
+                    Shape::Circle(circle) => {self.draw_circle(&(circle.0),&circle.1)}
+                    Shape::Line(line) => {self.draw_line(&(line.0),&line.1)}
+                    Shape::Arc(arc) => {self.draw_arc(&(arc.0),&arc.1)}
+                    Shape::Ellipse(ellipse) => {self.draw_ellipse(&(ellipse.0),&ellipse.1)}
+                    Shape::EllipseA(ellipseA) => {self.draw_ellipseA(&(ellipseA.0),&ellipseA.1)}
+                    Shape::Sector(sector) => {self.draw_sector(&(sector.0),&sector.1)}
                 }
             }
-            let s2 = time_util::get_current_time_micros();
-            println!("draw one shape cost {:.3?} us",(s2 - s1));
+            let s2 = start.elapsed().subsec_micros();
+            println!("draw one shape cost {:.3?} us",(s2 as f64 / 1000.0));
         }
 
         buffer.present().unwrap();
@@ -82,7 +74,7 @@ impl TinySkiaRenderer{
             width,
             height,
             layers: vec![Layer::new(width,height,vec![])],
-            pixmap: Pixmap::new(width, height).unwrap(),
+            pixmap: RefCell::new(Pixmap::new(width, height).unwrap()),
         }
     }
 
@@ -93,30 +85,30 @@ impl TinySkiaRenderer{
         for layer in self.layers.iter(){
 
             // match shape {
-            //     Shape::Rectangle(rectangle) => { Self::draw_rectangle(pixmap_mut,&(rectangle.0),&rectangle.1)}
-            //     Shape::Polygon(polygon) => {Self::draw_polygon(pixmap_mut,&(polygon.0),&polygon.1)}
-            //     Shape::Triangle(triangle) => {Self::draw_triangle(pixmap_mut,&(triangle.0),&triangle.1)}
-            //     Shape::Circle(circle) => {Self::draw_circle(pixmap_mut,&(circle.0),&circle.1)}
-            //     Shape::Line(line) => {Self::draw_line(pixmap_mut,&(line.0),&line.1)}
-            //     Shape::Arc(arc) => {Self::draw_arc(pixmap_mut,&(arc.0),&arc.1)}
-            //     Shape::Ellipse(ellipse) => {Self::draw_ellipse(pixmap_mut,&(ellipse.0),&ellipse.1)}
-            //     Shape::EllipseA(ellipseA) => {Self::draw_ellipseA(pixmap_mut,&(ellipseA.0),&ellipseA.1)}
-            //     Shape::Sector(sector) => {Self::draw_sector(pixmap_mut,&(sector.0),&sector.1)}
+            //     Shape::Rectangle(rectangle) => { self.draw_rectangle(pixmap_mut,&(rectangle.0),&rectangle.1)}
+            //     Shape::Polygon(polygon) => {self.draw_polygon(pixmap_mut,&(polygon.0),&polygon.1)}
+            //     Shape::Triangle(triangle) => {self.draw_triangle(pixmap_mut,&(triangle.0),&triangle.1)}
+            //     Shape::Circle(circle) => {self.draw_circle(pixmap_mut,&(circle.0),&circle.1)}
+            //     Shape::Line(line) => {self.draw_line(pixmap_mut,&(line.0),&line.1)}
+            //     Shape::Arc(arc) => {self.draw_arc(pixmap_mut,&(arc.0),&arc.1)}
+            //     Shape::Ellipse(ellipse) => {self.draw_ellipse(pixmap_mut,&(ellipse.0),&ellipse.1)}
+            //     Shape::EllipseA(ellipseA) => {self.draw_ellipseA(pixmap_mut,&(ellipseA.0),&ellipseA.1)}
+            //     Shape::Sector(sector) => {self.draw_sector(pixmap_mut,&(sector.0),&sector.1)}
             // }
         }
     }
 
-    fn draw_rectangle(pixmap_mut: &mut PixmapMut, rectangle: &Rectangle, draw_attr: &DrawAttr) {
+    fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path;
         if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
             path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32,rectangle.y as f32,rectangle.width as f32,rectangle.height as f32).unwrap());
         }else {
-            path = Self::round_rectangle_path(rectangle);
+            path = self.round_rectangle_path(rectangle);
         }
-        Self::draw_path(pixmap_mut, &path, draw_attr);
+        self.draw_path(&path, draw_attr);
     }
 
-    fn round_rectangle_path(rectangle: &Rectangle) -> Path {
+    fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(rectangle.x as f32, rectangle.y  as f32 + radius.top_left.to_f32());
@@ -181,14 +173,13 @@ impl TinySkiaRenderer{
     }
     
 
-    fn draw_circle(pixmap_mut: &mut PixmapMut, circle: &Circle, draw_attr: &DrawAttr) {
+    fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
         // 圆形
         let path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path, draw_attr);
+        self.draw_path(&path, draw_attr);
     }
 
-    fn draw_ellipse(pixmap_mut: &mut PixmapMut, ellipse: &Ellipse, draw_attr: &DrawAttr) {
+    fn draw_ellipse(&self, ellipse: &Ellipse, draw_attr: &DrawAttr) {
         // 圆形
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(ellipse.center.x as f32 - ellipse.radius_a, ellipse.center.y  as f32);
@@ -246,29 +237,26 @@ impl TinySkiaRenderer{
         );
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path, draw_attr);
+        self.draw_path( &path, draw_attr);
     }
 
-    fn draw_ellipseA(pixmap_mut: &mut PixmapMut, ellipse_a: &EllipseA, draw_attr: &DrawAttr) {
+    fn draw_ellipseA(&self, ellipse_a: &EllipseA, draw_attr: &DrawAttr) {
         // 圆形
         let path = PathBuilder::from_oval(Rect::from_xywh(ellipse_a.x as f32,ellipse_a.y as f32,ellipse_a.width as f32,ellipse_a.height as f32).unwrap()).unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path, draw_attr);
+        self.draw_path(&path, draw_attr);
     }
 
-    fn draw_triangle(pixmap_mut: &mut PixmapMut, triangle: &Triangle, draw_attr: &DrawAttr) {
+    fn draw_triangle(&self, triangle: &Triangle, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(triangle.p1.x as f32, triangle.p1.y as f32);
         path_builder.line_to(triangle.p2.x as f32, triangle.p2.y as f32);
         path_builder.line_to(triangle.p3.x as f32, triangle.p3.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path,draw_attr);
+        self.draw_path( &path,draw_attr);
     }
 
-    fn draw_polygon(pixmap_mut: &mut PixmapMut, polygon: &Polygon, draw_attr: &DrawAttr) {
+    fn draw_polygon(&self, polygon: &Polygon, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         let p = polygon.points.iter().next().unwrap();
         path_builder.move_to(p.x as f32 , p.y as f32);
@@ -277,11 +265,10 @@ impl TinySkiaRenderer{
         }
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path,draw_attr);
+        self.draw_path( &path,draw_attr);
     }
 
-    fn draw_sector(pixmap_mut: &mut PixmapMut, sector: &Sector, draw_attr: &DrawAttr) {
+    fn draw_sector(&self, sector: &Sector, draw_attr: &DrawAttr) {
         let radius_f = sector.radius as f32;
         let center_x_f = sector.center.x as f32;
         let center_y_f = sector.center.y as f32;
@@ -306,21 +293,19 @@ impl TinySkiaRenderer{
         );
         path_builder.line_to(center_x_f,center_y_f);
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_path(pm, &path,draw_attr);
+        self.draw_path(&path, draw_attr);
     }
 
-    fn draw_line(pixmap_mut: &mut PixmapMut, line: &Line, draw_attr: &DrawAttr) {
+    fn draw_line(&self, line: &Line, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(line.p1.x as f32, line.p1.y as f32);
         path_builder.line_to(line.p2.x as f32, line.p2.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
-    fn draw_arc(pixmap_mut: &mut PixmapMut, arc: &Arc, draw_attr: &DrawAttr) {
+    fn draw_arc(&self, arc: &Arc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
         let center_x_f = arc.center.x as f32;
         let center_y_f = arc.center.y as f32;
@@ -343,23 +328,22 @@ impl TinySkiaRenderer{
             false,
         );
         let path = path_builder.finish().unwrap();
-        let pm = pixmap_mut;
-        Self::draw_stroke_path(pm, &path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
-    fn draw_point(pixmap_mut: &mut PixmapMut, point: &Point, color_style: ColorStyle) {
+    fn draw_point(&self, point: &Point, color_style: ColorStyle) {
         todo!()
     }
 
-    fn draw_image(pixmap_mut: &mut PixmapMut, image: &Image) {
+    fn draw_image(&self, image: &Image) {
         todo!()
     }
 
-    fn draw_text(pixmap_mut: &mut PixmapMut, text: &str, x: i32, y: i32, size: i32, color_style: ColorStyle) {
+    fn draw_text(&self, text: &str, x: i32, y: i32, size: i32, color_style: ColorStyle) {
         todo!()
     }
 
-    fn draw_rects(pixmap_mut: &mut PixmapMut){
+    fn draw_rects(&self){
         let mut pb = PathBuilder::new();
         let i:i32 = 0;
         let start = 5;
@@ -378,25 +362,25 @@ impl TinySkiaRenderer{
             }
         }
         let path = pb.finish().unwrap();
-        Self::draw_fill_path(pixmap_mut, &path, &FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,200,0))));
+        self.draw_fill_path(&path, &FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,200,0))));
     }
 
-    pub fn draw_path(pixmap_mut: &mut PixmapMut, path: &Path, draw_attr: &DrawAttr) {
+    pub fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
         if let Some(fill_attr) = &draw_attr.fill_attr{
-            Self::draw_fill_path(pixmap_mut, path, fill_attr);
+            self.draw_fill_path(path, fill_attr);
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr{
-            Self::draw_stroke_path(pixmap_mut, path, stroke_path);
+            self.draw_stroke_path(path, stroke_path);
         }
     }
 
     pub fn draw_stroke_path(
-        pixels: &mut PixmapMut,
+        &self,
         path: &Path,
         stroke_attr: &StrokeAttr
     ) {
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
-        pixels.stroke_path(
+        self.pixmap.borrow_mut().stroke_path(
             path,
             &paint,
             &tiny_skia::Stroke {
@@ -409,12 +393,12 @@ impl TinySkiaRenderer{
     }
 
     pub fn draw_fill_path(
-        pixels: &mut PixmapMut,
+        &self,
         path: &Path,
         fill_attr: &FillAttr
     ) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
-        pixels.fill_path(
+        self.pixmap.borrow_mut().fill_path(
             path,
             &paint,
             FillRule::default(),
