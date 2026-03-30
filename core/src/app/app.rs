@@ -66,13 +66,15 @@ impl Application{
         let win= event_loop.create_window(WinitWindow::default_attributes()).unwrap();
         let rc_win = Rc::new(win);
         let ctx = softbuffer::Context::new(rc_win.clone()).unwrap();
-        self.windows.insert(rc_win.clone().id().into(),Window{
+        let mut win = Window{
             winit_window:rc_win.clone(),
             surface:Surface::new(&ctx, rc_win.clone()).unwrap(),
             window_attr: WindowAttr::new(),
             renderer: Box::new(renderer::create_render(800,600)),
             root: LayoutNode::None,
-        });
+        };
+        win.draw();
+        self.windows.insert(rc_win.clone().id().into(), win);
 
     }
 }

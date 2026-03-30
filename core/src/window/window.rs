@@ -1,5 +1,6 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::Instant;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -66,7 +67,6 @@ impl Window{
             )
             .unwrap();
         self.renderer.resize(width, height);
-        let buffer = self.surface.buffer_mut().unwrap();
         let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
         let circle = Circle::new(Point::new(100,200),20);
         let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into())));
@@ -74,13 +74,13 @@ impl Window{
         let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
         let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));
 
-        // self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
-        // self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
+        self.renderer.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
+        self.renderer.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
         self.renderer.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr2)));
-        let start_time = time_util::get_current_timestamp();
-        self.renderer.render(buffer);
-        let end_time = time_util::get_current_timestamp();
-        println!("render cost {:.3}ms", (end_time - start_time) as f64);
+        let start_time = Instant::now();
+        self.renderer.render(self.surface.buffer_mut().unwrap());
+        let end_time = start_time.elapsed();
+        println!("render cost {:.3} us", end_time.as_micros() as f64);
     }
 
     pub fn get_id(&self) -> u64{

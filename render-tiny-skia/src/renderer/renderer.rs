@@ -1,7 +1,7 @@
-use std::cell::RefCell;
 use graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use graphics::basic_shape::arc::Arc;
 use graphics::basic_shape::circle::Circle;
+use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 use graphics::basic_shape::line::Line;
 use graphics::basic_shape::point::Point;
 use graphics::basic_shape::polygon::Polygon;
@@ -10,18 +10,17 @@ use graphics::basic_shape::sector::Sector;
 use graphics::basic_shape::triangle::Triangle;
 use graphics::image::Image;
 use graphics::shape::Shape;
+use render::render::layer::Layer;
 use render::render::renderer::Renderer;
 use softbuffer::Buffer;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
-use winit::window::Window;
-use graphics::basic_shape::ellipse::{Ellipse, EllipseA};
-use render::render::layer::Layer;
 use ui::style::color::Color;
 use ui::style::color_style::ColorStyle;
 use ui::style::gradient::Gradient;
-use util::util::time_util;
+use winit::window::Window;
 
 pub struct TinySkiaRenderer{
     width: u32,
@@ -40,10 +39,10 @@ impl Renderer for TinySkiaRenderer{
         self.height = height;
         self.pixmap = RefCell::new(Pixmap::new(width, height).unwrap());
     }
-    fn render(&mut self, buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
-        let start = Instant::now();
+    fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
         for layer in self.layers.iter(){
             for shape in layer.shapes.iter(){
+                let start = Instant::now();
                 match shape {
                     Shape::Rectangle(rectangle) => { self.draw_rectangle(&(rectangle.0),&rectangle.1)}
                     Shape::Polygon(polygon) => {self.draw_polygon(&(polygon.0),&polygon.1)}
@@ -55,10 +54,30 @@ impl Renderer for TinySkiaRenderer{
                     Shape::EllipseA(ellipseA) => {self.draw_ellipseA(&(ellipseA.0),&ellipseA.1)}
                     Shape::Sector(sector) => {self.draw_sector(&(sector.0),&sector.1)}
                 }
+                let s2 = start.elapsed();
+                println!("draw one shape cost {:.3?} us",s2.as_micros() as f64);
             }
-            let s2 = start.elapsed().subsec_micros();
-            println!("draw one shape cost {:.3?} us",(s2 as f64 / 1000.0));
         }
+        let pix = self.pixmap.borrow();
+        let pixmap_data = pix.data();
+        // 将 tiny-skia 的 RGBA 数据转换为 softbuffer 的 BGRA 格式
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let idx = (y * self.width + x) as usize;
+                let pixel = pixmap_data[idx] as usize;
+
+                // tiny-skia 使用 RGBA 格式
+                let r = (pixel >> 16) & 0xFF;
+                let g = (pixel >> 8) & 0xFF;
+                let b = pixel & 0xFF;
+                let a = (pixel >> 24) & 0xFF;
+
+                // softbuffer 使用 BGRA 格式
+                let bgra = ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                buffer[y as usize * self.width as usize + x as usize] = bgra;
+            }
+        }
+
 
         buffer.present().unwrap();
     }
@@ -79,24 +98,6 @@ impl TinySkiaRenderer{
     }
 
     // 将能合并的图形合并绘制
-    fn merge_and_render(&self, pixmap_mut: &mut PixmapMut) {
-        // 能合并的图形为相同颜色和相同线条的图形
-
-        for layer in self.layers.iter(){
-
-            // match shape {
-            //     Shape::Rectangle(rectangle) => { self.draw_rectangle(pixmap_mut,&(rectangle.0),&rectangle.1)}
-            //     Shape::Polygon(polygon) => {self.draw_polygon(pixmap_mut,&(polygon.0),&polygon.1)}
-            //     Shape::Triangle(triangle) => {self.draw_triangle(pixmap_mut,&(triangle.0),&triangle.1)}
-            //     Shape::Circle(circle) => {self.draw_circle(pixmap_mut,&(circle.0),&circle.1)}
-            //     Shape::Line(line) => {self.draw_line(pixmap_mut,&(line.0),&line.1)}
-            //     Shape::Arc(arc) => {self.draw_arc(pixmap_mut,&(arc.0),&arc.1)}
-            //     Shape::Ellipse(ellipse) => {self.draw_ellipse(pixmap_mut,&(ellipse.0),&ellipse.1)}
-            //     Shape::EllipseA(ellipseA) => {self.draw_ellipseA(pixmap_mut,&(ellipseA.0),&ellipseA.1)}
-            //     Shape::Sector(sector) => {self.draw_sector(pixmap_mut,&(sector.0),&sector.1)}
-            // }
-        }
-    }
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path;
