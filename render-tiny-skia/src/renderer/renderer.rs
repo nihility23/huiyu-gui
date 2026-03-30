@@ -58,24 +58,20 @@ impl Renderer for TinySkiaRenderer{
                 println!("draw one shape cost {:.3?} us",s2.as_micros() as f64);
             }
         }
-        let pix = self.pixmap.borrow();
+        let mut pix = self.pixmap.borrow_mut();
+        // pix.fill(tiny_skia::Color::BLACK);
         let pixmap_data = pix.data();
         // 将 tiny-skia 的 RGBA 数据转换为 softbuffer 的 BGRA 格式
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let idx = (y * self.width + x) as usize;
-                let pixel = pixmap_data[idx] as usize;
 
-                // tiny-skia 使用 RGBA 格式
-                let r = (pixel >> 16) & 0xFF;
-                let g = (pixel >> 8) & 0xFF;
-                let b = pixel & 0xFF;
-                let a = (pixel >> 24) & 0xFF;
+        for (i, pixel) in buffer.iter_mut().enumerate() {
+            let offset = i * 4;
+            let r = pixmap_data[offset];     // 红色
+            let g = pixmap_data[offset + 1]; // 绿色
+            let b = pixmap_data[offset + 2]; // 蓝色
+            let a = pixmap_data[offset + 3]; // 透明度
 
-                // softbuffer 使用 BGRA 格式
-                let bgra = ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                buffer[y as usize * self.width as usize + x as usize] = bgra;
-            }
+            // softbuffer 需要 BGRA 格式 (0xAABBGGRR)
+            *pixel = ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
         }
 
 
