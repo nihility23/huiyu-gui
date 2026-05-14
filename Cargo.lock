@@ -530,12 +530,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fbf6a919d6cf397374f7dfeeea91d974c7c0a7221d0d0f4f20d859d329e53fcc"
 
 [[package]]
+name = "huiyu-gui"
+version = "0.1.0"
+dependencies = [
+ "huiyu-gui-common",
+ "huiyu-gui-core",
+ "huiyu-gui-graphics",
+ "huiyu-gui-macros",
+ "huiyu-gui-render",
+ "huiyu-gui-render-tiny-skia",
+ "huiyu-gui-ui",
+ "huiyu-gui-util",
+]
+
+[[package]]
 name = "huiyu-gui-common"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "huiyu-gui-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "huiyu-gui-graphics",
@@ -550,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-example"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "huiyu-gui-ui",
  "roxmltree",
@@ -560,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-graphics"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "huiyu-gui-ui",
  "serde",
@@ -568,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-macros"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "quote",
  "syn 2.0.103",
@@ -576,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "huiyu-gui-graphics",
  "huiyu-gui-ui",
@@ -586,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-render-tiny-skia"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "huiyu-gui-graphics",
@@ -601,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "huiyu-gui-common",
  "huiyu-gui-util",
@@ -616,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "huiyu-gui-util"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
 ]

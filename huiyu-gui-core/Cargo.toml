@@ -1,10 +1,18 @@
 [package]
 name = "huiyu-gui-core"
-edition = "2021"
-version.workspace = true
-authors.workspace = true
-description.workspace = true
-documentation.workspace = true
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = {workspace = true}
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
 
 [dependencies]
 kurbo = {workspace = true}
@@ -18,4 +26,5 @@ huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
 huiyu-gui-util = {path = "../huiyu-gui-util" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
 [features]
-default = ["huiyu-gui-render-tiny-skia"]
+default = ["tiny-skia"]
+tiny-skia=["huiyu-gui-render-tiny-skia"]
