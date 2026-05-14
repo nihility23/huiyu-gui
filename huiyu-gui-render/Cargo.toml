@@ -1,0 +1,23 @@
+[package]
+name = "huiyu-gui-render"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = {workspace = true}
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+
+[dependencies]
+softbuffer.workspace = true
+winit.workspace = true
+huiyu-gui-graphics = {path = "../huiyu-gui-graphics" }
+huiyu-gui-ui = {path = "../huiyu-gui-ui"}
+
+[features]

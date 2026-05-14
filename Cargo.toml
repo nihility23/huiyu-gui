@@ -1,15 +1,50 @@
 [workspace]
-resolver="2"
-members = [ "build-tools", "core", "deploy", "example", "graphics", "ui_macros", "render", "render-tiny-skia", "ui", "util", "common"]
+name="huiyu-gui"
+members = [
+    "huiyu-gui-core",
+    "huiyu-gui-example",
+    "huiyu-gui-graphics",
+    "huiyu-gui-macros",
+    "huiyu-gui-render",
+    "huiyu-gui-render-tiny-skia",
+    "huiyu-gui-ui",
+    "huiyu-gui-util",
+    "huiyu-gui-common",
+    "huiyu-gui"]
 
 
-[workspace.package] # 共享的package配置项
-version = "0.0.1" 
-authors = ["nihility123"] 
-description = "A cross platform gui project" 
-documentation = ""
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Nihility23"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Cross Platform Gui By Rust"
+readme = "ReadMe.md"
+keywords = [
+    "gui",
+    "rust",
+]
+license = "Apache-2.0"
+repository = "https://github.com/nihility23/huiyu-gui.git"
 
 [workspace.dependencies]
+#### members
+huiyu-gui = { path = "huiyu-gui", version = "0.1.0"}
+huiyu-gui-common = { path = "huiyu-gui-common", version = "0.1.0"}
+huiyu-gui-core = { path = "huiyu-gui-core" , version = "0.1.0"}
+huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
+huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
+huiyu-gui-render = { path = "huiyu-gui-render" , version = "0.1.0"}
+huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
+huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
+huiyu-gui-util = { path = "huiyu-gui-util" , version = "0.1.0"}
+
+
 winit = "0.30.13"
 tiny-skia = "0.12.0"
 bytemuck = "1.22.0"
@@ -20,3 +55,4 @@ sxd-document = "0.3.2"
 lombok = "0.4.0"
 serde = "1.0.219"
 serde_json = "1.0.143"
+once_cell = "1.19.0"

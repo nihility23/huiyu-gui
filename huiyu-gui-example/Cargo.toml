@@ -1,0 +1,9 @@
+[package]
+name = "huiyu-gui-example"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+
+
+[dependencies]
+huiyu-gui = {workspace = true, features = ["default"]}

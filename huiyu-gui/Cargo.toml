@@ -1,0 +1,27 @@
+[package]
+name = "huiyu-gui"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = {workspace = true}
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+[dependencies]
+huiyu-gui-common = { workspace = true}
+huiyu-gui-core = { workspace = true}
+huiyu-gui-graphics = {workspace = true}
+huiyu-gui-macros = { workspace = true}
+huiyu-gui-render = {workspace = true}
+huiyu-gui-render-tiny-skia = { workspace = true, optional = true}
+huiyu-gui-ui = { workspace = true}
+huiyu-gui-util = { workspace = true}
+[features]
+default = ["tiny-skia"]
+tiny-skia = ["huiyu-gui-render-tiny-skia","huiyu-gui-core/tiny-skia"]
