@@ -1,6 +1,6 @@
 use huiyu_gui_graphics::shape::Shape;
 use softbuffer::Buffer;
-use std::rc::Rc;
+use std::sync::Arc;
 use winit::window::Window;
 
 pub trait Renderer{

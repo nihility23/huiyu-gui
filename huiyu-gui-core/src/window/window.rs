@@ -1,5 +1,5 @@
 use std::num::NonZeroU32;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
@@ -14,12 +14,9 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
-use huiyu_gui_util::util::time_util;
 use crate::component::layout::layout_base::LayoutNode;
-use crate::component::widget::widget::Widget;
 
-
-type WindowItem = Rc<WinitWindow>;
+type WindowItem = Arc<WinitWindow>;
 
 pub struct WindowAttr{
     pub title: String,
@@ -92,8 +89,7 @@ impl Window{
         self
     }
 
-    pub fn with_pos(mut self, x : i32, y : i32) -> Self{
-
+    pub fn with_pos(self, _x : i32, _y : i32) -> Self{
         self
     }
 
@@ -124,4 +120,3 @@ impl Window{
         self.winit_window.scale_factor()*96.0
     }
 }
-

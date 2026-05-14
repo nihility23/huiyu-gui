@@ -6,4 +6,4 @@ authors = {workspace = true}
 
 
 [dependencies]
-hui-gui = {workspace = true, features = ["default"]}
+huiyu-gui = {workspace = true, features = ["default"]}

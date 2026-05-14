@@ -1,5 +1,5 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
-use huiyu_gui_graphics::basic_shape::arc::Arc;
+use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 use huiyu_gui_graphics::basic_shape::line::Line;
@@ -14,9 +14,9 @@ use huiyu_gui_render::render::layer::Layer;
 use huiyu_gui_render::render::renderer::Renderer;
 use softbuffer::Buffer;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
@@ -30,7 +30,7 @@ pub struct TinySkiaRenderer{
 }
 
 impl Renderer for TinySkiaRenderer{
-    type Item = Rc<Window>;
+    type Item = Arc<Window>;
      fn resize(&mut self, width: u32, height: u32) {
         if(self.width == width && self.height == height){
             return;
@@ -39,7 +39,7 @@ impl Renderer for TinySkiaRenderer{
         self.height = height;
         self.pixmap = RefCell::new(Pixmap::new(width, height).unwrap());
     }
-    fn render(&mut self, mut buffer: Buffer<'_, Rc<Window>, Rc<Window>>) {
+    fn render(&mut self, mut buffer: Buffer<Arc<Window>, Arc<Window>>) {
         for layer in self.layers.iter(){
             for shape in layer.shapes.iter(){
                 let start = Instant::now();
@@ -59,23 +59,19 @@ impl Renderer for TinySkiaRenderer{
             }
         }
         let mut pix = self.pixmap.borrow_mut();
-        // pix.fill(tiny_skia::Color::BLACK);
-        let pixmap_data = pix.data();
-        // 将 tiny-skia 的 RGBA 数据转换为 softbuffer 的 BGRA 格式
-
-        for (i, pixel) in buffer.iter_mut().enumerate() {
+        let pixmap_data = pix.data_mut();
+        
+        let buffer_data = buffer.as_mut();
+        
+        for (i, pixel) in buffer_data.iter_mut().enumerate() {
             let offset = i * 4;
             let r = pixmap_data[offset];     // 红色
             let g = pixmap_data[offset + 1]; // 绿色
             let b = pixmap_data[offset + 2]; // 蓝色
             let a = pixmap_data[offset + 3]; // 透明度
 
-            // softbuffer 需要 BGRA 格式 (0xAABBGGRR)
             *pixel = ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
         }
-
-
-        buffer.present().unwrap();
     }
 
     fn draw_shape(&mut self, shape: Shape) {
@@ -93,8 +89,6 @@ impl TinySkiaRenderer{
         }
     }
 
-    // 将能合并的图形合并绘制
-
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path;
         if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
@@ -109,7 +103,6 @@ impl TinySkiaRenderer{
         let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(rectangle.x as f32, rectangle.y  as f32 + radius.top_left.to_f32());
-        // 左上角
         Self::arc_to(
             &mut path_builder,
             rectangle.x as f32,
@@ -123,7 +116,6 @@ impl TinySkiaRenderer{
             true,
         );
         path_builder.line_to(rectangle.x  as f32+ rectangle.width  as f32- radius.top_left.to_f32(), rectangle.y as f32);
-        // 右上角
         Self::arc_to(
             &mut path_builder,
             rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(),
@@ -137,7 +129,6 @@ impl TinySkiaRenderer{
             true,
         );
         path_builder.line_to(rectangle.x as f32 + rectangle.width as f32, rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32());
-        // 右下角
         Self::arc_to(
             &mut path_builder,
             rectangle.x as f32 + rectangle.width as f32,
@@ -151,7 +142,6 @@ impl TinySkiaRenderer{
             true,
         );
         path_builder.line_to(rectangle.x as f32 + radius.bottom_left.to_f32(), rectangle.y as f32+ rectangle.height as f32);
-        // 左下角
         Self::arc_to(
             &mut path_builder,
             rectangle.x  as f32+ radius.bottom_left.to_f32(),
@@ -171,16 +161,13 @@ impl TinySkiaRenderer{
     
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
-        // 圆形
         let path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
         self.draw_path(&path, draw_attr);
     }
 
     fn draw_ellipse(&self, ellipse: &Ellipse, draw_attr: &DrawAttr) {
-        // 圆形
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(ellipse.center.x as f32 - ellipse.radius_a, ellipse.center.y  as f32);
-        // 左上角
         Self::arc_to(
             &mut path_builder,
             ellipse.center.x as f32 - ellipse.radius_a ,
@@ -193,7 +180,6 @@ impl TinySkiaRenderer{
             false,
             true,
         );
-        // 右上角
         Self::arc_to(
             &mut path_builder,
             ellipse.center.x as f32,
@@ -206,7 +192,6 @@ impl TinySkiaRenderer{
             false,
             true,
         );
-        // 右下角
         Self::arc_to(
             &mut path_builder,
             ellipse.center.x as f32 + ellipse.radius_a,
@@ -219,7 +204,6 @@ impl TinySkiaRenderer{
             false,
             true,
         );
-        // 左下角
         Self::arc_to(
             &mut path_builder,
             ellipse.center.x as f32 ,
@@ -238,7 +222,6 @@ impl TinySkiaRenderer{
     }
 
     fn draw_ellipseA(&self, ellipse_a: &EllipseA, draw_attr: &DrawAttr) {
-        // 圆形
         let path = PathBuilder::from_oval(Rect::from_xywh(ellipse_a.x as f32,ellipse_a.y as f32,ellipse_a.width as f32,ellipse_a.height as f32).unwrap()).unwrap();
         self.draw_path(&path, draw_attr);
     }
@@ -302,7 +285,7 @@ impl TinySkiaRenderer{
         self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
-    fn draw_arc(&self, arc: &Arc, draw_attr: &DrawAttr) {
+    fn draw_arc(&self, arc: &GraphicsArc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
         let center_x_f = arc.center.x as f32;
         let center_y_f = arc.center.y as f32;
@@ -328,21 +311,21 @@ impl TinySkiaRenderer{
         self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
-    fn draw_point(&self, point: &Point, color_style: ColorStyle) {
+    fn draw_point(&self, _point: &Point, _color_style: ColorStyle) {
         todo!()
     }
 
-    fn draw_image(&self, image: &Image) {
+    fn draw_image(&self, _image: &Image) {
         todo!()
     }
 
-    fn draw_text(&self, text: &str, x: i32, y: i32, size: i32, color_style: ColorStyle) {
+    fn draw_text(&self, _text: &str, _x: i32, _y: i32, _size: i32, _color_style: ColorStyle) {
         todo!()
     }
 
     fn draw_rects(&self){
         let mut pb = PathBuilder::new();
-        let i:i32 = 0;
+        let _i:i32 = 0;
         let start = 5;
         let max = 1000;
         let width = 10.0;
@@ -404,7 +387,7 @@ impl TinySkiaRenderer{
         );
     }
 
-    fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint {
+    fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint<'_> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
         match color_style {
@@ -420,18 +403,7 @@ impl TinySkiaRenderer{
     }
 
 
-    fn create_tiny_skia_gradient(gradient: &Gradient)-> Option<Shader>{
-        // 定义\平渐\
-        // LinearGradient::new(
-        //     Point::from_xy(x, y),
-        //     Point::from_xy(x, y + h),
-        //     vec![
-        //         GradientStop::new(0.0, *color1),
-        //         GradientStop::new(1.0, *color2),
-        //     ],
-        //     tiny_skia::SpreadMode::Pad,
-        //     Transform::identity(),
-        // )
+    fn create_tiny_skia_gradient(_gradient: &Gradient)-> Option<Shader<'_>>{
         None
     }
 
@@ -475,4 +447,3 @@ impl TinySkiaRenderer{
         }
     }
 }
-
