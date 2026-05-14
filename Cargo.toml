@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members = [ "build-tools", "core", "deploy", "example", "graphics", "ui_macros", "render", "render-tiny-skia", "ui", "util", "common"]
+members = ["huiyu-gui-core", "huiyu-gui-example", "huiyu-gui-graphics", "huiyu-gui-macros", "huiyu-gui-render", "huiyu-gui-render-tiny-skia", "huiyu-gui-ui", "huiyu-gui-util", "huiyu-gui-common"]
 
 
 [workspace.package] # 共享的package配置项

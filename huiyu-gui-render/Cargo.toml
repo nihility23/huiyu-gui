@@ -1,0 +1,15 @@
+[package]
+name = "huiyu-gui-render"
+edition = "2021"
+version.workspace = true
+authors.workspace = true
+description.workspace = true
+documentation.workspace = true
+
+[dependencies]
+softbuffer.workspace = true
+winit.workspace = true
+huiyu-gui-graphics = {path = "../huiyu-gui-graphics" }
+huiyu-gui-ui = {path = "../huiyu-gui-ui"}
+
+[features]
