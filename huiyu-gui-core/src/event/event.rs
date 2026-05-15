@@ -10,6 +10,15 @@ pub struct Pos {
 
 pub enum Event{
     KeyBoardEvent(WindowId,Key),
-    MouseClickEvent(WindowId, Mouse, Pos),
-    MouseDbClickEvent(WindowId, Mouse, Pos),
+    MouseClickEvent(WindowId, Mouse),
+    MouseDbClickEvent(WindowId, Mouse),
+    MousePressedEvent(WindowId, Mouse),
+    MouseReleaseEvent(WindowId, Mouse),
+}
+
+
+impl Pos {
+    pub fn new(x:f32,y:f32) -> Self {
+        Pos{x,y}
+    }
 }

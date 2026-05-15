@@ -20,12 +20,13 @@ winit = { workspace = true }
 bytemuck = {workspace = true}
 softbuffer = {workspace = true}
 once_cell = {workspace = true}
-
+huiyu-gui-common = {path = "../huiyu-gui-common"}
 huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = true}
 huiyu-gui-render={path = "../huiyu-gui-render"}
 huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
 tokio = "1.52.3"
+tracing = "0.1.44"
 [features]
 default = ["tiny-skia"]
 tiny-skia=["huiyu-gui-render-tiny-skia"]

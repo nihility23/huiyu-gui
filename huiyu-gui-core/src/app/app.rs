@@ -5,13 +5,16 @@ use softbuffer::Surface;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Once;
+use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
+use huiyu_gui_common::util::time_util;
+use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
-use crate::event::event::Event;
+use crate::event::event::{Event, Pos};
 use crate::renderer::renderer;
 
 static mut APP: Option<Application> = None;
@@ -21,11 +24,13 @@ pub struct Application{
     windows: HashMap<u64,Window>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
     event_queue: VecDeque<Event>,
+    last_mouse_pos: Option<Pos>,
+    last_mouse_time: Option<u128>
 }
 
 impl Application{
     fn init()->Self{
-        Application{windows: HashMap::new(), event_loop_proxy: None, event_queue: VecDeque::new()}
+        Application{windows: HashMap::new(), event_loop_proxy: None, event_queue: VecDeque::new(), last_mouse_pos:None, last_mouse_time:None}
     }
     
     pub fn new() -> &'static mut Self {
@@ -60,11 +65,11 @@ impl Application{
         if self.windows.is_empty(){
             event_loop.exit();
         }
-        println!("windows size {}",self.windows.len());
+        warn!("windows size {}",self.windows.len());
     }
 
     pub fn create_window(&mut self, event_loop: &ActiveEventLoop){
-        println!("create window");
+        warn!("create window");
         let win = event_loop.create_window(WinitWindow::default_attributes()).unwrap();
         let arc_win = Arc::new(win);
         let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
@@ -112,10 +117,10 @@ impl ApplicationHandler<UserEvent> for Application {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::UserInput(input) => {
-                println!("user input: {:?}", input);
+                warn!("user input: {:?}", input);
             }
             UserEvent::TimerTick(tick_time) => {
-                println!("timer tick: {:?}", tick_time);
+                warn!("timer tick: {:?}", tick_time);
             }
             UserEvent::CloseWindow(window_id) => {
                 self.close_window(window_id.into(), event_loop);
@@ -126,38 +131,37 @@ impl ApplicationHandler<UserEvent> for Application {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                println!("The close button was pressed; stopping");
+                warn!("The close button was pressed; stopping");
                 self.close_window(window_id.into(), event_loop);
             }
             WindowEvent::RedrawRequested => {
-                println!("The window redraw requested");
-                println!("dpi = {}",self.windows.get_mut(&window_id.into()).unwrap().get_dpi());
+                warn!("The window redraw requested");
+                warn!("dpi = {}",self.windows.get_mut(&window_id.into()).unwrap().get_dpi());
                 self.windows.get_mut(&window_id.into()).unwrap().draw()
             }
             WindowEvent::MouseInput {device_id: _, state, button }=>{
-                println!("click mouse!!!");
-                let mut btn_status = String::new();
-                match state {
-                    ElementState::Pressed => {btn_status.push_str("pressed");}
-                    ElementState::Released => {btn_status.push_str("released");}
-                }
-                let mut btn = String::new();
+                warn!("click mouse!!!");
+                let mut mouse = Mouse::Other;
                 match button {
-                    MouseButton::Left => {btn.push_str("Mouse Left");}
-                    MouseButton::Middle => {btn.push_str("Mouse Middle");}
-                    MouseButton::Right => {btn.push_str("Mouse Right");}
-                    MouseButton::Forward => {btn.push_str("Mouse Forward");}
-                    MouseButton::Back => {btn.push_str("Mouse Back");}
-                    _=>{btn.push_str("Mouse Other");}
+                    MouseButton::Left => {mouse = Mouse::Left;}
+                    MouseButton::Middle => {mouse = Mouse::Middle;}
+                    MouseButton::Right => {mouse = Mouse::Right;}
+                    MouseButton::Forward => {mouse = Mouse::Forward;}
+                    MouseButton::Back => {mouse = Mouse::Back;}
+                    _=>{}
                 }
-                if button == MouseButton::Left && state.is_pressed(){
-                    self.create_window(event_loop);
+                match state {
+                    ElementState::Pressed => {
+                        self.emit(Event::MousePressedEvent(window_id.into(), mouse));
+                        self.emit(Event::MouseClickEvent(window_id.into(), mouse));
+                        if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<500 {
+                            self.emit(Event::MouseDbClickEvent(window_id.into(), mouse));
+                        }
+                    }
+                    ElementState::Released => {
+                        self.emit(Event::MousePressedEvent(window_id.into(), mouse));
+                    }
                 }
-                if button == MouseButton::Right && state.is_pressed(){
-                    let key = self.windows.keys().last().unwrap();
-                    self.send_user_event(UserEvent::CloseWindow(*key));
-                }
-                self.send_user_event(UserEvent::UserInput(format!("{} {} !!!",btn,btn_status)));
             }
             _ => {}
         }
