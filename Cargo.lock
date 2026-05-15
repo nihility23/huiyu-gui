@@ -540,12 +540,14 @@ dependencies = [
  "huiyu-gui-render",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
- "huiyu-gui-util",
 ]
 
 [[package]]
 name = "huiyu-gui-common"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+]
 
 [[package]]
 name = "huiyu-gui-core"
@@ -556,7 +558,6 @@ dependencies = [
  "huiyu-gui-render",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
- "huiyu-gui-util",
  "kurbo",
  "once_cell",
  "softbuffer",
@@ -604,7 +605,6 @@ dependencies = [
  "huiyu-gui-graphics",
  "huiyu-gui-render",
  "huiyu-gui-ui",
- "huiyu-gui-util",
  "kurbo",
  "softbuffer",
  "tiny-skia 0.12.0",
@@ -616,7 +616,6 @@ name = "huiyu-gui-ui"
 version = "0.1.0"
 dependencies = [
  "huiyu-gui-common",
- "huiyu-gui-util",
  "lazy_static",
  "lombok",
  "rayon",
@@ -624,13 +623,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sxd-document",
-]
-
-[[package]]
-name = "huiyu-gui-util"
-version = "0.1.0"
-dependencies = [
- "chrono",
 ]
 
 [[package]]

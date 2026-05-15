@@ -1,5 +1,5 @@
 use crate::style::unit::Unit::{Dp, Pt, Px, Xh};
-use huiyu_gui_util::util::str_util;
+use huiyu_gui_common::util::str_util;
 
 // #[derive(Debug, PartialEq, Clone, Copy)]
 // pub enum IntType{

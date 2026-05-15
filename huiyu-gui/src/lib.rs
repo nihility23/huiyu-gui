@@ -6,4 +6,3 @@ pub use huiyu_gui_render;
 #[cfg(feature = "tiny-skia")]
 pub use huiyu_gui_render_tiny_skia;
 pub use huiyu_gui_ui;
-pub use huiyu_gui_util;    

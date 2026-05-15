@@ -22,5 +22,4 @@ bytemuck = {workspace = true}
 kurbo = {workspace = true}
 huiyu-gui-render = {path = "../huiyu-gui-render"}
 huiyu-gui-graphics = {path = "../huiyu-gui-graphics" }
-huiyu-gui-util ={path = "../huiyu-gui-util" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
