@@ -3,5 +3,5 @@ use crate::common::global::Mouse;
 
 pub enum Event{
     KeyBoardEvent(Key),
-    MouseEvent(Mouse)
+    MouseClickEvent(Mouse, f32, f32)
 }
