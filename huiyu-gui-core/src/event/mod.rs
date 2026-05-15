@@ -1,5 +1,5 @@
-mod keyboard;
-mod mouse;
-mod touch;
-mod drag;
-mod event;
+pub mod keyboard;
+pub mod mouse;
+pub mod touch;
+pub mod drag;
+pub mod event;

@@ -25,6 +25,7 @@ huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = tr
 huiyu-gui-render={path = "../huiyu-gui-render"}
 huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
+tokio = "1.52.3"
 [features]
 default = ["tiny-skia"]
 tiny-skia=["huiyu-gui-render-tiny-skia"]

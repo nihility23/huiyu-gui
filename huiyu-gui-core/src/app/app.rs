@@ -1,9 +1,8 @@
 
 #![allow(static_mut_refs)]
-
 use crate::window::window::{Window, WindowAttr};
 use softbuffer::Surface;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Once;
 use winit::application::ApplicationHandler;
@@ -12,23 +11,21 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
 use crate::component::layout::layout_base::LayoutNode;
+use crate::event::event::Event;
 use crate::renderer::renderer;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
-pub struct Global{
-    app: Application,
-}
-
 pub struct Application{
     windows: HashMap<u64,Window>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
+    event_queue: VecDeque<Event>,
 }
 
 impl Application{
     fn init()->Self{
-        Application{windows: HashMap::new(), event_loop_proxy: None}
+        Application{windows: HashMap::new(), event_loop_proxy: None, event_queue: VecDeque::new()}
     }
     
     pub fn new() -> &'static mut Self {
@@ -80,6 +77,23 @@ impl Application{
         };
         win.draw();
         self.windows.insert(arc_win.clone().id().into(), win);
+    }
+
+    pub fn emit(&mut self, event:Event){
+        self.event_queue.push_back(event);
+    }
+
+    fn deal_events(&mut self){
+        loop { 
+            let e = self.event_queue.pop_front();
+            if e.is_none(){
+                break;
+            }
+            self.deal_event(e.unwrap());
+        }
+    }
+    fn deal_event(&mut self, e:Event){
+        
     }
 }
 
@@ -147,5 +161,9 @@ impl ApplicationHandler<UserEvent> for Application {
             }
             _ => {}
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.deal_events()
     }
 }
