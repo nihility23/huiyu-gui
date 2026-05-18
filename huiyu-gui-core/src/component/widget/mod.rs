@@ -3,7 +3,7 @@ pub mod button;
 pub mod canvas;
 pub mod custom_widget;
 pub mod label;
-pub mod text_input;
+pub mod input;
 pub mod check_box;
 pub mod radio;
 pub mod image;

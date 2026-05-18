@@ -580,6 +580,7 @@ name = "huiyu-gui-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "fontdue",
  "huiyu-gui-common",
  "huiyu-gui-graphics",
  "huiyu-gui-render",
@@ -588,6 +589,7 @@ dependencies = [
  "kurbo",
  "once_cell",
  "softbuffer",
+ "tiny-skia 0.12.0",
  "tokio",
  "tracing",
  "winit",

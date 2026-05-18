@@ -25,6 +25,8 @@ use huiyu_gui_ui::style::gradient::Gradient;
 use winit::window::Window;
 use fontdue::Font;
 
+
+
 pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
@@ -94,7 +96,7 @@ impl TinySkiaRenderer{
             },
             Err(_) => None,
         };
-        
+
         Self{
             width,
             height,
@@ -102,6 +104,16 @@ impl TinySkiaRenderer{
             pixmap: RefCell::new(Pixmap::new(width, height).unwrap()),
             font: RefCell::new(font),
         }
+    }
+
+    /// 获取pixmap的可变引用，用于渲染
+    pub fn get_pixmap_mut(&self) -> std::cell::RefMut<Pixmap> {
+        self.pixmap.borrow_mut()
+    }
+
+    /// 获取字体的引用
+    pub fn get_font(&self) -> std::cell::Ref<Option<Arc<Font>>> {
+        self.font.borrow()
     }
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
