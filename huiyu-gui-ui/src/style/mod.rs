@@ -14,4 +14,5 @@ pub mod position;
 pub mod bounds;
 pub mod color_style;
 pub mod unit;
+pub mod font;
 mod edge;

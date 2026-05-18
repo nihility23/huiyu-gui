@@ -7,3 +7,4 @@ authors = {workspace = true}
 
 [dependencies]
 huiyu-gui = {workspace = true, features = ["default"]}
+huiyu-gui-core = {workspace = true}

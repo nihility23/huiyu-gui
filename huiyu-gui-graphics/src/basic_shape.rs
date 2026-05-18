@@ -7,6 +7,7 @@ pub mod sector;
 pub mod arc;
 pub mod point;
 pub mod ellipse;
+pub mod text;
 
 
 

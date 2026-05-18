@@ -7,11 +7,13 @@ use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::polygon::Polygon;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::sector::Sector;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::basic_shape::triangle::Triangle;
 use huiyu_gui_graphics::image::Image;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_render::render::layer::Layer;
 use huiyu_gui_render::render::renderer::Renderer;
+use huiyu_gui_common::util::font_util::load_msyh_font;
 use softbuffer::Buffer;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -21,12 +23,14 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use winit::window::Window;
+use fontdue::Font;
 
 pub struct TinySkiaRenderer{
     width: u32,
     height: u32,
     layers: Vec<Layer>,
     pixmap: RefCell<Pixmap>,
+    font: RefCell<Option<Arc<Font>>>,
 }
 
 impl Renderer for TinySkiaRenderer{
@@ -41,7 +45,7 @@ impl Renderer for TinySkiaRenderer{
     }
     fn render(&mut self, mut buffer: Buffer<Arc<Window>, Arc<Window>>) {
         for layer in self.layers.iter(){
-            for shape in layer.shapes.iter(){
+            for shape in layer.shapes.iter() {
                 let start = Instant::now();
                 match shape {
                     Shape::Rectangle(rectangle) => { self.draw_rectangle(&(rectangle.0),&rectangle.1)}
@@ -53,6 +57,7 @@ impl Renderer for TinySkiaRenderer{
                     Shape::Ellipse(ellipse) => {self.draw_ellipse(&(ellipse.0),&ellipse.1)}
                     Shape::EllipseA(ellipseA) => {self.draw_ellipseA(&(ellipseA.0),&ellipseA.1)}
                     Shape::Sector(sector) => {self.draw_sector(&(sector.0),&sector.1)}
+                    Shape::Text(text) => {self.draw_text_shape(&(text.0),&text.1)}
                 }
                 let s2 = start.elapsed();
                 println!("draw one shape cost {:.3?} us",s2.as_micros() as f64);
@@ -81,11 +86,21 @@ impl Renderer for TinySkiaRenderer{
 
 impl TinySkiaRenderer{
     pub fn new(width: u32, height: u32) -> Self{
+        // 加载默认字体 assets/msyh.ttc
+        let font = match load_msyh_font() {
+            Ok(font_data) => match Font::from_bytes(font_data, Default::default()) {
+                Ok(f) => Some(Arc::new(f)),
+                Err(_) => None,
+            },
+            Err(_) => None,
+        };
+        
         Self{
             width,
             height,
             layers: vec![Layer::new(width,height,vec![])],
             pixmap: RefCell::new(Pixmap::new(width, height).unwrap()),
+            font: RefCell::new(font),
         }
     }
 
@@ -444,6 +459,75 @@ impl TinySkiaRenderer{
             None => {
                 path.line_to(x2, y2);
             }
+        }
+    }
+
+    fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
+        // 获取字体
+        let font = self.font.borrow();
+        let Some(font) = font.as_ref() else {
+            return;
+        };
+        
+        // 获取填充颜色
+        let color = match &draw_attr.fill_attr {
+            Some(fill_attr) => match &fill_attr.color_style {
+                ColorStyle::Color(c) => c,
+                _ => &Color::rgb(0, 0, 0),
+            },
+            None => &Color::rgb(0, 0, 0),
+        };
+        
+        // 获取像素数据
+        let mut pixmap = self.pixmap.borrow_mut();
+        let pixmap_width = pixmap.width();
+        let pixmap_height = pixmap.height();
+        let pixmap_data = pixmap.data_mut();
+        
+        let font_size = text.font.size as f32;
+        let mut x = text.x as f32;
+        let y = text.y as f32;
+        
+        // 遍历文本中的每个字符
+        for c in text.content.chars() {
+            // 栅格化字符
+            let (metrics, bitmap) = font.rasterize(c, font_size);
+            
+            let bitmap_width = metrics.width as i32;
+            let bitmap_height = metrics.height as i32;
+            
+            let char_x = x + metrics.xmin as f32;
+            let char_y = y - (metrics.ymin as f32 + metrics.height as f32); // 调整坐标系
+            
+            // 渲染字符到 pixmap 上
+            for row in 0..bitmap_height {
+                for col in 0..bitmap_width {
+                    let px = char_x as i32 + col;
+                    let py = char_y as i32 + row;
+                    
+                    if px >= 0 && (px as u32) < pixmap_width && py >= 0 && (py as u32) < pixmap_height {
+                        let src_idx = (row as usize) * bitmap_width as usize + (col as usize);
+                        let alpha = bitmap[src_idx];
+                        
+                        if alpha > 0 {
+                            let dst_idx = (py as usize) * (pixmap_width as usize) + (px as usize);
+                            let dst_idx_bytes = dst_idx * 4;
+                            
+                            let blend_alpha = alpha as f32 / 255.0;
+                            
+                            // 简单的 alpha 混合
+                            pixmap_data[dst_idx_bytes] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes] as f32 + blend_alpha * color.red as f32) as u8;
+                            pixmap_data[dst_idx_bytes + 1] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 1] as f32 + blend_alpha * color.green as f32) as u8;
+                            pixmap_data[dst_idx_bytes + 2] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 2] as f32 + blend_alpha * color.blue as f32) as u8;
+                            pixmap_data[dst_idx_bytes + 3] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 3] as f32 + blend_alpha * color.alpha as f32) as u8;
+                        }
+                    }
+                }
+            }
+            
+            // 移动到下一个字符
+            let advance_width = font.metrics(c, font_size).advance_width;
+            x += advance_width;
         }
     }
 }
