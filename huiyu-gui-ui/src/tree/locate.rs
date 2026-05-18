@@ -1,0 +1,458 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use crate::tree::tokenizer::{AttrValue, Component};
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub struct LayoutResult {
+    pub id: u64,
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub children: Vec<LayoutResult>,
+}
+
+struct LayoutContext {
+    parent_x: f32,
+    parent_y: f32,
+    parent_width: f32,
+    parent_height: f32,
+    parent_padding: (f32, f32, f32, f32), // left, top, right, bottom
+}
+
+pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
+    let mut results = Vec::new();
+    println!("=== Layout Results ===");
+    for (i, component) in tree.iter().enumerate() {
+        let context = LayoutContext {
+            parent_x: 0.0,
+            parent_y: 0.0,
+            parent_width: 800.0,
+            parent_height: 600.0,
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
+        };
+        let result = locate_component(component, &context, i, 0);
+        results.push(result);
+    }
+    results
+}
+
+fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
+    let (x, y, width, mut height) = calculate_position_and_size(component, context);
+    
+    let id = generate_uuid();
+    let name = component.tag.clone();
+    
+    let has_weight = component.attributes.get("weight").is_some();
+    let is_height_zero = height.abs() < 0.0001;
+    
+    let mut effective_height = height;
+    if has_weight && is_height_zero && context.parent_height > 0.0 {
+        let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+        let margins = get_margins(component);
+        effective_height = available_height - margins.1 - margins.3;
+    }
+    
+    let child_context = LayoutContext {
+        parent_x: x,
+        parent_y: y,
+        parent_width: width,
+        parent_height: effective_height,
+        parent_padding: get_padding(component),
+    };
+    
+    let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
+    
+    if has_weight && is_height_zero && actual_height > 0.0 {
+        height = actual_height;
+    }
+    
+    let indent = "  ".repeat(depth);
+    println!("{}{}[{}]: id={}, x={}, y={}, width={}, height={}", 
+             indent, name, index, id, x, y, width, height);
+    
+    LayoutResult {
+        id,
+        name,
+        x,
+        y,
+        width,
+        height,
+        children: children_results,
+    }
+}
+
+fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
+    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+    
+    println!("DEBUG [{}] Parent: {} - parent_height={}, parent_padding={:?}, available_height={}", 
+             depth, parent.tag, context.parent_height, context.parent_padding, available_height);
+    
+    let mut fixed_width = 0.0;
+    let mut fixed_height = 0.0;
+    let mut total_weight_x = 0;
+    let mut total_weight_y = 0;
+    
+    for child in &parent.children {
+        match child.attributes.get("width") {
+            Some(AttrValue::Weight(w)) => total_weight_x += w,
+            Some(AttrValue::Number(v, _)) => {
+                if v.abs() > 0.0001 {
+                    fixed_width += *v;
+                } else {
+                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                        total_weight_x += w;
+                    } else {
+                        total_weight_x += 1;
+                    }
+                }
+            }
+            Some(AttrValue::MatchParent) => (),
+            _ => {
+                if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                    total_weight_x += w;
+                } else {
+                    fixed_width += calculate_content_size(child, "width");
+                }
+            }
+        }
+        
+        match child.attributes.get("height") {
+            Some(AttrValue::Weight(w)) => {
+                total_weight_y += w;
+                println!("DEBUG [{}] Child {}: height=Weight({}), added to total_weight_y", depth, child.tag, w);
+            }
+            Some(AttrValue::Number(v, _)) => {
+                if v.abs() > 0.0001 {
+                    fixed_height += *v;
+                    println!("DEBUG [{}] Child {}: height=Number({}), added to fixed_height", depth, child.tag, v);
+                } else {
+                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                        total_weight_y += w;
+                        println!("DEBUG [{}] Child {}: height=0, weight={}, added to total_weight_y", depth, child.tag, w);
+                    } else {
+                        total_weight_y += 1;
+                        println!("DEBUG [{}] Child {}: height=0, no weight, added 1 to total_weight_y", depth, child.tag);
+                    }
+                }
+            }
+            Some(AttrValue::MatchParent) => println!("DEBUG [{}] Child {}: height=MatchParent", depth, child.tag),
+            _ => {
+                if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                    total_weight_y += w;
+                    println!("DEBUG [{}] Child {}: no height, weight={}, added to total_weight_y", depth, child.tag, w);
+                } else {
+                    let content_size = calculate_content_size(child, "height");
+                    fixed_height += content_size;
+                    println!("DEBUG [{}] Child {}: no height, no weight, content_size={}", depth, child.tag, content_size);
+                }
+            }
+        }
+    }
+    
+    let weight_available_width = (available_width - fixed_width).max(0.0);
+    let weight_available_height = (available_height - fixed_height).max(0.0);
+    
+    let mut results = Vec::new();
+    let mut actual_height: f32 = available_height;
+    
+    for (i, child) in parent.children.iter().enumerate() {
+        let child_width = match child.attributes.get("width") {
+            Some(AttrValue::Weight(w)) => {
+                if total_weight_x > 0 {
+                    weight_available_width * (*w as f32) / (total_weight_x as f32)
+                } else {
+                    calculate_content_size(child, "width")
+                }
+            }
+            Some(AttrValue::Number(v, _)) => {
+                if v.abs() > 0.0001 {
+                    *v
+                } else if total_weight_x > 0 {
+                    weight_available_width / (total_weight_x as f32)
+                } else {
+                    calculate_content_size(child, "width")
+                }
+            }
+            Some(AttrValue::MatchParent) => available_width,
+            _ => calculate_content_size(child, "width"),
+        };
+        
+        let child_height = match child.attributes.get("height") {
+            Some(AttrValue::Weight(w)) => {
+                let h = if total_weight_y > 0 {
+                    weight_available_height * (*w as f32) / (total_weight_y as f32)
+                } else {
+                    weight_available_height / (parent.children.len() as f32)
+                };
+                println!("DEBUG [{}] Child {}: height=Weight({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, w, total_weight_y, weight_available_height, h);
+                h
+            }
+            Some(AttrValue::Number(v, _)) => {
+                let h = if v.abs() > 0.0001 {
+                    *v
+                } else if total_weight_y > 0 {
+                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                        weight_available_height * (*w as f32) / (total_weight_y as f32)
+                    } else {
+                        weight_available_height / (total_weight_y as f32)
+                    }
+                } else {
+                    weight_available_height / (parent.children.len() as f32)
+                };
+                println!("DEBUG [{}] Child {}: height=Number({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, v, total_weight_y, weight_available_height, h);
+                h
+            }
+            Some(AttrValue::MatchParent) => {
+                println!("DEBUG [{}] Child {}: height=MatchParent, result={}", depth, child.tag, available_height);
+                available_height
+            }
+            _ => {
+                let h = if total_weight_y > 0 {
+                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                        weight_available_height * (*w as f32) / (total_weight_y as f32)
+                    } else {
+                        weight_available_height / (total_weight_y as f32)
+                    }
+                } else {
+                    weight_available_height / (parent.children.len() as f32)
+                };
+                println!("DEBUG [{}] Child {}: no height attr, total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, total_weight_y, weight_available_height, h);
+                h
+            }
+        };
+        
+        let child_context = LayoutContext {
+            parent_x: context.parent_x + context.parent_padding.0,
+            parent_y: context.parent_y + context.parent_padding.1,
+            parent_width: child_width,
+            parent_height: child_height,
+            parent_padding: get_padding(child),
+        };
+        
+        let child_result = locate_component(child, &child_context, i, depth);
+        results.push(child_result);
+    }
+    
+    (results, actual_height)
+}
+
+fn generate_uuid() -> u64 {
+    ID_COUNTER.fetch_add(1, Ordering::SeqCst)
+}
+
+fn calculate_position_and_size(component: &Component, context: &LayoutContext) -> (f32, f32, f32, f32) {
+    let padding = context.parent_padding;
+    let margins = get_margins(component);
+    
+    let available_width = context.parent_width - padding.0 - padding.2;
+    let available_height = context.parent_height - padding.1 - padding.3;
+    
+    let x = context.parent_x + padding.0 + margins.0;
+    let y = context.parent_y + padding.1 + margins.1;
+    
+    let width = get_dimension(component, "width", available_width - margins.0 - margins.2, available_height);
+    let height = get_dimension(component, "height", available_width, available_height - margins.1 - margins.3);
+    
+    (x, y, width, height)
+}
+
+fn get_dimension(component: &Component, attr_name: &str, available_width: f32, available_height: f32) -> f32 {
+    match component.attributes.get(attr_name) {
+        Some(AttrValue::Number(value, unit)) => {
+            let val = *value;
+            match unit {
+                Some(unit_str) if unit_str == "px" => val,
+                _ => val,
+            }
+        }
+        Some(AttrValue::Weight(_)) => {
+            if attr_name == "width" {
+                available_width
+            } else {
+                available_height
+            }
+        }
+        Some(AttrValue::MatchParent) => {
+            let margins = get_margins(component);
+            if attr_name == "width" {
+                available_width - margins.0 - margins.2
+            } else {
+                available_height - margins.1 - margins.3
+            }
+        }
+        Some(AttrValue::WrapContent) => {
+            calculate_content_size(component, attr_name)
+        }
+        _ => {
+            calculate_content_size(component, attr_name)
+        }
+    }
+}
+
+fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
+    let padding_left = get_attr_as_float(component, "padding_left", 0.0);
+    let padding_top = get_attr_as_float(component, "padding_top", 0.0);
+    let padding_right = get_attr_as_float(component, "padding_right", 0.0);
+    let padding_bottom = get_attr_as_float(component, "padding_bottom", 0.0);
+    
+    // 如果只有 padding 属性，应用到四个方向
+    if padding_left == 0.0 && padding_top == 0.0 && padding_right == 0.0 && padding_bottom == 0.0 {
+        let padding = get_attr_as_float(component, "padding", 0.0);
+        if padding > 0.0 {
+            return (padding, padding, padding, padding);
+        }
+    }
+    
+    (padding_left, padding_top, padding_right, padding_bottom)
+}
+
+fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
+    let margin_left = get_attr_as_float(component, "margin_left", 0.0);
+    let margin_top = get_attr_as_float(component, "margin_top", 0.0);
+    let margin_right = get_attr_as_float(component, "margin_right", 0.0);
+    let margin_bottom = get_attr_as_float(component, "margin_bottom", 0.0);
+    
+    // 如果只有 margin 属性，应用到四个方向
+    if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
+        let margin = get_attr_as_float(component, "margin", 0.0);
+        if margin > 0.0 {
+            return (margin, margin, margin, margin);
+        }
+    }
+    
+    (margin_left, margin_top, margin_right, margin_bottom)
+}
+
+fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f32 {
+    match component.attributes.get(attr_name) {
+        Some(AttrValue::Number(value, _)) => *value,
+        _ => default,
+    }
+}
+
+fn get_font_size(component: &Component) -> f32 {
+    get_attr_as_float(component, "font_size", 14.0)
+}
+
+fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
+    let border_left = get_attr_as_float(component, "border_left", 0.0);
+    let border_top = get_attr_as_float(component, "border_top", 0.0);
+    let border_right = get_attr_as_float(component, "border_right", 0.0);
+    let border_bottom = get_attr_as_float(component, "border_bottom", 0.0);
+    
+    if border_left == 0.0 && border_top == 0.0 && border_right == 0.0 && border_bottom == 0.0 {
+        let border = get_attr_as_float(component, "border", 0.0);
+        if border > 0.0 {
+            return (border, border, border, border);
+        }
+    }
+    
+    (border_left, border_top, border_right, border_bottom)
+}
+
+fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
+    let tag = component.tag.as_str();
+    
+    let font_size = get_font_size(component);
+    let margins = get_margins(component);
+    let paddings = get_padding(component);
+    let borders = get_borders(component);
+    
+    match tag {
+        "Label" => {
+            if let Some(AttrValue::String(text)) = component.attributes.get("text") {
+                if dimension == "width" {
+                    let text_width = text.len() as f32 * font_size * 0.6;
+                    text_width + paddings.0 + paddings.2 + borders.0 + borders.2 + margins.0 + margins.2
+                } else {
+                    font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3
+                }
+            } else {
+                if dimension == "width" { 100.0 } else { font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 }
+            }
+        }
+        "Input" => {
+            if dimension == "width" { 
+                200.0 + margins.0 + margins.2 
+            } else { 
+                font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 
+            }
+        }
+        "Button" => {
+            if let Some(AttrValue::String(text)) = component.attributes.get("text") {
+                if dimension == "width" {
+                    let text_width = text.len() as f32 * font_size * 0.6;
+                    text_width + paddings.0 + paddings.2 + borders.0 + borders.2 + margins.0 + margins.2 + 20.0
+                } else {
+                    font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 8.0
+                }
+            } else {
+                if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 8.0 }
+            }
+        }
+        "HLayout" | "VLayout" => {
+            let children = &component.children;
+            if dimension == "width" {
+                if tag == "HLayout" {
+                    let mut total_width = 0.0;
+                    for child in children {
+                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        total_width += child_width;
+                    }
+                    total_width.max(100.0)
+                } else {
+                    let mut max_width: f32 = 0.0;
+                    for child in children {
+                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        max_width = max_width.max(child_width);
+                    }
+                    max_width.max(100.0)
+                }
+            } else {
+                if tag == "VLayout" {
+                    let mut total_height = 0.0;
+                    for child in children {
+                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        total_height += child_height;
+                    }
+                    total_height.max(50.0)
+                } else {
+                    let mut max_height: f32 = 0.0;
+                    for child in children {
+                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        max_height = max_height.max(child_height);
+                    }
+                    max_height.max(50.0)
+                }
+            }
+        }
+        "Tree" => {
+            let row_height = component.attributes.get("row_height")
+                .and_then(|v| if let AttrValue::Number(h, _) = v { Some(*h) } else { None })
+                .unwrap_or(25.0);
+            
+            if dimension == "width" {
+                200.0 + margins.0 + margins.2
+            } else {
+                let node_count = count_tree_nodes(component);
+                let content_height = node_count as f32 * row_height;
+                content_height.max(100.0) + margins.1 + margins.3
+            }
+        }
+        _ => {
+            if dimension == "width" { 100.0 } else { 50.0 }
+        }
+    }
+}
+
+fn count_tree_nodes(component: &Component) -> usize {
+    let mut count = 0;
+    for child in &component.children {
+        count += 1 + count_tree_nodes(child);
+    }
+    count
+}
