@@ -1,4 +1,10 @@
 use std::time::Instant;
+#[cfg(feature = "tiny-skia")]
+use tiny_skia::{Pixmap, Paint, Rect};
+#[cfg(feature = "tiny-skia")]
+use std::sync::Arc;
+#[cfg(feature = "tiny-skia")]
+use fontdue::Font;
 
 pub struct CheckBox {
     pub x: f32,
@@ -72,6 +78,102 @@ impl CheckBox {
     pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         self.is_hovered = mx >= self.x && mx <= self.x + self.width + (self.label.len() as f32 * 8.0) + 5.0 &&
             my >= self.y && my <= self.y + self.height;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl CheckBox {
+    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+        let bg_color = if self.checked {
+            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+        } else if self.is_hovered {
+            tiny_skia::Color::from_rgba8(70, 70, 80, 255)
+        } else {
+            tiny_skia::Color::from_rgba8(50, 50, 55, 255)
+        };
+
+        let box_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
+        let mut paint = Paint::default();
+        paint.set_color(bg_color);
+        pixmap.fill_rect(box_rect, &paint, tiny_skia::Transform::identity(), None);
+
+        let border_width = 1.5;
+        let border_color = if self.is_focused {
+            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+        } else {
+            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+        };
+        paint.set_color(border_color);
+        let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
+        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
+        let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
+        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
+        let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
+        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
+        let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
+        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+
+        if self.checked || self.animation_progress > 0.0 {
+            let anim_scale = if self.is_animating {
+                self.animation_progress
+            } else {
+                1.0
+            };
+
+            let check_size = self.width * 0.4 * anim_scale;
+            let check_x = self.x + self.width * 0.3;
+            let check_y = self.y + self.height * 0.3;
+            let check_rect = Rect::from_xywh(check_x, check_y, check_size, check_size).unwrap();
+            paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, (255.0 * anim_scale) as u8));
+            pixmap.fill_rect(check_rect, &paint, tiny_skia::Transform::identity(), None);
+        }
+
+        let text_x = self.x + self.width + 5.0;
+        let text_y = self.y + self.height - 5.0;
+        let text_color = tiny_skia::Color::from_rgba8(220, 220, 220, 255);
+        self.render_text(font, pixmap, &self.label, text_x, text_y, 14.0, text_color);
+    }
+
+    fn render_text(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap, text: &str, x: f32, y: f32, font_size: f32, color: tiny_skia::Color) {
+        if let Some(font) = font {
+            let mut cursor_x = x;
+            for c in text.chars() {
+                let (metrics, bitmap) = font.rasterize(c, font_size);
+                let char_x = cursor_x + metrics.xmin as f32;
+                let char_y = y - metrics.ymin as f32 - metrics.height as f32;
+
+                for (pix_idx, &alpha_val) in bitmap.iter().enumerate() {
+                    let px = char_x as i32 + (pix_idx % metrics.width) as i32;
+                    let py = char_y as i32 + (pix_idx / metrics.width) as i32;
+
+                    if px >= 0 && px < pixmap.width() as i32 && py >= 0 && py < pixmap.height() as i32 {
+                        let data_idx = (py as usize * pixmap.width() as usize + px as usize) * 4;
+                        let alpha = alpha_val as f32 / 255.0;
+                        
+                        let r = color.red() as f32 * alpha + pixmap.data()[data_idx] as f32 * (1.0 - alpha);
+                        let g = color.green() as f32 * alpha + pixmap.data()[data_idx + 1] as f32 * (1.0 - alpha);
+                        let b = color.blue() as f32 * alpha + pixmap.data()[data_idx + 2] as f32 * (1.0 - alpha);
+                        let a = color.alpha() as f32 * alpha + pixmap.data()[data_idx + 3] as f32 * (1.0 - alpha);
+
+                        pixmap.data_mut()[data_idx] = r as u8;
+                        pixmap.data_mut()[data_idx + 1] = g as u8;
+                        pixmap.data_mut()[data_idx + 2] = b as u8;
+                        pixmap.data_mut()[data_idx + 3] = a as u8;
+                    }
+                }
+                cursor_x += metrics.advance_width;
+            }
+        } else {
+            let char_width = font_size * 0.6;
+            let mut paint = Paint::default();
+            paint.set_color(color);
+            
+            for (i, _c) in text.chars().enumerate() {
+                let char_x = x + (i as f32) * char_width;
+                let char_rect = Rect::from_xywh(char_x, y - font_size / 2.0, char_width - 1.0, font_size).unwrap();
+                pixmap.fill_rect(char_rect, &paint, tiny_skia::Transform::identity(), None);
+            }
+        }
     }
 }
 
