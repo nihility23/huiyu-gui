@@ -1,3 +1,16 @@
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub struct Tooltip {
     pub text: String,
     pub x: f32,
@@ -55,5 +68,39 @@ impl Tooltip {
 
     pub fn get_opacity(&self) -> f32 {
         self.fade_in_progress.min(1.0)
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Tooltip {
+    pub fn render(&self, render: &mut dyn Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        let opacity = (self.get_opacity() * 255.0) as u8;
+        let bg_color = Color::rgba(60, 60, 70, opacity);
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+
+        let border_width = 1.0;
+        let border_color = Color::rgba(100, 100, 110, opacity);
+        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let text_color = Color::rgba(220, 220, 220, opacity);
+        render.draw_text(&self.text, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, text_color);
     }
 }

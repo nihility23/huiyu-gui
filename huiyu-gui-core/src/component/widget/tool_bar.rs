@@ -29,6 +29,19 @@ impl ToolBarButton {
     }
 }
 
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::Shape;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub struct ToolBar {
     pub x: f32,
     pub y: f32,
@@ -85,6 +98,56 @@ impl ToolBar {
 
             btn.is_hovered = mx >= x_offset && mx <= x_offset + self.button_width
                 && my >= self.y && my <= self.y + self.height;
+        }
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl ToolBar {
+    pub fn render(&self, render: &mut dyn Render) {
+        let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {
+            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)));
+        };
+
+        draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(50, 50, 55));
+
+        let border_width = 1.0;
+        draw_rect(render, self.x, self.y, self.width, border_width, Color::rgb(80, 80, 90));
+        draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, Color::rgb(80, 80, 90));
+
+        let mut x_offset = self.x + self.spacing;
+        for btn in &self.buttons {
+            let bg_color = if btn.is_hovered && btn.is_enabled {
+                Color::rgba(100, 150, 250, 80)
+            } else {
+                Color::rgb(60, 60, 65)
+            };
+            draw_rect(render, x_offset, self.y + 4.0, self.button_width, self.height - 8.0, bg_color);
+
+            if btn.is_hovered && btn.is_enabled {
+                let border_color = Color::rgb(100, 150, 250);
+                draw_rect(render, x_offset, self.y + 4.0, self.button_width, border_width, border_color);
+                draw_rect(render, x_offset, self.y + self.height - 4.0 - border_width, self.button_width, border_width, border_color);
+                draw_rect(render, x_offset, self.y + 4.0, border_width, self.height - 8.0, border_color);
+                draw_rect(render, x_offset + self.button_width - border_width, self.y + 4.0, border_width, self.height - 8.0, border_color);
+            }
+
+            let text_color = if btn.is_enabled {
+                Color::rgb(220, 220, 220)
+            } else {
+                Color::rgb(100, 100, 110)
+            };
+
+            if let Some(icon) = btn.icon {
+                render.draw_text(&icon.to_string(), x_offset + 12.0, self.y + self.height / 2.0 + 5.0, 14.0, text_color);
+            } else {
+                render.draw_text(&btn.label, x_offset + 5.0, self.y + self.height / 2.0 + 5.0, 12.0, text_color);
+            }
+
+            x_offset += self.button_width + self.spacing;
         }
     }
 }

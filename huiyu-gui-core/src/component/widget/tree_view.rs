@@ -1,3 +1,12 @@
+use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::ShapeAttr;
+
 pub struct TreeNode {
     pub label: String,
     pub icon: Option<char>,
@@ -159,5 +168,159 @@ impl TreeView {
     pub fn clear(&mut self) {
         self.root_nodes.clear();
         self.selected_node_path.clear();
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl TreeView {
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_rect = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: self.width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        let bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(border_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+
+        let top = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.height - border_width) as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: border_width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle {
+            x: (self.x + self.width - border_width) as i32,
+            y: self.y as i32,
+            width: border_width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let mut y_offset = self.y - self.scroll_offset;
+        for node in &self.root_nodes {
+            self.render_node(render, node, 0, &mut y_offset);
+        }
+
+        if self.is_focused {
+            let focus_color = Color::rgb(100, 150, 250);
+            let focus_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(focus_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            let border_width = 2.0;
+            let top = Rectangle {
+                x: self.x as i32,
+                y: self.y as i32,
+                width: self.width as i32,
+                height: border_width as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, focus_draw_attr.clone())));
+            let bottom = Rectangle {
+                x: self.x as i32,
+                y: (self.y + self.height - border_width) as i32,
+                width: self.width as i32,
+                height: border_width as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, focus_draw_attr.clone())));
+            let left = Rectangle {
+                x: self.x as i32,
+                y: self.y as i32,
+                width: border_width as i32,
+                height: self.height as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, focus_draw_attr.clone())));
+            let right = Rectangle {
+                x: (self.x + self.width - border_width) as i32,
+                y: self.y as i32,
+                width: border_width as i32,
+                height: self.height as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, focus_draw_attr)));
+        }
+    }
+
+    fn render_node(&self, render: &mut dyn Render, node: &TreeNode, depth: usize, y_offset: &mut f32) {
+        if *y_offset + self.row_height < self.y {
+            *y_offset += self.row_height;
+            if node.is_expanded {
+                for child in &node.children {
+                    self.render_node(render, child, depth + 1, y_offset);
+                }
+            }
+            return;
+        }
+
+        if *y_offset > self.y + self.height {
+            return;
+        }
+
+        let x_offset = self.x + (depth as f32) * self.indent_width + 5.0;
+
+        let icon_color = Color::rgb(150, 150, 150);
+        if node.children.is_empty() {
+            render.draw_text("  ", x_offset, *y_offset + self.row_height / 2.0 + 5.0, 12.0, icon_color);
+        } else {
+            let expand_icon = if node.is_expanded { "▼" } else { "▶" };
+            render.draw_text(expand_icon, x_offset, *y_offset + self.row_height / 2.0 + 5.0, 10.0, icon_color);
+        }
+
+        let text_x = x_offset + 15.0;
+        let text_color = Color::rgb(220, 220, 220);
+        render.draw_text(&node.label, text_x, *y_offset + self.row_height / 2.0 + 5.0, 14.0, text_color);
+
+        *y_offset += self.row_height;
+
+        if node.is_expanded {
+            for child in &node.children {
+                self.render_node(render, child, depth + 1, y_offset);
+            }
+        }
     }
 }

@@ -13,6 +13,19 @@ impl SelectOption {
     }
 }
 
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub struct Select {
     pub x: f32,
     pub y: f32,
@@ -131,6 +144,107 @@ impl Select {
             }
         } else {
             self.hovered_index = None;
+        }
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Select {
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_color = if self.is_focused {
+            Color::rgb(60, 60, 70)
+        } else {
+            Color::rgb(50, 50, 55)
+        };
+
+        let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        let border_color = if self.is_focused {
+            Color::rgb(100, 150, 250)
+        } else {
+            Color::rgb(80, 80, 90)
+        };
+
+        let border_width = 2.0;
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+
+        if !self.options.is_empty() {
+            render.draw_text(&self.options[self.selected_index].label, self.x + 10.0, self.y + self.height / 2.0 + 6.0, 14.0, Color::rgb(220, 220, 220));
+        }
+
+        let arrow_x = self.x + self.width - 15.0;
+        let arrow_y = self.y + self.height / 2.0;
+        let arrow_color = Color::rgb(200, 200, 200);
+
+        if !self.is_expanded {
+            let p1 = Rectangle::new((arrow_x - 5.0) as i32, (arrow_y - 2.0) as i32, 4, 2);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p1, draw_attr)));
+            let p2 = Rectangle::new((arrow_x + 1.0) as i32, (arrow_y - 2.0) as i32, 4, 2);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p2, draw_attr)));
+            let p3 = Rectangle::new((arrow_x - 2.0) as i32, arrow_y as i32, 4, 4);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p3, draw_attr)));
+        } else {
+            let p1 = Rectangle::new((arrow_x - 5.0) as i32, arrow_y as i32, 4, 2);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p1, draw_attr)));
+            let p2 = Rectangle::new((arrow_x + 1.0) as i32, arrow_y as i32, 4, 2);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p2, draw_attr)));
+            let p3 = Rectangle::new((arrow_x - 2.0) as i32, (arrow_y - 4.0) as i32, 4, 4);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(p3, draw_attr)));
+        }
+
+        if self.is_expanded {
+            let list_y = self.y + self.height;
+            let list_height = (self.options.len() as f32) * self.height;
+
+            let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(45, 45, 50))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
+
+            let border_color = Color::rgb(80, 80, 90);
+            let border_width = 1.0;
+            let top = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (list_y + list_height - border_width) as i32, self.width as i32, border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, list_y as i32, border_width as i32, list_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+
+            for (i, option) in self.options.iter().enumerate() {
+                let option_y = list_y + (i as f32) * self.height;
+
+                if Some(i) == self.hovered_index || i == self.selected_index {
+                    let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
+                }
+
+                render.draw_text(&option.label, self.x + 10.0, option_y + self.height / 2.0 + 6.0, 14.0, Color::rgb(220, 220, 220));
+            }
         }
     }
 }

@@ -1,3 +1,6 @@
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+
 pub struct BreadcrumbItem {
     pub label: String,
     pub href: Option<String>,
@@ -72,5 +75,29 @@ impl Breadcrumb {
 
     pub fn clear(&mut self) {
         self.items.clear();
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Breadcrumb {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        let mut x_offset = self.x;
+
+        for (i, item) in self.items.iter().enumerate() {
+            let is_last = i == self.items.len() - 1;
+            let text_color = if is_last {
+                Color::rgb(220, 220, 220)
+            } else {
+                Color::rgb(100, 150, 250)
+            };
+
+            render.draw_text(&item.label, x_offset, self.y + 15.0, 14.0, text_color);
+            x_offset += render.get_text_width(&item.label, 14.0) + 5.0;
+
+            if !is_last {
+                render.draw_text(&self.separator, x_offset, self.y + 15.0, 14.0, Color::rgb(150, 150, 150));
+                x_offset += render.get_text_width(&self.separator, 14.0) + 5.0;
+            }
+        }
     }
 }

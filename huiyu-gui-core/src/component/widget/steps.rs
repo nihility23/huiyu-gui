@@ -1,3 +1,15 @@
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::Shape;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum StepStatus {
     Inactive,
@@ -102,5 +114,83 @@ impl Steps {
 
     pub fn get_current_step(&self) -> Option<&Step> {
         self.steps.get(self.current_step)
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Steps {
+    pub fn render(&self, render: &mut dyn Render) {
+        if self.steps.is_empty() {
+            return;
+        }
+
+        let step_width = self.width / (self.steps.len() as f32);
+        let circle_radius = 15.0;
+
+        for (i, step) in self.steps.iter().enumerate() {
+            let step_x = self.x + (i as f32) * step_width + step_width / 2.0;
+            let step_y = self.y + 30.0;
+
+            let (circle_color, text_color) = match step.status {
+                StepStatus::Completed => (
+                    Color::rgb(100, 200, 100),
+                    Color::rgb(100, 200, 100),
+                ),
+                StepStatus::Active => (
+                    Color::rgb(100, 150, 250),
+                    Color::rgb(100, 150, 250),
+                ),
+                StepStatus::Error => (
+                    Color::rgb(250, 100, 100),
+                    Color::rgb(250, 100, 100),
+                ),
+                StepStatus::Inactive => (
+                    Color::rgb(80, 80, 90),
+                    Color::rgb(150, 150, 150),
+                ),
+            };
+
+            let circle_rect = Rectangle::new(
+                (step_x - circle_radius) as i32,
+                (step_y - circle_radius) as i32,
+                (circle_radius * 2.0) as i32,
+                (circle_radius * 2.0) as i32,
+            );
+            let circle_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(circle_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(circle_rect, circle_draw_attr)));
+
+            let step_num = (i + 1).to_string();
+            render.draw_text(&step_num, step_x - 4.0, step_y + 5.0, 14.0, Color::rgb(255, 255, 255));
+
+            let label_width = render.get_text_width(&step.label, 12.0);
+            render.draw_text(&step.label, step_x - label_width / 2.0, step_y + circle_radius + 20.0, 12.0, text_color);
+
+            if i < self.steps.len() - 1 {
+                let line_x = step_x + circle_radius + 5.0;
+                let line_width = step_width - circle_radius * 2.0 - 10.0;
+                let line_rect = Rectangle::new(line_x as i32, (step_y - 1.0) as i32, line_width as i32, 2);
+                let line_color = if i < self.current_step {
+                    Color::rgb(100, 200, 100)
+                } else {
+                    Color::rgb(80, 80, 90)
+                };
+                let line_draw_attr = DrawAttr {
+                    stroke_attr: None,
+                    fill_attr: Some(FillAttr {
+                        color_style: ColorStyle::Color(line_color),
+                    }),
+                    clip_mask: None,
+                    transform: None,
+                };
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(line_rect, line_draw_attr)));
+            }
+        }
     }
 }

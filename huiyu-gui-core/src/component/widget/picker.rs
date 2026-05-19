@@ -1,4 +1,16 @@
 use crate::component::widget::common::LayoutDirection;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub enum PickerType {
     Color,
@@ -59,5 +71,65 @@ impl Picker {
 
     pub fn toggle(&mut self) {
         self.is_expanded = !self.is_expanded;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Picker {
+    pub fn render(&self, render: &mut dyn Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        let bg_color = if self.is_focused {
+            Color::rgb(60, 60, 70)
+        } else {
+            Color::rgb(50, 50, 55)
+        };
+
+        let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(bg_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        let border_color = if self.is_focused {
+            Color::rgb(100, 150, 250)
+        } else {
+            Color::rgb(80, 80, 90)
+        };
+
+        let border_width = 1.0;
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(border_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let display_text = self.value.as_ref().map(|s| s.as_str()).unwrap_or(&self.title);
+        render.draw_text(display_text, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(220, 220, 220));
+
+        let arrow_x = self.x + self.width - 20.0;
+        let arrow_y = self.y + self.height / 2.0;
+
+        let arrow_text = if self.is_expanded { "▲" } else { "▼" };
+        render.draw_text(arrow_text, arrow_x, arrow_y + 5.0, 12.0, Color::rgb(200, 200, 200));
     }
 }

@@ -1,6 +1,13 @@
 use crate::component::widget::common::Alignment;
+use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::shape::ShapeAttr;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum MenuItemType {
     Normal,
     Checkbox,
@@ -138,5 +145,146 @@ impl MenuBar {
 
     pub fn get_menu_count(&self) -> usize {
         self.menus.len()
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl MenuBar {
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        let mut x_offset = self.x;
+        for (i, menu) in self.menus.iter().enumerate() {
+            let menu_width = (menu.label.len() as f32) * 10.0 + 20.0;
+            let is_open = self.open_menu_index == Some(i);
+            let is_hovered = self.hovered_menu_index == Some(i);
+
+            let menu_rect = Rectangle::new(x_offset as i32, self.y as i32, menu_width as i32, self.height as i32);
+            let menu_color = if is_open || is_hovered {
+                Color::rgb(70, 70, 80)
+            } else {
+                Color::rgb(45, 45, 50)
+            };
+            let menu_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(menu_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
+
+            render.draw_text(&menu.label, x_offset + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(220, 220, 220));
+
+            if is_open {
+                if let Some(submenu) = &menu.submenu {
+                    self.render_submenu(render, x_offset, self.y + self.height, submenu);
+                }
+            }
+
+            x_offset += menu_width;
+        }
+
+        let bottom_line = Rectangle::new(self.x as i32, (self.y + self.height - 1.0) as i32, self.width as i32, 1);
+        let bottom_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, bottom_draw_attr)));
+    }
+
+    fn render_submenu(&self, render: &mut dyn Render, x: f32, y: f32, items: &[MenuItem]) {
+        let menu_width = 150.0;
+        let item_height = 25.0;
+        let menu_height = (items.len() as f32) * item_height;
+
+        let menu_rect = Rectangle::new(x as i32, y as i32, menu_width as i32, menu_height as i32);
+        let menu_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(50, 50, 55)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
+
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(border_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+
+        let top = Rectangle::new(x as i32, y as i32, menu_width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(x as i32, (y + menu_height - border_width) as i32, menu_width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(x as i32, y as i32, border_width as i32, menu_height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((x + menu_width - border_width) as i32, y as i32, border_width as i32, menu_height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        for (i, item) in items.iter().enumerate() {
+            let item_y = y + (i as f32) * item_height;
+
+            if item.item_type == MenuItemType::Separator {
+                let sep = Rectangle::new((x + 5.0) as i32, (item_y + item_height / 2.0) as i32, (menu_width - 10.0) as i32, 1);
+                let sep_draw_attr = DrawAttr {
+                    stroke_attr: None,
+                    fill_attr: Some(FillAttr {
+                        color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+                    }),
+                    clip_mask: None,
+                    transform: None,
+                };
+                render.draw_shape(Shape::Rectangle(ShapeAttr(sep, sep_draw_attr)));
+                continue;
+            }
+
+            let is_hovered = self.hovered_item_index == Some((self.open_menu_index.unwrap_or(0), i));
+            if is_hovered {
+                let item_rect = Rectangle::new(x as i32, item_y as i32, menu_width as i32, item_height as i32);
+                let item_draw_attr = DrawAttr {
+                    stroke_attr: None,
+                    fill_attr: Some(FillAttr {
+                        color_style: ColorStyle::Color(Color::rgb(70, 70, 80)),
+                    }),
+                    clip_mask: None,
+                    transform: None,
+                };
+                render.draw_shape(Shape::Rectangle(ShapeAttr(item_rect, item_draw_attr)));
+            }
+
+            let text_color = if item.enabled {
+                Color::rgb(220, 220, 220)
+            } else {
+                Color::rgb(120, 120, 130)
+            };
+            render.draw_text(&item.label, x + 10.0, item_y + item_height / 2.0 + 5.0, 14.0, text_color);
+
+            if let Some(shortcut) = &item.shortcut {
+                let shortcut_x = x + menu_width - render.get_text_width(shortcut, 12.0) - 10.0;
+                render.draw_text(shortcut, shortcut_x, item_y + item_height / 2.0 + 5.0, 12.0, Color::rgb(150, 150, 150));
+            }
+        }
     }
 }

@@ -1,10 +1,15 @@
-use crate::component::widget::common::render;
 #[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
+use huiyu_gui_graphics::render::Render;
 #[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 #[cfg(feature = "tiny-skia")]
-use fontdue::Font;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub struct Button {
     pub x: f32,
@@ -63,49 +68,52 @@ impl Button {
 
 #[cfg(feature = "tiny-skia")]
 impl Button {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn Render) {
         let bg_color = if self.is_disabled {
-            tiny_skia::Color::from_rgba8(60, 60, 65, 255)
+            Color::rgb(60, 60, 65)
         } else if self.is_pressed {
-            tiny_skia::Color::from_rgba8(80, 130, 200, 255)
+            Color::rgb(80, 130, 200)
         } else if self.is_hovered {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else {
-            tiny_skia::Color::from_rgba8(80, 80, 85, 255)
+            Color::rgb(80, 80, 85)
         };
 
-        let button_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
-        let mut paint = Paint::default();
-        paint.set_color(bg_color);
-        pixmap.fill_rect(button_rect, &paint, tiny_skia::Transform::identity(), None);
+        let button_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
 
         let border_width = 2.0;
         let border_color = if self.is_disabled {
-            tiny_skia::Color::from_rgba8(80, 80, 90, 255)
+            Color::rgb(80, 80, 90)
         } else if self.is_pressed {
-            tiny_skia::Color::from_rgba8(60, 110, 180, 255)
+            Color::rgb(60, 110, 180)
         } else if self.is_hovered {
-            tiny_skia::Color::from_rgba8(120, 170, 255, 255)
+            Color::rgb(120, 170, 255)
         } else {
-            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+            Color::rgb(100, 100, 110)
         };
-        paint.set_color(border_color);
-        let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
-        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-        let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
-        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-        let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-        let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+
+        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
 
         let text_color = if self.is_disabled {
-            tiny_skia::Color::from_rgba8(120, 120, 130, 255)
+            Color::rgb(120, 120, 130)
         } else {
-            tiny_skia::Color::from_rgba8(255, 255, 255, 255)
+            Color::rgb(255, 255, 255)
         };
-        let text_x = self.x + (self.width - render::get_text_width(font, &self.label, 14.0)) / 2.0;
+        let text_x = self.x + (self.width - render.get_text_width(&self.label, 14.0)) / 2.0;
         let text_y = self.y + (self.height + 14.0) / 2.0;
-        render::render_text(font, pixmap, &self.label, text_x, text_y, 14.0, text_color);
+        render.draw_text(&self.label, text_x, text_y, 14.0, text_color);
     }
 }

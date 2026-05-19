@@ -1,4 +1,16 @@
 use crate::component::widget::common::Alignment;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 use std::time::{Instant, Duration};
 
 pub struct StatusPanel {
@@ -80,5 +92,52 @@ impl StatusBar {
 
     pub fn get_temporary_message(&self) -> Option<&String> {
         self.temporary_message.as_ref()
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl StatusBar {
+    pub fn render(&self, render: &mut dyn Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(45, 45, 50))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        let top_line = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 1);
+        let top_line_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(80, 80, 90))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_line, top_line_draw_attr)));
+
+        if let Some(msg) = &self.temporary_message {
+            render.draw_text(msg, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 12.0, Color::rgb(255, 200, 100));
+            return;
+        }
+
+        let mut x_offset = self.x;
+        for panel in &self.panels {
+            let panel_rect = Rectangle::new(x_offset as i32, self.y as i32, panel.width as i32, self.height as i32);
+            let panel_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(50, 50, 55))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(panel_rect, panel_draw_attr)));
+
+            let divider = Rectangle::new((x_offset + panel.width - 1.0) as i32, self.y as i32, 1, self.height as i32);
+            let divider_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(divider, divider_draw_attr)));
+
+            let text_x = match panel.align {
+                Alignment::Start => x_offset + 5.0,
+                Alignment::Center => x_offset + (panel.width - render.get_text_width(&panel.content, 12.0)) / 2.0,
+                Alignment::End => x_offset + panel.width - render.get_text_width(&panel.content, 12.0) - 5.0,
+                Alignment::Stretch => x_offset + 5.0,
+            };
+
+            render.draw_text(&panel.content, text_x, self.y + self.height / 2.0 + 5.0, 12.0, Color::rgb(200, 200, 200));
+            x_offset += panel.width;
+        }
     }
 }

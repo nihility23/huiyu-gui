@@ -1,7 +1,4 @@
 use std::time::Instant;
-use crate::component::widget::common::render;
-#[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
 #[cfg(feature = "tiny-skia")]
 use std::sync::Arc;
 #[cfg(feature = "tiny-skia")]
@@ -84,35 +81,43 @@ impl CheckBox {
 
 #[cfg(feature = "tiny-skia")]
 impl CheckBox {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+
         let bg_color = if self.checked {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else if self.is_hovered {
-            tiny_skia::Color::from_rgba8(70, 70, 80, 255)
+            Color::rgb(70, 70, 80)
         } else {
-            tiny_skia::Color::from_rgba8(50, 50, 55, 255)
+            Color::rgb(50, 50, 55)
         };
 
-        let box_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
-        let mut paint = Paint::default();
-        paint.set_color(bg_color);
-        pixmap.fill_rect(box_rect, &paint, tiny_skia::Transform::identity(), None);
+        let box_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
 
         let border_width = 1.5;
         let border_color = if self.is_focused {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else {
-            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+            Color::rgb(100, 100, 110)
         };
-        paint.set_color(border_color);
-        let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
-        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-        let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
-        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-        let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-        let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
 
         if self.checked || self.animation_progress > 0.0 {
             let anim_scale = if self.is_animating {
@@ -124,19 +129,20 @@ impl CheckBox {
             let check_size = self.width * 0.4 * anim_scale;
             let check_x = self.x + self.width * 0.3;
             let check_y = self.y + self.height * 0.3;
-            let check_rect = Rect::from_xywh(check_x, check_y, check_size, check_size).unwrap();
-            paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, (255.0 * anim_scale) as u8));
-            pixmap.fill_rect(check_rect, &paint, tiny_skia::Transform::identity(), None);
+            let check_rect = Rectangle::new(check_x as i32, check_y as i32, check_size as i32, check_size as i32);
+            let check_color = Color::rgba(255, 255, 255, (255.0 * anim_scale) as u8);
+            let check_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(check_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(check_rect, check_draw_attr)));
         }
 
         let text_x = self.x + self.width + 5.0;
         let text_y = self.y + self.height - 5.0;
-        let text_color = tiny_skia::Color::from_rgba8(220, 220, 220, 255);
-        render::render_text(font, pixmap, &self.label, text_x, text_y, 14.0, text_color);
+        let text_color = Color::rgb(220, 220, 220);
+        render.draw_text(&self.label, text_x, text_y, 14.0, text_color);
     }
 }
 
-// CheckBoxGroup
 pub struct CheckBoxGroup {
     pub check_boxes: Vec<CheckBox>,
     pub x: f32,

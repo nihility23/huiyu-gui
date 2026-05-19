@@ -2,7 +2,7 @@ use crate::renderer::canvas::create_canvas_impl;
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::image::Image;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_render::render::canvas::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
+use huiyu_gui_graphics::canvas_trait::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
 
 
 pub struct Canvas {

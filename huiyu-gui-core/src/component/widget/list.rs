@@ -1,3 +1,16 @@
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ListStyle {
     Plain,
@@ -194,6 +207,84 @@ impl List {
             self.hovered_index = Some(self.flat_items[item_index]);
         } else {
             self.hovered_index = None;
+        }
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl List {
+    pub fn render(&self, render: &mut dyn Render) {
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+
+        let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {
+            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        };
+
+        draw_rect(render, self.x, self.y, self.width, border_width, border_color);
+        draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, border_color);
+        draw_rect(render, self.x, self.y, border_width, self.height, border_color);
+        draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, border_color);
+
+        if self.groups.is_empty() {
+            return;
+        }
+
+        let mut y_offset = self.y - self.scroll_offset;
+
+        for (gi, group) in self.groups.iter().enumerate() {
+            if y_offset + 30.0 >= self.y && y_offset <= self.y + self.height {
+                draw_rect(render, self.x, y_offset, self.width, 30.0, Color::rgb(60, 60, 65));
+                render.draw_text(&group.title, self.x + 10.0, y_offset + 20.0, 14.0, Color::rgb(200, 200, 200));
+                draw_rect(render, self.x, y_offset + 30.0, self.width, border_width, border_color);
+            }
+            y_offset += 30.0;
+
+            if !group.collapsed {
+                for (ii, item) in group.items.iter().enumerate() {
+                    if y_offset + self.item_height >= self.y && y_offset <= self.y + self.height {
+                        let is_selected = self.selected_indices.contains(&(gi, ii));
+                        let is_hovered = self.hovered_index == Some((gi, ii));
+
+                        let bg_color = if is_selected {
+                            Color::rgba(100, 150, 250, 100)
+                        } else if is_hovered {
+                            Color::rgb(70, 70, 80)
+                        } else {
+                            Color::rgb(50, 50, 55)
+                        };
+
+                        draw_rect(render, self.x, y_offset, self.width, self.item_height, bg_color);
+
+                        let title_color = if item.enabled {
+                            Color::rgb(220, 220, 220)
+                        } else {
+                            Color::rgb(120, 120, 130)
+                        };
+                        render.draw_text(&item.title, self.x + 10.0, y_offset + self.item_height / 2.0 + 4.0, 14.0, title_color);
+                    }
+                    y_offset += self.item_height;
+                }
+            }
+        }
+
+        if self.is_focused {
+            let border_width = 2.0;
+            let focus_border_color = Color::rgb(100, 150, 250);
+            draw_rect(render, self.x, self.y, self.width, border_width, focus_border_color);
+            draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, focus_border_color);
+            draw_rect(render, self.x, self.y, border_width, self.height, focus_border_color);
+            draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, focus_border_color);
+        }
+
+        let total_height = self.flat_items.len() as f32 * self.item_height;
+        if total_height > self.height && total_height > 0.0 {
+            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+            let scrollbar_y = self.y + (self.scroll_offset / total_height) * (self.height - scrollbar_height);
+            draw_rect(render, self.x + self.width - 8.0, scrollbar_y, 6.0, scrollbar_height, Color::rgba(100, 100, 110, 180));
         }
     }
 }

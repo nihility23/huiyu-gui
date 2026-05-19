@@ -1,4 +1,14 @@
 use super::button::Button;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DialogResult {
@@ -152,5 +162,54 @@ impl Dialog {
 
     pub fn handle_mouse_release(&mut self) {
         self.is_dragging = false;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Dialog {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        if self.is_modal {
+            let mask_rect = Rectangle::new(0, 0, 800, 600);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 180))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
+        }
+
+        let dialog_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(50, 50, 55))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
+
+        let border_width = 2.0;
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(80, 80, 90))));
+        
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, draw_attr.clone())));
+        
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, draw_attr.clone())));
+        
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, draw_attr.clone())));
+        
+        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, draw_attr)));
+
+        let title_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 30);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
+
+        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
+        render.draw_text(&self.content, self.x + 20.0, self.y + 50.0, 14.0, Color::rgb(200, 200, 200));
+
+        self.confirm_btn.render(render);
+        self.cancel_btn.render(render);
+        self.close_btn.render(render);
     }
 }

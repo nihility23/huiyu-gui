@@ -1,11 +1,12 @@
 use huiyu_gui_ui::style::color::Color;
-use crate::component::widget::common::render;
 #[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
+use huiyu_gui_graphics::shape::Shape;
 #[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 #[cfg(feature = "tiny-skia")]
-use fontdue::Font;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 #[derive(Debug, Clone)]
 pub struct Input {
@@ -180,107 +181,140 @@ impl Input {
 
 #[cfg(feature = "tiny-skia")]
 impl Input {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.visible {
             return;
         }
 
-        // 背景
         let bg_color = if let Some(color) = self.background_color {
-            tiny_skia::Color::from_rgba8(color.red, color.green, color.blue, self.opacity)
+            Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
-            tiny_skia::Color::from_rgba8(50, 50, 55, self.opacity)
+            Color::rgba(50, 50, 55, self.opacity)
         };
 
-        let bg_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
-        let mut paint = Paint::default();
-        paint.set_color(bg_color);
-        pixmap.fill_rect(bg_rect, &paint, tiny_skia::Transform::identity(), None);
+        let bg_rect = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: self.width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        let bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(bg_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
 
-        // 边框
         let border_width = 1.5;
         let border_color = if self.is_focused {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else if self.is_hovered {
-            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+            Color::rgb(100, 100, 110)
         } else {
-            tiny_skia::Color::from_rgba8(80, 80, 90, 255)
+            Color::rgb(80, 80, 90)
         };
-        paint.set_color(border_color);
-        let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
-        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-        let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
-        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-        let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-        let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(border_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+
+        let top_rect = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(top_rect, border_draw_attr.clone())));
+
+        let bottom_rect = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.height - border_width) as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bottom_rect, border_draw_attr.clone())));
+
+        let left_rect = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: border_width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(left_rect, border_draw_attr.clone())));
+
+        let right_rect = Rectangle {
+            x: (self.x + self.width - border_width) as i32,
+            y: self.y as i32,
+            width: border_width as i32,
+            height: self.height as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
 
         let text_x = self.x + self.padding_left;
         let text_y = self.y + (self.height + self.font_size) / 2.0 - self.padding_top;
 
-        // 选中区域
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let (min, max) = if start <= end { (start, end) } else { (end, start) };
             let before_selection = &self.text[0..min];
             let selection_text = &self.text[min..max];
             
-            let before_width = render::get_text_width(font, before_selection, self.font_size);
-            let selection_width = render::get_text_width(font, selection_text, self.font_size);
+            let before_width = render.get_text_width(before_selection, self.font_size);
+            let selection_width = render.get_text_width(selection_text, self.font_size);
             
-            let sel_rect = Rect::from_xywh(
-                text_x + before_width,
-                self.y + self.padding_top,
-                selection_width,
-                self.height - self.padding_top - self.padding_bottom
-            ).unwrap();
-            let sel_color = tiny_skia::Color::from_rgba8(
-                self.selection_color.red,
-                self.selection_color.green,
-                self.selection_color.blue,
-                self.selection_color.alpha
-            );
-            paint.set_color(sel_color);
-            pixmap.fill_rect(sel_rect, &paint, tiny_skia::Transform::identity(), None);
+            let sel_rect = Rectangle {
+                x: (text_x + before_width) as i32,
+                y: (self.y + self.padding_top) as i32,
+                width: selection_width as i32,
+                height: (self.height - self.padding_top - self.padding_bottom) as i32,
+                radius: None,
+            };
+            let sel_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(self.selection_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(sel_rect, sel_draw_attr)));
         }
 
-        // 文本渲染
         if self.text.is_empty() {
-            // 占位符
-            let placeholder_color = tiny_skia::Color::from_rgba8(
-                self.placeholder_color.red,
-                self.placeholder_color.green,
-                self.placeholder_color.blue,
-                self.opacity
-            );
-            render::render_text(font, pixmap, &self.placeholder, text_x, text_y, self.font_size, placeholder_color);
+            render.draw_text(&self.placeholder, text_x, text_y, self.font_size, self.placeholder_color);
         } else {
-            // 实际文本
-            let text_color = tiny_skia::Color::from_rgba8(
-                self.foreground_color.red,
-                self.foreground_color.green,
-                self.foreground_color.blue,
-                self.opacity
-            );
-            render::render_text(font, pixmap, &self.text, text_x, text_y, self.font_size, text_color);
+            render.draw_text(&self.text, text_x, text_y, self.font_size, self.foreground_color);
 
-            // 光标
             if self.is_focused {
-                let cursor_x = text_x + render::get_text_width(font, &self.text[0..self.cursor], self.font_size);
-                let cursor_color = tiny_skia::Color::from_rgba8(
-                    self.cursor_color.red,
-                    self.cursor_color.green,
-                    self.cursor_color.blue,
-                    255
-                );
-                let cursor_rect = Rect::from_xywh(
-                    cursor_x,
-                    self.y + self.padding_top,
-                    2.0,
-                    self.height - self.padding_top - self.padding_bottom
-                ).unwrap();
-                paint.set_color(cursor_color);
-                pixmap.fill_rect(cursor_rect, &paint, tiny_skia::Transform::identity(), None);
+                let cursor_x = text_x + render.get_text_width(&self.text[0..self.cursor], self.font_size);
+                let cursor_rect = Rectangle {
+                    x: cursor_x as i32,
+                    y: (self.y + self.padding_top) as i32,
+                    width: 2,
+                    height: (self.height - self.padding_top - self.padding_bottom) as i32,
+                    radius: None,
+                };
+                let cursor_draw_attr = DrawAttr {
+                    stroke_attr: None,
+                    fill_attr: Some(FillAttr {
+                        color_style: ColorStyle::Color(self.cursor_color),
+                    }),
+                    clip_mask: None,
+                    transform: None,
+                };
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(cursor_rect, cursor_draw_attr)));
             }
         }
     }

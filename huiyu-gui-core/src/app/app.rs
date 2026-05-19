@@ -16,6 +16,7 @@ use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::event::{Event, Pos};
 use crate::renderer::renderer;
+use huiyu_gui_render::render::create_render;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
@@ -78,6 +79,7 @@ impl Application{
             surface:Surface::new(&ctx, arc_win.clone()).unwrap(),
             window_attr: WindowAttr::new(),
             renderer: Box::new(renderer::create_render(800,600)),
+            render: create_render(800, 600),
             root: LayoutNode::None,
         };
         win.draw();

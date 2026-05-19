@@ -1,10 +1,15 @@
-use crate::component::widget::common::render;
 #[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
+use huiyu_gui_graphics::render::Render;
 #[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 #[cfg(feature = "tiny-skia")]
-use fontdue::Font;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub struct RadioButton {
     pub x: f32,
@@ -64,60 +69,55 @@ impl RadioButton {
 
 #[cfg(feature = "tiny-skia")]
 impl RadioButton {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn Render) {
         let size = self.radius * 2.0;
         
-        // 外框矩形
         let bg_color = if self.selected {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else if self.is_hovered {
-            tiny_skia::Color::from_rgba8(70, 70, 80, 255)
+            Color::rgb(70, 70, 80)
         } else {
-            tiny_skia::Color::from_rgba8(50, 50, 55, 255)
+            Color::rgb(50, 50, 55)
         };
 
-        let radio_rect = Rect::from_xywh(self.x, self.y, size, size).unwrap();
-        let mut paint = Paint::default();
-        paint.set_color(bg_color);
-        pixmap.fill_rect(radio_rect, &paint, tiny_skia::Transform::identity(), None);
+        let radio_rect = Rectangle::new(self.x as i32, self.y as i32, size as i32, size as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(radio_rect, draw_attr)));
 
-        // 边框
         let border_width = 1.5;
         let border_color = if self.is_focused {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else {
-            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+            Color::rgb(100, 100, 110)
         };
-        paint.set_color(border_color);
-        let top_rect = Rect::from_xywh(self.x, self.y, size, border_width).unwrap();
-        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-        let bottom_rect = Rect::from_xywh(self.x, self.y + size - border_width, size, border_width).unwrap();
-        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-        let left_rect = Rect::from_xywh(self.x, self.y, border_width, size).unwrap();
-        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-        let right_rect = Rect::from_xywh(self.x + size - border_width, self.y, border_width, size).unwrap();
-        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, size as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + size - border_width) as i32, size as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, size as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+        let right_rect = Rectangle::new((self.x + size - border_width) as i32, self.y as i32, border_width as i32, size as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
 
-        // 选中状态的内圈
         if self.selected {
             let inner_radius = self.radius * 0.4;
             let inner_size = inner_radius * 2.0;
             let inner_x = self.x + self.radius - inner_radius;
             let inner_y = self.y + self.radius - inner_radius;
-            let inner_rect = Rect::from_xywh(inner_x, inner_y, inner_size, inner_size).unwrap();
-            paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
-            pixmap.fill_rect(inner_rect, &paint, tiny_skia::Transform::identity(), None);
+            let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_size as i32, inner_size as i32);
+            let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
         }
 
-        // 标签
         let text_x = self.x + size + 5.0;
         let text_y = self.y + size - 5.0;
-        let text_color = tiny_skia::Color::from_rgba8(220, 220, 220, 255);
-        render::render_text(font, pixmap, &self.label, text_x, text_y, 14.0, text_color);
+        let text_color = Color::rgb(220, 220, 220);
+        render.draw_text(&self.label, text_x, text_y, 14.0, text_color);
     }
 }
 
-// RadioGroup
 pub struct RadioGroup {
     pub radios: Vec<RadioButton>,
     pub selected_index: Option<usize>,
@@ -186,9 +186,9 @@ impl RadioGroup {
 
 #[cfg(feature = "tiny-skia")]
 impl RadioGroup {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn Render) {
         for radio in &self.radios {
-            radio.render(font, pixmap);
+            radio.render(render);
         }
     }
 }

@@ -1,3 +1,14 @@
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub struct ProgressDialog {
     pub x: f32,
     pub y: f32,
@@ -74,5 +85,104 @@ impl ProgressDialog {
             return 0.0;
         }
         (self.progress - self.min_value) / range * 100.0
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl ProgressDialog {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        if self.is_modal {
+            let mask_rect = Rectangle::new(0, 0, 0, 0);
+            let mask_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(Color::rgba(0, 0, 0, 180)),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, mask_draw_attr)));
+        }
+
+        let dialog_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let dialog_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(50, 50, 55)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, dialog_draw_attr)));
+
+        let border_width = 2.0;
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let title_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 30);
+        let title_bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(70, 70, 80)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, title_bg_draw_attr)));
+
+        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
+        render.draw_text(&self.message, self.x + 20.0, self.y + 60.0, 14.0, Color::rgb(200, 200, 200));
+
+        let progress_bar_x = self.x + 20.0;
+        let progress_bar_y = self.y + 90.0;
+        let progress_bar_width = self.width - 40.0;
+        let progress_bar_height = 20.0;
+
+        let progress_bg = Rectangle::new(progress_bar_x as i32, progress_bar_y as i32, progress_bar_width as i32, progress_bar_height as i32);
+        let progress_bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(40, 40, 45)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(progress_bg, progress_bg_draw_attr)));
+
+        let percentage = self.get_percentage();
+        let progress_fill_width = progress_bar_width * (percentage / 100.0);
+        let progress_fill = Rectangle::new(progress_bar_x as i32, progress_bar_y as i32, progress_fill_width as i32, progress_bar_height as i32);
+        let progress_fill_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(100, 150, 250)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(progress_fill, progress_fill_draw_attr)));
+
+        if self.show_percentage {
+            let percent_text = format!("{:.0}%", percentage);
+            render.draw_text(&percent_text, self.x + self.width / 2.0 - 15.0, progress_bar_y + 15.0, 14.0, Color::rgb(220, 220, 220));
+        }
     }
 }

@@ -1,4 +1,18 @@
 use crate::component::widget::common::Alignment;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::Shape;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::ShapeAttr;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 #[derive(Clone)]
 pub struct TableColumn {
@@ -185,5 +199,93 @@ impl Table {
         self.data.clear();
         self.selected_row = None;
         self.selected_col = None;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Table {
+    pub fn render(&self, render: &mut dyn Render) {
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+
+        self.render_header(render);
+
+        let start_row = (self.scroll_offset / self.row_height) as usize;
+        let visible_rows = ((self.height - self.header_height) / self.row_height) as usize + 2;
+
+        for i in start_row..(start_row + visible_rows).min(self.data.len()) {
+            let row_y = self.y + self.header_height + (i as f32) * self.row_height - self.scroll_offset;
+            if row_y + self.row_height > self.y + self.height {
+                break;
+            }
+            self.render_row(render, i, row_y);
+        }
+    }
+
+    fn render_header(&self, render: &mut dyn Render) {
+        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
+        let header_color = Color::rgb(70, 70, 80);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_color))))));
+
+        let mut x_offset = self.x;
+        for (i, col) in self.columns.iter().enumerate() {
+            if Some(i) == self.sort_column {
+                let sort_color = Color::rgba(100, 150, 250, 80);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32), DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color))))));
+            }
+
+            let line_color = Color::rgb(100, 100, 110);
+            let line_rect = Rectangle::new((x_offset + col.width - 1.0) as i32, self.y as i32, 1, self.header_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color))))));
+
+            let title_with_sort = if Some(i) == self.sort_column {
+                format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
+            } else {
+                col.title.clone()
+            };
+            let text_color = Color::rgb(220, 220, 220);
+            render.draw_text(&title_with_sort, x_offset + 10.0, self.y + self.header_height / 2.0 + 5.0, 14.0, text_color);
+
+            x_offset += col.width;
+        }
+    }
+
+    fn render_row(&self, render: &mut dyn Render, row_idx: usize, y: f32) {
+        let row_color = if Some(row_idx) == self.selected_row {
+            Color::rgba(100, 150, 250, 80)
+        } else if row_idx % 2 == 0 {
+            Color::rgb(50, 50, 55)
+        } else {
+            Color::rgb(45, 45, 50)
+        };
+
+        let row_rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, self.row_height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(row_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(row_color))))));
+
+        let mut x_offset = self.x;
+        for (col_idx, col) in self.columns.iter().enumerate() {
+            if col_idx < self.data[row_idx].len() {
+                let cell = &self.data[row_idx][col_idx];
+
+                let text_x = match col.align {
+                    Alignment::Start => x_offset + 10.0,
+                    Alignment::Center => x_offset + col.width / 2.0 - render.get_text_width(&cell.content, 14.0) / 2.0,
+                    Alignment::End => x_offset + col.width - 10.0 - render.get_text_width(&cell.content, 14.0),
+                    Alignment::Stretch => x_offset + 10.0,
+                };
+
+                let text_color = Color::rgb(220, 220, 220);
+                render.draw_text(&cell.content, text_x, y + self.row_height / 2.0 + 5.0, 14.0, text_color);
+            }
+            x_offset += col.width;
+        }
     }
 }

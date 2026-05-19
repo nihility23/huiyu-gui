@@ -1,10 +1,4 @@
 use std::time::Instant;
-#[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
-#[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
-#[cfg(feature = "tiny-skia")]
-use fontdue::Font;
 
 pub struct Switch {
     pub x: f32,
@@ -77,7 +71,13 @@ impl Switch {
 
 #[cfg(feature = "tiny-skia")]
 impl Switch {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+
         let mut anim_value = if self.checked { 1.0 } else { 0.0 };
         if self.is_animating {
             anim_value = if self.checked {
@@ -87,36 +87,35 @@ impl Switch {
             };
         }
 
-        // 背景
         let bg_color = if self.checked {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else {
-            tiny_skia::Color::from_rgba8(80, 80, 85, 255)
+            Color::rgb(80, 80, 85)
         };
 
-        let switch_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
-        let mut paint = Paint::default();
-        paint.set_color(bg_color);
-        pixmap.fill_rect(switch_rect, &paint, tiny_skia::Transform::identity(), None);
+        let switch_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(switch_rect, draw_attr)));
 
-        // 边框
         let border_color = if self.is_focused {
-            tiny_skia::Color::from_rgba8(100, 150, 250, 255)
+            Color::rgb(100, 150, 250)
         } else {
-            tiny_skia::Color::from_rgba8(100, 100, 110, 255)
+            Color::rgb(100, 100, 110)
         };
         let border_width = 1.0;
-        paint.set_color(border_color);
-        let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
-        pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-        let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
-        pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-        let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-        let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
-        pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-        // 滑块
+        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+
         let knob_size = self.height - 4.0;
         let interpolated_x = if self.is_animating {
             self.x + 2.0 + (self.width - knob_size - 4.0) * anim_value
@@ -126,19 +125,23 @@ impl Switch {
             self.x + 2.0
         };
 
-        let knob_rect = Rect::from_xywh(interpolated_x, self.y + 2.0, knob_size, knob_size).unwrap();
-        paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
-        pixmap.fill_rect(knob_rect, &paint, tiny_skia::Transform::identity(), None);
+        let knob_rect = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, knob_size as i32, knob_size as i32);
+        let knob_color = Color::rgb(255, 255, 255);
+        let knob_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(knob_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_rect, knob_draw_attr)));
 
-        // 滑块边框
-        paint.set_color(tiny_skia::Color::from_rgba8(200, 200, 200, 255));
-        let knob_top = Rect::from_xywh(interpolated_x, self.y + 2.0, knob_size, border_width).unwrap();
-        pixmap.fill_rect(knob_top, &paint, tiny_skia::Transform::identity(), None);
-        let knob_bottom = Rect::from_xywh(interpolated_x, self.y + 2.0 + knob_size - border_width, knob_size, border_width).unwrap();
-        pixmap.fill_rect(knob_bottom, &paint, tiny_skia::Transform::identity(), None);
-        let knob_left = Rect::from_xywh(interpolated_x, self.y + 2.0, border_width, knob_size).unwrap();
-        pixmap.fill_rect(knob_left, &paint, tiny_skia::Transform::identity(), None);
-        let knob_right = Rect::from_xywh(interpolated_x + knob_size - border_width, self.y + 2.0, border_width, knob_size).unwrap();
-        pixmap.fill_rect(knob_right, &paint, tiny_skia::Transform::identity(), None);
+        let knob_border_color = Color::rgb(200, 200, 200);
+        let knob_border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(knob_border_color)));
+
+        let knob_top = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, knob_size as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_top, knob_border_draw_attr.clone())));
+        let knob_bottom = Rectangle::new(interpolated_x as i32, (self.y + 2.0 + knob_size - border_width) as i32, knob_size as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_bottom, knob_border_draw_attr.clone())));
+        let knob_left = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, border_width as i32, knob_size as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_left, knob_border_draw_attr.clone())));
+        let knob_right = Rectangle::new((interpolated_x + knob_size - border_width) as i32, (self.y + 2.0) as i32, border_width as i32, knob_size as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_right, knob_border_draw_attr)));
     }
 }

@@ -1,3 +1,15 @@
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::Shape;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub struct TabPage {
     pub title: String,
     pub is_visible: bool,
@@ -107,5 +119,206 @@ impl TabControl {
 
     pub fn get_selected_title(&self) -> Option<&str> {
         self.pages.get(self.selected_index).map(|page| page.title.as_str())
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl TabControl {
+    pub fn render(&self, render: &mut dyn Render) {
+        let header_rect = Rectangle {
+            x: self.x as i32,
+            y: self.y as i32,
+            width: self.width as i32,
+            height: self.tab_height as i32,
+            radius: None,
+        };
+        let header_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(header_rect, header_draw_attr)));
+
+        let mut x_offset = self.x;
+        for (i, page) in self.pages.iter().enumerate() {
+            let tab_width = self.tab_padding + page.title.len() as f32 * 8.0;
+            let is_selected = i == self.selected_index;
+            let is_hovered = self.hovered_tab == Some(i);
+
+            let tab_rect = Rectangle {
+                x: x_offset as i32,
+                y: self.y as i32,
+                width: tab_width as i32,
+                height: self.tab_height as i32,
+                radius: None,
+            };
+            let tab_color = if is_selected {
+                Color::rgb(60, 60, 70)
+            } else if is_hovered {
+                Color::rgb(55, 55, 65)
+            } else {
+                Color::rgb(45, 45, 50)
+            };
+
+            let tab_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(tab_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(tab_rect, tab_draw_attr)));
+
+            let border_width = 1.0;
+            let border_color = Color::rgb(80, 80, 90);
+            let border_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(border_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+
+            let tab_top = Rectangle {
+                x: x_offset as i32,
+                y: self.y as i32,
+                width: tab_width as i32,
+                height: border_width as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(tab_top, border_draw_attr.clone())));
+
+            let tab_bottom = Rectangle {
+                x: x_offset as i32,
+                y: (self.y + self.tab_height - border_width) as i32,
+                width: tab_width as i32,
+                height: border_width as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(tab_bottom, border_draw_attr.clone())));
+
+            let tab_left = Rectangle {
+                x: x_offset as i32,
+                y: self.y as i32,
+                width: border_width as i32,
+                height: self.tab_height as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(tab_left, border_draw_attr.clone())));
+
+            let tab_right = Rectangle {
+                x: (x_offset + tab_width - border_width) as i32,
+                y: self.y as i32,
+                width: border_width as i32,
+                height: self.tab_height as i32,
+                radius: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(tab_right, border_draw_attr)));
+
+            let text_color = if is_selected {
+                Color::rgb(100, 150, 250)
+            } else {
+                Color::rgb(200, 200, 200)
+            };
+            render.draw_text(&page.title, x_offset + 10.0, self.y + self.tab_height - 12.0, 14.0, text_color);
+
+            if is_selected {
+                let underline_y = self.y + self.tab_height - 2.0;
+                let underline_width = tab_width * 0.8;
+                let underline_rect = Rectangle {
+                    x: (x_offset + (tab_width - underline_width) / 2.0) as i32,
+                    y: underline_y as i32,
+                    width: underline_width as i32,
+                    height: 2,
+                    radius: None,
+                };
+                let underline_draw_attr = DrawAttr {
+                    stroke_attr: None,
+                    fill_attr: Some(FillAttr {
+                        color_style: ColorStyle::Color(Color::rgb(100, 150, 250)),
+                    }),
+                    clip_mask: None,
+                    transform: None,
+                };
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(underline_rect, underline_draw_attr)));
+            }
+
+            x_offset += tab_width;
+        }
+
+        let content_rect = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.tab_height) as i32,
+            width: self.width as i32,
+            height: (self.height - self.tab_height) as i32,
+            radius: None,
+        };
+        let content_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(50, 50, 55)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(content_rect, content_draw_attr)));
+
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+        let border_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(border_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+
+        let content_top = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.tab_height) as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(content_top, border_draw_attr.clone())));
+
+        let content_bottom = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.height - border_width) as i32,
+            width: self.width as i32,
+            height: border_width as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(content_bottom, border_draw_attr.clone())));
+
+        let content_left = Rectangle {
+            x: self.x as i32,
+            y: (self.y + self.tab_height) as i32,
+            width: border_width as i32,
+            height: (self.height - self.tab_height) as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(content_left, border_draw_attr.clone())));
+
+        let content_right = Rectangle {
+            x: (self.x + self.width - border_width) as i32,
+            y: (self.y + self.tab_height) as i32,
+            width: border_width as i32,
+            height: (self.height - self.tab_height) as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(content_right, border_draw_attr)));
+
+        if self.selected_index < self.pages.len() {
+            let current_page = &self.pages[self.selected_index];
+            let content_text = format!("Content of Tab: {}", current_page.title);
+            render.draw_text(&content_text, self.x + 20.0, self.y + self.tab_height + 30.0, 14.0, Color::rgb(180, 180, 180));
+        }
     }
 }

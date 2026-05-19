@@ -1,4 +1,16 @@
 use std::time::Instant;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub struct CarouselItem {
     pub content: String,
@@ -133,5 +145,67 @@ impl Carousel {
     pub fn clear(&mut self) {
         self.items.clear();
         self.current_index = 0;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl Carousel {
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_color = Color::rgb(45, 45, 50);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+
+        if let Some(item) = self.get_current_item() {
+            let text_color = Color::rgb(220, 220, 220);
+            render.draw_text(&item.content, self.x + 20.0, self.y + self.height / 2.0 + 5.0, 16.0, text_color);
+        }
+
+        let border_width = 1.0;
+        let border_color = Color::rgb(80, 80, 90);
+        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let btn_size = 30.0;
+        let btn_y = self.y + (self.height - btn_size) / 2.0;
+
+        let prev_btn_rect = Rectangle::new((self.x + 10.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
+        let btn_color = Color::rgba(80, 80, 90, 200);
+        let btn_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(prev_btn_rect, btn_draw_attr.clone())));
+        let btn_text_color = Color::rgb(200, 200, 200);
+        render.draw_text("◀", self.x + 18.0, btn_y + 20.0, 14.0, btn_text_color);
+
+        let next_btn_rect = Rectangle::new((self.x + self.width - btn_size - 10.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(next_btn_rect, btn_draw_attr)));
+        render.draw_text("▶", self.x + self.width - btn_size - 2.0, btn_y + 20.0, 14.0, btn_text_color);
+
+        if self.items.len() > 1 {
+            let dot_size = 8.0;
+            let dot_spacing = 12.0;
+            let total_width = (self.items.len() as f32) * dot_spacing;
+            let start_x = self.x + (self.width - total_width) / 2.0;
+            let dot_y = self.y + self.height - 20.0;
+
+            for i in 0..self.items.len() {
+                let dot_x = start_x + (i as f32) * dot_spacing;
+                let dot_rect = Rectangle::new(dot_x as i32, dot_y as i32, dot_size as i32, dot_size as i32);
+                let dot_color = if i == self.current_index {
+                    Color::rgb(100, 150, 250)
+                } else {
+                    Color::rgb(100, 100, 110)
+                };
+                let dot_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(dot_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(dot_rect, dot_draw_attr)));
+            }
+        }
     }
 }

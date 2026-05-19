@@ -1,3 +1,16 @@
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
+
 pub enum UploadStatus {
     Idle,
     Uploading,
@@ -34,7 +47,7 @@ impl UploadComponent {
             upload_progress: 0.0,
             uploaded_files: Vec::new(),
             max_files: 10,
-            max_file_size: 10_000_000, // 10MB
+            max_file_size: 10_000_000,
             allowed_extensions: Vec::new(),
             error_message: None,
         }
@@ -88,5 +101,65 @@ impl UploadComponent {
 
     pub fn cancel(&mut self) {
         self.status = UploadStatus::Canceled;
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
+impl UploadComponent {
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_color = if self.is_dragging {
+            Color::rgb(70, 100, 150)
+        } else if self.is_hovered {
+            Color::rgb(60, 60, 70)
+        } else {
+            Color::rgb(50, 50, 55)
+        };
+
+        let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        let border_color = if self.is_focused {
+            Color::rgb(100, 150, 250)
+        } else if self.is_dragging {
+            Color::rgb(100, 150, 250)
+        } else {
+            Color::rgb(80, 80, 90)
+        };
+
+        let border_width = 2.0;
+        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        let center_text = match self.status {
+            UploadStatus::Idle => "Drop files here or click to upload",
+            UploadStatus::Uploading => "Uploading...",
+            UploadStatus::Success => "Upload complete!",
+            UploadStatus::Error => "Upload failed",
+            UploadStatus::Canceled => "Upload canceled",
+        };
+        render.draw_text(center_text, self.x + 20.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(200, 200, 200));
+
+        if matches!(self.status, UploadStatus::Uploading) {
+            let progress_width = (self.width - 40.0) * (self.upload_progress / 100.0);
+            let progress_rect = Rectangle::new((self.x + 20.0) as i32, (self.y + self.height - 30.0) as i32, progress_width as i32, 10);
+            let progress_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(100, 150, 250))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(progress_rect, progress_draw_attr)));
+
+            let progress_text = format!("{:.0}%", self.upload_progress);
+            render.draw_text(&progress_text, self.x + self.width / 2.0 - 15.0, self.y + self.height - 45.0, 12.0, Color::rgb(180, 180, 180));
+        }
+
+        if let Some(error) = &self.error_message {
+            render.draw_text(error, self.x + 20.0, self.y + self.height - 15.0, 12.0, Color::rgb(250, 100, 100));
+        }
     }
 }

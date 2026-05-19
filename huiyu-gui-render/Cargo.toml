@@ -19,5 +19,10 @@ softbuffer.workspace = true
 winit.workspace = true
 huiyu-gui-graphics = {path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
+tiny-skia = { workspace = true, optional = true }
+fontdue = { workspace = true, optional = true }
+huiyu-gui-render-tiny-skia = { path = "../huiyu-gui-render-tiny-skia", optional = true }
 
 [features]
+default = ["tiny-skia"]
+tiny-skia = ["dep:tiny-skia", "dep:fontdue", "dep:huiyu-gui-render-tiny-skia"]

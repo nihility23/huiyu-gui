@@ -1,11 +1,12 @@
 use huiyu_gui_ui::style::color::Color;
-use crate::component::widget::common::render;
 #[cfg(feature = "tiny-skia")]
-use tiny_skia::{Pixmap, Paint, Rect};
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 #[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 #[cfg(feature = "tiny-skia")]
-use fontdue::Font;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::color_style::ColorStyle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
@@ -133,55 +134,51 @@ impl Label {
 
 #[cfg(feature = "tiny-skia")]
 impl Label {
-    pub fn render(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap) {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.visible {
             return;
         }
 
         if let Some(bg_color) = self.background_color {
-            let bg_with_opacity = tiny_skia::Color::from_rgba8(
-                bg_color.red, 
-                bg_color.green, 
-                bg_color.blue, 
-                self.opacity
-            );
-            let bg_rect = Rect::from_xywh(self.x, self.y, self.width, self.height).unwrap();
-            let mut paint = Paint::default();
-            paint.set_color(bg_with_opacity);
-            pixmap.fill_rect(bg_rect, &paint, tiny_skia::Transform::identity(), None);
+            let bg_with_opacity = Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity);
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_with_opacity)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
 
-            let border_width = 1.0;
-            paint.set_color(tiny_skia::Color::from_rgba8(80, 80, 90, 255));
-            let top_rect = Rect::from_xywh(self.x, self.y, self.width, border_width).unwrap();
-            pixmap.fill_rect(top_rect, &paint, tiny_skia::Transform::identity(), None);
-            let bottom_rect = Rect::from_xywh(self.x, self.y + self.height - border_width, self.width, border_width).unwrap();
-            pixmap.fill_rect(bottom_rect, &paint, tiny_skia::Transform::identity(), None);
-            let left_rect = Rect::from_xywh(self.x, self.y, border_width, self.height).unwrap();
-            pixmap.fill_rect(left_rect, &paint, tiny_skia::Transform::identity(), None);
-            let right_rect = Rect::from_xywh(self.x + self.width - border_width, self.y, border_width, self.height).unwrap();
-            pixmap.fill_rect(right_rect, &paint, tiny_skia::Transform::identity(), None);
+            let border_color = Color::rgba(80, 80, 90, 255);
+            let border_width = 1;
+            let border_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+            let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_attr.clone())));
+
+            let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width as f32) as i32, self.width as i32, border_width);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_attr.clone())));
+
+            let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width, self.height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_attr.clone())));
+
+            let right_rect = Rectangle::new((self.x + self.width - border_width as f32) as i32, self.y as i32, border_width, self.height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_attr)));
         }
 
         if self.text.is_empty() {
             return;
         }
 
-        let color_with_opacity = tiny_skia::Color::from_rgba8(
-            self.color.red, 
-            self.color.green, 
-            self.color.blue, 
-            self.opacity
-        );
+        let color_with_opacity = Color::rgba(self.color.red, self.color.green, self.color.blue, self.opacity);
 
         if self.multiline {
-            self.render_multiline(font, pixmap, color_with_opacity);
+            self.render_multiline(render, color_with_opacity);
         } else {
-            self.render_singleline(font, pixmap, color_with_opacity);
+            self.render_singleline(render, color_with_opacity);
         }
     }
 
-    fn render_singleline(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap, color: tiny_skia::Color) {
-        let text_width = render::get_text_width(font, &self.text, self.font_size);
+    fn render_singleline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
+        let text_width = render.get_text_width(&self.text, self.font_size);
         let text_x = match self.text_align {
             TextAlign::Left => self.x,
             TextAlign::Center => self.x + (self.width - text_width) / 2.0,
@@ -190,25 +187,25 @@ impl Label {
         let text_y = self.y + (self.height + self.font_size) / 2.0;
 
         if matches!(self.font_weight, FontWeight::Bold) {
-            let shadow_color = tiny_skia::Color::from_rgba8(
-                color.red() as u8 / 2, 
-                color.green() as u8 / 2, 
-                color.blue() as u8 / 2, 
+            let shadow_color = Color::rgba(
+                color.red / 2,
+                color.green / 2,
+                color.blue / 2,
                 self.opacity / 2
             );
-            render::render_text(font, pixmap, &self.text, text_x + 1.0, text_y + 1.0, self.font_size, shadow_color);
+            render.draw_text(&self.text, text_x + 1.0, text_y + 1.0, self.font_size, shadow_color);
         }
 
-        render::render_text(font, pixmap, &self.text, text_x, text_y, self.font_size, color);
+        render.draw_text(&self.text, text_x, text_y, self.font_size, color);
     }
 
-    fn render_multiline(&self, font: &Option<Arc<Font>>, pixmap: &mut Pixmap, color: tiny_skia::Color) {
+    fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         let lines: Vec<&str> = self.text.split('\n').collect();
         let line_height = self.font_size + 4.0;
 
         for (i, line) in lines.iter().enumerate() {
             let line_y = self.y + (i as f32) * line_height + self.font_size + 2.0;
-            let line_width = render::get_text_width(font, line, self.font_size);
+            let line_width = render.get_text_width(line, self.font_size);
 
             let text_x = match self.text_align {
                 TextAlign::Left => self.x,
@@ -217,16 +214,16 @@ impl Label {
             };
 
             if matches!(self.font_weight, FontWeight::Bold) {
-                let shadow_color = tiny_skia::Color::from_rgba8(
-                    color.red() as u8 / 2, 
-                    color.green() as u8 / 2, 
-                    color.blue() as u8 / 2, 
+                let shadow_color = Color::rgba(
+                    color.red / 2,
+                    color.green / 2,
+                    color.blue / 2,
                     self.opacity / 2
                 );
-                render::render_text(font, pixmap, line, text_x + 1.0, line_y + 1.0, self.font_size, shadow_color);
+                render.draw_text(line, text_x + 1.0, line_y + 1.0, self.font_size, shadow_color);
             }
 
-            render::render_text(font, pixmap, line, text_x, line_y, self.font_size, color);
+            render.draw_text(line, text_x, line_y, self.font_size, color);
         }
     }
 }
