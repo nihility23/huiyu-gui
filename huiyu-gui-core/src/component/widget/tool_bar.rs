@@ -30,11 +30,14 @@ impl ToolBarButton {
 }
 
 use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::ShapeAttr;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct ToolBar {
     pub x: f32,
@@ -102,7 +105,7 @@ impl ToolBar {
             let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         };
 
         draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(50, 50, 55));
@@ -135,9 +138,15 @@ impl ToolBar {
             };
 
             if let Some(icon) = btn.icon {
-                render.draw_text(&icon.to_string(), x_offset + 12.0, self.y + self.height / 2.0 + 5.0, 14.0, text_color);
+                let text = Text::new((x_offset + 12.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, icon.to_string())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
             } else {
-                render.draw_text(&btn.label, x_offset + 5.0, self.y + self.height / 2.0 + 5.0, 12.0, text_color);
+                let text = Text::new((x_offset + 5.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, btn.label.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
             }
 
             x_offset += self.button_width + self.spacing;

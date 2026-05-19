@@ -1,10 +1,12 @@
 use crate::component::widget::common::LayoutDirection;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub enum PickerType {
     Color,
@@ -117,12 +119,32 @@ impl Picker {
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
         let display_text = self.value.as_ref().map(|s| s.as_str()).unwrap_or(&self.title);
-        render.draw_text(display_text, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(220, 220, 220));
+        let display_text_obj = Text::new((self.x + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, display_text.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let display_text_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(display_text_obj, display_text_draw_attr)));
 
         let arrow_x = self.x + self.width - 20.0;
         let arrow_y = self.y + self.height / 2.0;
 
         let arrow_text = if self.is_expanded { "▲" } else { "▼" };
-        render.draw_text(arrow_text, arrow_x, arrow_y + 5.0, 12.0, Color::rgb(200, 200, 200));
+        let arrow_text_obj = Text::new(arrow_x as i32, (arrow_y + 5.0) as i32, arrow_text.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+        let arrow_text_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(200, 200, 200)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(arrow_text_obj, arrow_text_draw_attr)));
     }
 }

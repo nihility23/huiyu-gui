@@ -1,10 +1,12 @@
 use std::time::Instant;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct CarouselItem {
     pub content: String,
@@ -151,7 +153,13 @@ impl Carousel {
 
         if let Some(item) = self.get_current_item() {
             let text_color = Color::rgb(220, 220, 220);
-            render.draw_text(&item.content, self.x + 20.0, self.y + self.height / 2.0 + 5.0, 16.0, text_color);
+            let text = Text::new(
+                (self.x + 20.0) as i32,
+                (self.y + self.height / 2.0 + 5.0) as i32,
+                item.content.clone(),
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
 
         let border_width = 1.0;
@@ -175,11 +183,23 @@ impl Carousel {
         let btn_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(prev_btn_rect, btn_draw_attr.clone())));
         let btn_text_color = Color::rgb(200, 200, 200);
-        render.draw_text("◀", self.x + 18.0, btn_y + 20.0, 14.0, btn_text_color);
+        let prev_btn_text = Text::new(
+            (self.x + 18.0) as i32,
+            (btn_y + 20.0) as i32,
+            "◀".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let prev_btn_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(prev_btn_text, prev_btn_text_draw_attr)));
 
         let next_btn_rect = Rectangle::new((self.x + self.width - btn_size - 10.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(next_btn_rect, btn_draw_attr)));
-        render.draw_text("▶", self.x + self.width - btn_size - 2.0, btn_y + 20.0, 14.0, btn_text_color);
+        let next_btn_text = Text::new(
+            (self.x + self.width - btn_size - 2.0) as i32,
+            (btn_y + 20.0) as i32,
+            "▶".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let next_btn_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(next_btn_text, next_btn_text_draw_attr)));
 
         if self.items.len() > 1 {
             let dot_size = 8.0;

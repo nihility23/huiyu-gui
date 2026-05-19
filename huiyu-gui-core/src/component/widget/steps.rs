@@ -1,6 +1,8 @@
 use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -161,10 +163,16 @@ impl Steps {
             render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(circle_rect, circle_draw_attr)));
 
             let step_num = (i + 1).to_string();
-            render.draw_text(&step_num, step_x - 4.0, step_y + 5.0, 14.0, Color::rgb(255, 255, 255));
+            let step_num_text = Text::new((step_x - 4.0) as i32, (step_y + 5.0) as i32, step_num)
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let step_num_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+            render.draw_shape(Shape::Text(huiyu_gui_graphics::shape::ShapeAttr(step_num_text, step_num_draw_attr)));
 
             let label_width = render.get_text_width(&step.label, 12.0);
-            render.draw_text(&step.label, step_x - label_width / 2.0, step_y + circle_radius + 20.0, 12.0, text_color);
+            let label_text = Text::new((step_x - label_width / 2.0) as i32, (step_y + circle_radius + 20.0) as i32, step.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let label_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(huiyu_gui_graphics::shape::ShapeAttr(label_text, label_draw_attr)));
 
             if i < self.steps.len() - 1 {
                 let line_x = step_x + circle_radius + 5.0;

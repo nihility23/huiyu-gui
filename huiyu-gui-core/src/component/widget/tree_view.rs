@@ -1,11 +1,12 @@
 use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::ShapeAttr;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-#[cfg(feature = "tiny-skia")]
-use huiyu_gui_graphics::shape::ShapeAttr;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct TreeNode {
     pub label: String,
@@ -304,15 +305,24 @@ impl TreeView {
 
         let icon_color = Color::rgb(150, 150, 150);
         if node.children.is_empty() {
-            render.draw_text("  ", x_offset, *y_offset + self.row_height / 2.0 + 5.0, 12.0, icon_color);
+            let text = Text::new(x_offset as i32, (*y_offset + self.row_height / 2.0 + 5.0) as i32, "  ".to_string())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         } else {
             let expand_icon = if node.is_expanded { "▼" } else { "▶" };
-            render.draw_text(expand_icon, x_offset, *y_offset + self.row_height / 2.0 + 5.0, 10.0, icon_color);
+            let text = Text::new(x_offset as i32, (*y_offset + self.row_height / 2.0 + 5.0) as i32, expand_icon.to_string())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
 
         let text_x = x_offset + 15.0;
         let text_color = Color::rgb(220, 220, 220);
-        render.draw_text(&node.label, text_x, *y_offset + self.row_height / 2.0 + 5.0, 14.0, text_color);
+        let text = Text::new(text_x as i32, (*y_offset + self.row_height / 2.0 + 5.0) as i32, node.label.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
         *y_offset += self.row_height;
 

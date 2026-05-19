@@ -3,9 +3,11 @@ use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DialogResult {
@@ -215,8 +217,17 @@ impl Dialog {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
 
-        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
-        render.draw_text(&self.content, self.x + 20.0, self.y + 50.0, 14.0, Color::rgb(200, 200, 200));
+        let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let title_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+
+        let content_text = Text::new((self.x + 20.0) as i32, (self.y + 50.0) as i32, self.content.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let content_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+        render.draw_shape(Shape::Text(ShapeAttr(content_text, content_draw_attr)));
 
         self.confirm_btn.render(render);
         self.cancel_btn.render(render);

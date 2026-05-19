@@ -2,6 +2,7 @@ use std::time::Instant;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 use crate::operation::focusable::Focusable;
+use huiyu_gui_graphics::basic_shape::text::Text;
 
 pub struct CheckBox {
     pub x: f32,
@@ -177,7 +178,9 @@ impl CheckBox {
         let text_x = self.x + self.width + 5.0;
         let text_y = self.y + self.height - 5.0;
         let text_color = Color::rgb(220, 220, 220);
-        render.draw_text(&self.label, text_x, text_y, 14.0, text_color);
+        let text = Text::new(text_x as i32, text_y as i32, self.label.clone());
+        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
     }
 }
 

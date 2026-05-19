@@ -464,46 +464,6 @@ impl Render for TinySkiaRender {
         }
     }
 
-    fn draw_text(&mut self, text: &str, x: f32, y: f32, font_size: f32, color: Color) {
-        if let Ok(font) = self.font.read() {
-            if let Some(f) = font.as_ref() {
-                if let Ok(mut pixmap) = self.pixmap.write() {
-                    let mut cursor_x = x;
-                    for c in text.chars() {
-                        let (metrics, bitmap) = f.rasterize(c, font_size);
-                        let char_x = cursor_x + metrics.xmin as f32;
-                        let char_y = y - metrics.ymin as f32 - metrics.height as f32;
-
-                        for (pix_idx, &alpha_val) in bitmap.iter().enumerate() {
-                            if alpha_val == 0 {
-                                continue;
-                            }
-
-                            let px = char_x as i32 + (pix_idx % metrics.width) as i32;
-                            let py = char_y as i32 + (pix_idx / metrics.width) as i32;
-
-                            if px >= 0 && px < pixmap.width() as i32 && py >= 0 && py < pixmap.height() as i32 {
-                                let data_idx = (py as usize * pixmap.width() as usize + px as usize) * 4;
-                                let alpha = alpha_val as f32 / 255.0;
-
-                                let r = color.red as f32 * alpha + pixmap.data()[data_idx] as f32 * (1.0 - alpha);
-                                let g = color.green as f32 * alpha + pixmap.data()[data_idx + 1] as f32 * (1.0 - alpha);
-                                let b = color.blue as f32 * alpha + pixmap.data()[data_idx + 2] as f32 * (1.0 - alpha);
-                                let a = color.alpha as f32 * alpha + pixmap.data()[data_idx + 3] as f32 * (1.0 - alpha);
-
-                                pixmap.data_mut()[data_idx] = r as u8;
-                                pixmap.data_mut()[data_idx + 1] = g as u8;
-                                pixmap.data_mut()[data_idx + 2] = b as u8;
-                                pixmap.data_mut()[data_idx + 3] = a as u8;
-                            }
-                        }
-                        cursor_x += metrics.advance_width;
-                    }
-                }
-            }
-        }
-    }
-
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
         if let Ok(font) = self.font.read() {
             if let Some(f) = font.as_ref() {

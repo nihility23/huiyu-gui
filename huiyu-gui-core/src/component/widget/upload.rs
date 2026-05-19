@@ -1,9 +1,11 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub enum UploadStatus {
     Idle,
@@ -139,7 +141,10 @@ impl UploadComponent {
             UploadStatus::Error => "Upload failed",
             UploadStatus::Canceled => "Upload canceled",
         };
-        render.draw_text(center_text, self.x + 20.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(200, 200, 200));
+        let text_obj = Text::new((self.x + 20.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, center_text.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_draw_attr)));
 
         if matches!(self.status, UploadStatus::Uploading) {
             let progress_width = (self.width - 40.0) * (self.upload_progress / 100.0);
@@ -148,11 +153,17 @@ impl UploadComponent {
             render.draw_shape(Shape::Rectangle(ShapeAttr(progress_rect, progress_draw_attr)));
 
             let progress_text = format!("{:.0}%", self.upload_progress);
-            render.draw_text(&progress_text, self.x + self.width / 2.0 - 15.0, self.y + self.height - 45.0, 12.0, Color::rgb(180, 180, 180));
+            let progress_text_obj = Text::new((self.x + self.width / 2.0 - 15.0) as i32, (self.y + self.height - 45.0) as i32, progress_text)
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let progress_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(180, 180, 180))));
+            render.draw_shape(Shape::Text(ShapeAttr(progress_text_obj, progress_text_draw_attr)));
         }
 
         if let Some(error) = &self.error_message {
-            render.draw_text(error, self.x + 20.0, self.y + self.height - 15.0, 12.0, Color::rgb(250, 100, 100));
+            let error_text_obj = Text::new((self.x + 20.0) as i32, (self.y + self.height - 15.0) as i32, error.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let error_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(250, 100, 100))));
+            render.draw_shape(Shape::Text(ShapeAttr(error_text_obj, error_text_draw_attr)));
         }
     }
 }

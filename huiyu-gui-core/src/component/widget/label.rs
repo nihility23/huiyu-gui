@@ -4,6 +4,8 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 #[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::text::Text;
+#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -192,10 +194,14 @@ impl Label {
                 color.blue / 2,
                 self.opacity / 2
             );
-            render.draw_text(&self.text, text_x + 1.0, text_y + 1.0, self.font_size, shadow_color);
+            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, self.text.clone());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        render.draw_text(&self.text, text_x, text_y, self.font_size, color);
+        let text = Text::new(text_x as i32, text_y as i32, self.text.clone());
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
 
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
@@ -219,15 +225,18 @@ impl Label {
                     color.blue / 2,
                     self.opacity / 2
                 );
-                render.draw_text(line, text_x + 1.0, line_y + 1.0, self.font_size, shadow_color);
+                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.to_string());
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
 
-            render.draw_text(line, text_x, line_y, self.font_size, color);
+            let text = Text::new(text_x as i32, line_y as i32, line.to_string());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
     }
 }
 
-// Label styles for common use cases
 impl Label {
     pub fn title(x: f32, y: f32, text: &str) -> Label {
         let mut label = Label::new(x, y, text);

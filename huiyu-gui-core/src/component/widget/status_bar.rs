@@ -1,6 +1,7 @@
 use crate::component::widget::common::Alignment;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
@@ -106,7 +107,9 @@ impl StatusBar {
         render.draw_shape(Shape::Rectangle(ShapeAttr(top_line, top_line_draw_attr)));
 
         if let Some(msg) = &self.temporary_message {
-            render.draw_text(msg, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 12.0, Color::rgb(255, 200, 100));
+            let text = Text::new((self.x + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, msg.clone());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 200, 100))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             return;
         }
 
@@ -129,7 +132,9 @@ impl StatusBar {
                 Alignment::Stretch => x_offset + 5.0,
             };
 
-            render.draw_text(&panel.content, text_x, self.y + self.height / 2.0 + 5.0, 12.0, Color::rgb(200, 200, 200));
+            let text = Text::new(text_x as i32, (self.y + self.height / 2.0 + 5.0) as i32, panel.content.clone());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             x_offset += panel.width;
         }
     }

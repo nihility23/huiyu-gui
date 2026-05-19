@@ -1,5 +1,6 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
@@ -94,6 +95,8 @@ impl Tooltip {
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
         let text_color = Color::rgba(220, 220, 220, opacity);
-        render.draw_text(&self.text, self.x + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, text_color);
+        let text = Text::new((self.x + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, self.text.clone());
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
 }

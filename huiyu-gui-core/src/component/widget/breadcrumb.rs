@@ -1,4 +1,9 @@
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct BreadcrumbItem {
     pub label: String,
@@ -89,11 +94,17 @@ impl Breadcrumb {
                 Color::rgb(100, 150, 250)
             };
 
-            render.draw_text(&item.label, x_offset, self.y + 15.0, 14.0, text_color);
+            let text = Text::new(x_offset as i32, (self.y + 15.0) as i32, item.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             x_offset += render.get_text_width(&item.label, 14.0) + 5.0;
 
             if !is_last {
-                render.draw_text(&self.separator, x_offset, self.y + 15.0, 14.0, Color::rgb(150, 150, 150));
+                let sep_text = Text::new(x_offset as i32, (self.y + 15.0) as i32, self.separator.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                let sep_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150))));
+                render.draw_shape(Shape::Text(ShapeAttr(sep_text, sep_draw_attr)));
                 x_offset += render.get_text_width(&self.separator, 14.0) + 5.0;
             }
         }

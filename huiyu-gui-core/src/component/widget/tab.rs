@@ -1,6 +1,7 @@
 use huiyu_gui_ui::style::color::Color;
-use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -240,7 +241,9 @@ impl TabControl {
             } else {
                 Color::rgb(200, 200, 200)
             };
-            render.draw_text(&page.title, x_offset + 10.0, self.y + self.tab_height - 12.0, 14.0, text_color);
+            let text = Text::new((x_offset + 10.0) as i32, (self.y + self.tab_height - 12.0) as i32, page.title.clone());
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             if is_selected {
                 let underline_y = self.y + self.tab_height - 2.0;
@@ -333,7 +336,9 @@ impl TabControl {
         if self.selected_index < self.pages.len() {
             let current_page = &self.pages[self.selected_index];
             let content_text = format!("Content of Tab: {}", current_page.title);
-            render.draw_text(&content_text, self.x + 20.0, self.y + self.tab_height + 30.0, 14.0, Color::rgb(180, 180, 180));
+            let text = Text::new((self.x + 20.0) as i32, (self.y + self.tab_height + 30.0) as i32, content_text);
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(180, 180, 180))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
     }
 }

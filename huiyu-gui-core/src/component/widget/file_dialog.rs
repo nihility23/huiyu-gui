@@ -1,9 +1,11 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub enum FileDialogMode {
     Open,
@@ -122,21 +124,35 @@ impl FileDialog {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
 
-        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
+        let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let title_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
 
         let path_rect = Rectangle::new((self.x + 10.0) as i32, (self.y + 40.0) as i32, (self.width - 20.0) as i32, 30);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(40, 40, 45))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(path_rect, draw_attr)));
-        render.draw_text(&self.current_path, self.x + 15.0, self.y + 60.0, 12.0, Color::rgb(180, 180, 180));
+
+        let path_text = Text::new((self.x + 15.0) as i32, (self.y + 60.0) as i32, self.current_path.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+        let path_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(180, 180, 180))));
+        render.draw_shape(Shape::Text(ShapeAttr(path_text, path_draw_attr)));
 
         let content_rect = Rectangle::new((self.x + 10.0) as i32, (self.y + 80.0) as i32, (self.width - 20.0) as i32, (self.height - 160.0) as i32);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(45, 45, 50))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(content_rect, draw_attr)));
 
-        render.draw_text("📁 ..", self.x + 20.0, self.y + 100.0, 14.0, Color::rgb(200, 200, 200));
-        render.draw_text("📄 example.txt", self.x + 20.0, self.y + 125.0, 14.0, Color::rgb(200, 200, 200));
+        let item1_text = Text::new((self.x + 20.0) as i32, (self.y + 100.0) as i32, "📁 ..".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let item1_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+        render.draw_shape(Shape::Text(ShapeAttr(item1_text, item1_draw_attr)));
+
+        let item2_text = Text::new((self.x + 20.0) as i32, (self.y + 125.0) as i32, "📄 example.txt".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let item2_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+        render.draw_shape(Shape::Text(ShapeAttr(item2_text, item2_draw_attr)));
 
         let btn_width = 80.0;
         let btn_height = 30.0;
@@ -147,13 +163,21 @@ impl FileDialog {
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(80, 80, 90))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, draw_attr)));
-        render.draw_text("Cancel", cancel_x + 15.0, btn_y + 20.0, 14.0, Color::rgb(200, 200, 200));
+
+        let cancel_text = Text::new((cancel_x + 15.0) as i32, (btn_y + 20.0) as i32, "Cancel".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let cancel_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+        render.draw_shape(Shape::Text(ShapeAttr(cancel_text, cancel_draw_attr)));
 
         let ok_x = self.x + self.width - 90.0;
         let ok_rect = Rectangle::new(ok_x as i32, btn_y as i32, btn_width as i32, btn_height as i32);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(100, 150, 250))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(ok_rect, draw_attr)));
-        render.draw_text("Open", ok_x + 22.0, btn_y + 20.0, 14.0, Color::rgb(255, 255, 255));
+
+        let ok_text = Text::new((ok_x + 22.0) as i32, (btn_y + 20.0) as i32, "Open".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let ok_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+        render.draw_shape(Shape::Text(ShapeAttr(ok_text, ok_draw_attr)));
     }
 }

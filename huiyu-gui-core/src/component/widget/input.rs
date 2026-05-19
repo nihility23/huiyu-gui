@@ -1,8 +1,10 @@
 use huiyu_gui_ui::style::color::Color;
 #[cfg(feature = "tiny-skia")]
-use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::text::Text;
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 #[cfg(feature = "tiny-skia")]
@@ -292,9 +294,13 @@ impl Input {
         }
 
         if self.text.is_empty() {
-            render.draw_text(&self.placeholder, text_x, text_y, self.font_size, self.placeholder_color);
+            let text = Text::new(text_x as i32, text_y as i32, self.placeholder.clone());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
-            render.draw_text(&self.text, text_x, text_y, self.font_size, self.foreground_color);
+            let text = Text::new(text_x as i32, text_y as i32, self.text.clone());
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
             if self.is_focused {
                 let cursor_x = text_x + render.get_text_width(&self.text[0..self.cursor], self.font_size);

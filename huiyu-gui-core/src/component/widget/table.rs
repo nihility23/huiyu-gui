@@ -2,10 +2,12 @@ use crate::component::widget::common::Alignment;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::shape::ShapeAttr;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 #[derive(Clone)]
 pub struct TableColumn {
@@ -244,7 +246,12 @@ impl Table {
                 col.title.clone()
             };
             let text_color = Color::rgb(220, 220, 220);
-            render.draw_text(&title_with_sort, x_offset + 10.0, self.y + self.header_height / 2.0 + 5.0, 14.0, text_color);
+            let text = Text::new(
+                (x_offset + 10.0) as i32,
+                (self.y + self.header_height / 2.0 + 5.0) as i32,
+                title_with_sort,
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
 
             x_offset += col.width;
         }
@@ -275,7 +282,12 @@ impl Table {
                 };
 
                 let text_color = Color::rgb(220, 220, 220);
-                render.draw_text(&cell.content, text_x, y + self.row_height / 2.0 + 5.0, 14.0, text_color);
+                let text = Text::new(
+                    text_x as i32,
+                    (y + self.row_height / 2.0 + 5.0) as i32,
+                    cell.content.clone(),
+                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                render.draw_shape(Shape::Text(ShapeAttr(text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
             }
             x_offset += col.width;
         }

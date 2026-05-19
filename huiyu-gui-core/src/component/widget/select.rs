@@ -21,6 +21,8 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 #[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::basic_shape::text::Text;
+#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -28,6 +30,8 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_ui::style::font::Font;
 
 pub struct Select {
     pub x: f32,
@@ -204,7 +208,13 @@ impl Select {
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
 
         if !self.options.is_empty() {
-            render.draw_text(&self.options[self.selected_index].label, self.x + 10.0, self.y + self.height / 2.0 + 6.0, 14.0, Color::rgb(220, 220, 220));
+            let text = Text::new(
+                (self.x + 10.0) as i32,
+                (self.y + self.height / 2.0 + 6.0) as i32,
+                self.options[self.selected_index].label.clone(),
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
         let arrow_x = self.x + self.width - 15.0;
@@ -265,7 +275,13 @@ impl Select {
                     render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                 }
 
-                render.draw_text(&option.label, self.x + 10.0, option_y + self.height / 2.0 + 6.0, 14.0, Color::rgb(220, 220, 220));
+                let text = Text::new(
+                    (self.x + 10.0) as i32,
+                    (option_y + self.height / 2.0 + 6.0) as i32,
+                    option.label.clone(),
+                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
         }
     }

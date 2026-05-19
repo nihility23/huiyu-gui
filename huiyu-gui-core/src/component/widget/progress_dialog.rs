@@ -1,8 +1,10 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct ProgressDialog {
     pub x: f32,
@@ -142,8 +144,29 @@ impl ProgressDialog {
         };
         render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, title_bg_draw_attr)));
 
-        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
-        render.draw_text(&self.message, self.x + 20.0, self.y + 60.0, 14.0, Color::rgb(200, 200, 200));
+        let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let title_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+
+        let message_text = Text::new((self.x + 20.0) as i32, (self.y + 60.0) as i32, self.message.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let message_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(200, 200, 200)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(message_text, message_draw_attr)));
 
         let progress_bar_x = self.x + 20.0;
         let progress_bar_y = self.y + 90.0;
@@ -175,8 +198,18 @@ impl ProgressDialog {
         render.draw_shape(Shape::Rectangle(ShapeAttr(progress_fill, progress_fill_draw_attr)));
 
         if self.show_percentage {
-            let percent_text = format!("{:.0}%", percentage);
-            render.draw_text(&percent_text, self.x + self.width / 2.0 - 15.0, progress_bar_y + 15.0, 14.0, Color::rgb(220, 220, 220));
+            let percent_text_content = format!("{:.0}%", percentage);
+            let percent_text = Text::new((self.x + self.width / 2.0 - 15.0) as i32, (progress_bar_y + 15.0) as i32, percent_text_content)
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let percent_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Text(ShapeAttr(percent_text, percent_draw_attr)));
         }
     }
 }

@@ -1,6 +1,7 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -107,6 +108,8 @@ impl Button {
         };
         let text_x = self.x + (self.width - render.get_text_width(&self.label, 14.0)) / 2.0;
         let text_y = self.y + (self.height + 14.0) / 2.0;
-        render.draw_text(&self.label, text_x, text_y, 14.0, text_color);
+        let text = Text::new(text_x as i32, text_y as i32, self.label.clone());
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
 }

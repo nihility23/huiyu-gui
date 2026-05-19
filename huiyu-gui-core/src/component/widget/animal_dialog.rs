@@ -1,8 +1,10 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct AnimalOption {
     pub name: String,
@@ -127,7 +129,17 @@ impl AnimalDialog {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
 
-        render.draw_text(&self.title, self.x + 10.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
+        let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let title_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
 
         let item_height = 40.0;
         for (i, animal) in self.animals.iter().enumerate() {
@@ -141,9 +153,41 @@ impl AnimalDialog {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(item_rect, draw_attr)));
             }
 
-            render.draw_text(&animal.icon.to_string(), self.x + 20.0, item_y + 25.0, 20.0, Color::rgb(200, 200, 200));
-            render.draw_text(&animal.name, self.x + 50.0, item_y + 18.0, 14.0, Color::rgb(220, 220, 220));
-            render.draw_text(&animal.description, self.x + 50.0, item_y + 32.0, 10.0, Color::rgb(150, 150, 150));
+            let icon_text = Text::new((self.x + 20.0) as i32, (item_y + 25.0) as i32, animal.icon.to_string())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 20.0));
+            let icon_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(Color::rgb(200, 200, 200)),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+
+            let name_text = Text::new((self.x + 50.0) as i32, (item_y + 18.0) as i32, animal.name.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let name_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Text(ShapeAttr(name_text, name_draw_attr)));
+
+            let desc_text = Text::new((self.x + 50.0) as i32, (item_y + 32.0) as i32, animal.description.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
+            let desc_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(Color::rgb(150, 150, 150)),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Text(ShapeAttr(desc_text, desc_draw_attr)));
         }
 
         let btn_width = 80.0;
@@ -155,13 +199,35 @@ impl AnimalDialog {
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(80, 80, 90))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, draw_attr)));
-        render.draw_text("Cancel", cancel_x + 15.0, btn_y + 20.0, 14.0, Color::rgb(200, 200, 200));
+
+        let cancel_text = Text::new((cancel_x + 15.0) as i32, (btn_y + 20.0) as i32, "Cancel".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let cancel_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(200, 200, 200)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(cancel_text, cancel_draw_attr)));
 
         let ok_x = self.x + self.width - 90.0;
         let ok_rect = Rectangle::new(ok_x as i32, btn_y as i32, btn_width as i32, btn_height as i32);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(100, 150, 250))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(ok_rect, draw_attr)));
-        render.draw_text("OK", ok_x + 28.0, btn_y + 20.0, 14.0, Color::rgb(255, 255, 255));
+
+        let ok_text = Text::new((ok_x + 28.0) as i32, (btn_y + 20.0) as i32, "OK".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let ok_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(255, 255, 255)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(ok_text, ok_draw_attr)));
     }
 }

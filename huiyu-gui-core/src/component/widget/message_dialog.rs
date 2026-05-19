@@ -1,10 +1,12 @@
 use crate::component::widget::common::MessageType;
 use huiyu_gui_graphics::render::Render;
-use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 pub struct MessageBox {
     pub x: f32,
@@ -89,7 +91,7 @@ impl MessageBox {
                 clip_mask: None,
                 transform: None,
             };
-            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(mask_rect, mask_draw_attr)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, mask_draw_attr)));
         }
 
         let dialog_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
@@ -101,7 +103,7 @@ impl MessageBox {
             clip_mask: None,
             transform: None,
         };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(dialog_rect, dialog_draw_attr)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, dialog_draw_attr)));
 
         let border_width = 2.0;
         let border_color = Color::rgb(80, 80, 90);
@@ -115,13 +117,13 @@ impl MessageBox {
         };
 
         let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(top, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
         let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bottom, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
         let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(left, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
         let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right, border_draw_attr)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
         let title_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 30);
         let title_draw_attr = DrawAttr {
@@ -132,7 +134,7 @@ impl MessageBox {
             clip_mask: None,
             transform: None,
         };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(title_rect, title_draw_attr)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, title_draw_attr)));
 
         let icon_color = match self.message_type {
             MessageType::Info => Color::rgb(100, 150, 250),
@@ -147,9 +149,41 @@ impl MessageBox {
             MessageType::Error => "✖",
             MessageType::Success => "✓",
         };
-        render.draw_text(icon, self.x + 15.0, self.y + 22.0, 16.0, icon_color);
-        render.draw_text(&self.title, self.x + 35.0, self.y + 22.0, 16.0, Color::rgb(220, 220, 220));
-        render.draw_text(&self.message, self.x + 20.0, self.y + 60.0, 14.0, Color::rgb(200, 200, 200));
+        let icon_text = Text::new((self.x + 15.0) as i32, (self.y + 22.0) as i32, icon.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let icon_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(icon_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+
+        let title_text = Text::new((self.x + 35.0) as i32, (self.y + 22.0) as i32, self.title.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+        let title_text_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(220, 220, 220)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_text_draw_attr)));
+
+        let message_text = Text::new((self.x + 20.0) as i32, (self.y + 60.0) as i32, self.message.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let message_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(200, 200, 200)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(message_text, message_draw_attr)));
 
         let btn_width = 80.0;
         let btn_height = 30.0;
@@ -165,7 +199,18 @@ impl MessageBox {
             clip_mask: None,
             transform: None,
         };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(btn_rect, btn_draw_attr)));
-        render.draw_text("OK", btn_x + btn_width / 2.0 - 10.0, btn_y + 20.0, 14.0, Color::rgb(255, 255, 255));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(btn_rect, btn_draw_attr)));
+
+        let ok_text = Text::new((btn_x + btn_width / 2.0 - 10.0) as i32, (btn_y + 20.0) as i32, "OK".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let ok_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(255, 255, 255)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Text(ShapeAttr(ok_text, ok_draw_attr)));
     }
 }

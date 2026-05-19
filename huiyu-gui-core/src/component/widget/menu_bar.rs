@@ -1,11 +1,13 @@
 use crate::component::widget::common::Alignment;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::shape::ShapeAttr;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
 
 #[derive(Clone, PartialEq)]
 pub enum MenuItemType {
@@ -183,7 +185,10 @@ impl MenuBar {
             };
             render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
 
-            render.draw_text(&menu.label, x_offset + 10.0, self.y + self.height / 2.0 + 5.0, 14.0, Color::rgb(220, 220, 220));
+            let text = Text::new((x_offset + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, menu.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             if is_open {
                 if let Some(submenu) = &menu.submenu {
@@ -278,11 +283,17 @@ impl MenuBar {
             } else {
                 Color::rgb(120, 120, 130)
             };
-            render.draw_text(&item.label, x + 10.0, item_y + item_height / 2.0 + 5.0, 14.0, text_color);
+            let text = Text::new((x + 10.0) as i32, (item_y + item_height / 2.0 + 5.0) as i32, item.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             if let Some(shortcut) = &item.shortcut {
                 let shortcut_x = x + menu_width - render.get_text_width(shortcut, 12.0) - 10.0;
-                render.draw_text(shortcut, shortcut_x, item_y + item_height / 2.0 + 5.0, 12.0, Color::rgb(150, 150, 150));
+                let shortcut_text = Text::new(shortcut_x as i32, (item_y + item_height / 2.0 + 5.0) as i32, shortcut.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150))));
+                render.draw_shape(Shape::Text(ShapeAttr(shortcut_text, shortcut_draw_attr)));
             }
         }
     }

@@ -1,6 +1,7 @@
 use super::common::LayoutDirection;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
+use huiyu_gui_graphics::basic_shape::text::Text;
 
 pub struct Slider {
     pub x: f32,
@@ -199,7 +200,10 @@ impl Slider {
             };
             let text_y = self.y + self.height/2.0 + 5.0;
             let text_color = Color::rgb(220, 220, 220);
-            render.draw_text(&value_text, text_x, text_y, 14.0, text_color);
+            let text = Text::new(text_x as i32, text_y as i32, value_text);
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
     }
 }

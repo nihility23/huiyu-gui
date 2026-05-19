@@ -1,6 +1,7 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -253,7 +254,9 @@ impl List {
         for (gi, group) in self.groups.iter().enumerate() {
             if y_offset + 30.0 >= self.y && y_offset <= self.y + self.height {
                 draw_rect(render, self.x, y_offset, self.width, 30.0, Color::rgb(60, 60, 65));
-                render.draw_text(&group.title, self.x + 10.0, y_offset + 20.0, 14.0, Color::rgb(200, 200, 200));
+                let text = Text::new((self.x + 10.0) as i32, (y_offset + 20.0) as i32, group.title.clone());
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
                 draw_rect(render, self.x, y_offset + 30.0, self.width, border_width, border_color);
             }
             y_offset += 30.0;
@@ -279,7 +282,9 @@ impl List {
                         } else {
                             Color::rgb(120, 120, 130)
                         };
-                        render.draw_text(&item.title, self.x + 10.0, y_offset + self.item_height / 2.0 + 4.0, 14.0, title_color);
+                        let text = Text::new((self.x + 10.0) as i32, (y_offset + self.item_height / 2.0 + 4.0) as i32, item.title.clone());
+                        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
+                        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
                     }
                     y_offset += self.item_height;
                 }
