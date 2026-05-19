@@ -1,4 +1,7 @@
 use std::time::Instant;
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
+use crate::operation::focusable::Focusable;
 
 pub struct CheckBox {
     pub x: f32,
@@ -12,6 +15,7 @@ pub struct CheckBox {
     pub animation_progress: f32,
     pub is_animating: bool,
     last_animation_time: Instant,
+    is_pressed: bool,
 }
 
 impl CheckBox {
@@ -27,6 +31,7 @@ impl CheckBox {
             animation_progress: 0.0,
             is_animating: false,
             last_animation_time: Instant::now(),
+            is_pressed: false,
         }
     }
 
@@ -60,19 +65,57 @@ impl CheckBox {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
-        if mx >= self.x && mx <= self.x + self.width + (self.label.len() as f32 * 8.0) + 5.0 &&
-            my >= self.y && my <= self.y + self.height {
+    fn contains_point(&self, mx: f32, my: f32) -> bool {
+        mx >= self.x && mx <= self.x + self.width + (self.label.len() as f32 * 8.0) + 5.0 &&
+            my >= self.y && my <= self.y + self.height
+    }
+}
+
+impl Clickable for CheckBox {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        if self.contains_point(mx, my) {
             self.toggle();
+            self.is_pressed = true;
             return true;
         }
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
-        self.is_hovered = mx >= self.x && mx <= self.x + self.width + (self.label.len() as f32 * 8.0) + 5.0 &&
-            my >= self.y && my <= self.y + self.height;
+    fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
     }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for CheckBox {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        self.is_hovered = self.contains_point(mx, my);
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.is_hovered
+    }
+}
+
+impl Focusable for CheckBox {
+    fn focus(&mut self) {
+        self.is_focused = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.is_focused = false;
+    }
+
+    fn is_focused(&self) -> bool {
+        self.is_focused
+    }
+
+    fn handle_key_press(&mut self, _key: &str) {}
+
+    fn handle_key_release(&mut self, _key: &str) {}
 }
 
 impl CheckBox {
@@ -173,7 +216,15 @@ impl CheckBoxGroup {
             .collect()
     }
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+    pub fn update_animation(&mut self) {
+        for check_box in &mut self.check_boxes {
+            check_box.update_animation();
+        }
+    }
+}
+
+impl Clickable for CheckBoxGroup {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         for check_box in &mut self.check_boxes {
             if check_box.handle_mouse_click(mx, my) {
                 return true;
@@ -182,15 +233,25 @@ impl CheckBoxGroup {
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        for check_box in &mut self.check_boxes {
+            check_box.handle_mouse_release();
+        }
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.check_boxes.iter().any(|cb| cb.is_pressed())
+    }
+}
+
+impl Hoverable for CheckBoxGroup {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         for check_box in &mut self.check_boxes {
             check_box.handle_mouse_move(mx, my);
         }
     }
 
-    pub fn update_animation(&mut self) {
-        for check_box in &mut self.check_boxes {
-            check_box.update_animation();
-        }
+    fn is_hovered(&self) -> bool {
+        self.check_boxes.iter().any(|cb| cb.is_hovered())
     }
 }

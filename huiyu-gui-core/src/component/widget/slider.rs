@@ -1,4 +1,6 @@
 use super::common::LayoutDirection;
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
 
 pub struct Slider {
     pub x: f32,
@@ -13,6 +15,8 @@ pub struct Slider {
     pub is_focused: bool,
     pub orientation: LayoutDirection,
     pub show_value: bool,
+    pub is_pressed: bool,
+    pub is_hovered: bool,
 }
 
 impl Slider {
@@ -27,6 +31,8 @@ impl Slider {
             is_focused: false,
             orientation: LayoutDirection::Horizontal,
             show_value: true,
+            is_pressed: false,
+            is_hovered: false,
         }
     }
 
@@ -48,28 +54,6 @@ impl Slider {
         self.orientation = orientation;
     }
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
-        if mx >= self.x && mx <= self.x + self.width &&
-            my >= self.y && my <= self.y + self.height {
-            self.is_focused = true;
-            self.is_dragging = true;
-            self.update_value_from_position(mx, my);
-            return true;
-        }
-        self.is_focused = false;
-        false
-    }
-
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
-        if self.is_dragging {
-            self.update_value_from_position(mx, my);
-        }
-    }
-
-    pub fn handle_mouse_release(&mut self) {
-        self.is_dragging = false;
-    }
-
     fn update_value_from_position(&mut self, mx: f32, my: f32) {
         let percent = match self.orientation {
             LayoutDirection::Horizontal => {
@@ -83,6 +67,47 @@ impl Slider {
         let raw_value = self.min_value + percent * (self.max_value - self.min_value);
         let stepped_value = (raw_value / self.step).round() * self.step;
         self.set_value(stepped_value);
+    }
+
+    fn is_point_inside(&self, mx: f32, my: f32) -> bool {
+        mx >= self.x && mx <= self.x + self.width &&
+        my >= self.y && my <= self.y + self.height
+    }
+}
+
+impl Clickable for Slider {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        if self.is_point_inside(mx, my) {
+            self.is_focused = true;
+            self.is_dragging = true;
+            self.is_pressed = true;
+            self.update_value_from_position(mx, my);
+            return true;
+        }
+        self.is_focused = false;
+        false
+    }
+
+    fn handle_mouse_release(&mut self) {
+        self.is_dragging = false;
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for Slider {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        if self.is_dragging {
+            self.update_value_from_position(mx, my);
+        }
+        self.is_hovered = self.is_point_inside(mx, my);
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.is_hovered
     }
 }
 
@@ -140,6 +165,8 @@ impl Slider {
 
         let handle_color = if self.is_focused || self.is_dragging {
             Color::rgb(150, 200, 255)
+        } else if self.is_hovered {
+            Color::rgb(120, 120, 130)
         } else {
             Color::rgb(100, 100, 110)
         };

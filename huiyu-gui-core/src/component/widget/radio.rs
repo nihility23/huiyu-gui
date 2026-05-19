@@ -5,6 +5,9 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
+
 pub struct RadioButton {
     pub x: f32,
     pub y: f32,
@@ -14,6 +17,7 @@ pub struct RadioButton {
     pub group_id: usize,
     pub is_focused: bool,
     pub is_hovered: bool,
+    pub is_pressed: bool,
 }
 
 impl RadioButton {
@@ -25,14 +29,17 @@ impl RadioButton {
             group_id,
             is_focused: false,
             is_hovered: false,
+            is_pressed: false,
         }
     }
 
     pub fn set_selected(&mut self, selected: bool) {
         self.selected = selected;
     }
+}
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+impl Clickable for RadioButton {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         let dx = mx - (self.x + self.radius);
         let dy = my - (self.y + self.radius);
         let distance = (dx * dx + dy * dy).sqrt();
@@ -43,12 +50,23 @@ impl RadioButton {
                 mx <= self.x + self.radius * 2.0 + 5.0 + label_width &&
                 my >= self.y && my <= self.y + self.radius * 2.0) {
             self.set_selected(true);
+            self.is_pressed = true;
             return true;
         }
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for RadioButton {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         let dx = mx - (self.x + self.radius);
         let dy = my - (self.y + self.radius);
         let distance = (dx * dx + dy * dy).sqrt();
@@ -58,6 +76,10 @@ impl RadioButton {
             (mx >= self.x + self.radius * 2.0 + 5.0 &&
                 mx <= self.x + self.radius * 2.0 + 5.0 + label_width &&
                 my >= self.y && my <= self.y + self.radius * 2.0);
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.is_hovered
     }
 }
 
@@ -160,8 +182,10 @@ impl RadioGroup {
     pub fn get_selected_label(&self) -> Option<String> {
         self.selected_index.map(|i| self.radios[i].label.clone())
     }
+}
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+impl Clickable for RadioGroup {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         for (i, radio) in self.radios.iter_mut().enumerate() {
             if radio.handle_mouse_click(mx, my) {
                 self.select(i);
@@ -171,10 +195,26 @@ impl RadioGroup {
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        for radio in &mut self.radios {
+            radio.handle_mouse_release();
+        }
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.radios.iter().any(|r| r.is_pressed())
+    }
+}
+
+impl Hoverable for RadioGroup {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         for radio in &mut self.radios {
             radio.handle_mouse_move(mx, my);
         }
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.radios.iter().any(|r| r.is_hovered())
     }
 }
 

@@ -1,4 +1,6 @@
 use super::button::Button;
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -24,14 +26,15 @@ pub struct Dialog {
     pub is_modal: bool,
     pub result: DialogResult,
 
-    // 拖拽相关
+    pub is_pressed: bool,
+    pub is_hovered: bool,
+
     pub is_dragging: bool,
     pub drag_start_x: f32,
     pub drag_start_y: f32,
     pub drag_start_dialog_x: f32,
     pub drag_start_dialog_y: f32,
 
-    // 按钮
     pub confirm_btn: Button,
     pub cancel_btn: Button,
     pub close_btn: Button,
@@ -56,6 +59,8 @@ impl Dialog {
             is_visible: false,
             is_modal: true,
             result: DialogResult::None,
+            is_pressed: false,
+            is_hovered: false,
             is_dragging: false,
             drag_start_x: 0.0,
             drag_start_y: 0.0,
@@ -80,13 +85,16 @@ impl Dialog {
         self.is_visible = false;
         self.is_dragging = false;
     }
+}
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+impl Clickable for Dialog {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         if !self.is_visible {
             return false;
         }
 
-        // 检查按钮点击
+        self.is_pressed = true;
+
         if self.confirm_btn.handle_click(mx, my) {
             self.result = DialogResult::Confirm;
             self.hide();
@@ -105,7 +113,6 @@ impl Dialog {
             return true;
         }
 
-        // 检查是否点击在标题栏（用于拖拽）
         if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + 30.0 {
             self.is_dragging = true;
             self.drag_start_x = mx;
@@ -115,12 +122,10 @@ impl Dialog {
             return true;
         }
 
-        // 模态对话框：点击外部不关闭，阻止穿透
         if self.is_modal {
             return true;
         }
 
-        // 非模态：点击外部关闭
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             self.hide();
             return false;
@@ -129,23 +134,34 @@ impl Dialog {
         true
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        self.is_dragging = false;
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for Dialog {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         if !self.is_visible {
             return;
         }
 
-        // 更新按钮悬停状态
+        self.is_hovered = mx >= self.x && mx <= self.x + self.width
+            && my >= self.y && my <= self.y + self.height;
+
         self.confirm_btn.handle_hover(mx, my);
         self.cancel_btn.handle_hover(mx, my);
         self.close_btn.handle_hover(mx, my);
 
-        // 拖拽逻辑
         if self.is_dragging {
             let dx = mx - self.drag_start_x;
             let dy = my - self.drag_start_y;
             self.x = self.drag_start_dialog_x + dx;
             self.y = self.drag_start_dialog_y + dy;
-            // 更新按钮位置
             self.confirm_btn.x = self.x + self.width - 160.0;
             self.confirm_btn.y = self.y + self.height - 50.0;
             self.cancel_btn.x = self.x + self.width - 80.0;
@@ -155,8 +171,8 @@ impl Dialog {
         }
     }
 
-    pub fn handle_mouse_release(&mut self) {
-        self.is_dragging = false;
+    fn is_hovered(&self) -> bool {
+        self.is_hovered
     }
 }
 

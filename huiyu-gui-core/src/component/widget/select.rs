@@ -1,3 +1,6 @@
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
+
 #[derive(Clone)]
 pub struct SelectOption {
     pub label: String,
@@ -37,6 +40,7 @@ pub struct Select {
     pub is_expanded: bool,
     pub is_focused: bool,
     hovered_index: Option<usize>,
+    is_pressed: bool,
 }
 
 impl Select {
@@ -48,6 +52,7 @@ impl Select {
             is_expanded: false,
             is_focused: false,
             hovered_index: None,
+            is_pressed: false,
         }
     }
 
@@ -93,14 +98,17 @@ impl Select {
         self.selected_index = 0;
         self.is_expanded = false;
     }
+}
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+impl Clickable for Select {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + self.height;
 
         if in_main {
             self.is_focused = true;
             self.is_expanded = !self.is_expanded;
+            self.is_pressed = true;
             return true;
         }
 
@@ -114,6 +122,7 @@ impl Select {
                 if clicked_index < self.options.len() {
                     self.selected_index = clicked_index;
                     self.is_expanded = false;
+                    self.is_pressed = true;
                     return true;
                 }
             }
@@ -127,7 +136,17 @@ impl Select {
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for Select {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         if !self.is_expanded {
             self.hovered_index = None;
             return;
@@ -145,6 +164,10 @@ impl Select {
         } else {
             self.hovered_index = None;
         }
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.hovered_index.is_some()
     }
 }
 

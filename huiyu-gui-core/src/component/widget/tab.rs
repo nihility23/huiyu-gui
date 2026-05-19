@@ -4,6 +4,8 @@ use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
 
 pub struct TabPage {
     pub title: String,
@@ -33,6 +35,7 @@ pub struct TabControl {
     pub animation_progress: f32,
     pub is_animating: bool,
     hovered_tab: Option<usize>,
+    is_pressed: bool,
 }
 
 impl TabControl {
@@ -47,6 +50,7 @@ impl TabControl {
             animation_progress: 0.0,
             is_animating: false,
             hovered_tab: None,
+            is_pressed: false,
         }
     }
 
@@ -78,7 +82,17 @@ impl TabControl {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+    pub fn get_page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn get_selected_title(&self) -> Option<&str> {
+        self.pages.get(self.selected_index).map(|page| page.title.as_str())
+    }
+}
+
+impl Clickable for TabControl {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         let tab_width = (self.width / self.pages.len() as f32).max(100.0);
         let tab_x = self.x;
         let tab_y = self.y;
@@ -87,13 +101,24 @@ impl TabControl {
             let clicked_index = ((mx - tab_x) / tab_width) as usize;
             if clicked_index < self.pages.len() {
                 self.select_page(clicked_index);
+                self.is_pressed = true;
                 return true;
             }
         }
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for TabControl {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         let tab_width = (self.width / self.pages.len() as f32).max(100.0);
         let tab_x = self.x;
         let tab_y = self.y;
@@ -108,12 +133,8 @@ impl TabControl {
         self.hovered_tab = None;
     }
 
-    pub fn get_page_count(&self) -> usize {
-        self.pages.len()
-    }
-
-    pub fn get_selected_title(&self) -> Option<&str> {
-        self.pages.get(self.selected_index).map(|page| page.title.as_str())
+    fn is_hovered(&self) -> bool {
+        self.hovered_tab.is_some()
     }
 }
 

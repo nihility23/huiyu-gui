@@ -5,6 +5,9 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ListStyle {
     Plain,
@@ -93,6 +96,7 @@ pub struct List {
 
     pub is_focused: bool,
     hovered_index: Option<(usize, usize)>,
+    is_pressed: bool,
 }
 
 impl List {
@@ -109,6 +113,7 @@ impl List {
             item_height: 40.0,
             is_focused: false,
             hovered_index: None,
+            is_pressed: false,
         }
     }
 
@@ -149,8 +154,10 @@ impl List {
             .map(|(gi, ii)| self.groups[*gi].items[*ii].id.clone())
             .collect()
     }
+}
 
-    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+impl Clickable for List {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             return false;
         }
@@ -161,6 +168,7 @@ impl List {
         if item_index < self.flat_items.len() {
             let (gi, ii) = self.flat_items[item_index];
             if gi < self.groups.len() && ii < self.groups[gi].items.len() && self.groups[gi].items[ii].enabled {
+                self.is_pressed = true;
                 match self.selection_mode {
                     SelectionMode::None => {}
                     SelectionMode::Single => {
@@ -188,7 +196,17 @@ impl List {
         false
     }
 
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for List {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             self.hovered_index = None;
             return;
@@ -202,6 +220,10 @@ impl List {
         } else {
             self.hovered_index = None;
         }
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.hovered_index.is_some()
     }
 }
 
