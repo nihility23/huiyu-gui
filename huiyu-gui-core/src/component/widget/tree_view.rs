@@ -171,7 +171,6 @@ impl TreeView {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl TreeView {
     pub fn render(&self, render: &mut dyn Render) {
         let bg_rect = Rectangle {

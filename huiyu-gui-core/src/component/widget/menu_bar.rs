@@ -148,7 +148,6 @@ impl MenuBar {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl MenuBar {
     pub fn render(&self, render: &mut dyn Render) {
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);

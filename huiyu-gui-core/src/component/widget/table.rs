@@ -1,17 +1,10 @@
 use crate::component::widget::common::Alignment;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::Shape;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::ShapeAttr;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
 #[derive(Clone)]
@@ -202,7 +195,6 @@ impl Table {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Table {
     pub fn render(&self, render: &mut dyn Render) {
         let border_width = 1.0;

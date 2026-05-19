@@ -1,15 +1,9 @@
 use crate::component::widget::common::LayoutDirection;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub enum PickerType {
@@ -74,7 +68,6 @@ impl Picker {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Picker {
     pub fn render(&self, render: &mut dyn Render) {
         if !self.is_visible {

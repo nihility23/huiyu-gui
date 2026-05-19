@@ -29,17 +29,11 @@ impl ToolBarButton {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::Shape;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub struct ToolBar {
@@ -102,7 +96,6 @@ impl ToolBar {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl ToolBar {
     pub fn render(&self, render: &mut dyn Render) {
         let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {

@@ -563,7 +563,6 @@ dependencies = [
  "huiyu-gui-core",
  "huiyu-gui-graphics",
  "huiyu-gui-macros",
- "huiyu-gui-render",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
 ]
@@ -583,7 +582,6 @@ dependencies = [
  "fontdue",
  "huiyu-gui-common",
  "huiyu-gui-graphics",
- "huiyu-gui-render",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
  "kurbo",
@@ -619,19 +617,6 @@ version = "0.1.0"
 dependencies = [
  "quote",
  "syn 2.0.103",
-]
-
-[[package]]
-name = "huiyu-gui-render"
-version = "0.1.0"
-dependencies = [
- "fontdue",
- "huiyu-gui-graphics",
- "huiyu-gui-render-tiny-skia",
- "huiyu-gui-ui",
- "softbuffer",
- "tiny-skia 0.12.0",
- "winit",
 ]
 
 [[package]]

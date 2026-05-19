@@ -179,7 +179,6 @@ impl Input {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Input {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.visible {

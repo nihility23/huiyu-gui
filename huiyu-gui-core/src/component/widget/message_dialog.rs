@@ -1,15 +1,9 @@
 use crate::component::widget::common::MessageType;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::Shape;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub struct MessageBox {
@@ -79,7 +73,6 @@ impl MessageBox {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl MessageBox {
     pub fn render(&self, render: &mut dyn Render) {
         if !self.is_visible {

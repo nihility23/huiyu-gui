@@ -132,7 +132,6 @@ impl Label {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Label {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.visible {

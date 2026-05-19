@@ -86,7 +86,6 @@ impl Slider {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Slider {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};

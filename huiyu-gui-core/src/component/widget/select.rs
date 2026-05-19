@@ -148,7 +148,6 @@ impl Select {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Select {
     pub fn render(&self, render: &mut dyn Render) {
         let bg_color = if self.is_focused {

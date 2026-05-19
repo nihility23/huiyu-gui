@@ -9,7 +9,7 @@ use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::sector::Sector;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-use huiyu_gui_graphics::render::{Render, Renderer};
+use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::radius::Radius;
@@ -46,7 +46,6 @@ impl WindowAttr{
 pub struct Window{
     pub winit_window: WindowItem,
     pub surface: Surface<WindowItem,WindowItem>,
-    pub renderer: Box<dyn Renderer<Item = WindowItem>>,
     pub render: Box<dyn Render>,
     pub root : LayoutNode,
     pub window_attr: WindowAttr
@@ -64,7 +63,6 @@ impl Window{
                 NonZeroU32::new(height).unwrap(),
             )
             .unwrap();
-        self.renderer.resize(width, height);
         self.render.resize(width, height);
         
         let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
@@ -79,7 +77,8 @@ impl Window{
         self.render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr2)));
         
         let start_time = Instant::now();
-        self.renderer.render(self.surface.buffer_mut().unwrap());
+        let mut buffer = self.surface.buffer_mut().unwrap();
+        self.render.render_to_buffer(buffer.as_mut());
         let end_time = start_time.elapsed();
         println!("render cost {:.3} us", end_time.as_micros() as f64);
     }

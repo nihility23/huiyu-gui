@@ -5,11 +5,11 @@ members = [
     "huiyu-gui-example",
     "huiyu-gui-graphics",
     "huiyu-gui-macros",
-    "huiyu-gui-render",
     "huiyu-gui-render-tiny-skia",
     "huiyu-gui-ui",
     "huiyu-gui-common",
-    "huiyu-gui"]
+    "huiyu-gui"
+]
 
 
 [workspace.package]
@@ -38,7 +38,6 @@ huiyu-gui-common = { path = "huiyu-gui-common", version = "0.1.0"}
 huiyu-gui-core = { path = "huiyu-gui-core" , version = "0.1.0"}
 huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
 huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
-huiyu-gui-render = { path = "huiyu-gui-render" , version = "0.1.0"}
 huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
 huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
 

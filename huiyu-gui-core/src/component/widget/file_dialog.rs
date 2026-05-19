@@ -1,14 +1,8 @@
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 
 pub enum FileDialogMode {
@@ -92,7 +86,6 @@ impl FileDialog {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl FileDialog {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.is_visible {

@@ -1,4 +1,3 @@
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
 
 pub struct BreadcrumbItem {
@@ -78,7 +77,6 @@ impl Breadcrumb {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Breadcrumb {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         let mut x_offset = self.x;

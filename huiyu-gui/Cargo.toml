@@ -18,7 +18,6 @@ huiyu-gui-common = { workspace = true}
 huiyu-gui-core = { workspace = true}
 huiyu-gui-graphics = {workspace = true}
 huiyu-gui-macros = { workspace = true}
-huiyu-gui-render = {workspace = true}
 huiyu-gui-render-tiny-skia = { workspace = true, optional = true}
 huiyu-gui-ui = { workspace = true}
 [features]

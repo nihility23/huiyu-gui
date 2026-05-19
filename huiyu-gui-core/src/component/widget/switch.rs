@@ -69,7 +69,6 @@ impl Switch {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Switch {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};

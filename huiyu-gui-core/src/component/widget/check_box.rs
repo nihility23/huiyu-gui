@@ -1,8 +1,4 @@
 use std::time::Instant;
-#[cfg(feature = "tiny-skia")]
-use std::sync::Arc;
-#[cfg(feature = "tiny-skia")]
-use fontdue::Font;
 
 pub struct CheckBox {
     pub x: f32,
@@ -79,7 +75,6 @@ impl CheckBox {
     }
 }
 
-#[cfg(feature = "tiny-skia")]
 impl CheckBox {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
