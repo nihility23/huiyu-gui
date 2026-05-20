@@ -23,6 +23,7 @@ once_cell = {workspace = true}
 tiny-skia = {workspace = true, optional = true}
 fontdue = {workspace = true, optional = true}
 huiyu-gui-common = {path = "../huiyu-gui-common"}
+huiyu-gui-macros = {path = "../huiyu-gui-macros"}
 huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = true}
 huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}

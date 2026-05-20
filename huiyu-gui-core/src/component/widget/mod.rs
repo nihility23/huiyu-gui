@@ -1,4 +1,3 @@
-pub mod widget;
 pub mod button;
 pub mod canvas;
 pub mod label;

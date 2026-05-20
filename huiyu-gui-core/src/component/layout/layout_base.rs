@@ -8,7 +8,7 @@ use crate::component::layout::constraint_layout::ConstraintLayout;
 use crate::component::layout::grid_layout::GridLayout;
 use crate::component::layout::linear_layout::LinearLayout;
 use crate::component::layout::relative_layout::RelativeLayout;
-use crate::component::widget::widget::WidgetBase;
+use huiyu_gui_ui::layout::layout::WidgetBase;
 
 pub enum Layout{
     LinearLayout(LinearLayout),

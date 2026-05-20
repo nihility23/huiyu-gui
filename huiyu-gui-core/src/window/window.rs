@@ -3,18 +3,11 @@ use std::sync::Arc;
 use std::time::Instant;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
-use huiyu_gui_graphics::basic_shape::circle::Circle;
-use huiyu_gui_graphics::basic_shape::point::Point;
-use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-use huiyu_gui_graphics::basic_shape::sector::Sector;
-use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::render::Render;
-use huiyu_gui_ui::style::color::Color;
-use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_ui::style::radius::Radius;
-use huiyu_gui_ui::style::unit::Unit;
 use crate::component::layout::layout_base::LayoutNode;
+use huiyu_gui_ui::tree::tokenizer::Component;
+use huiyu_gui_ui::tree::locate::LayoutResult;
+use crate::ui::UiRenderer;
 
 type WindowItem = Arc<WinitWindow>;
 
@@ -48,7 +41,9 @@ pub struct Window{
     pub surface: Surface<WindowItem,WindowItem>,
     pub render: Box<dyn Render>,
     pub root : LayoutNode,
-    pub window_attr: WindowAttr
+    pub window_attr: WindowAttr,
+    pub components: Vec<Component>,
+    pub layout_results: Vec<LayoutResult>,
 }
 
 impl Window{
@@ -64,26 +59,18 @@ impl Window{
             )
             .unwrap();
         self.render.resize(width, height);
-        
-        let sector = Sector::new(Point::new(300,200),50,0.0,90.0);
-        let circle = Circle::new(Point::new(100,200),20);
-        let rect = Rectangle::new_with_radius(400,400,400,200, Radius::new(Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into()),Unit::Px(10.into())));
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
-        let draw_attr1 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,0,0))));
-        let draw_attr2 = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255,255,120)))).stroke_attr(StrokeAttr::new().line_width(3).color_style(ColorStyle::Color(Color::rgb(255,0,255))));
+        self.render.clear();
 
-        self.render.draw_shape(Shape::Sector(ShapeAttr(sector, draw_attr)));
-        self.render.draw_shape(Shape::Circle(ShapeAttr(circle, draw_attr1)));
-        self.render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr2)));
+        UiRenderer::render(self.render.as_mut(), &self.components, &self.layout_results);
         
         let start_time = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
         self.render.render_to_buffer(buffer.as_mut());
         let end_time = start_time.elapsed();
-        println!("render cost {:.3} us", end_time.as_micros() as f64);
+        tracing::debug!("render cost {:.3} us", end_time.as_micros() as f64);
     }
 
-    pub fn draw_shape(&mut self, shape: Shape) {
+    pub fn draw_shape(&mut self, shape: huiyu_gui_graphics::shape::Shape) {
         self.render.draw_shape(shape);
     }
 

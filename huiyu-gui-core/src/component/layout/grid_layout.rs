@@ -1,5 +1,5 @@
 use crate::component::layout::layout_base::{LayoutBase, LayoutNode};
-use crate::component::widget::widget::WidgetBase;
+use huiyu_gui_ui::layout::layout::WidgetBase;
 
 pub struct GridLayout{
     pub layout_base: LayoutBase,

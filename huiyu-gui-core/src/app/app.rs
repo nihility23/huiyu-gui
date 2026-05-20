@@ -16,7 +16,7 @@ use huiyu_gui_common::util::time_util;
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::event::{Event, Pos};
-use crate::ui::UiBuilder;
+use crate::ui::{UiBuilder, UiRenderer};
 use huiyu_gui_ui::tree::tokenizer::Component;
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
@@ -60,6 +60,10 @@ impl Application{
         event_loop.run_app(self).unwrap();
     }
 
+    pub fn run(&'static mut self){
+        self.exec();
+    }
+
     pub fn send_user_event(&self, user_event: UserEvent){
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
@@ -87,6 +91,8 @@ impl Application{
             window_attr: WindowAttr::new(),
             render: Box::new(TinySkiaRender::new(800, 600)),
             root: LayoutNode::None,
+            components,
+            layout_results,
         };
         win.draw();
         self.windows.insert(arc_win.clone().id().into(), win);
