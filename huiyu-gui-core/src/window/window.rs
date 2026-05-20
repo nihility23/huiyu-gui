@@ -7,7 +7,7 @@ use huiyu_gui_graphics::render::Render;
 use crate::component::layout::layout_base::LayoutNode;
 use huiyu_gui_ui::tree::tokenizer::Component;
 use huiyu_gui_ui::tree::locate::LayoutResult;
-use crate::ui::UiRenderer;
+use crate::ui::WidgetFactory;
 
 type WindowItem = Arc<WinitWindow>;
 
@@ -52,6 +52,8 @@ impl Window{
             let size = self.winit_window.inner_size();
             (size.width, size.height)
         };
+        tracing::debug!("Window size: {}x{}", width, height);
+        
         self.surface
             .resize(
                 NonZeroU32::new(width).unwrap(),
@@ -61,11 +63,13 @@ impl Window{
         self.render.resize(width, height);
         self.render.clear();
 
-        UiRenderer::render(self.render.as_mut(), &self.components, &self.layout_results);
+        WidgetFactory::render_tree(self.render.as_mut(), &self.components, &self.layout_results);
         
         let start_time = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
+        tracing::debug!("Buffer size: {}", buffer.len());
         self.render.render_to_buffer(buffer.as_mut());
+        buffer.present().unwrap();
         let end_time = start_time.elapsed();
         tracing::debug!("render cost {:.3} us", end_time.as_micros() as f64);
     }

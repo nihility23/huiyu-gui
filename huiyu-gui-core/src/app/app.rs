@@ -16,10 +16,11 @@ use huiyu_gui_common::util::time_util;
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::event::{Event, Pos};
-use crate::ui::{UiBuilder, UiRenderer};
+use crate::ui::UiBuilder;
 use huiyu_gui_ui::tree::tokenizer::Component;
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
+use crate::ui::WidgetFactory;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
@@ -84,6 +85,8 @@ impl Application{
         
         let (components, layout_results) = self.load_ui();
         warn!("Layout results: {} components", layout_results.len());
+        
+        WidgetFactory::build_widgets(&components, &layout_results);
         
         let mut win = Window{
             winit_window:arc_win.clone(),

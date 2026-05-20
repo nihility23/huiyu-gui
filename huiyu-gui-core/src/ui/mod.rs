@@ -1,5 +1,5 @@
 pub mod builder;
-pub mod renderer;
+pub mod widget_factory;
 
 pub use builder::UiBuilder;
-pub use renderer::UiRenderer;
+pub use widget_factory::WidgetFactory;

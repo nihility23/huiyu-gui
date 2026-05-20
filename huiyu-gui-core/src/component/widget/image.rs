@@ -6,6 +6,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ImageFit {
@@ -113,5 +114,29 @@ impl Image {
         draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, border_color);
         draw_rect(render, self.x, self.y, border_width, self.height, border_color);
         draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, border_color);
+    }
+}
+
+impl Widget for Image {
+    fn render(&self, render: &mut dyn Render) {
+        Image::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

@@ -9,6 +9,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use crate::component::widget::widget_trait::Widget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
@@ -137,8 +138,12 @@ impl Label {
 impl Label {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.visible {
+            tracing::debug!("Label not visible, skipping");
             return;
         }
+        
+        tracing::debug!("Label::render called: x={}, y={}, w={}, h={}, text='{}'", 
+                       self.x, self.y, self.width, self.height, self.text);
 
         if let Some(bg_color) = self.background_color {
             let bg_with_opacity = Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity);
@@ -179,6 +184,8 @@ impl Label {
     }
 
     fn render_singleline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
+        use huiyu_gui_ui::style::font::Font;
+        
         let text_width = render.get_text_width(&self.text, self.font_size);
         let text_x = match self.text_align {
             TextAlign::Left => self.x,
@@ -194,17 +201,21 @@ impl Label {
                 color.blue / 2,
                 self.opacity / 2
             );
-            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, self.text.clone());
+            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, self.text.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        let text = Text::new(text_x as i32, text_y as i32, self.text.clone());
+        let text = Text::new(text_x as i32, text_y as i32, self.text.clone())
+            .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
 
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
+        use huiyu_gui_ui::style::font::Font;
+        
         let lines: Vec<&str> = self.text.split('\n').collect();
         let line_height = self.font_size + 4.0;
 
@@ -225,12 +236,14 @@ impl Label {
                     color.blue / 2,
                     self.opacity / 2
                 );
-                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.to_string());
+                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.to_string())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
 
-            let text = Text::new(text_x as i32, line_y as i32, line.to_string());
+            let text = Text::new(text_x as i32, line_y as i32, line.to_string())
+                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
@@ -289,5 +302,29 @@ impl Label {
         let mut label = Label::new(x, y, text);
         label.set_color(Color::rgba(100, 150, 250, 255));
         label
+    }
+}
+
+impl Widget for Label {
+    fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        Label::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

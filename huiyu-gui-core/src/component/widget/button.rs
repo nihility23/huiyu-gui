@@ -5,6 +5,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use crate::component::widget::widget_trait::Widget;
 
 pub struct Button {
     pub x: f32,
@@ -63,6 +64,9 @@ impl Button {
 
 impl Button {
     pub fn render(&self, render: &mut dyn Render) {
+        tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}'", 
+                       self.x, self.y, self.width, self.height, self.label);
+        
         let bg_color = if self.is_disabled {
             Color::rgb(60, 60, 65)
         } else if self.is_pressed {
@@ -111,5 +115,29 @@ impl Button {
         let text = Text::new(text_x as i32, text_y as i32, self.label.clone());
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+    }
+}
+
+impl Widget for Button {
+    fn render(&self, render: &mut dyn Render) {
+        Button::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

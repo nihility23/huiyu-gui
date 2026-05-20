@@ -21,6 +21,7 @@ winit = {workspace = true}
 bytemuck = {workspace = true}
 kurbo = {workspace = true}
 fontdue = {workspace = true}
+tracing = "0.1.44"
 huiyu-gui-graphics = {path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
 huiyu-gui-common = {path = "../huiyu-gui-common"}

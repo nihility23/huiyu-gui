@@ -1,3 +1,4 @@
+pub mod widget_trait;
 pub mod button;
 pub mod canvas;
 pub mod label;
@@ -27,3 +28,5 @@ pub mod tree_view;
 pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;
+
+pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};

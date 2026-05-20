@@ -32,10 +32,19 @@ impl TinySkiaRender {
     pub fn new(width: u32, height: u32) -> Self {
         let font = match load_msyh_font() {
             Ok(font_data) => match Font::from_bytes(font_data, Default::default()) {
-                Ok(f) => Some(Arc::new(f)),
-                Err(_) => None,
+                Ok(f) => {
+                    tracing::info!("Font loaded successfully");
+                    Some(Arc::new(f))
+                },
+                Err(e) => {
+                    tracing::error!("Failed to parse font: {:?}", e);
+                    None
+                },
             },
-            Err(_) => None,
+            Err(e) => {
+                tracing::error!("Failed to load font: {}", e);
+                None
+            },
         };
 
         Self {
@@ -269,8 +278,12 @@ impl TinySkiaRender {
     }
 
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
+        tracing::debug!("draw_text_shape called: content='{}', x={}, y={}, font_size={}", 
+                       text.content, text.x, text.y, text.font.size);
+        
         let font = self.font.read().unwrap();
         let Some(font) = font.as_ref() else {
+            tracing::error!("Font not loaded, cannot draw text");
             return;
         };
 
@@ -281,6 +294,7 @@ impl TinySkiaRender {
             },
             None => &Color::rgb(0, 0, 0),
         };
+        tracing::debug!("Text color: r={}, g={}, b={}, a={}", color.red, color.green, color.blue, color.alpha);
 
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
@@ -291,6 +305,8 @@ impl TinySkiaRender {
         let mut x = text.x as f32;
         let y = text.y as f32;
 
+        tracing::debug!("Drawing text at ({}, {}), pixmap size: {}x{}", x, y, pixmap_width, pixmap_height);
+
         for c in text.content.chars() {
             let (metrics, bitmap) = font.rasterize(c, font_size);
 
@@ -298,7 +314,10 @@ impl TinySkiaRender {
             let bitmap_height = metrics.height as i32;
 
             let char_x = x + metrics.xmin as f32;
-            let char_y = y - (metrics.ymin as f32 + metrics.height as f32);
+            let char_y = y + metrics.ymin as f32;
+
+            tracing::debug!("Char '{}': bitmap {}x{}, xmin={}, ymin={}, char_x={}, char_y={}", 
+                           c, bitmap_width, bitmap_height, metrics.xmin, metrics.ymin, char_x, char_y);
 
             for row in 0..bitmap_height {
                 for col in 0..bitmap_width {
@@ -354,6 +373,10 @@ impl TinySkiaRender {
 
     fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
+        let bounds = path.bounds();
+        tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
+                       bounds.left(), bounds.top(), bounds.right(), bounds.bottom(), 
+                       fill_attr.color_style);
         self.pixmap.write().unwrap().fill_path(
             path,
             &paint,
@@ -427,6 +450,7 @@ impl TinySkiaRender {
 
 impl Render for TinySkiaRender {
     fn draw_shape(&mut self, shape: Shape) {
+        tracing::debug!("TinySkiaRender::draw_shape called");
         if let Ok(mut layers) = self.layers.write() {
             if !layers.is_empty() {
                 layers[0].shapes.push(shape);
@@ -452,7 +476,7 @@ impl Render for TinySkiaRender {
             }
         }
         if let Ok(mut pixmap) = self.pixmap.write() {
-            pixmap.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 0));
+            pixmap.fill(tiny_skia::Color::from_rgba8(30, 30, 35, 255));
         }
     }
 
@@ -479,21 +503,38 @@ impl Render for TinySkiaRender {
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
+        tracing::debug!("TinySkiaRender::render_to_buffer called");
         if let Ok(layers) = self.layers.read() {
+            tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
+            
+            let mut text_shapes = Vec::new();
             for layer in layers.iter() {
                 for shape in layer.shapes.iter() {
                     match shape {
-                        Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
-                        Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
-                        Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
-                        Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
-                        Shape::Line(line) => self.draw_line(&(line.0), &line.1),
-                        Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
-                        Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
-                        Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
-                        Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
-                        Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                        Shape::Text(text) => {
+                            text_shapes.push(shape.clone());
+                        }
+                        _ => {
+                            match shape {
+                                Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                                Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                                Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                                Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                                Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                                Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                                Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                                Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                                Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                                Shape::Text(_) => unreachable!(),
+                            }
+                        }
                     }
+                }
+            }
+            
+            for text in text_shapes.iter() {
+                if let Shape::Text(text) = text {
+                    self.draw_text_shape(&(text.0), &text.1);
                 }
             }
         }
@@ -506,10 +547,12 @@ impl Render for TinySkiaRender {
                     let r = pixmap_data[offset];
                     let g = pixmap_data[offset + 1];
                     let b = pixmap_data[offset + 2];
-                    let a = pixmap_data[offset + 3];
-                    *pixel = ((a as u32) << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
+                    let _a = pixmap_data[offset + 3];
+                    *pixel = (b as u32) | ((g as u32) << 8) | ((r as u32) << 16);
                 }
             }
+        } else {
+            tracing::error!("Failed to read pixmap");
         }
     }
 }

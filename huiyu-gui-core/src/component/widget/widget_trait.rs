@@ -1,0 +1,189 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+use huiyu_gui_ui::tree::locate::LayoutResult;
+
+pub trait Widget: Send {
+    fn render(&self, render: &mut dyn Render);
+    fn set_position(&mut self, x: f32, y: f32);
+    fn set_size(&mut self, width: f32, height: f32);
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
+
+pub struct WidgetRegistry {
+    widgets: HashMap<u64, WidgetPtr>,
+}
+
+impl WidgetRegistry {
+    pub fn new() -> Self {
+        Self {
+            widgets: HashMap::new(),
+        }
+    }
+
+    pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
+        self.widgets.insert(id, widget);
+    }
+
+    pub fn get(&self, id: u64) -> Option<WidgetPtr> {
+        self.widgets.get(&id).cloned()
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<WidgetPtr> {
+        self.widgets.remove(&id)
+    }
+
+    pub fn clear(&mut self) {
+        self.widgets.clear();
+    }
+
+    pub fn contains(&self, id: u64) -> bool {
+        self.widgets.contains_key(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.widgets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.widgets.is_empty()
+    }
+}
+
+impl Default for WidgetRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<WidgetPtr> {
+    let tag = component.tag.as_str();
+    tracing::debug!("Creating widget: {} with layout x={}, y={}, w={}, h={}", 
+                    tag, layout.x, layout.y, layout.width, layout.height);
+    
+    match tag {
+        "Button" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let button = crate::component::widget::button::Button::new(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            tracing::debug!("Created Button: text={}", text);
+            Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
+        }
+        "Label" | "Text" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
+            
+            let mut label = crate::component::widget::label::Label::with_size(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            label.set_font_size(font_size);
+            label.set_color(color);
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                label.set_background(bg_color);
+            }
+            
+            tracing::debug!("Created Label: text={}, font_size={}", text, font_size);
+            Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
+        }
+        "Input" | "TextInput" => {
+            let mut input = crate::component::widget::input::Input::new();
+            input.x = layout.x;
+            input.y = layout.y;
+            input.width = layout.width;
+            input.height = layout.height;
+            
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                input.placeholder = placeholder;
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                input.set_text(&value);
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                input.font_size = font_size;
+            }
+            
+            tracing::debug!("Created Input: placeholder={:?}", input.placeholder);
+            Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
+        }
+        "Image" => {
+            let image = crate::component::widget::image::Image::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            tracing::debug!("Created Image");
+            Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
+        _ => {
+            tracing::debug!("Unknown widget type: {}, skipping", tag);
+            None
+        }
+    }
+}
+
+fn get_attr_string(component: &Component, key: &str) -> Option<String> {
+    match component.attributes.get(key) {
+        Some(AttrValue::String(s)) => Some(s.clone()),
+        Some(AttrValue::Color(c)) => Some(c.clone()),
+        Some(AttrValue::Url(u)) => Some(u.clone()),
+        _ => None,
+    }
+}
+
+fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Number(v, _)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    match component.attributes.get(key) {
+        Some(AttrValue::Color(c)) => parse_color(c),
+        Some(AttrValue::String(s)) => parse_color(s),
+        _ => None,
+    }
+}
+
+fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    let value = value.trim();
+    if value.starts_with('#') {
+        let hex = value.trim_start_matches('#');
+        match hex.len() {
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                Some(Color::rgb(r, g, b))
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+                Some(Color::rgba(r, g, b, a))
+            }
+            _ => None,
+        }
+    } else {
+        match value {
+            "red" => Some(Color::rgb(255, 0, 0)),
+            "green" => Some(Color::rgb(0, 255, 0)),
+            "blue" => Some(Color::rgb(0, 0, 255)),
+            "white" => Some(Color::rgb(255, 255, 255)),
+            "black" => Some(Color::rgb(0, 0, 0)),
+            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
+            _ => None,
+        }
+    }
+}

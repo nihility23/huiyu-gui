@@ -159,6 +159,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut results = Vec::new();
     let mut actual_height: f32 = available_height;
     
+    let is_vertical = parent.tag == "VLayout";
+    let mut offset_x = 0.0f32;
+    let mut offset_y = 0.0f32;
+    
     for (i, child) in parent.children.iter().enumerate() {
         let child_width = match child.attributes.get("width") {
             Some(AttrValue::Weight(w)) => {
@@ -226,8 +230,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         };
         
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0,
-            parent_y: context.parent_y + context.parent_padding.1,
+            parent_x: context.parent_x + context.parent_padding.0 + offset_x,
+            parent_y: context.parent_y + context.parent_padding.1 + offset_y,
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: get_padding(child),
@@ -235,6 +239,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         
         let child_result = locate_component(child, &child_context, i, depth);
         results.push(child_result);
+        
+        if is_vertical {
+            offset_y += child_height;
+        } else {
+            offset_x += child_width;
+        }
     }
     
     (results, actual_height)

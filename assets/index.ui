@@ -12,6 +12,7 @@ VLayout {
         Label {
             text: "用户名"
             width: 50px
+            height: match_parent
             font-size: 16px
             font-family: sans-serif
             font-weight: bold
@@ -20,6 +21,8 @@ VLayout {
         Input {
             placeholder:"请输入姓名"
             value: {{username}}
+            height: match_parent
+            width: match_parent
         }
     }
     HLayout {
