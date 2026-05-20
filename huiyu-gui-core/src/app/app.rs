@@ -5,6 +5,7 @@ use softbuffer::Surface;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Once;
+use std::path::PathBuf;
 use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -15,6 +16,9 @@ use huiyu_gui_common::util::time_util;
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::event::{Event, Pos};
+use crate::ui::UiBuilder;
+use huiyu_gui_ui::tree::tokenizer::Component;
+use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
 
 static mut APP: Option<Application> = None;
@@ -73,6 +77,10 @@ impl Application{
         let win = event_loop.create_window(WinitWindow::default_attributes()).unwrap();
         let arc_win = Arc::new(win);
         let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+        
+        let (components, layout_results) = self.load_ui();
+        warn!("Layout results: {} components", layout_results.len());
+        
         let mut win = Window{
             winit_window:arc_win.clone(),
             surface:Surface::new(&ctx, arc_win.clone()).unwrap(),
@@ -82,6 +90,27 @@ impl Application{
         };
         win.draw();
         self.windows.insert(arc_win.clone().id().into(), win);
+    }
+
+    fn load_ui(&self) -> (Vec<Component>, Vec<LayoutResult>) {
+        let ui_path = PathBuf::from("assets/index.ui");
+        
+        if ui_path.exists() {
+            match UiBuilder::parse_file(&ui_path) {
+                Ok(components) => {
+                    warn!("Successfully parsed UI file with {} components", components.len());
+                    let layout_results = UiBuilder::locate(&components);
+                    (components, layout_results)
+                }
+                Err(e) => {
+                    warn!("Failed to parse UI file: {}", e);
+                    (Vec::new(), Vec::new())
+                }
+            }
+        } else {
+            warn!("UI file not found at {:?}", ui_path);
+            (Vec::new(), Vec::new())
+        }
     }
 
     pub fn emit(&mut self, event:Event){
@@ -139,6 +168,11 @@ impl ApplicationHandler<UserEvent> for Application {
                 warn!("dpi = {}",self.windows.get_mut(&window_id.into()).unwrap().get_dpi());
                 self.windows.get_mut(&window_id.into()).unwrap().draw()
             }
+            WindowEvent::CursorMoved { device_id: _, position } => {
+                let pos = Pos::new(position.x as f32, position.y as f32);
+                self.last_mouse_pos = Some(pos.clone());
+                self.emit(Event::MouseMoveEvent(window_id.into(), pos));
+            }
             WindowEvent::MouseInput {device_id: _, state, button }=>{
                 warn!("click mouse!!!");
                 let mut mouse = Mouse::Other;
@@ -150,16 +184,17 @@ impl ApplicationHandler<UserEvent> for Application {
                     MouseButton::Back => {mouse = Mouse::Back;}
                     _=>{}
                 }
+                let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        self.emit(Event::MousePressedEvent(window_id.into(), mouse));
-                        self.emit(Event::MouseClickEvent(window_id.into(), mouse));
+                        self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
+                        self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<500 {
-                            self.emit(Event::MouseDbClickEvent(window_id.into(), mouse));
+                            self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
                         }
                     }
                     ElementState::Released => {
-                        self.emit(Event::MousePressedEvent(window_id.into(), mouse));
+                        self.emit(Event::MouseReleaseEvent(window_id.into(), mouse, pos));
                     }
                 }
             }
