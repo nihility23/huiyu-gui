@@ -162,6 +162,30 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let is_vertical = parent.tag == "VLayout";
     let mut offset_x = 0.0f32;
     let mut offset_y = 0.0f32;
+    let mut used_width = 0.0f32;
+    let mut used_height = 0.0f32;
+    
+    for child in &parent.children {
+        match child.attributes.get("width") {
+            Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
+                used_width += *v;
+            }
+            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => {}
+            _ => {
+                used_width += calculate_content_size(child, "width");
+            }
+        }
+        
+        match child.attributes.get("height") {
+            Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
+                used_height += *v;
+            }
+            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => {}
+            _ => {
+                used_height += calculate_content_size(child, "height");
+            }
+        }
+    }
     
     for (i, child) in parent.children.iter().enumerate() {
         let child_width = match child.attributes.get("width") {
@@ -181,7 +205,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                     calculate_content_size(child, "width")
                 }
             }
-            Some(AttrValue::MatchParent) => available_width,
+            Some(AttrValue::MatchParent) => {
+                (available_width - used_width).max(0.0)
+            }
             _ => calculate_content_size(child, "width"),
         };
         
@@ -211,8 +237,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             Some(AttrValue::MatchParent) => {
-                println!("DEBUG [{}] Child {}: height=MatchParent, result={}", depth, child.tag, available_height);
-                available_height
+                println!("DEBUG [{}] Child {}: height=MatchParent, result={}", depth, child.tag, (available_height - used_height).max(0.0));
+                (available_height - used_height).max(0.0)
             }
             _ => {
                 let h = if total_weight_y > 0 {
@@ -240,10 +266,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         let child_result = locate_component(child, &child_context, i, depth);
         results.push(child_result);
         
+        let child_margins = get_margins(child);
         if is_vertical {
-            offset_y += child_height;
+            offset_y += child_height + child_margins.1 + child_margins.3;
         } else {
-            offset_x += child_width;
+            offset_x += child_width + child_margins.0 + child_margins.2;
         }
     }
     
@@ -321,12 +348,15 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
 }
 
 fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
-    let margin_left = get_attr_as_float(component, "margin_left", 0.0);
-    let margin_top = get_attr_as_float(component, "margin_top", 0.0);
-    let margin_right = get_attr_as_float(component, "margin_right", 0.0);
-    let margin_bottom = get_attr_as_float(component, "margin_bottom", 0.0);
+    let margin_left = get_attr_as_float(component, "margin-left", 0.0)
+        .max(get_attr_as_float(component, "margin_left", 0.0));
+    let margin_top = get_attr_as_float(component, "margin-top", 0.0)
+        .max(get_attr_as_float(component, "margin_top", 0.0));
+    let margin_right = get_attr_as_float(component, "margin-right", 0.0)
+        .max(get_attr_as_float(component, "margin_right", 0.0));
+    let margin_bottom = get_attr_as_float(component, "margin-bottom", 0.0)
+        .max(get_attr_as_float(component, "margin_bottom", 0.0));
     
-    // 如果只有 margin 属性，应用到四个方向
     if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
         let margin = get_attr_as_float(component, "margin", 0.0);
         if margin > 0.0 {

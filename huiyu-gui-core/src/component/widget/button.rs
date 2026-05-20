@@ -13,6 +13,7 @@ pub struct Button {
     pub width: f32,
     pub height: f32,
     pub label: String,
+    pub font_size: f32,
     pub is_hovered: bool,
     pub is_pressed: bool,
     pub is_disabled: bool,
@@ -23,10 +24,15 @@ impl Button {
         Self {
             x, y, width, height,
             label: label.to_string(),
+            font_size: 14.0,
             is_hovered: false,
             is_pressed: false,
             is_disabled: false,
         }
+    }
+    
+    pub fn set_font_size(&mut self, size: f32) {
+        self.font_size = size;
     }
 
     pub fn handle_click(&mut self, mx: f32, my: f32) -> bool {
@@ -110,9 +116,10 @@ impl Button {
         } else {
             Color::rgb(255, 255, 255)
         };
-        let text_x = self.x + (self.width - render.get_text_width(&self.label, 14.0)) / 2.0;
-        let text_y = self.y + (self.height + 14.0) / 2.0;
-        let text = Text::new(text_x as i32, text_y as i32, self.label.clone());
+        let text_x = self.x + (self.width - render.get_text_width(&self.label, self.font_size)) / 2.0;
+        let text_y = self.y + (self.height + self.font_size) / 2.0;
+        let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
+            .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }

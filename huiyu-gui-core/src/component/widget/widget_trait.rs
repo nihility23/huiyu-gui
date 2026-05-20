@@ -68,10 +68,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
     match tag {
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let button = crate::component::widget::button::Button::new(
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let mut button = crate::component::widget::button::Button::new(
                 layout.x, layout.y, layout.width, layout.height, &text
             );
-            tracing::debug!("Created Button: text={}", text);
+            button.set_font_size(font_size);
+            tracing::debug!("Created Button: text={}, font_size={}", text, font_size);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
         }
         "Label" | "Text" => {
