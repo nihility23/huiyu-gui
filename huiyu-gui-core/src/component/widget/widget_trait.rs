@@ -52,6 +52,30 @@ impl WidgetRegistry {
     pub fn is_empty(&self) -> bool {
         self.widgets.is_empty()
     }
+
+    pub fn toggle_cursor_blink(&mut self) {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.toggle_cursor();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32) {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let clicked = x >= input.x && x <= input.x + input.width
+                        && y >= input.y && y <= input.y + input.height;
+                    input.set_focused(clicked);
+                }
+            }
+        }
+    }
 }
 
 impl Default for WidgetRegistry {

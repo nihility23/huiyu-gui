@@ -41,6 +41,7 @@ pub struct Input {
     pub selection_color: Color,
     pub placeholder: String,
     pub placeholder_color: Color,
+    pub cursor_visible: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,7 @@ impl Default for Input {
             selection_color: Color::rgba(100, 150, 250, 128),
             placeholder: "Enter text...".to_string(),
             placeholder_color: Color::rgb(120, 120, 120),
+            cursor_visible: true,
         }
     }
 }
@@ -302,26 +304,41 @@ impl Input {
             let text = Text::new(text_x as i32, text_y as i32, self.text.clone());
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
 
-            if self.is_focused {
-                let cursor_x = text_x + render.get_text_width(&self.text[0..self.cursor], self.font_size);
-                let cursor_rect = Rectangle {
-                    x: cursor_x as i32,
-                    y: (self.y + self.padding_top) as i32,
-                    width: 2,
-                    height: (self.height - self.padding_top - self.padding_bottom) as i32,
-                    radius: None,
-                };
-                let cursor_draw_attr = DrawAttr {
-                    stroke_attr: None,
-                    fill_attr: Some(FillAttr {
-                        color_style: ColorStyle::Color(self.cursor_color),
-                    }),
-                    clip_mask: None,
-                    transform: None,
-                };
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(cursor_rect, cursor_draw_attr)));
-            }
+        if self.is_focused && self.cursor_visible {
+            let cursor_x = if self.text.is_empty() {
+                text_x
+            } else {
+                text_x + render.get_text_width(&self.text[0..self.cursor], self.font_size)
+            };
+            let cursor_rect = Rectangle {
+                x: cursor_x as i32,
+                y: (self.y + self.padding_top) as i32,
+                width: 2,
+                height: (self.height - self.padding_top - self.padding_bottom) as i32,
+                radius: None,
+            };
+            let cursor_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(self.cursor_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(cursor_rect, cursor_draw_attr)));
+        }
+    }
+    
+    pub fn toggle_cursor(&mut self) {
+        self.cursor_visible = !self.cursor_visible;
+    }
+    
+    pub fn set_focused(&mut self, focused: bool) {
+        self.is_focused = focused;
+        if focused {
+            self.cursor_visible = true;
         }
     }
 }

@@ -55,8 +55,19 @@ impl Application{
 
     pub fn exec(&'static mut self){
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
-        let event_loop_proxy = event_loop.create_proxy();
-        self.event_loop_proxy = Some(Arc::new(event_loop_proxy));
+        let proxy = Arc::new(event_loop.create_proxy());
+        self.event_loop_proxy = Some(proxy.clone());
+        
+        let timer_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let mut tick_count = 0u32;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                tick_count += 1;
+                let _ = timer_proxy.send_event(UserEvent::TimerTick(tick_count));
+            }
+        });
+        
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
     }
@@ -158,7 +169,14 @@ impl ApplicationHandler<UserEvent> for Application {
                 warn!("user input: {:?}", input);
             }
             UserEvent::TimerTick(tick_time) => {
-                warn!("timer tick: {:?}", tick_time);
+                use crate::ui::widget_factory::WidgetFactory;
+                let registry = WidgetFactory::get_registry();
+                if let Ok(mut registry) = registry.lock() {
+                    registry.toggle_cursor_blink();
+                }
+                for (_, window) in self.windows.iter_mut() {
+                    window.winit_window.request_redraw();
+                }
             }
             UserEvent::CloseWindow(window_id) => {
                 self.close_window(window_id.into(), event_loop);
@@ -196,6 +214,13 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
+                        {
+                            use crate::ui::widget_factory::WidgetFactory;
+                            let registry = WidgetFactory::get_registry();
+                            if let Ok(mut registry) = registry.lock() {
+                                registry.handle_mouse_click(pos.x, pos.y);
+                            }
+                        }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<500 {
