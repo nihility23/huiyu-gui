@@ -267,9 +267,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 }
             }
             Some(AttrValue::MatchParent) => {
-                let w = (available_width_without_border - used_width - child_borders.0 - child_borders.2).max(0.0);
-                println!("DEBUG [{}] Child {}: width=MatchParent, available={}, used={}, borders=({},{}), result={}", 
-                         depth, child.tag, available_width_without_border, used_width, child_borders.0, child_borders.2, w);
+                let w = (available_width_without_border - used_width).max(0.0);
+                println!("DEBUG [{}] Child {}: width=MatchParent, available={}, used={}, result={}", 
+                         depth, child.tag, available_width_without_border, used_width, w);
                 w
             }
             _ => calculate_content_size(child, "width"),

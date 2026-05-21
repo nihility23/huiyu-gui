@@ -188,6 +188,7 @@ impl Input {
             return;
         }
 
+        let border_width = 1.5f32;
         let bg_color = if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
@@ -211,7 +212,6 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
 
-        let border_width = 1.5;
         let border_color = if self.is_focused {
             Color::rgb(100, 150, 250)
         } else if self.is_hovered {
@@ -265,7 +265,7 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
 
-        let text_x = self.x + self.padding_left;
+        let text_x = self.x + self.padding_left + border_width;
         let text_y = self.y + (self.height + self.font_size) / 2.0 - self.padding_top;
 
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
