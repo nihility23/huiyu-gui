@@ -223,7 +223,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
-                        if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<500 {
+                        if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<300 {
                             self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
                         }
                     }
