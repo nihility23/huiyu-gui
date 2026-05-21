@@ -304,6 +304,15 @@ impl TinySkiaRender {
         let font_size = text.font.size as f32;
         let mut x = text.x as f32;
         let y = text.y as f32;
+        
+        let mut max_bounds_height = 0i32;
+        for c in text.content.chars() {
+            let (metrics, _) = font.rasterize(c, font_size);
+            let bounds_height = metrics.height as i32 - metrics.ymin;
+            if bounds_height > max_bounds_height {
+                max_bounds_height = bounds_height;
+            }
+        }
 
         tracing::debug!("Drawing text at ({}, {}), pixmap size: {}x{}", x, y, pixmap_width, pixmap_height);
 
@@ -314,7 +323,7 @@ impl TinySkiaRender {
             let bitmap_height = metrics.height as i32;
 
             let char_x = x + metrics.xmin as f32;
-            let char_y = y + metrics.ymin as f32;
+            let char_y = y + max_bounds_height as f32 - bitmap_height as f32;
 
             tracing::debug!("Char '{}': bitmap {}x{}, xmin={}, ymin={}, char_x={}, char_y={}", 
                            c, bitmap_width, bitmap_height, metrics.xmin, metrics.ymin, char_x, char_y);
