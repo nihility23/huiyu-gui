@@ -50,7 +50,8 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
     
     let mut effective_height = height;
     if has_weight && is_height_zero && context.parent_height > 0.0 {
-        let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+        let borders = get_borders(component);
+        let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - borders.1 - borders.3;
         let margins = get_margins(component);
         effective_height = available_height - margins.1 - margins.3;
     }
@@ -85,28 +86,41 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
 }
 
 fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
-    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
-    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+    let parent_borders = get_borders(parent);
+    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
+    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - parent_borders.1 - parent_borders.3;
     
-    println!("DEBUG [{}] Parent: {} - parent_height={}, parent_padding={:?}, available_height={}", 
-             depth, parent.tag, context.parent_height, context.parent_padding, available_height);
+    println!("DEBUG [{}] Parent: {} - parent_height={}, parent_padding={:?}, parent_borders={:?}, available_height={}", 
+             depth, parent.tag, context.parent_height, context.parent_padding, parent_borders, available_height);
+    
+    let space = get_attr_as_float(parent, "space", 0.0)
+        .max(get_attr_as_float(parent, "gap", 0.0));
     
     let mut fixed_width = 0.0;
     let mut fixed_height = 0.0;
     let mut total_weight_x = 0;
     let mut total_weight_y = 0;
+    let mut weight_border_width = 0.0;
+    let mut weight_border_height = 0.0;
     
     for child in &parent.children {
+        let child_borders = get_borders(child);
+        
         match child.attributes.get("width") {
-            Some(AttrValue::Weight(w)) => total_weight_x += w,
+            Some(AttrValue::Weight(w)) => {
+                total_weight_x += w;
+                weight_border_width += child_borders.0 + child_borders.2;
+            }
             Some(AttrValue::Number(v, _)) => {
                 if v.abs() > 0.0001 {
-                    fixed_width += *v;
+                    fixed_width += *v + child_borders.0 + child_borders.2;
                 } else {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         total_weight_x += w;
+                        weight_border_width += child_borders.0 + child_borders.2;
                     } else {
                         total_weight_x += 1;
+                        weight_border_width += child_borders.0 + child_borders.2;
                     }
                 }
             }
@@ -114,6 +128,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     total_weight_x += w;
+                    weight_border_width += child_borders.0 + child_borders.2;
                 } else {
                     fixed_width += calculate_content_size(child, "width");
                 }
@@ -123,18 +138,21 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         match child.attributes.get("height") {
             Some(AttrValue::Weight(w)) => {
                 total_weight_y += w;
-                println!("DEBUG [{}] Child {}: height=Weight({}), added to total_weight_y", depth, child.tag, w);
+                weight_border_height += child_borders.1 + child_borders.3;
+                println!("DEBUG [{}] Child {}: height=Weight({}), borders=({},{}), added to total_weight_y and weight_border_height", depth, child.tag, w, child_borders.1, child_borders.3);
             }
             Some(AttrValue::Number(v, _)) => {
                 if v.abs() > 0.0001 {
-                    fixed_height += *v;
-                    println!("DEBUG [{}] Child {}: height=Number({}), added to fixed_height", depth, child.tag, v);
+                    fixed_height += *v + child_borders.1 + child_borders.3;
+                    println!("DEBUG [{}] Child {}: height=Number({}), borders=({},{}), added to fixed_height", depth, child.tag, v, child_borders.1, child_borders.3);
                 } else {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         total_weight_y += w;
-                        println!("DEBUG [{}] Child {}: height=0, weight={}, added to total_weight_y", depth, child.tag, w);
+                        weight_border_height += child_borders.1 + child_borders.3;
+                        println!("DEBUG [{}] Child {}: height=0, weight={}, borders=({},{}), added to total_weight_y and weight_border_height", depth, child.tag, w, child_borders.1, child_borders.3);
                     } else {
                         total_weight_y += 1;
+                        weight_border_height += child_borders.1 + child_borders.3;
                         println!("DEBUG [{}] Child {}: height=0, no weight, added 1 to total_weight_y", depth, child.tag);
                     }
                 }
@@ -143,6 +161,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     total_weight_y += w;
+                    weight_border_height += child_borders.1 + child_borders.3;
                     println!("DEBUG [{}] Child {}: no height, weight={}, added to total_weight_y", depth, child.tag, w);
                 } else {
                     let content_size = calculate_content_size(child, "height");
@@ -153,8 +172,16 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
     }
     
-    let weight_available_width = (available_width - fixed_width).max(0.0);
-    let weight_available_height = (available_height - fixed_height).max(0.0);
+    if parent.children.len() > 1 && space > 0.0 {
+        fixed_width += space * (parent.children.len() - 1) as f32;
+        fixed_height += space * (parent.children.len() - 1) as f32;
+    }
+    
+    let weight_available_width = (available_width - fixed_width - weight_border_width).max(0.0);
+    let weight_available_height = (available_height - fixed_height - weight_border_height).max(0.0);
+    
+    println!("DEBUG [{}] weight_available_height={}, available_height={}, fixed_height={}, weight_border_height={}", 
+             depth, weight_available_height, available_height, fixed_height, weight_border_height);
     
     let mut results = Vec::new();
     let mut actual_height: f32 = available_height;
@@ -165,27 +192,47 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut used_width = 0.0f32;
     let mut used_height = 0.0f32;
     
+    let space = get_attr_as_float(parent, "space", 0.0)
+        .max(get_attr_as_float(parent, "gap", 0.0));
+    
     for child in &parent.children {
-        match child.attributes.get("width") {
-            Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
-                used_width += *v;
-            }
-            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => {}
-            _ => {
-                used_width += calculate_content_size(child, "width");
-            }
-        }
+        let child_borders = get_borders(child);
         
-        match child.attributes.get("height") {
+        let width_contribution = match child.attributes.get("width") {
             Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
-                used_height += *v;
+                *v + child_borders.0 + child_borders.2
             }
-            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => {}
+            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => 0.0,
             _ => {
-                used_height += calculate_content_size(child, "height");
+                calculate_content_size(child, "width") + child_borders.0 + child_borders.2
             }
-        }
+        };
+        used_width += width_contribution;
+        
+        let height_contribution = match child.attributes.get("height") {
+            Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
+                *v + child_borders.1 + child_borders.3
+            }
+            Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_)) => 0.0,
+            _ => {
+                calculate_content_size(child, "height") + child_borders.1 + child_borders.3
+            }
+        };
+        used_height += height_contribution;
+        
+        println!("DEBUG [{}] Child {}: borders=({},{},{},{}), height_contribution={}, used_height={}", 
+                 depth, child.tag, child_borders.0, child_borders.1, child_borders.2, child_borders.3, 
+                 height_contribution, used_height);
     }
+    
+    if parent.children.len() > 1 && space > 0.0 {
+        used_width += space * (parent.children.len() - 1) as f32;
+        used_height += space * (parent.children.len() - 1) as f32;
+    }
+    
+    let parent_borders = get_borders(parent);
+    let available_width_without_border = (available_width - parent_borders.0 - parent_borders.2).max(0.0);
+    let available_height_without_border = (available_height - parent_borders.1 - parent_borders.3).max(0.0);
     
     for (i, child) in parent.children.iter().enumerate() {
         let child_width = match child.attributes.get("width") {
@@ -206,7 +253,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 }
             }
             Some(AttrValue::MatchParent) => {
-                (available_width - used_width).max(0.0)
+                (available_width_without_border - used_width).max(0.0)
             }
             _ => calculate_content_size(child, "width"),
         };
@@ -237,8 +284,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             Some(AttrValue::MatchParent) => {
-                println!("DEBUG [{}] Child {}: height=MatchParent, result={}", depth, child.tag, (available_height - used_height).max(0.0));
-                (available_height - used_height).max(0.0)
+                println!("DEBUG [{}] Child {}: height=MatchParent, result={}", depth, child.tag, (available_height_without_border - used_height).max(0.0));
+                (available_height_without_border - used_height).max(0.0)
             }
             _ => {
                 let h = if total_weight_y > 0 {
@@ -256,8 +303,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         };
         
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + offset_x,
-            parent_y: context.parent_y + context.parent_padding.1 + offset_y,
+            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + offset_x,
+            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + offset_y,
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: get_padding(child),
@@ -267,10 +314,20 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         results.push(child_result);
         
         let child_margins = get_margins(child);
+        let child_borders = get_borders(child);
         if is_vertical {
-            offset_y += child_height + child_margins.1 + child_margins.3;
+            println!("DEBUG [{}] After child {}: offset_y={}, child_height={}, borders=({},{}), margins=({},{}), space={}", 
+                     depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
+            offset_y += child_height + child_borders.1 + child_borders.3 + child_margins.1 + child_margins.3;
+            if i < parent.children.len() - 1 {
+                offset_y += space;
+            }
+            println!("DEBUG [{}] New offset_y={}", depth, offset_y);
         } else {
-            offset_x += child_width + child_margins.0 + child_margins.2;
+            offset_x += child_width + child_borders.0 + child_borders.2 + child_margins.0 + child_margins.2;
+            if i < parent.children.len() - 1 {
+                offset_x += space;
+            }
         }
     }
     
@@ -385,7 +442,16 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     let border_bottom = get_attr_as_float(component, "border_bottom", 0.0);
     
     if border_left == 0.0 && border_top == 0.0 && border_right == 0.0 && border_bottom == 0.0 {
-        let border = get_attr_as_float(component, "border", 0.0);
+        let border = match component.attributes.get("border") {
+            Some(AttrValue::Number(v, _)) => *v,
+            Some(AttrValue::Border(width_val, _, _)) => {
+                match width_val.as_ref() {
+                    AttrValue::Number(v, _) => *v,
+                    _ => 1.0,
+                }
+            }
+            _ => 0.0,
+        };
         if border > 0.0 {
             return (border, border, border, border);
         }

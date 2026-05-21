@@ -2,12 +2,13 @@ VLayout {
     width: 600px
     height: 400px
     padding: 10
-    background: url('assests/a.png')
+    space: 10
+    background: blue
     HLayout {
         width: match_parent
         height: 0
         weight: 1
-        border: 1px solid black
+        border: 1px solid red
         background: url("assests/b.png")
         Label {
             text: "用户名"
@@ -26,10 +27,10 @@ VLayout {
         }
     }
     HLayout {
-        margin-top: 10
         width: match_parent
         height: 0
         weight: 1
+        border: 1px solid red
         Label {
             text: "密码"
             font-size: 16px
@@ -40,7 +41,7 @@ VLayout {
             value: {{password}}
             height: match_parent
             width: match_parent
-            placeholder:{{pwd_placeholder}}
+            placeholder:"请输入密码"
             placeholder-font-family: sans-serif
             placeholder-font-weight: bold
             placeholder-font-size: 16px
@@ -61,9 +62,9 @@ VLayout {
         }
     }
     HLayout {
-        margin-top: 10
         width: match_parent
         height: 80
+        border: 1px solid red
         Button {
             text: "登录"
             color: blue,

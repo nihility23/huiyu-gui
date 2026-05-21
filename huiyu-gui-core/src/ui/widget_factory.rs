@@ -90,6 +90,7 @@ impl WidgetFactory {
 
     fn render_layout_component(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {
         let tag = component.tag.as_str();
+        tracing::debug!("render_layout_component called for tag={}", tag);
         
         match tag {
             "VLayout" | "HLayout" | "LinearLayout" => {
@@ -102,6 +103,7 @@ impl WidgetFactory {
     }
 
     fn render_layout(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {
+        tracing::debug!("render_layout called for tag={}", component.tag);
         let bg_color = Self::get_attr_color(component, "background")
             .unwrap_or(Color::rgba(30, 30, 35, 255));
 
@@ -110,8 +112,8 @@ impl WidgetFactory {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        if let Some(border_color) = Self::get_attr_color(component, "border-color") {
-            let border_width = Self::get_attr_float(component, "border-width").unwrap_or(1.0);
+        if let Some((border_width, border_color)) = Self::parse_border(component) {
+            tracing::debug!("Drawing border for tag={}", component.tag);
             Self::draw_border(render, layout.x, layout.y, layout.width, layout.height, border_width, border_color);
         }
     }
@@ -149,6 +151,52 @@ impl WidgetFactory {
 
         let right = Rectangle::new((x + width - border_width) as i32, y as i32, border_width as i32, height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+    }
+
+    fn parse_border(component: &Component) -> Option<(f32, Color)> {
+        match component.attributes.get("border") {
+            Some(AttrValue::Border(width_val, _style_val, color_val)) => {
+                let width = match width_val.as_ref() {
+                    AttrValue::Number(v, _) => *v,
+                    _ => 1.0,
+                };
+                let color = match color_val.as_ref() {
+                    AttrValue::Color(c) => Self::parse_color(c).unwrap_or(Color::rgb(255, 0, 0)),
+                    AttrValue::String(s) => Self::parse_color(s).unwrap_or(Color::rgb(255, 0, 0)),
+                    _ => Color::rgb(255, 0, 0),
+                };
+                tracing::debug!("Parsed border from AttrValue::Border: width={}, color=({},{},{})", width, color.red, color.green, color.blue);
+                return Some((width, color));
+            }
+            Some(AttrValue::String(border)) => {
+                tracing::debug!("Found border attribute: {}", border);
+                let parts: Vec<&str> = border.split_whitespace().collect();
+                let mut width = 1.0;
+                let mut color = Color::rgb(255, 0, 0);
+                
+                for part in parts {
+                    if part.ends_with("px") {
+                        width = part.trim_end_matches("px").parse().unwrap_or(1.0);
+                    } else if part == "solid" || part == "dashed" || part == "dotted" {
+                    } else {
+                        if let Some(c) = Self::parse_color(part) {
+                            color = c;
+                        }
+                    }
+                }
+                
+                tracing::debug!("Parsed border: width={}, color=({},{},{})", width, color.red, color.green, color.blue);
+                return Some((width, color));
+            }
+            _ => {}
+        }
+        
+        if let Some(border_color) = Self::get_attr_color(component, "border-color") {
+            let border_width = Self::get_attr_float(component, "border-width").unwrap_or(1.0);
+            return Some((border_width, border_color));
+        }
+        
+        None
     }
 
     fn get_attr_string(component: &Component, key: &str) -> Option<String> {
