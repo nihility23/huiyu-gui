@@ -215,20 +215,18 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        {
+                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             use crate::ui::widget_factory::WidgetFactory;
                             let registry = WidgetFactory::get_registry();
                             if let Ok(mut registry) = registry.lock() {
-                                registry.handle_mouse_click(pos.x, pos.y);
+                                registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
                             }
+                            window.draw_dirty();
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<300 {
                             self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
-                        }
-                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
-                            window.winit_window.request_redraw();
                         }
                     }
                     ElementState::Released => {

@@ -175,6 +175,32 @@ impl Input {
         self.cursor = self.text.chars().count();
     }
 
+    pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
+        let border_width = 1.5f32;
+        let text_start_x = self.x + self.padding_left + border_width;
+        let relative_x = click_x - text_start_x + self.scroll_offset;
+        
+        if relative_x <= 0.0 {
+            self.cursor = 0;
+            return;
+        }
+        
+        let mut current_x = 0.0;
+        for (i, c) in self.text.chars().enumerate() {
+            let char_width = render.get_text_width(&c.to_string(), self.font_size);
+            let next_x = current_x + char_width;
+            
+            if relative_x < (current_x + next_x) / 2.0 {
+                self.cursor = i;
+                return;
+            }
+            
+            current_x = next_x;
+        }
+        
+        self.cursor = self.text.chars().count();
+    }
+
     fn char_index_to_byte(&self, char_idx: usize) -> usize {
         self.text.char_indices()
             .nth(char_idx)
@@ -261,7 +287,41 @@ impl Input {
             return;
         }
 
+        let mut scroll_offset = self.scroll_offset;
         let border_width = 1.5f32;
+        let visible_width = self.width - self.padding_left - self.padding_right - 2.0 * border_width;
+        
+        if visible_width > 0.0 {
+            let text_width = render.get_text_width(&self.text, self.font_size);
+            
+            if text_width > visible_width {
+                let cursor_x = if self.cursor == 0 {
+                    0.0
+                } else {
+                    let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+                    render.get_text_width(&text_before_cursor, self.font_size)
+                };
+                
+                let cursor_visible_x = cursor_x - scroll_offset;
+                
+                if cursor_visible_x > visible_width {
+                    scroll_offset = cursor_x - visible_width;
+                } else if cursor_visible_x < 0.0 {
+                    scroll_offset = cursor_x;
+                }
+                
+                let max_scroll = text_width - visible_width;
+                if scroll_offset > max_scroll {
+                    scroll_offset = max_scroll;
+                }
+                if scroll_offset < 0.0 {
+                    scroll_offset = 0.0;
+                }
+            } else {
+                scroll_offset = 0.0;
+            }
+        }
+
         let bg_color = if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
@@ -338,7 +398,7 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
 
-        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
+        let text_x = self.x + self.padding_left + border_width - scroll_offset;
         let text_y = self.y + (self.height + self.font_size) / 2.0 - self.padding_top;
 
         let clip_rect = Rect::new(
@@ -398,16 +458,16 @@ impl Input {
             }
         }
 
-        self.render_cursor(render);
+        self.render_cursor(render, scroll_offset);
     }
     
-    pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+    pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render, scroll_offset: f32) {
         if !self.is_focused {
             return;
         }
         
         let border_width = 1.5f32;
-        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
+        let text_x = self.x + self.padding_left + border_width - scroll_offset;
         
         let cursor_x = if self.text.is_empty() {
             text_x
