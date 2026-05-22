@@ -237,19 +237,26 @@ impl Input {
             return;
         }
         
-        let text_width = render.get_text_width(&self.text, self.font_size);
+        let mut text_width = render.get_text_width(&self.text, self.font_size);
+        if let Some(ref preedit) = self.ime_preedit {
+            text_width += render.get_text_width(preedit, self.font_size);
+        }
         
         if text_width <= visible_width {
             self.scroll_offset = 0.0;
             return;
         }
         
-        let cursor_x = if self.cursor == 0 {
+        let mut cursor_x = if self.cursor == 0 {
             0.0
         } else {
             let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
             render.get_text_width(&text_before_cursor, self.font_size)
         };
+        
+        if let Some(ref preedit) = self.ime_preedit {
+            cursor_x += render.get_text_width(preedit, self.font_size);
+        }
         
         let cursor_visible_x = cursor_x - self.scroll_offset;
         
@@ -439,12 +446,17 @@ impl Input {
         let border_width = 1.5f32;
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         
-        let cursor_x = if self.text.is_empty() {
+        let mut cursor_x = if self.text.is_empty() {
             text_x
         } else {
             let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
             text_x + render.get_text_width(&text_before_cursor, self.font_size)
         };
+        
+        if let Some(ref preedit) = self.ime_preedit {
+            cursor_x += render.get_text_width(preedit, self.font_size);
+        }
+        
         let cursor_rect = Rectangle {
             x: cursor_x as i32,
             y: (self.y + self.padding_top) as i32,
