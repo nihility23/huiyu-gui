@@ -60,11 +60,9 @@ impl Application{
         
         let timer_proxy = proxy.clone();
         std::thread::spawn(move || {
-            let mut tick_count = 0u32;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                tick_count += 1;
-                let _ = timer_proxy.send_event(UserEvent::TimerTick(tick_count));
+                std::thread::sleep(std::time::Duration::from_millis(530));
+                let _ = timer_proxy.send_event(UserEvent::TimerTick(0));
             }
         });
         
@@ -168,14 +166,16 @@ impl ApplicationHandler<UserEvent> for Application {
             UserEvent::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
-            UserEvent::TimerTick(tick_time) => {
-                use crate::ui::widget_factory::WidgetFactory;
-                let registry = WidgetFactory::get_registry();
-                if let Ok(mut registry) = registry.lock() {
-                    registry.toggle_cursor_blink();
+            UserEvent::TimerTick(_tick_time) => {
+                {
+                    use crate::ui::widget_factory::WidgetFactory;
+                    let registry = WidgetFactory::get_registry();
+                    if let Ok(mut registry) = registry.lock() {
+                        registry.toggle_cursor_blink();
+                    }
                 }
                 for (_, window) in self.windows.iter_mut() {
-                    window.winit_window.request_redraw();
+                    window.draw_dirty();
                 }
             }
             UserEvent::CloseWindow(window_id) => {
@@ -225,6 +225,9 @@ impl ApplicationHandler<UserEvent> for Application {
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<300 {
                             self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
+                        }
+                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
+                            window.winit_window.request_redraw();
                         }
                     }
                     ElementState::Released => {

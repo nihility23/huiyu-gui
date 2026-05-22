@@ -72,6 +72,44 @@ impl Window{
         buffer.present().unwrap();
         let end_time = start_time.elapsed();
         tracing::debug!("render cost {:.3} us", end_time.as_micros() as f64);
+        
+        if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
+            tiny_skia_render.save_pixmap();
+        }
+    }
+
+    pub fn draw_dirty(&mut self) {
+        let registry = WidgetFactory::get_registry();
+        if let Ok(reg) = registry.lock() {
+            if reg.get_dirty_widgets().is_empty() {
+                return;
+            }
+        }
+
+        if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
+            tiny_skia_render.clear_layers_only();
+        }
+
+        {
+            let registry = WidgetFactory::get_registry();
+            if let Ok(reg) = registry.lock() {
+                reg.render_dirty_widgets(self.render.as_mut());
+            }
+        }
+
+        let start_time = Instant::now();
+        let mut buffer = self.surface.buffer_mut().unwrap();
+        self.render.render_to_buffer(buffer.as_mut());
+        buffer.present().unwrap();
+        let end_time = start_time.elapsed();
+        tracing::debug!("dirty render cost {:.3} us", end_time.as_micros() as f64);
+
+        {
+            let registry = WidgetFactory::get_registry();
+            if let Ok(mut reg) = registry.lock() {
+                reg.clear_dirty();
+            }
+        }
     }
 
     pub fn draw_shape(&mut self, shape: huiyu_gui_graphics::shape::Shape) {

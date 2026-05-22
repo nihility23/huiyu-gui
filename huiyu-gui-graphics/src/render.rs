@@ -14,4 +14,6 @@ pub trait Render: Send + Sync {
     fn get_text_width(&self, text: &str, font_size: f32) -> f32;
     
     fn render_to_buffer(&mut self, buffer: &mut [u32]);
+    
+    fn as_any(&self) -> &dyn std::any::Any;
 }

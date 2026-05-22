@@ -26,6 +26,7 @@ pub struct TinySkiaRender {
     pixmap: RwLock<Pixmap>,
     font: RwLock<Option<Arc<Font>>>,
     layers: RwLock<Vec<Layer>>,
+    saved_pixmap: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
@@ -53,6 +54,33 @@ impl TinySkiaRender {
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
             font: RwLock::new(font),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
+            saved_pixmap: RwLock::new(None),
+        }
+    }
+
+    pub fn save_pixmap(&self) {
+        if let Ok(mut saved) = self.saved_pixmap.write() {
+            if let Ok(pixmap) = self.pixmap.read() {
+                *saved = Some(pixmap.clone());
+            }
+        }
+    }
+
+    pub fn restore_pixmap(&self) {
+        if let Ok(mut pixmap) = self.pixmap.write() {
+            if let Ok(saved) = self.saved_pixmap.read() {
+                if let Some(ref saved_pixmap) = *saved {
+                    *pixmap = saved_pixmap.clone();
+                }
+            }
+        }
+    }
+
+    pub fn clear_layers_only(&self) {
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
         }
     }
 
@@ -515,6 +543,15 @@ impl Render for TinySkiaRender {
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         tracing::debug!("TinySkiaRender::render_to_buffer called");
+        
+        if let Ok(saved) = self.saved_pixmap.read() {
+            if let Some(ref saved_pixmap) = *saved {
+                if let Ok(mut pixmap) = self.pixmap.write() {
+                    *pixmap = saved_pixmap.clone();
+                }
+            }
+        }
+        
         if let Ok(layers) = self.layers.read() {
             tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
             
@@ -565,5 +602,9 @@ impl Render for TinySkiaRender {
         } else {
             tracing::error!("Failed to read pixmap");
         }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }

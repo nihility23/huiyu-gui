@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
@@ -16,12 +16,14 @@ pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
 
 pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
+    dirty_widgets: HashSet<u64>,
 }
 
 impl WidgetRegistry {
     pub fn new() -> Self {
         Self {
             widgets: HashMap::new(),
+            dirty_widgets: HashSet::new(),
         }
     }
 
@@ -39,6 +41,7 @@ impl WidgetRegistry {
 
     pub fn clear(&mut self) {
         self.widgets.clear();
+        self.dirty_widgets.clear();
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -53,12 +56,39 @@ impl WidgetRegistry {
         self.widgets.is_empty()
     }
 
+    pub fn mark_dirty(&mut self, id: u64) {
+        self.dirty_widgets.insert(id);
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty_widgets.clear();
+    }
+
+    pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
+        &self.dirty_widgets
+    }
+
+    pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
+        for id in &self.dirty_widgets {
+            if let Some(widget_ptr) = self.widgets.get(id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    if let Some(input) = widget.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                        input.render_cursor(render);
+                    } else {
+                        widget.render(render);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn toggle_cursor_blink(&mut self) {
-        for widget in self.widgets.values() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         input.toggle_cursor();
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -66,11 +96,14 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_click(&mut self, x: f32, y: f32) {
+        tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     let clicked = x >= input.x && x <= input.x + input.width
                         && y >= input.y && y <= input.y + input.height;
+                    tracing::debug!("Input at ({}, {}) size ({}, {}), clicked={}", 
+                                   input.x, input.y, input.width, input.height, clicked);
                     input.set_focused(clicked);
                 }
             }
