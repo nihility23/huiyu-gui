@@ -1,10 +1,21 @@
-use tracing_subscriber::EnvFilter;
 use huiyu_gui_core::app::app::Application;
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env().add_directive("debug".parse().unwrap()))
-        .init();
+    #[cfg(debug_assertions)]
+    {
+        use tracing_subscriber::EnvFilter;
+        tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::from_default_env().add_directive("debug".parse().unwrap()))
+            .init();
+    }
+    
+    #[cfg(not(debug_assertions))]
+    {
+        use tracing_subscriber::EnvFilter;
+        tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::from_default_env().add_directive("warn".parse().unwrap()))
+            .init();
+    }
     
     tracing::info!("Starting Huiyu GUI Example");
     

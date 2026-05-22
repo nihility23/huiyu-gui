@@ -14,11 +14,11 @@ pub fn load_font_from_path<P: AsRef<Path>>(path: P) -> Result<Vec<u8>, String> {
 
 pub fn load_msyh_font() -> Result<Vec<u8>, String> {
     let possible_paths = [
-        // 项目 assets 目录
+        "assets/simhei_subset.ttf",
+        "assets/simhei.ttf",
+        "C:/Windows/Fonts/simhei.ttf",
         "assets/msyh.ttc",
-        // 系统默认字体路径（Windows）
         "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/msyhbd.ttc",
     ];
 
     for path in possible_paths.iter() {
@@ -27,5 +27,5 @@ pub fn load_msyh_font() -> Result<Vec<u8>, String> {
         }
     }
 
-    Err("Could not find msyh.ttc font file".to_string())
+    Err("Could not find font file (simhei_subset.ttf, simhei.ttf or msyh.ttc)".to_string())
 }

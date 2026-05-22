@@ -26,7 +26,6 @@ pub struct TinySkiaRender {
     pixmap: RwLock<Pixmap>,
     font: RwLock<Option<Arc<Font>>>,
     layers: RwLock<Vec<Layer>>,
-    saved_pixmap: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
@@ -54,25 +53,6 @@ impl TinySkiaRender {
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
             font: RwLock::new(font),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
-            saved_pixmap: RwLock::new(None),
-        }
-    }
-
-    pub fn save_pixmap(&self) {
-        if let Ok(mut saved) = self.saved_pixmap.write() {
-            if let Ok(pixmap) = self.pixmap.read() {
-                *saved = Some(pixmap.clone());
-            }
-        }
-    }
-
-    pub fn restore_pixmap(&self) {
-        if let Ok(mut pixmap) = self.pixmap.write() {
-            if let Ok(saved) = self.saved_pixmap.read() {
-                if let Some(ref saved_pixmap) = *saved {
-                    *pixmap = saved_pixmap.clone();
-                }
-            }
         }
     }
 
@@ -333,30 +313,28 @@ impl TinySkiaRender {
         let mut x = text.x as f32;
         let y = text.y as f32;
         
-        let mut max_bounds_height = 0i32;
-        for c in text.content.chars() {
-            let (metrics, _) = font.rasterize(c, font_size);
-            let bounds_height = metrics.height as i32 - metrics.ymin;
-            if bounds_height > max_bounds_height {
-                max_bounds_height = bounds_height;
-            }
-        }
+        let chars_data: Vec<_> = text.content.chars()
+            .map(|c| {
+                let (metrics, bitmap) = font.rasterize(c, font_size);
+                (metrics, bitmap, font.metrics(c, font_size).advance_width)
+            })
+            .collect();
+        
+        let max_bounds_height = chars_data.iter()
+            .map(|(metrics, _, _)| metrics.height as i32 - metrics.ymin)
+            .max()
+            .unwrap_or(0);
 
         let baseline_y = y - max_bounds_height as f32 / 2.0;
 
         tracing::debug!("Drawing text at ({}, {}), pixmap size: {}x{}", x, y, pixmap_width, pixmap_height);
 
-        for c in text.content.chars() {
-            let (metrics, bitmap) = font.rasterize(c, font_size);
-
+        for (metrics, bitmap, advance_width) in chars_data.iter() {
             let bitmap_width = metrics.width as i32;
             let bitmap_height = metrics.height as i32;
 
             let char_x = x + metrics.xmin as f32;
             let char_y = baseline_y + max_bounds_height as f32 - bitmap_height as f32;
-
-            tracing::debug!("Char '{}': bitmap {}x{}, xmin={}, ymin={}, char_x={}, char_y={}", 
-                           c, bitmap_width, bitmap_height, metrics.xmin, metrics.ymin, char_x, char_y);
 
             for row in 0..bitmap_height {
                 for col in 0..bitmap_width {
@@ -382,7 +360,6 @@ impl TinySkiaRender {
                 }
             }
 
-            let advance_width = font.metrics(c, font_size).advance_width;
             x += advance_width;
         }
     }
@@ -532,8 +509,7 @@ impl Render for TinySkiaRender {
             if let Some(f) = font.as_ref() {
                 let mut width = 0.0;
                 for c in text.chars() {
-                    let (metrics, _) = f.rasterize(c, font_size);
-                    width += metrics.advance_width;
+                    width += f.metrics(c, font_size).advance_width;
                 }
                 return width;
             }
@@ -544,46 +520,48 @@ impl Render for TinySkiaRender {
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         tracing::debug!("TinySkiaRender::render_to_buffer called");
         
-        if let Ok(saved) = self.saved_pixmap.read() {
-            if let Some(ref saved_pixmap) = *saved {
-                if let Ok(mut pixmap) = self.pixmap.write() {
-                    *pixmap = saved_pixmap.clone();
-                }
-            }
-        }
-        
-        if let Ok(layers) = self.layers.read() {
-            tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
-            
-            let mut text_shapes = Vec::new();
-            for layer in layers.iter() {
-                for shape in layer.shapes.iter() {
-                    match shape {
-                        Shape::Text(text) => {
-                            text_shapes.push(shape.clone());
+        let text_indices: Vec<usize>;
+        {
+            if let Ok(layers) = self.layers.read() {
+                tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
+                
+                text_indices = layers.get(0)
+                    .map(|l| l.shapes.iter().enumerate()
+                        .filter(|(_, s)| matches!(s, Shape::Text(_)))
+                        .map(|(i, _)| i)
+                        .collect())
+                    .unwrap_or_default();
+                
+                for layer in layers.iter() {
+                    for shape in layer.shapes.iter() {
+                        match shape {
+                            Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                            Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                            Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                            Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                            Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                            Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                            Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                            Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                            Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                            Shape::Text(_) => {}
                         }
-                        _ => {
-                            match shape {
-                                Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
-                                Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
-                                Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
-                                Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
-                                Shape::Line(line) => self.draw_line(&(line.0), &line.1),
-                                Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
-                                Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
-                                Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
-                                Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
-                                Shape::Text(_) => unreachable!(),
-                            }
+                    }
+                }
+                
+                if let Some(layer) = layers.get(0) {
+                    for idx in text_indices.iter() {
+                        if let Some(Shape::Text(text)) = layer.shapes.get(*idx) {
+                            self.draw_text_shape(&(text.0), &text.1);
                         }
                     }
                 }
             }
-            
-            for text in text_shapes.iter() {
-                if let Shape::Text(text) = text {
-                    self.draw_text_shape(&(text.0), &text.1);
-                }
+        }
+        
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
             }
         }
 
