@@ -8,7 +8,7 @@ use std::sync::Once;
 use std::path::PathBuf;
 use tracing::warn;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
@@ -90,6 +90,7 @@ impl Application{
         warn!("create window");
         let win = event_loop.create_window(WinitWindow::default_attributes()).unwrap();
         let arc_win = Arc::new(win);
+        arc_win.set_ime_allowed(true);
         let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
         
         let (components, layout_results) = self.load_ui();
@@ -233,6 +234,69 @@ impl ApplicationHandler<UserEvent> for Application {
                     ElementState::Released => {
                         self.emit(Event::MouseReleaseEvent(window_id.into(), mouse, pos));
                     }
+                }
+            }
+            WindowEvent::KeyboardInput { device_id: _, event, is_synthetic: _ } => {
+                if event.state == ElementState::Pressed {
+                    if let Some(text) = event.logical_key.to_text() {
+                        if !text.is_empty() {
+                            let is_special_key = matches!(text, "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "Tab" | "Enter" | "Escape");
+                            
+                            if is_special_key {
+                                {
+                                    use crate::ui::widget_factory::WidgetFactory;
+                                    let registry = WidgetFactory::get_registry();
+                                    if let Ok(mut registry) = registry.lock() {
+                                        registry.handle_key_event(text);
+                                    }
+                                }
+                            } else {
+                                for c in text.chars() {
+                                    if !c.is_control() {
+                                        {
+                                            use crate::ui::widget_factory::WidgetFactory;
+                                            let registry = WidgetFactory::get_registry();
+                                            if let Ok(mut registry) = registry.lock() {
+                                                registry.handle_char_input(c);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for (_, window) in self.windows.iter_mut() {
+                                window.draw_dirty();
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::Ime(ime_event) => {
+                match ime_event {
+                    Ime::Commit(text) => {
+                        {
+                            use crate::ui::widget_factory::WidgetFactory;
+                            let registry = WidgetFactory::get_registry();
+                            if let Ok(mut registry) = registry.lock() {
+                                registry.handle_ime_commit(&text);
+                            }
+                        }
+                        for (_, window) in self.windows.iter_mut() {
+                            window.draw_dirty();
+                        }
+                    }
+                    Ime::Preedit(text, cursor) => {
+                        {
+                            use crate::ui::widget_factory::WidgetFactory;
+                            let registry = WidgetFactory::get_registry();
+                            if let Ok(mut registry) = registry.lock() {
+                                registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
+                            }
+                        }
+                        for (_, window) in self.windows.iter_mut() {
+                            window.draw_dirty();
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}

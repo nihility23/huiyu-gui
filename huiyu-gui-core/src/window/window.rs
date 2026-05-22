@@ -72,6 +72,10 @@ impl Window{
         buffer.present().unwrap();
         let end_time = start_time.elapsed();
         tracing::debug!("render cost {:.3} us", end_time.as_micros() as f64);
+        
+        if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
+            tiny_skia_render.save_pixmap();
+        }
     }
 
     pub fn draw_dirty(&mut self) {
@@ -82,8 +86,11 @@ impl Window{
             }
         }
 
-        if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
-            tiny_skia_render.clear_layers_only();
+        {
+            let registry = WidgetFactory::get_registry();
+            if let Ok(reg) = registry.lock() {
+                reg.update_scroll_offsets(self.render.as_mut());
+            }
         }
 
         {
@@ -101,7 +108,7 @@ impl Window{
         tracing::debug!("dirty render cost {:.3} us", end_time.as_micros() as f64);
 
         if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
-            tiny_skia_render.clear_layers_only();
+            tiny_skia_render.save_pixmap();
         }
 
         {

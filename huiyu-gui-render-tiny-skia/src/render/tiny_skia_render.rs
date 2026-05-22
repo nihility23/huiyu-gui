@@ -26,6 +26,7 @@ pub struct TinySkiaRender {
     pixmap: RwLock<Pixmap>,
     font: RwLock<Option<Arc<FontRef<'static>>>>,
     layers: RwLock<Vec<Layer>>,
+    saved_pixmap: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
@@ -56,6 +57,25 @@ impl TinySkiaRender {
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
             font: RwLock::new(font),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
+            saved_pixmap: RwLock::new(None),
+        }
+    }
+
+    pub fn save_pixmap(&self) {
+        if let Ok(mut saved) = self.saved_pixmap.write() {
+            if let Ok(pixmap) = self.pixmap.read() {
+                *saved = Some(pixmap.clone());
+            }
+        }
+    }
+
+    pub fn restore_pixmap(&self) {
+        if let Ok(mut pixmap) = self.pixmap.write() {
+            if let Ok(saved) = self.saved_pixmap.read() {
+                if let Some(ref saved_pixmap) = *saved {
+                    *pixmap = saved_pixmap.clone();
+                }
+            }
         }
     }
 
@@ -306,6 +326,12 @@ impl TinySkiaRender {
             None => &Color::rgb(0, 0, 0),
         };
 
+        let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
+            (rect.get_x() as i32, rect.get_y() as i32, 
+             (rect.get_x() + rect.get_width()) as i32, 
+             (rect.get_y() + rect.get_height()) as i32)
+        });
+
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
         let pixmap_height = pixmap.height();
@@ -333,6 +359,12 @@ impl TinySkiaRender {
                     let py = bounds.min.y as i32 + off_y as i32;
 
                     if px >= 0 && (px as u32) < pixmap_width && py >= 0 && (py as u32) < pixmap_height {
+                        if let Some((clip_x1, clip_y1, clip_x2, clip_y2)) = clip_rect {
+                            if px < clip_x1 || px >= clip_x2 || py < clip_y1 || py >= clip_y2 {
+                                return;
+                            }
+                        }
+                        
                         if alpha > 0.0 {
                             let dst_idx = (py as usize) * (pixmap_width as usize) + (px as usize);
                             let dst_idx_bytes = dst_idx * 4;
@@ -353,12 +385,62 @@ impl TinySkiaRender {
     }
 
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
+        let clip = if let Some(rect) = &draw_attr.clip_mask {
+            let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+            let clip_path = PathBuilder::from_rect(
+                tiny_skia::Rect::from_xywh(
+                    rect.get_x(),
+                    rect.get_y(),
+                    rect.get_width(),
+                    rect.get_height()
+                ).unwrap()
+            );
+            mask.fill_path(
+                &clip_path,
+                tiny_skia::FillRule::Winding,
+                true,
+                Transform::identity()
+            );
+            Some(mask)
+        } else {
+            None
+        };
+        
         if let Some(fill_attr) = &draw_attr.fill_attr {
-            self.draw_fill_path(path, fill_attr);
+            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref());
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
-            self.draw_stroke_path(path, stroke_path);
+            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref());
         }
+    }
+
+    fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>) {
+        let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
+        self.pixmap.write().unwrap().stroke_path(
+            path,
+            &paint,
+            &tiny_skia::Stroke {
+                width: stroke_attr.line_width as f32,
+                ..Default::default()
+            },
+            Transform::identity(),
+            clip,
+        );
+    }
+
+    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>) {
+        let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
+        let bounds = path.bounds();
+        tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
+                       bounds.left(), bounds.top(), bounds.right(), bounds.bottom(), 
+                       fill_attr.color_style);
+        self.pixmap.write().unwrap().fill_path(
+            path,
+            &paint,
+            FillRule::default(),
+            Transform::identity(),
+            clip,
+        );
     }
 
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
@@ -500,6 +582,8 @@ impl Render for TinySkiaRender {
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         tracing::debug!("TinySkiaRender::render_to_buffer called");
+        
+        self.restore_pixmap();
         
         let text_indices: Vec<usize>;
         {

@@ -72,11 +72,7 @@ impl WidgetRegistry {
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
                 if let Ok(widget) = widget_ptr.lock() {
-                    if let Some(input) = widget.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                        input.render_cursor(render);
-                    } else {
-                        widget.render(render);
-                    }
+                    widget.render(render);
                 }
             }
         }
@@ -105,6 +101,100 @@ impl WidgetRegistry {
                     tracing::debug!("Input at ({}, {}) size ({}, {}), clicked={}", 
                                    input.x, input.y, input.width, input.height, clicked);
                     input.set_focused(clicked);
+                }
+            }
+        }
+    }
+
+    pub fn handle_char_input(&mut self, c: char) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.insert_char(c);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_key_event(&mut self, key: &str) {
+        use winit::keyboard::NamedKey;
+        
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        let handled = match key {
+                            "Backspace" => {
+                                input.backspace();
+                                true
+                            }
+                            "Delete" => {
+                                input.delete();
+                                true
+                            }
+                            "ArrowLeft" => {
+                                input.move_cursor_left();
+                                true
+                            }
+                            "ArrowRight" => {
+                                input.move_cursor_right();
+                                true
+                            }
+                            "Home" => {
+                                input.move_cursor_home();
+                                true
+                            }
+                            "End" => {
+                                input.move_cursor_end();
+                                true
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.update_scroll_offset(render);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_ime_preedit(&mut self, text: Option<String>) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_ime_preedit(text.clone());
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_ime_commit(&mut self, text: &str) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.commit_ime_text(text);
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }

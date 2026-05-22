@@ -9,6 +9,8 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
+#[cfg(feature = "tiny-skia")]
+use huiyu_gui_graphics::rect::Rect;
 use crate::component::widget::widget_trait::Widget;
 use std::cell::Cell;
 
@@ -43,6 +45,8 @@ pub struct Input {
     pub placeholder: String,
     pub placeholder_color: Color,
     cursor_visible: Cell<bool>,
+    pub scroll_offset: f32,
+    pub ime_preedit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +88,8 @@ impl Default for Input {
             placeholder: "Enter text...".to_string(),
             placeholder_color: Color::rgb(120, 120, 120),
             cursor_visible: Cell::new(true),
+            scroll_offset: 0.0,
+            ime_preedit: None,
         }
     }
 }
@@ -95,7 +101,7 @@ impl Input {
 
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
-        self.cursor = self.text.len();
+        self.cursor = text.chars().count();
         self.selection_start = None;
         self.selection_end = None;
     }
@@ -109,8 +115,9 @@ impl Input {
             self.delete_selection();
         }
         
-        self.text.insert(self.cursor, c);
-        self.cursor += c.len_utf8();
+        let byte_idx = self.char_index_to_byte(self.cursor);
+        self.text.insert(byte_idx, c);
+        self.cursor += 1;
     }
 
     pub fn backspace(&mut self) {
@@ -123,15 +130,18 @@ impl Input {
             return;
         }
         
-        let mut char_indices = self.text.char_indices().rev();
-        if let Some((idx, _)) = char_indices.find(|(idx, _)| *idx < self.cursor) {
-            self.text.remove(idx);
-            self.cursor = idx;
-        }
+        let byte_idx = self.char_index_to_byte(self.cursor - 1);
+        self.text.remove(byte_idx);
+        self.cursor -= 1;
     }
 
     pub fn delete(&mut self) {
-        if self.is_readonly || self.cursor >= self.text.len() {
+        if self.is_readonly {
+            return;
+        }
+        
+        let char_count = self.text.chars().count();
+        if self.cursor >= char_count {
             return;
         }
         
@@ -140,25 +150,20 @@ impl Input {
             return;
         }
         
-        let mut char_indices = self.text.char_indices();
-        if let Some((idx, _)) = char_indices.find(|(idx, _)| *idx == self.cursor) {
-            self.text.remove(idx);
-        }
+        let byte_idx = self.char_index_to_byte(self.cursor);
+        self.text.remove(byte_idx);
     }
 
     pub fn move_cursor_left(&mut self) {
-        let mut char_indices = self.text.char_indices().rev();
-        if let Some((idx, _)) = char_indices.find(|(idx, _)| *idx < self.cursor) {
-            self.cursor = idx;
+        if self.cursor > 0 {
+            self.cursor -= 1;
         }
     }
 
     pub fn move_cursor_right(&mut self) {
-        let mut char_indices = self.text.char_indices();
-        if let Some((idx, _)) = char_indices.find(|(idx, _)| *idx > self.cursor) {
-            self.cursor = idx;
-        } else {
-            self.cursor = self.text.len();
+        let char_count = self.text.chars().count();
+        if self.cursor < char_count {
+            self.cursor += 1;
         }
     }
 
@@ -167,7 +172,20 @@ impl Input {
     }
 
     pub fn move_cursor_end(&mut self) {
-        self.cursor = self.text.len();
+        self.cursor = self.text.chars().count();
+    }
+
+    fn char_index_to_byte(&self, char_idx: usize) -> usize {
+        self.text.char_indices()
+            .nth(char_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.text.len())
+    }
+
+    fn byte_to_char_index(&self, byte_idx: usize) -> usize {
+        self.text.char_indices()
+            .position(|(idx, _)| idx >= byte_idx)
+            .unwrap_or(self.text.chars().count())
     }
 
     fn delete_selection(&mut self) {
@@ -177,11 +195,63 @@ impl Input {
             } else {
                 (end, start)
             };
-            self.text.drain(min..max);
+            let start_byte = self.char_index_to_byte(min);
+            let end_byte = self.char_index_to_byte(max);
+            self.text.drain(start_byte..end_byte);
             self.cursor = min;
         }
         self.selection_start = None;
         self.selection_end = None;
+    }
+
+    pub fn update_scroll_offset(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {
+        let border_width = 1.5f32;
+        let visible_width = self.width - self.padding_left - self.padding_right - 2.0 * border_width;
+        
+        if visible_width <= 0.0 {
+            return;
+        }
+        
+        let text_width = render.get_text_width(&self.text, self.font_size);
+        
+        if text_width <= visible_width {
+            self.scroll_offset = 0.0;
+            return;
+        }
+        
+        let cursor_x = if self.cursor == 0 {
+            0.0
+        } else {
+            let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+            render.get_text_width(&text_before_cursor, self.font_size)
+        };
+        
+        let cursor_visible_x = cursor_x - self.scroll_offset;
+        
+        if cursor_visible_x > visible_width {
+            self.scroll_offset = cursor_x - visible_width;
+        } else if cursor_visible_x < 0.0 {
+            self.scroll_offset = cursor_x;
+        }
+        
+        let max_scroll = text_width - visible_width;
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+        if self.scroll_offset < 0.0 {
+            self.scroll_offset = 0.0;
+        }
+    }
+
+    pub fn set_ime_preedit(&mut self, preedit: Option<String>) {
+        self.ime_preedit = preedit;
+    }
+
+    pub fn commit_ime_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.insert_char(c);
+        }
+        self.ime_preedit = None;
     }
 }
 
@@ -268,16 +338,23 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
 
-        let text_x = self.x + self.padding_left + border_width;
+        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         let text_y = self.y + (self.height + self.font_size) / 2.0 - self.padding_top;
+
+        let clip_rect = Rect::new(
+            self.x + border_width,
+            self.y + border_width,
+            self.width - 2.0 * border_width,
+            self.height - 2.0 * border_width
+        );
 
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let (min, max) = if start <= end { (start, end) } else { (end, start) };
-            let before_selection = &self.text[0..min];
-            let selection_text = &self.text[min..max];
+            let before_selection: String = self.text.chars().take(min).collect();
+            let selection_text: String = self.text.chars().skip(min).take(max - min).collect();
             
-            let before_width = render.get_text_width(before_selection, self.font_size);
-            let selection_width = render.get_text_width(selection_text, self.font_size);
+            let before_width = render.get_text_width(&before_selection, self.font_size);
+            let selection_width = render.get_text_width(&selection_text, self.font_size);
             
             let sel_rect = Rectangle {
                 x: (text_x + before_width) as i32,
@@ -291,20 +368,33 @@ impl Input {
                 fill_attr: Some(FillAttr {
                     color_style: ColorStyle::Color(self.selection_color),
                 }),
-                clip_mask: None,
+                clip_mask: Some(clip_rect.clone()),
                 transform: None,
             };
             render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(sel_rect, sel_draw_attr)));
         }
 
-        if self.text.is_empty() {
+        if self.text.is_empty() && self.ime_preedit.is_none() {
             let text = Text::new(text_x as i32, text_y as i32, self.placeholder.clone());
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)));
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)))
+                .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
             let text = Text::new(text_x as i32, text_y as i32, self.text.clone());
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)));
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
+                .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            
+            if let Some(ref preedit) = self.ime_preedit {
+                let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+                let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
+                let preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
+                let preedit_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+                render.draw_shape(Shape::Text(ShapeAttr(preedit_text, preedit_draw_attr)));
+            }
         }
 
         self.render_cursor(render);
@@ -316,12 +406,13 @@ impl Input {
         }
         
         let border_width = 1.5f32;
-        let text_x = self.x + self.padding_left + border_width;
+        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         
         let cursor_x = if self.text.is_empty() {
             text_x
         } else {
-            text_x + render.get_text_width(&self.text[0..self.cursor], self.font_size)
+            let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+            text_x + render.get_text_width(&text_before_cursor, self.font_size)
         };
         let cursor_rect = Rectangle {
             x: cursor_x as i32,
@@ -337,12 +428,19 @@ impl Input {
             self.background_color.unwrap_or(Color::rgb(50, 50, 55))
         };
         
+        let clip_rect = Rect::new(
+            self.x + border_width,
+            self.y + border_width,
+            self.width - 2.0 * border_width,
+            self.height - 2.0 * border_width
+        );
+        
         let cursor_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
                 color_style: ColorStyle::Color(color),
             }),
-            clip_mask: None,
+            clip_mask: Some(clip_rect),
             transform: None,
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(cursor_rect, cursor_draw_attr)));
