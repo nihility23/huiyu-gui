@@ -91,26 +91,16 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32) {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
-        for (id, widget) in self.widgets.iter() {
+        for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     let clicked = x >= input.x && x <= input.x + input.width
                         && y >= input.y && y <= input.y + input.height;
                     tracing::debug!("Input at ({}, {}) size ({}, {}), clicked={}", 
                                    input.x, input.y, input.width, input.height, clicked);
-                    let was_focused = input.is_focused;
                     input.set_focused(clicked);
-                    
-                    if clicked {
-                        input.set_cursor_from_click(x, render);
-                        if !was_focused {
-                            self.dirty_widgets.insert(*id);
-                        }
-                    } else if was_focused {
-                        self.dirty_widgets.insert(*id);
-                    }
                 }
             }
         }
@@ -253,7 +243,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
         }
         "Input" | "TextInput" => {
             let mut input = crate::component::widget::input::Input::new();
-            input.id = layout.id as i64;
             input.x = layout.x;
             input.y = layout.y;
             input.width = layout.width;
