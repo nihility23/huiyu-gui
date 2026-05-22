@@ -392,7 +392,8 @@ impl Input {
                 let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
                 let preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
                 let preedit_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))))
+                    .clip_mask(clip_rect);
                 render.draw_shape(Shape::Text(ShapeAttr(preedit_text, preedit_draw_attr)));
             }
         }
