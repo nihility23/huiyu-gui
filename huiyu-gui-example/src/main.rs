@@ -1,3 +1,5 @@
+mod view;
+
 use huiyu_gui_core::app::app::Application;
 
 fn main() {

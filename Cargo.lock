@@ -573,6 +573,7 @@ version = "0.1.0"
 dependencies = [
  "huiyu-gui",
  "huiyu-gui-core",
+ "huiyu-gui-macros",
  "huiyu-gui-ui",
  "tracing",
  "tracing-subscriber",
@@ -591,6 +592,7 @@ dependencies = [
 name = "huiyu-gui-macros"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "quote",
  "syn 2.0.103",
 ]
