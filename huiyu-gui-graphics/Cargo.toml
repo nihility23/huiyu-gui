@@ -18,4 +18,3 @@ repository = {workspace = true}
 huiyu-gui-ui={path = "../huiyu-gui-ui"}
 serde = { version = "1.0.219", features = ["derive"] }
 softbuffer = { workspace = true }
-fontdue = { workspace = true }

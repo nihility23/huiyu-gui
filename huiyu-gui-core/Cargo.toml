@@ -21,7 +21,6 @@ bytemuck = {workspace = true}
 softbuffer = {workspace = true}
 once_cell = {workspace = true}
 tiny-skia = {workspace = true, optional = true}
-fontdue = {workspace = true, optional = true}
 huiyu-gui-common = {path = "../huiyu-gui-common"}
 huiyu-gui-macros = {path = "../huiyu-gui-macros"}
 huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = true}
@@ -31,5 +30,5 @@ tokio = "1.52.3"
 tracing = "0.1.44"
 [features]
 default = ["tiny-skia"]
-tiny-skia=["huiyu-gui-render-tiny-skia", "tiny-skia-dep", "fontdue"]
+tiny-skia=["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]

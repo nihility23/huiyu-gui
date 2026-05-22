@@ -17,34 +17,37 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
 use std::sync::{Arc, RwLock};
-use fontdue::Font;
+use ab_glyph::{FontRef, Font, Glyph, ScaleFont};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
 pub struct TinySkiaRender {
     width: u32,
     height: u32,
     pixmap: RwLock<Pixmap>,
-    font: RwLock<Option<Arc<Font>>>,
+    font: RwLock<Option<Arc<FontRef<'static>>>>,
     layers: RwLock<Vec<Layer>>,
 }
 
 impl TinySkiaRender {
     pub fn new(width: u32, height: u32) -> Self {
         let font = match load_msyh_font() {
-            Ok(font_data) => match Font::from_bytes(font_data, Default::default()) {
-                Ok(f) => {
-                    tracing::info!("Font loaded successfully");
-                    Some(Arc::new(f))
-                },
-                Err(e) => {
-                    tracing::error!("Failed to parse font: {:?}", e);
-                    None
-                },
-            },
+            Ok(font_data) => {
+                let font_data: &'static [u8] = Box::leak(font_data.into_boxed_slice());
+                match FontRef::try_from_slice(font_data) {
+                    Ok(f) => {
+                        tracing::info!("Font loaded successfully with ab_glyph");
+                        Some(Arc::new(f))
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to parse font with ab_glyph: {:?}", e);
+                        None
+                    }
+                }
+            }
             Err(e) => {
                 tracing::error!("Failed to load font: {}", e);
                 None
-            },
+            }
         };
 
         Self {
@@ -302,7 +305,6 @@ impl TinySkiaRender {
             },
             None => &Color::rgb(0, 0, 0),
         };
-        tracing::debug!("Text color: r={}, g={}, b={}, a={}", color.red, color.green, color.blue, color.alpha);
 
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
@@ -310,46 +312,32 @@ impl TinySkiaRender {
         let pixmap_data = pixmap.data_mut();
 
         let font_size = text.font.size as f32;
+        let scaled_font = font.as_scaled(font_size);
+
         let mut x = text.x as f32;
         let y = text.y as f32;
-        
-        let chars_data: Vec<_> = text.content.chars()
-            .map(|c| {
-                let (metrics, bitmap) = font.rasterize(c, font_size);
-                (metrics, bitmap, font.metrics(c, font_size).advance_width)
-            })
-            .collect();
-        
-        let max_bounds_height = chars_data.iter()
-            .map(|(metrics, _, _)| metrics.height as i32 - metrics.ymin)
-            .max()
-            .unwrap_or(0);
 
-        let baseline_y = y - max_bounds_height as f32 / 2.0;
-
-        tracing::debug!("Drawing text at ({}, {}), pixmap size: {}x{}", x, y, pixmap_width, pixmap_height);
-
-        for (metrics, bitmap, advance_width) in chars_data.iter() {
-            let bitmap_width = metrics.width as i32;
-            let bitmap_height = metrics.height as i32;
-
-            let char_x = x + metrics.xmin as f32;
-            let char_y = baseline_y + max_bounds_height as f32 - bitmap_height as f32;
-
-            for row in 0..bitmap_height {
-                for col in 0..bitmap_width {
-                    let px = char_x as i32 + col;
-                    let py = char_y as i32 + row;
+        for c in text.content.chars() {
+            let glyph_id = scaled_font.glyph_id(c);
+            let glyph = Glyph {
+                id: glyph_id,
+                scale: ab_glyph::PxScale::from(font_size),
+                position: ab_glyph::Point { x, y },
+            };
+            
+            if let Some(outlined) = scaled_font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                
+                outlined.draw(|off_x, off_y, alpha| {
+                    let px = bounds.min.x as i32 + off_x as i32;
+                    let py = bounds.min.y as i32 + off_y as i32;
 
                     if px >= 0 && (px as u32) < pixmap_width && py >= 0 && (py as u32) < pixmap_height {
-                        let src_idx = (row as usize) * bitmap_width as usize + (col as usize);
-                        let alpha = bitmap[src_idx];
-
-                        if alpha > 0 {
+                        if alpha > 0.0 {
                             let dst_idx = (py as usize) * (pixmap_width as usize) + (px as usize);
                             let dst_idx_bytes = dst_idx * 4;
 
-                            let blend_alpha = alpha as f32 / 255.0;
+                            let blend_alpha = alpha;
 
                             pixmap_data[dst_idx_bytes] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes] as f32 + blend_alpha * color.red as f32) as u8;
                             pixmap_data[dst_idx_bytes + 1] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 1] as f32 + blend_alpha * color.green as f32) as u8;
@@ -357,10 +345,10 @@ impl TinySkiaRender {
                             pixmap_data[dst_idx_bytes + 3] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 3] as f32 + blend_alpha * color.alpha as f32) as u8;
                         }
                     }
-                }
+                });
             }
 
-            x += advance_width;
+            x += scaled_font.h_advance(glyph_id);
         }
     }
 
@@ -496,23 +484,16 @@ impl Render for TinySkiaRender {
         }
     }
 
-    fn get_font(&self) -> Option<Arc<Font>> {
-        if let Ok(font) = self.font.read() {
-            font.clone()
-        } else {
-            None
-        }
-    }
-
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
-        if let Ok(font) = self.font.read() {
-            if let Some(f) = font.as_ref() {
-                let mut width = 0.0;
-                for c in text.chars() {
-                    width += f.metrics(c, font_size).advance_width;
-                }
-                return width;
+        let font = self.font.read().unwrap();
+        if let Some(f) = font.as_ref() {
+            let scaled_font = f.as_scaled(font_size);
+            let mut width = 0.0;
+            for c in text.chars() {
+                let glyph_id = scaled_font.glyph_id(c);
+                width += scaled_font.h_advance(glyph_id);
             }
+            return width;
         }
         (text.len() as f32) * font_size * 0.6
     }

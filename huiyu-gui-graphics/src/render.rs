@@ -1,6 +1,4 @@
 use crate::shape::Shape;
-use std::sync::Arc;
-use fontdue::Font;
 
 pub trait Render: Send + Sync {
     fn draw_shape(&mut self, shape: Shape);
@@ -8,8 +6,6 @@ pub trait Render: Send + Sync {
     fn resize(&mut self, width: u32, height: u32);
     
     fn clear(&mut self);
-    
-    fn get_font(&self) -> Option<Arc<Font>>;
     
     fn get_text_width(&self, text: &str, font_size: f32) -> f32;
     
