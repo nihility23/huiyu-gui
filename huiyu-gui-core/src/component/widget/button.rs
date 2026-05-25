@@ -5,7 +5,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Widget, Clickable};
 
 pub struct Button {
     pub x: f32,
@@ -17,6 +17,7 @@ pub struct Button {
     pub is_hovered: bool,
     pub is_pressed: bool,
     pub is_disabled: bool,
+    click_handler: Option<String>,
 }
 
 impl Button {
@@ -28,6 +29,7 @@ impl Button {
             is_hovered: false,
             is_pressed: false,
             is_disabled: false,
+            click_handler: None,
         }
     }
     
@@ -146,5 +148,25 @@ impl Widget for Button {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
+}
+
+impl Clickable for Button {
+    fn on_click(&mut self) {
+        if let Some(ref handler) = self.click_handler {
+            tracing::info!("Button '{}' clicked, handler: {}", self.label, handler);
+        }
+    }
+
+    fn get_click_handler(&self) -> Option<&str> {
+        self.click_handler.as_deref()
+    }
+
+    fn set_click_handler(&mut self, handler: String) {
+        self.click_handler = Some(handler);
     }
 }

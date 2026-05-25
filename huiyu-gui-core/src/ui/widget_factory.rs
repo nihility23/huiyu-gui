@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
 use once_cell::sync::Lazy;
+use std::sync::atomic::{AtomicU64, Ordering};
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_graphics::render::Render;
@@ -11,37 +13,223 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::{WidgetRegistry, WidgetPtr, create_widget};
+use crate::ui::view::View;
 
-static WIDGET_REGISTRY: Lazy<Arc<Mutex<WidgetRegistry>>> = Lazy::new(|| {
-    Arc::new(Mutex::new(WidgetRegistry::new()))
+static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub type ViewId = u64;
+
+pub type ViewRef = Arc<Mutex<Box<dyn View>>>;
+
+pub struct ViewInfo {
+    pub id: ViewId,
+    pub view_name: String,
+    pub components: Vec<Component>,
+    pub layout_results: Vec<LayoutResult>,
+    pub widget_registry: Arc<Mutex<WidgetRegistry>>,
+    pub view_ref: Option<ViewRef>,
+}
+
+impl ViewInfo {
+    pub fn new(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
+        Self {
+            id,
+            view_name,
+            components,
+            layout_results,
+            widget_registry,
+            view_ref: None,
+        }
+    }
+
+    pub fn with_view(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef) -> Self {
+        Self {
+            id,
+            view_name,
+            components,
+            layout_results,
+            widget_registry,
+            view_ref: Some(view_ref),
+        }
+    }
+
+    pub fn get_id(&self) -> ViewId {
+        self.id
+    }
+
+    pub fn get_view_name(&self) -> &str {
+        &self.view_name
+    }
+
+    pub fn get_components(&self) -> &[Component] {
+        &self.components
+    }
+
+    pub fn get_layout_results(&self) -> &[LayoutResult] {
+        &self.layout_results
+    }
+
+    pub fn get_widget_registry(&self) -> Arc<Mutex<WidgetRegistry>> {
+        Arc::clone(&self.widget_registry)
+    }
+
+    pub fn get_view_ref(&self) -> Option<ViewRef> {
+        self.view_ref.clone()
+    }
+}
+
+pub struct ViewRegistry {
+    views: HashMap<ViewId, ViewInfo>,
+}
+
+impl ViewRegistry {
+    pub fn new() -> Self {
+        Self {
+            views: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, view_info: ViewInfo) -> ViewId {
+        let id = view_info.get_id();
+        self.views.insert(id, view_info);
+        id
+    }
+
+    pub fn unregister(&mut self, id: ViewId) -> Option<ViewInfo> {
+        self.views.remove(&id)
+    }
+
+    pub fn get(&self, id: ViewId) -> Option<&ViewInfo> {
+        self.views.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: ViewId) -> Option<&mut ViewInfo> {
+        self.views.get_mut(&id)
+    }
+
+    pub fn get_widget_registry(&self, id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+        self.views.get(&id).map(|v| v.get_widget_registry())
+    }
+
+    pub fn trigger_click(&self, view_id: ViewId, handler_name: &str) -> bool {
+        if let Some(view_info) = self.views.get(&view_id) {
+            if let Some(view_ref) = view_info.get_view_ref() {
+                if let Ok(mut view) = view_ref.lock() {
+                    view.on_click(handler_name);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn clear(&mut self) {
+        self.views.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+}
+
+static VIEW_REGISTRY: Lazy<Arc<Mutex<ViewRegistry>>> = Lazy::new(|| {
+    Arc::new(Mutex::new(ViewRegistry::new()))
 });
 
 pub struct WidgetFactory;
 
 impl WidgetFactory {
-    pub fn get_registry() -> Arc<Mutex<WidgetRegistry>> {
-        Arc::clone(&WIDGET_REGISTRY)
+    pub fn get_view_registry() -> Arc<Mutex<ViewRegistry>> {
+        Arc::clone(&VIEW_REGISTRY)
+    }
+
+    pub fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+        if let Ok(registry) = VIEW_REGISTRY.lock() {
+            registry.get_widget_registry(view_id)
+        } else {
+            None
+        }
     }
 
     pub fn clear_registry() {
-        if let Ok(mut registry) = WIDGET_REGISTRY.lock() {
+        if let Ok(mut registry) = VIEW_REGISTRY.lock() {
             registry.clear();
         }
     }
 
-    pub fn build_widgets(components: &[Component], layout_results: &[LayoutResult]) {
-        if let Ok(mut registry) = WIDGET_REGISTRY.lock() {
-            registry.clear();
-            tracing::debug!("Building widgets, components: {}, layouts: {}", components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut registry);
-            tracing::debug!("Widget registry size: {}", registry.len());
+    pub fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
+        let ui_content = view.get_ui_content();
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+        let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+        
+        let view_name = std::any::type_name::<V>().to_string();
+        Self::register_view_with_box(view_name, view as Box<dyn View>, components, layout_results)
+    }
+
+    pub fn register_view_from_box(view: Box<dyn View>) -> ViewId {
+        let ui_content = view.get_ui_content();
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+        let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+        
+        Self::register_view_with_box("dynamic_view".to_string(), view, components, layout_results)
+    }
+
+    pub fn register_view_with_box(view_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+        let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
+        
+        if let Ok(mut reg) = widget_registry.lock() {
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg);
+        }
+        
+        let view_ref = Arc::new(Mutex::new(view));
+        let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let view_info = ViewInfo::with_view(view_id, view_name, components, layout_results, widget_registry, view_ref);
+        
+        if let Ok(mut registry) = VIEW_REGISTRY.lock() {
+            registry.register(view_info);
+        }
+        
+        view_id
+    }
+
+    pub fn register_view_with_components(view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+        let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
+        
+        if let Ok(mut reg) = widget_registry.lock() {
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg);
+        }
+        
+        let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let view_info = ViewInfo::new(view_id, view_name, components, layout_results, widget_registry);
+        
+        if let Ok(mut registry) = VIEW_REGISTRY.lock() {
+            registry.register(view_info);
+        }
+        
+        view_id
+    }
+
+    pub fn build_widgets_for_view(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
+        if let Ok(mut view_registry) = VIEW_REGISTRY.lock() {
+            if let Some(view_info) = view_registry.get_mut(view_id) {
+                if let Ok(mut widget_registry) = view_info.widget_registry.lock() {
+                    widget_registry.clear();
+                    tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
+                    Self::build_widgets_recursive(components, layout_results, &mut widget_registry);
+                    tracing::debug!("Widget registry size: {}", widget_registry.len());
+                }
+            }
         }
     }
 
     fn build_widgets_recursive(
         components: &[Component], 
         layout_results: &[LayoutResult], 
-        registry: &mut WidgetRegistry
+        registry: &mut WidgetRegistry,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if let Some(widget) = create_widget(component, layout) {
@@ -55,10 +243,14 @@ impl WidgetFactory {
         }
     }
 
-    pub fn render_tree(render: &mut dyn Render, components: &[Component], layout_results: &[LayoutResult]) {
-        if let Ok(registry) = WIDGET_REGISTRY.lock() {
-            tracing::debug!("Rendering tree, registry size: {}", registry.len());
-            Self::render_widgets_recursive(render, components, layout_results, &registry);
+    pub fn render_tree_for_view(render: &mut dyn Render, view_id: ViewId) {
+        if let Ok(view_registry) = VIEW_REGISTRY.lock() {
+            if let Some(view_info) = view_registry.get(view_id) {
+                if let Ok(widget_registry) = view_info.widget_registry.lock() {
+                    tracing::debug!("Rendering tree for view {}, registry size: {}", view_id, widget_registry.len());
+                    Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
+                }
+            }
         }
     }
 

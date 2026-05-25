@@ -20,22 +20,33 @@ use crate::ui::UiBuilder;
 use huiyu_gui_ui::tree::tokenizer::Component;
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use crate::ui::WidgetFactory;
+use crate::ui::{WidgetFactory, ViewId};
+use crate::ui::view::View;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
-pub struct Application{
-    windows: HashMap<u64,Window>,
+pub struct Application {
+    windows: HashMap<u64, Window>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
     event_queue: VecDeque<Event>,
     last_mouse_pos: Option<Pos>,
-    last_mouse_time: Option<u128>
+    last_mouse_time: Option<u128>,
+    start_view: Option<Box<dyn View>>,
+    view_id: Option<ViewId>,
 }
 
-impl Application{
-    fn init()->Self{
-        Application{windows: HashMap::new(), event_loop_proxy: None, event_queue: VecDeque::new(), last_mouse_pos:None, last_mouse_time:None}
+impl Application {
+    fn init() -> Self {
+        Application {
+            windows: HashMap::new(),
+            event_loop_proxy: None,
+            event_queue: VecDeque::new(),
+            last_mouse_pos: None,
+            last_mouse_time: None,
+            start_view: None,
+            view_id: None,
+        }
     }
     
     pub fn new() -> &'static mut Self {
@@ -70,11 +81,19 @@ impl Application{
         event_loop.run_app(self).unwrap();
     }
 
-    pub fn run(&'static mut self){
+    pub fn run(&'static mut self) {
         self.exec();
     }
 
-    pub fn send_user_event(&self, user_event: UserEvent){
+    pub fn set_start_view<V: View + 'static>(&mut self, view: V) {
+        self.start_view = Some(Box::new(view));
+    }
+
+    pub fn get_view_id(&self) -> Option<ViewId> {
+        self.view_id
+    }
+
+    pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
@@ -93,10 +112,12 @@ impl Application{
         arc_win.set_ime_allowed(true);
         let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
         
-        let (components, layout_results) = self.load_ui();
-        warn!("Layout results: {} components", layout_results.len());
+        let view_id = self.load_ui();
         
-        WidgetFactory::build_widgets(&components, &layout_results);
+        if let Some(vid) = view_id {
+            warn!("View loaded with id: {}", vid);
+            self.view_id = Some(vid);
+        }
         
         let mut win = Window{
             winit_window:arc_win.clone(),
@@ -104,31 +125,37 @@ impl Application{
             window_attr: WindowAttr::new(),
             render: Box::new(TinySkiaRender::new(800, 600)),
             root: LayoutNode::None,
-            components,
-            layout_results,
+            view_id: self.view_id,
         };
         win.draw();
         self.windows.insert(arc_win.clone().id().into(), win);
     }
 
-    fn load_ui(&self) -> (Vec<Component>, Vec<LayoutResult>) {
-        let ui_path = PathBuf::from("assets/index.ui");
-        
-        if ui_path.exists() {
-            match UiBuilder::parse_file(&ui_path) {
-                Ok(components) => {
-                    warn!("Successfully parsed UI file with {} components", components.len());
-                    let layout_results = UiBuilder::locate(&components);
-                    (components, layout_results)
-                }
-                Err(e) => {
-                    warn!("Failed to parse UI file: {}", e);
-                    (Vec::new(), Vec::new())
-                }
-            }
+    fn load_ui(&mut self) -> Option<ViewId> {
+        if let Some(view) = self.start_view.take() {
+            let view_id = WidgetFactory::register_view_from_box(view);
+            warn!("Loading UI from View, view_id: {}", view_id);
+            Some(view_id)
         } else {
-            warn!("UI file not found at {:?}", ui_path);
-            (Vec::new(), Vec::new())
+            let ui_path = PathBuf::from("assets/index.ui");
+            
+            if ui_path.exists() {
+                match UiBuilder::parse_file(&ui_path) {
+                    Ok(components) => {
+                        warn!("Successfully parsed UI file with {} components", components.len());
+                        let layout_results = UiBuilder::locate(&components);
+                        let view_id = WidgetFactory::register_view_with_components("index.ui".to_string(), components, layout_results);
+                        Some(view_id)
+                    }
+                    Err(e) => {
+                        warn!("Failed to parse UI file: {}", e);
+                        None
+                    }
+                }
+            } else {
+                warn!("UI file not found at {:?}", ui_path);
+                None
+            }
         }
     }
 
@@ -168,14 +195,14 @@ impl ApplicationHandler<UserEvent> for Application {
                 warn!("user input: {:?}", input);
             }
             UserEvent::TimerTick(_tick_time) => {
-                {
-                    use crate::ui::widget_factory::WidgetFactory;
-                    let registry = WidgetFactory::get_registry();
-                    if let Ok(mut registry) = registry.lock() {
-                        registry.toggle_cursor_blink();
-                    }
-                }
                 for (_, window) in self.windows.iter_mut() {
+                    if let Some(view_id) = window.view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                            if let Ok(mut registry) = widget_registry.lock() {
+                                registry.toggle_cursor_blink();
+                            }
+                        }
+                    }
                     window.draw_dirty();
                 }
             }
@@ -215,11 +242,13 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        {
-                            use crate::ui::widget_factory::WidgetFactory;
-                            let registry = WidgetFactory::get_registry();
-                            if let Ok(mut registry) = registry.lock() {
-                                registry.handle_mouse_click(pos.x, pos.y);
+                        if let Some(window) = self.windows.get(&window_id.into()) {
+                            if let Some(view_id) = window.view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                    if let Ok(mut registry) = widget_registry.lock() {
+                                        registry.handle_mouse_click(pos.x, pos.y);
+                                    }
+                                }
                             }
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
@@ -228,10 +257,22 @@ impl ApplicationHandler<UserEvent> for Application {
                             self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
                         }
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
-                            window.winit_window.request_redraw();
+                            window.draw_dirty();
                         }
                     }
                     ElementState::Released => {
+                        if let Some(window) = self.windows.get(&window_id.into()) {
+                            if let Some(view_id) = window.view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                    if let Ok(mut registry) = widget_registry.lock() {
+                                        registry.handle_mouse_release();
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
+                            window.draw_dirty();
+                        }
                         self.emit(Event::MouseReleaseEvent(window_id.into(), mouse, pos));
                     }
                 }
@@ -242,22 +283,20 @@ impl ApplicationHandler<UserEvent> for Application {
                         if !text.is_empty() {
                             let is_special_key = matches!(text, "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "Tab" | "Enter" | "Escape");
                             
-                            if is_special_key {
-                                {
-                                    use crate::ui::widget_factory::WidgetFactory;
-                                    let registry = WidgetFactory::get_registry();
-                                    if let Ok(mut registry) = registry.lock() {
-                                        registry.handle_key_event(text);
-                                    }
-                                }
-                            } else {
-                                for c in text.chars() {
-                                    if !c.is_control() {
-                                        {
-                                            use crate::ui::widget_factory::WidgetFactory;
-                                            let registry = WidgetFactory::get_registry();
-                                            if let Ok(mut registry) = registry.lock() {
-                                                registry.handle_char_input(c);
+                            if let Some(window) = self.windows.get(&window_id.into()) {
+                                if let Some(view_id) = window.view_id {
+                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                        if is_special_key {
+                                            if let Ok(mut registry) = widget_registry.lock() {
+                                                registry.handle_key_event(text);
+                                            }
+                                        } else {
+                                            for c in text.chars() {
+                                                if !c.is_control() {
+                                                    if let Ok(mut registry) = widget_registry.lock() {
+                                                        registry.handle_char_input(c);
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -273,11 +312,13 @@ impl ApplicationHandler<UserEvent> for Application {
             WindowEvent::Ime(ime_event) => {
                 match ime_event {
                     Ime::Commit(text) => {
-                        {
-                            use crate::ui::widget_factory::WidgetFactory;
-                            let registry = WidgetFactory::get_registry();
-                            if let Ok(mut registry) = registry.lock() {
-                                registry.handle_ime_commit(&text);
+                        if let Some(window) = self.windows.get(&window_id.into()) {
+                            if let Some(view_id) = window.view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                    if let Ok(mut registry) = widget_registry.lock() {
+                                        registry.handle_ime_commit(&text);
+                                    }
+                                }
                             }
                         }
                         for (_, window) in self.windows.iter_mut() {
@@ -285,11 +326,13 @@ impl ApplicationHandler<UserEvent> for Application {
                         }
                     }
                     Ime::Preedit(text, cursor) => {
-                        {
-                            use crate::ui::widget_factory::WidgetFactory;
-                            let registry = WidgetFactory::get_registry();
-                            if let Ok(mut registry) = registry.lock() {
-                                registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
+                        if let Some(window) = self.windows.get(&window_id.into()) {
+                            if let Some(view_id) = window.view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                    if let Ok(mut registry) = widget_registry.lock() {
+                                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
+                                    }
+                                }
                             }
                         }
                         for (_, window) in self.windows.iter_mut() {

@@ -11,7 +11,6 @@ pub struct Login {
 impl View for Login {
     fn on_create(&mut self) {
         info!("Login view created with UI content length: {}", self.ui_name.len());
-        info!("UI content preview: {}...", &self.ui_name[..self.ui_name.len().min(100)]);
     }
 
     fn on_destroy(&mut self) {
@@ -28,5 +27,15 @@ impl View for Login {
 
     fn on_leave(&mut self) {
         info!("Login view left")
+    }
+
+    fn get_ui_content(&self) -> &str {
+        &self.ui_name
+    }
+}
+
+impl Login {
+    pub fn login(){
+        info!("Login called");
     }
 }

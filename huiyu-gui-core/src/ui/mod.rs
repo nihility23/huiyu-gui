@@ -4,3 +4,6 @@ pub mod view;
 
 pub use builder::UiBuilder;
 pub use widget_factory::WidgetFactory;
+pub use widget_factory::ViewInfo;
+pub use widget_factory::ViewRegistry;
+pub use widget_factory::ViewId;

@@ -1,6 +1,7 @@
 mod view;
 
 use huiyu_gui_core::app::app::Application;
+use view::login::Login;
 
 fn main() {
     #[cfg(debug_assertions)]
@@ -22,5 +23,6 @@ fn main() {
     tracing::info!("Starting Huiyu GUI Example");
     
     let mut app = Application::new();
+    app.set_start_view(Login::default());
     app.run();
 }

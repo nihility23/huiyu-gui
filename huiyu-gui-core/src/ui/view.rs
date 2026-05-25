@@ -1,5 +1,5 @@
 
-pub trait View{
+pub trait View: Send {
     fn on_create(&mut self);
     
     fn on_destroy(&mut self);
@@ -9,4 +9,8 @@ pub trait View{
     fn on_render(&mut self);
     
     fn on_leave(&mut self);
+    
+    fn get_ui_content(&self) -> &str;
+    
+    fn on_click(&mut self, handler_name: &str);
 }

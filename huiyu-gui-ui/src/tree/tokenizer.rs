@@ -4,9 +4,9 @@ use std::str::Chars;
 
 // ======================== 1. 定义 Tree 对象 ========================
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct Component {
-    pub tag: String,                // 组件名，如 "VLayout", "HLayout", "Button"
+    pub tag: String,
     pub attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
 }

@@ -5,9 +5,7 @@ use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::component::layout::layout_base::LayoutNode;
-use huiyu_gui_ui::tree::tokenizer::Component;
-use huiyu_gui_ui::tree::locate::LayoutResult;
-use crate::ui::WidgetFactory;
+use crate::ui::{WidgetFactory, ViewId};
 
 type WindowItem = Arc<WinitWindow>;
 
@@ -42,8 +40,7 @@ pub struct Window{
     pub render: Box<dyn Render>,
     pub root : LayoutNode,
     pub window_attr: WindowAttr,
-    pub components: Vec<Component>,
-    pub layout_results: Vec<LayoutResult>,
+    pub view_id: Option<ViewId>,
 }
 
 impl Window{
@@ -63,7 +60,9 @@ impl Window{
         self.render.resize(width, height);
         self.render.clear();
 
-        WidgetFactory::render_tree(self.render.as_mut(), &self.components, &self.layout_results);
+        if let Some(view_id) = self.view_id {
+            WidgetFactory::render_tree_for_view(self.render.as_mut(), view_id);
+        }
         
         let start_time = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
@@ -79,23 +78,30 @@ impl Window{
     }
 
     pub fn draw_dirty(&mut self) {
-        let registry = WidgetFactory::get_registry();
-        if let Ok(reg) = registry.lock() {
+        let view_id = match self.view_id {
+            Some(id) => id,
+            None => return,
+        };
+
+        let widget_registry = match WidgetFactory::get_widget_registry(view_id) {
+            Some(reg) => reg,
+            None => return,
+        };
+
+        if let Ok(reg) = widget_registry.lock() {
             if reg.get_dirty_widgets().is_empty() {
                 return;
             }
         }
 
         {
-            let registry = WidgetFactory::get_registry();
-            if let Ok(reg) = registry.lock() {
+            if let Ok(reg) = widget_registry.lock() {
                 reg.update_scroll_offsets(self.render.as_mut());
             }
         }
 
         {
-            let registry = WidgetFactory::get_registry();
-            if let Ok(reg) = registry.lock() {
+            if let Ok(reg) = widget_registry.lock() {
                 reg.render_dirty_widgets(self.render.as_mut());
             }
         }
@@ -112,8 +118,7 @@ impl Window{
         }
 
         {
-            let registry = WidgetFactory::get_registry();
-            if let Ok(mut reg) = registry.lock() {
+            if let Ok(mut reg) = widget_registry.lock() {
                 reg.clear_dirty();
             }
         }
