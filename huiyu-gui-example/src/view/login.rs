@@ -45,13 +45,13 @@ impl Login {
         info!("Login called");
     }
 
-    /// Username changed callback - receives &Event
+    /// Username changed callback - auto-detects &Event from signature
     #[callback]
     pub async fn on_username_changed(&mut self, _event: &Event) {
         info!("Username changed");
     }
     
-    /// Password changed callback - receives &Event
+    /// Password changed callback - auto-detects &Event from signature
     #[callback]
     pub async fn on_password_changed(&mut self, _event: &Event) {
         info!("Password changed");

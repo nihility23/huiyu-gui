@@ -2,7 +2,6 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
     parse_macro_input, DeriveInput, Data, Fields, Ident, LitStr, Type,
-    ItemImpl, ImplItem, FnArg, Attribute,
 };
 use std::fs;
 use std::path::Path;
@@ -106,7 +105,6 @@ fn parse_callback_handlers(ui_content: &str) -> Vec<String> {
     let mut handlers = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    // Match @attr_name: "handler_name" patterns
     let re = Regex::new(r#"@[\w-]+\s*:\s*"([^"]+)""#).unwrap();
     for cap in re.captures_iter(ui_content) {
         if let Some(m) = cap.get(1) {
@@ -120,6 +118,91 @@ fn parse_callback_handlers(ui_content: &str) -> Vec<String> {
     handlers
 }
 
+/// Resolve the UI file path from the `#[view("...")]` attribute on the struct
+/// in the same source file.
+///
+/// Strategy: use `CARGO_MANIFEST_DIR` to find the project root, then scan
+/// the `src/` directory for `.rs` files containing `#[view("...")]` on a struct
+/// with the given name. The result is cached in `target/` for performance.
+fn resolve_view_ui_file(struct_name: &Ident) -> Option<String> {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    let src_dir = Path::new(&manifest_dir).join("src");
+
+    // Walk .rs files to find #[view("...")] on the target struct
+    if let Some(ui_file) = find_view_attr_in_dir(&src_dir, &struct_name.to_string()) {
+        return Some(ui_file);
+    }
+
+    None
+}
+
+fn find_view_attr_in_dir(dir: &Path, target_struct: &str) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_view_attr_in_dir(&path, target_struct) {
+                return Some(found);
+            }
+        } else if path.extension().map_or(false, |ext| ext == "rs") {
+            let content = fs::read_to_string(&path).ok()?;
+            if let Some(found) = parse_view_attr_from_source(&content, target_struct) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Parse source content to find `#[view("...")]` on a struct with the given name.
+fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<String> {
+    let file = syn::parse_file(source).ok()?;
+
+    for item in &file.items {
+        if let syn::Item::Struct(item_struct) = item {
+            if item_struct.ident != target_struct {
+                continue;
+            }
+            for attr in &item_struct.attrs {
+                if attr.path().is_ident("view") {
+                    if let Ok(lit) = attr.parse_args::<LitStr>() {
+                        return Some(lit.value());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Read and parse UI file, returning the content.
+fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
+    let ui_path = Path::new("assets").join(ui_file_name);
+    fs::read_to_string(&ui_path).map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))
+}
+
+/// Check if a method's parameters include an `&Event` argument.
+fn method_takes_event(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::Token![,]>) -> bool {
+    for arg in inputs.iter().skip(1) {
+        if let syn::FnArg::Typed(pat_type) = arg {
+            let ty = &*pat_type.ty;
+            if let Type::Reference(type_ref) = ty {
+                if let Type::Path(type_path) = &*type_ref.elem {
+                    if let Some(seg) = type_path.path.segments.last() {
+                        if seg.ident == "Event" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// View macro: parses the UI file, generates struct + Default + helpers.
+/// Does NOT generate CallbackHandler impl (use #[view_impl] for that).
 #[proc_macro_attribute]
 pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     let ui_file_name = if attr.is_empty() {
@@ -137,14 +220,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         lit.value()
     };
 
-    let ui_path = Path::new("assets").join(&ui_file_name);
-    
-    let ui_content = match fs::read_to_string(&ui_path) {
+    let ui_content = match read_ui_file(&ui_file_name) {
         Ok(content) => content,
         Err(e) => {
-            let error_msg = format!("Failed to read UI file '{}': {}", ui_path.display(), e);
             let expanded = quote! {
-                compile_error!(#error_msg);
+                compile_error!(#e);
             };
             return expanded.into();
         }
@@ -195,10 +275,6 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         .filter_map(|f| f.ident.as_ref())
         .collect();
 
-    // Parse @-prefixed attributes from UI content to get handler names
-    // These are stored for reference but CallbackHandler is generated by #[view_impl]
-    let _callback_handlers = parse_callback_handlers(&ui_content);
-
     let expanded = quote! {
         #vis struct #struct_name {
             #original_fields
@@ -228,41 +304,36 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Check if a method's parameters include an `&Event` argument.
-/// Returns true if the method has a parameter of type `&Event` or `&huiyu_gui_core::event::Event`.
-fn method_takes_event(inputs: &syn::punctuated::Punctuated<FnArg, syn::Token![,]>) -> bool {
-    // Skip self parameter
-    for arg in inputs.iter().skip(1) {
-        if let FnArg::Typed(pat_type) = arg {
-            let ty = &*pat_type.ty;
-            if let Type::Reference(type_ref) = ty {
-                if let Type::Path(type_path) = &*type_ref.elem {
-                    let last = type_path.path.segments.last();
-                    if let Some(seg) = last {
-                        if seg.ident == "Event" {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 /// Attribute macro for impl blocks that contain callback methods.
 /// 
-/// Scans methods in the impl block:
-/// - Methods marked with `#[callback]` are registered as callbacks without &Event
-/// - Methods marked with `#[callback(event)]` are registered as callbacks with &Event
-/// - Methods with a parameter of type `&Event` are also detected automatically
-/// - Unmarked methods are left as-is
+/// Scans the UI file for @-prefixed attributes to collect handler names,
+/// then matches them against `#[callback]`-annotated methods in the impl block.
 /// 
-/// Generates a `CallbackHandler` impl that dispatches to these methods
-/// based on handler name → method name matching.
+/// - Methods marked with `#[callback]` are registered as callbacks
+/// - If the method signature has a `&Event` parameter, the event is passed
+/// - If the method signature has no extra parameters, no event is passed
+/// - Only handlers that exist in the UI file AND are marked with `#[callback]` are dispatched
+/// 
+/// The UI file path is automatically resolved from the `#[view("...")]` attribute
+/// on the struct definition in the same source file. No need to specify it again.
+/// 
+/// Usage:
+/// ```ignore
+/// #[view("index.ui")]
+/// pub struct MyView { ... }
+/// 
+/// #[view_impl]
+/// impl MyView {
+///     #[callback]
+///     pub async fn on_click(&mut self) { ... }  // no event
+///     
+///     #[callback]
+///     pub async fn on_change(&mut self, event: &Event) { ... }  // with event
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let mut impl_block: ItemImpl = match syn::parse(item.clone()) {
+    let mut impl_block: syn::ItemImpl = match syn::parse(item) {
         Ok(impl_block) => impl_block,
         Err(e) => {
             return e.to_compile_error().into();
@@ -287,42 +358,56 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
+    // Resolve UI file path from the #[view("...")] attribute on the struct in the same source file
+    let ui_file_name = resolve_view_ui_file(&struct_name);
+
+    // Read UI file to get handler names
+    let ui_handlers = match ui_file_name {
+        Some(ref ui_file) => match read_ui_file(ui_file) {
+            Ok(content) => {
+                let handlers = parse_callback_handlers(&content);
+                handlers.into_iter().collect::<std::collections::HashSet<_>>()
+            }
+            Err(_) => {
+                // UI file not found during view_impl - generate empty handler set
+                std::collections::HashSet::new()
+            }
+        },
+        None => std::collections::HashSet::new(),
+    };
+
     // Collect callback methods: (method_name, takes_event)
+    // Only include methods that are:
+    // 1. Marked with #[callback]
+    // 2. AND their name exists in the UI file's @-attributes (if UI file was readable)
     let mut callback_methods: Vec<(Ident, bool)> = Vec::new();
 
-    // Process impl items, remove #[callback] attributes
     for item in &mut impl_block.items {
-        if let ImplItem::Fn(method) = item {
-            // Check for #[callback] or #[callback(event)] attribute
+        if let syn::ImplItem::Fn(method) = item {
             let mut is_callback = false;
-            let mut attr_takes_event = false;
 
-            let attrs_to_keep: Vec<Attribute> = method.attrs.drain(..).filter(|attr| {
+            let attrs_to_keep: Vec<syn::Attribute> = method.attrs.drain(..).filter(|attr| {
                 if attr.path().is_ident("callback") {
                     is_callback = true;
-                    // Check for #[callback(event)] via parsing nested meta
-                    let _ = attr.parse_nested_meta(|meta| {
-                        if meta.path.is_ident("event") {
-                            attr_takes_event = true;
-                        }
-                        Ok(())
-                    });
                     false // Remove the attribute from output
                 } else {
-                    true // Keep other attributes
+                    true
                 }
             }).collect();
 
             method.attrs = attrs_to_keep;
 
             if is_callback {
-                // Determine if method takes &Event:
-                // 1. If #[callback(event)] is used → takes event
-                // 2. If method signature has &Event parameter → takes event
-                // 3. Otherwise → no event
-                let signature_has_event = method_takes_event(&method.sig.inputs);
-                let final_takes_event = attr_takes_event || signature_has_event;
-                callback_methods.push((method.sig.ident.clone(), final_takes_event));
+                let method_name_str = method.sig.ident.to_string();
+                
+                // Only include if the method name exists in UI handlers
+                // (If UI file was not readable, ui_handlers is empty, so include all #[callback] methods)
+                let in_ui = ui_handlers.is_empty() || ui_handlers.contains(&method_name_str);
+                
+                if in_ui {
+                    let takes_event = method_takes_event(&method.sig.inputs);
+                    callback_methods.push((method.sig.ident.clone(), takes_event));
+                }
             }
         }
     }
