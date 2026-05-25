@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
+use tokio::runtime::Runtime;
 use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
@@ -27,6 +28,7 @@ static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
 pub struct Application {
+    runtime: Runtime,
     windows: HashMap<u64, Window>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
     event_queue: VecDeque<InnerEvent>,
@@ -39,6 +41,7 @@ pub struct Application {
 impl Application {
     fn init() -> Self {
         Application {
+            runtime: Runtime::new().unwrap(),
             windows: HashMap::new(),
             event_loop_proxy: None,
             event_queue: VecDeque::new(),
@@ -133,7 +136,7 @@ impl Application {
 
     fn load_ui(&mut self) -> Option<ViewId> {
         if let Some(view) = self.start_view.take() {
-            let view_id = WidgetFactory::register_view_from_box(view);
+            let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
             warn!("Loading UI from View, view_id: {}", view_id);
             Some(view_id)
         } else {
@@ -144,7 +147,9 @@ impl Application {
                     Ok(components) => {
                         warn!("Successfully parsed UI file with {} components", components.len());
                         let layout_results = UiBuilder::locate(&components);
-                        let view_id = WidgetFactory::register_view_with_components("index.ui".to_string(), components, layout_results);
+                        let view_id = self.runtime.block_on(
+                            WidgetFactory::register_view_with_components("index.ui".to_string(), components, layout_results)
+                        );
                         Some(view_id)
                     }
                     Err(e) => {
@@ -172,7 +177,7 @@ impl Application {
             self.deal_event(e.unwrap());
         }
     }
-    fn deal_event(&mut self, e: InnerEvent) {
+    fn deal_event(&mut self, _e: InnerEvent) {
         
     }
 }
@@ -197,10 +202,9 @@ impl ApplicationHandler<UserEvent> for Application {
             UserEvent::TimerTick(_tick_time) => {
                 for (_, window) in self.windows.iter_mut() {
                     if let Some(view_id) = window.view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
-                            if let Ok(mut registry) = widget_registry.lock() {
-                                registry.toggle_cursor_blink();
-                            }
+                        if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
+                            let mut registry = widget_registry.blocking_lock();
+                            registry.toggle_cursor_blink();
                         }
                     }
                     window.draw_dirty();
@@ -245,20 +249,20 @@ impl ApplicationHandler<UserEvent> for Application {
                         let mut widget_events: Vec<Event> = Vec::new();
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
-                                    if let Ok(mut registry) = widget_registry.lock() {
-                                        widget_events = registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
-                                    }
+                                if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
+                                    let mut registry = widget_registry.blocking_lock();
+                                    widget_events = registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
                                 }
                             }
                             window.draw_dirty();
                         }
                         if let Some(window) = self.windows.get(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
-                                if let Ok(view_registry) = WidgetFactory::get_view_registry().lock() {
-                                    for widget_event in widget_events {
-                                        view_registry.trigger_event_with_callback(view_id, widget_event);
-                                    }
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for widget_event in widget_events {
+                                    self.runtime.block_on(async {
+                                        view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                    });
                                 }
                             }
                         }
@@ -271,10 +275,9 @@ impl ApplicationHandler<UserEvent> for Application {
                     ElementState::Released => {
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
-                                    if let Ok(mut registry) = widget_registry.lock() {
-                                        registry.handle_mouse_release();
-                                    }
+                                if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
+                                    let mut registry = widget_registry.blocking_lock();
+                                    registry.handle_mouse_release();
                                 }
                             }
                             window.draw_dirty();
@@ -291,17 +294,15 @@ impl ApplicationHandler<UserEvent> for Application {
                             
                             if let Some(window) = self.windows.get(&window_id.into()) {
                                 if let Some(view_id) = window.view_id {
-                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
+                                    if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
                                         if is_special_key {
-                                            if let Ok(mut registry) = widget_registry.lock() {
-                                                registry.handle_key_event(text);
-                                            }
+                                            let mut registry = widget_registry.blocking_lock();
+                                            registry.handle_key_event(text);
                                         } else {
                                             for c in text.chars() {
                                                 if !c.is_control() {
-                                                    if let Ok(mut registry) = widget_registry.lock() {
-                                                        registry.handle_char_input(c);
-                                                    }
+                                                    let mut registry = widget_registry.blocking_lock();
+                                                    registry.handle_char_input(c);
                                                 }
                                             }
                                         }
@@ -320,10 +321,9 @@ impl ApplicationHandler<UserEvent> for Application {
                     Ime::Commit(text) => {
                         if let Some(window) = self.windows.get(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
-                                    if let Ok(mut registry) = widget_registry.lock() {
-                                        registry.handle_ime_commit(&text);
-                                    }
+                                if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
+                                    let mut registry = widget_registry.blocking_lock();
+                                    registry.handle_ime_commit(&text);
                                 }
                             }
                         }
@@ -331,13 +331,12 @@ impl ApplicationHandler<UserEvent> for Application {
                             window.draw_dirty();
                         }
                     }
-                    Ime::Preedit(text, cursor) => {
+                    Ime::Preedit(text, _cursor) => {
                         if let Some(window) = self.windows.get(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
-                                    if let Ok(mut registry) = widget_registry.lock() {
-                                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
-                                    }
+                                if let Some(widget_registry) = self.runtime.block_on(WidgetFactory::get_widget_registry(view_id)) {
+                                    let mut registry = widget_registry.blocking_lock();
+                                    registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
                                 }
                             }
                         }
@@ -352,7 +351,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         self.deal_events()
     }
 }

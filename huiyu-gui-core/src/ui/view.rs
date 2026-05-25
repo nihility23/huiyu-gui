@@ -1,17 +1,19 @@
+use async_trait::async_trait;
 use crate::event::Event;
 
+#[async_trait]
 pub trait View: Send {
-    fn on_create(&mut self);
+    async fn on_create(&mut self);
     
-    fn on_destroy(&mut self);
+    async fn on_destroy(&mut self);
     
-    fn on_update(&mut self);
+    async fn on_update(&mut self);
     
-    fn on_render(&mut self);
+    async fn on_render(&mut self);
     
-    fn on_leave(&mut self);
+    async fn on_leave(&mut self);
     
     fn get_ui_content(&self) -> &str;
     
-    fn on_callback(&mut self, handler_name: &str, event: &Event);
+    async fn on_callback(&mut self, handler_name: &str, event: &Event);
 }

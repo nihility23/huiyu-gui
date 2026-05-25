@@ -6,8 +6,13 @@ use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::ui::{WidgetFactory, ViewId};
+use tokio::runtime::Runtime;
 
 type WindowItem = Arc<WinitWindow>;
+
+lazy_static::lazy_static! {
+    static ref RUNTIME: Runtime = Runtime::new().unwrap();
+}
 
 pub struct WindowAttr{
     pub title: String,
@@ -61,7 +66,7 @@ impl Window{
         self.render.clear();
 
         if let Some(view_id) = self.view_id {
-            WidgetFactory::render_tree_for_view(self.render.as_mut(), view_id);
+            RUNTIME.block_on(WidgetFactory::render_tree_for_view(self.render.as_mut(), view_id));
         }
         
         let start_time = Instant::now();
@@ -83,27 +88,26 @@ impl Window{
             None => return,
         };
 
-        let widget_registry = match WidgetFactory::get_widget_registry(view_id) {
+        let widget_registry = match RUNTIME.block_on(WidgetFactory::get_widget_registry(view_id)) {
             Some(reg) => reg,
             None => return,
         };
 
-        if let Ok(reg) = widget_registry.lock() {
+        {
+            let reg = widget_registry.blocking_lock();
             if reg.get_dirty_widgets().is_empty() {
                 return;
             }
         }
 
         {
-            if let Ok(reg) = widget_registry.lock() {
-                reg.update_scroll_offsets(self.render.as_mut());
-            }
+            let reg = widget_registry.blocking_lock();
+            reg.update_scroll_offsets(self.render.as_mut());
         }
 
         {
-            if let Ok(reg) = widget_registry.lock() {
-                reg.render_dirty_widgets(self.render.as_mut());
-            }
+            let reg = widget_registry.blocking_lock();
+            reg.render_dirty_widgets(self.render.as_mut());
         }
 
         let start_time = Instant::now();
@@ -118,9 +122,8 @@ impl Window{
         }
 
         {
-            if let Ok(mut reg) = widget_registry.lock() {
-                reg.clear_dirty();
-            }
+            let mut reg = widget_registry.blocking_lock();
+            reg.clear_dirty();
         }
     }
 

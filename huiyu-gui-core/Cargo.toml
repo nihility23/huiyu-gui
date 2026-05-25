@@ -26,8 +26,10 @@ huiyu-gui-macros = {path = "../huiyu-gui-macros"}
 huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = true}
 huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
 huiyu-gui-ui = {path = "../huiyu-gui-ui"}
-tokio = "1.52.3"
+tokio = { version = "1.52.3", features = ["full"] }
+async-trait = { workspace = true }
 tracing = "0.1.44"
+lazy_static = "1.5.0"
 [features]
 default = ["tiny-skia"]
 tiny-skia=["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]

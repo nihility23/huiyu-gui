@@ -2,6 +2,7 @@ use tracing::info;
 use huiyu_gui_core::ui::view::View;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_macros::view;
+use async_trait::async_trait;
 
 #[view("index.ui")]
 pub struct Login {
@@ -9,24 +10,25 @@ pub struct Login {
     pub password: Option<String>,
 }
 
+#[async_trait]
 impl View for Login {
-    fn on_create(&mut self) {
+    async fn on_create(&mut self) {
         info!("Login view created with UI content length: {}", self.ui_name.len());
     }
 
-    fn on_destroy(&mut self) {
+    async fn on_destroy(&mut self) {
         info!("Login view destroyed")
     }
 
-    fn on_update(&mut self) {
+    async fn on_update(&mut self) {
         info!("Login view updated")
     }
 
-    fn on_render(&mut self) {
+    async fn on_render(&mut self) {
         info!("Login view rendered")
     }
 
-    fn on_leave(&mut self) {
+    async fn on_leave(&mut self) {
         info!("Login view left")
     }
 
@@ -34,24 +36,24 @@ impl View for Login {
         &self.ui_name
     }
 
-    fn on_callback(&mut self, handler_name: &str, event: &Event) {
+    async fn on_callback(&mut self, handler_name: &str, event: &Event) {
         info!("on_callback called: handler={}, event={:?}", handler_name, event);
 
         match handler_name {
             "login" => {
-                Self::login();
+                Self::login().await;
             }
             "on_username_changed" => {
                 if let Some(value) = &event.value {
                     info!("Username value: {}", value);
                 }
-                Self::on_username_changed(self);
+                Self::on_username_changed(self).await;
             }
             "on_password_changed" => {
                 if let Some(value) = &event.value {
                     info!("Password value: {}", value);
                 }
-                Self::on_password_changed(self);
+                Self::on_password_changed(self).await;
             }
             _ => {}
         }
@@ -59,15 +61,15 @@ impl View for Login {
 }
 
 impl Login {
-    pub fn login(){
+    pub async fn login() {
         info!("Login called");
     }
 
-    pub fn on_username_changed(&mut self) {
+    pub async fn on_username_changed(&mut self) {
         info!("Username changed");
     }
-    pub fn on_password_changed(&mut self) {
+    
+    pub async fn on_password_changed(&mut self) {
         info!("Password changed");
     }
-
 }
