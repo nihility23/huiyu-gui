@@ -3,8 +3,38 @@ use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
+use crate::ui::EventType;
 
 pub type ClickCallback = Box<dyn FnMut() + Send>;
+
+#[derive(Debug, Clone)]
+pub struct WidgetEvent {
+    pub widget_id: u64,
+    pub event_type: EventType,
+    pub value: Option<String>,
+    pub old_value: Option<String>,
+}
+
+impl WidgetEvent {
+    pub fn new(widget_id: u64, event_type: EventType) -> Self {
+        Self {
+            widget_id,
+            event_type,
+            value: None,
+            old_value: None,
+        }
+    }
+
+    pub fn with_value(mut self, value: String) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    pub fn with_old_value(mut self, old_value: String) -> Self {
+        self.old_value = Some(old_value);
+        self
+    }
+}
 
 pub trait Widget: Send {
     fn render(&self, render: &mut dyn Render);
@@ -101,9 +131,9 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Option<u64> {
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<WidgetEvent> {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
-        let mut clicked_widget_id: Option<u64> = None;
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -115,16 +145,21 @@ impl WidgetRegistry {
                 if clicked {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         tracing::debug!("Input clicked, setting cursor from click position");
+                        let was_focused = input.is_focused;
                         input.set_focused(true);
                         input.set_cursor_from_click(x, render);
                         tracing::debug!("Input cursor set to: {}", input.cursor);
                         self.dirty_widgets.insert(*id);
+                        
+                        if !was_focused {
+                            events.push(WidgetEvent::new(*id, EventType::Focus));
+                        }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
                         }
                         self.dirty_widgets.insert(*id);
-                        clicked_widget_id = Some(*id);
+                        events.push(WidgetEvent::new(*id, EventType::Click));
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -132,12 +167,13 @@ impl WidgetRegistry {
                             tracing::debug!("Input lost focus");
                             input.set_focused(false);
                             self.dirty_widgets.insert(*id);
+                            events.push(WidgetEvent::new(*id, EventType::Blur));
                         }
                     }
                 }
             }
         }
-        clicked_widget_id
+        events
     }
 
     pub fn handle_mouse_release(&mut self) {

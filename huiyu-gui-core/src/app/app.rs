@@ -20,8 +20,9 @@ use crate::ui::UiBuilder;
 use huiyu_gui_ui::tree::tokenizer::Component;
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use crate::ui::{WidgetFactory, ViewId};
+use crate::ui::{WidgetFactory, ViewId, EventType, CallbackEvent};
 use crate::ui::view::View;
+use crate::component::widget::WidgetEvent;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
@@ -242,22 +243,27 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        let mut clicked_widget: Option<(ViewId, u64)> = None;
+                        let mut widget_events: Vec<WidgetEvent> = Vec::new();
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
                                     if let Ok(mut registry) = widget_registry.lock() {
-                                        if let Some(widget_id) = registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut()) {
-                                            clicked_widget = Some((view_id, widget_id));
-                                        }
+                                        widget_events = registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
                                     }
                                 }
                             }
                             window.draw_dirty();
                         }
-                        if let Some((view_id, widget_id)) = clicked_widget {
-                            if let Ok(view_registry) = WidgetFactory::get_view_registry().lock() {
-                                view_registry.trigger_click(view_id, widget_id);
+                        if let Some(window) = self.windows.get(&window_id.into()) {
+                            if let Some(view_id) = window.view_id {
+                                if let Ok(view_registry) = WidgetFactory::get_view_registry().lock() {
+                                    for widget_event in widget_events {
+                                        let callback_event = CallbackEvent::new(widget_event.event_type, widget_event.widget_id)
+                                            .with_value(widget_event.value.unwrap_or_default())
+                                            .with_old_value(widget_event.old_value.unwrap_or_default());
+                                        view_registry.trigger_event_with_callback(view_id, callback_event);
+                                    }
+                                }
                             }
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));

@@ -41,6 +41,10 @@ VLayout {
             suffix-icon-height: 16px;
             clearable:true
             readonly: false
+            @blur: "on_blur_username"
+            @focus: "on_focus_username"
+            @change: "on_change_username"
+            @input: "on_input_username"
         }
     }
     HLayout {
@@ -76,6 +80,10 @@ VLayout {
             suffix-icon-height: 16px;
             clearable:true
             readonly: false
+            @blur: "on_blur_password"
+            @focus: "on_focus_password"
+            @change: "on_change_password"
+            @input: "on_input_password"
         }
     }
     HLayout {
@@ -91,10 +99,6 @@ VLayout {
             height: match_parent
             width: match_parent
             @click: "login"
-            @blur: "on_blur"
-            @focus: "on_focus"
-            @change: "on_change"
-            @input: "on_input"
             @clear: "on_clear"
             @select: "on_select"
         }

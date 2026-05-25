@@ -21,6 +21,61 @@ pub type ViewId = u64;
 
 pub type ViewRef = Arc<Mutex<Box<dyn View>>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventType {
+    Click,
+    Focus,
+    Blur,
+    Change,
+    Input,
+    Clear,
+    Select,
+}
+
+impl EventType {
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "click" => Some(EventType::Click),
+            "focus" => Some(EventType::Focus),
+            "blur" => Some(EventType::Blur),
+            "change" => Some(EventType::Change),
+            "input" => Some(EventType::Input),
+            "clear" => Some(EventType::Clear),
+            "select" => Some(EventType::Select),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CallbackEvent {
+    pub event_type: EventType,
+    pub widget_id: u64,
+    pub value: Option<String>,
+    pub old_value: Option<String>,
+}
+
+impl CallbackEvent {
+    pub fn new(event_type: EventType, widget_id: u64) -> Self {
+        Self {
+            event_type,
+            widget_id,
+            value: None,
+            old_value: None,
+        }
+    }
+
+    pub fn with_value(mut self, value: String) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    pub fn with_old_value(mut self, old_value: String) -> Self {
+        self.old_value = Some(old_value);
+        self
+    }
+}
+
 pub struct ViewInfo {
     pub id: ViewId,
     pub view_name: String,
@@ -28,7 +83,7 @@ pub struct ViewInfo {
     pub layout_results: Vec<LayoutResult>,
     pub widget_registry: Arc<Mutex<WidgetRegistry>>,
     pub view_ref: Option<ViewRef>,
-    pub click_handlers: HashMap<u64, String>,
+    pub callback_handlers: HashMap<(u64, EventType), String>,
 }
 
 impl ViewInfo {
@@ -40,11 +95,11 @@ impl ViewInfo {
             layout_results,
             widget_registry,
             view_ref: None,
-            click_handlers: HashMap::new(),
+            callback_handlers: HashMap::new(),
         }
     }
 
-    pub fn with_view(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, click_handlers: HashMap<u64, String>) -> Self {
+    pub fn with_view(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
         Self {
             id,
             view_name,
@@ -52,11 +107,11 @@ impl ViewInfo {
             layout_results,
             widget_registry,
             view_ref: Some(view_ref),
-            click_handlers,
+            callback_handlers,
         }
     }
 
-    pub fn with_components(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, click_handlers: HashMap<u64, String>) -> Self {
+    pub fn with_components(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
         Self {
             id,
             view_name,
@@ -64,7 +119,7 @@ impl ViewInfo {
             layout_results,
             widget_registry,
             view_ref: None,
-            click_handlers,
+            callback_handlers,
         }
     }
 
@@ -92,8 +147,8 @@ impl ViewInfo {
         self.view_ref.clone()
     }
 
-    pub fn get_click_handler(&self, widget_id: u64) -> Option<&String> {
-        self.click_handlers.get(&widget_id)
+    pub fn get_callback_handler(&self, widget_id: u64, event_type: EventType) -> Option<&String> {
+        self.callback_handlers.get(&(widget_id, event_type))
     }
 }
 
@@ -130,13 +185,19 @@ impl ViewRegistry {
         self.views.get(&id).map(|v| v.get_widget_registry())
     }
 
-    pub fn trigger_click(&self, view_id: ViewId, widget_id: u64) -> bool {
+    pub fn trigger_event(&self, view_id: ViewId, widget_id: u64, event_type: EventType) -> bool {
+        let event = CallbackEvent::new(event_type, widget_id);
+        self.trigger_event_with_callback(view_id, event)
+    }
+
+    pub fn trigger_event_with_callback(&self, view_id: ViewId, event: CallbackEvent) -> bool {
         if let Some(view_info) = self.views.get(&view_id) {
-            if let Some(handler_name) = view_info.get_click_handler(widget_id) {
+            if let Some(handler_name) = view_info.get_callback_handler(event.widget_id, event.event_type) {
                 if let Some(view_ref) = view_info.get_view_ref() {
                     if let Ok(mut view) = view_ref.lock() {
-                        tracing::info!("Triggering click handler '{}' for widget {}", handler_name, widget_id);
-                        view.as_mut().on_callback(handler_name);
+                        tracing::info!("Triggering {:?} handler '{}' for widget {} with value {:?}",
+                            event.event_type, handler_name, event.widget_id, event.value);
+                        view.as_mut().on_callback(handler_name, &event);
                         return true;
                     }
                 }
@@ -202,15 +263,15 @@ impl WidgetFactory {
 
     pub fn register_view_with_box(view_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
-        let mut click_handlers = HashMap::new();
+        let mut callback_handlers = HashMap::new();
         
         if let Ok(mut reg) = widget_registry.lock() {
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut click_handlers);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers);
         }
         
         let view_ref = Arc::new(Mutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name, components, layout_results, widget_registry, view_ref, click_handlers);
+        let view_info = ViewInfo::with_view(view_id, view_name, components, layout_results, widget_registry, view_ref, callback_handlers);
         
         if let Ok(mut registry) = VIEW_REGISTRY.lock() {
             registry.register(view_info);
@@ -221,14 +282,14 @@ impl WidgetFactory {
 
     pub fn register_view_with_components(view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
-        let mut click_handlers = HashMap::new();
+        let mut callback_handlers = HashMap::new();
         
         if let Ok(mut reg) = widget_registry.lock() {
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut click_handlers);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_components(view_id, view_name, components, layout_results, widget_registry, click_handlers);
+        let view_info = ViewInfo::with_components(view_id, view_name, components, layout_results, widget_registry, callback_handlers);
         
         if let Ok(mut registry) = VIEW_REGISTRY.lock() {
             registry.register(view_info);
@@ -242,9 +303,9 @@ impl WidgetFactory {
             if let Some(view_info) = view_registry.get_mut(view_id) {
                 if let Ok(mut widget_registry) = view_info.widget_registry.lock() {
                     widget_registry.clear();
-                    view_info.click_handlers.clear();
+                    view_info.callback_handlers.clear();
                     tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-                    Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.click_handlers);
+                    Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers);
                     tracing::debug!("Widget registry size: {}", widget_registry.len());
                 }
             }
@@ -255,7 +316,7 @@ impl WidgetFactory {
         components: &[Component], 
         layout_results: &[LayoutResult], 
         registry: &mut WidgetRegistry,
-        click_handlers: &mut HashMap<u64, String>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if let Some(widget) = create_widget(component, layout) {
@@ -263,13 +324,20 @@ impl WidgetFactory {
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
             }
             
-            if let Some(AttrValue::String(handler)) = component.attributes.get("@click") {
-                click_handlers.insert(layout.id, handler.clone());
-                tracing::debug!("Registered click handler for widget id={}: {}", layout.id, handler);
+            for (attr_name, attr_value) in &component.attributes {
+                if attr_name.starts_with('@') {
+                    let event_name = &attr_name[1..];
+                    if let Some(event_type) = EventType::from_str(event_name) {
+                        if let AttrValue::String(handler) = attr_value {
+                            callback_handlers.insert((layout.id, event_type), handler.clone());
+                            tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, layout.id, handler);
+                        }
+                    }
+                }
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, click_handlers);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers);
             }
         }
     }

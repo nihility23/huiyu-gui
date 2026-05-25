@@ -1,3 +1,4 @@
+use crate::ui::CallbackEvent;
 
 pub trait View: Send {
     fn on_create(&mut self);
@@ -12,5 +13,5 @@ pub trait View: Send {
     
     fn get_ui_content(&self) -> &str;
     
-    fn on_callback(&mut self, handler_name: &str);
+    fn on_callback(&mut self, handler_name: &str, event: &CallbackEvent);
 }

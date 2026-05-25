@@ -1,5 +1,6 @@
 use tracing::info;
 use huiyu_gui_core::ui::view::View;
+use huiyu_gui_core::ui::CallbackEvent;
 use huiyu_gui_macros::view;
 
 #[view("index.ui")]
@@ -33,12 +34,24 @@ impl View for Login {
         &self.ui_name
     }
 
-    fn on_callback(&mut self, handler_name: &str) {
+    fn on_callback(&mut self, handler_name: &str, event: &CallbackEvent) {
+        info!("on_callback called: handler={}, event={:?}", handler_name, event);
 
         match handler_name {
             "login" => {
-                // 执行登录逻辑
-                println!("Login button clicked!");
+                Self::login();
+            }
+            "on_username_changed" => {
+                if let Some(value) = &event.value {
+                    info!("Username value: {}", value);
+                }
+                Self::on_username_changed(self);
+            }
+            "on_password_changed" => {
+                if let Some(value) = &event.value {
+                    info!("Password value: {}", value);
+                }
+                Self::on_password_changed(self);
             }
             _ => {}
         }
@@ -49,4 +62,12 @@ impl Login {
     pub fn login(){
         info!("Login called");
     }
+
+    pub fn on_username_changed(&mut self) {
+        info!("Username changed");
+    }
+    pub fn on_password_changed(&mut self) {
+        info!("Password changed");
+    }
+
 }

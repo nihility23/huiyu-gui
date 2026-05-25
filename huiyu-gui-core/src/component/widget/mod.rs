@@ -29,4 +29,4 @@ pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;
 
-pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
+pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, WidgetEvent, create_widget};
