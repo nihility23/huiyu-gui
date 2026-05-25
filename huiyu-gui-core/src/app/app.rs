@@ -1,4 +1,5 @@
 
+
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
@@ -85,34 +86,35 @@ impl Application {
         let proxy = Arc::new(event_loop.create_proxy());
         self.event_loop_proxy = Some(proxy.clone());
         
-        let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+        let (ui_sender, ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
         self.ui_sender = Some(ui_sender.clone());
         
         let windows = self.windows.clone();
         
-        std::thread::spawn(move || {
-            let rt = Runtime::new().unwrap();
-            rt.block_on(async {
-                loop {
-                    while let Some(msg) = ui_receiver.recv().await {
-                        Self::handle_ui_message(&windows, msg).await;
-                    }
-                }
-            });
+        // Use tokio::spawn instead of std::thread::spawn for UI message handling
+        self.runtime.spawn(async move {
+            Self::handle_ui_loop(windows, ui_receiver).await;
         });
         
+        // Use tokio::time::interval instead of std::thread::sleep for cursor blink timer
         let timer_proxy = proxy.clone();
-        let timer_sender = ui_sender.clone();
-        std::thread::spawn(move || {
+        self.runtime.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(530));
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(530));
-                let _ = timer_sender.send(UiMessage::TimerTick);
+                interval.tick().await;
+                // Only send via winit proxy to trigger redraw on main thread
                 let _ = timer_proxy.send_event(UserEvent::TimerTick(0));
             }
         });
         
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
+    }
+
+    async fn handle_ui_loop(windows: WindowMap, mut ui_receiver: UiReceiver) {
+        while let Some(msg) = ui_receiver.recv().await {
+            Self::handle_ui_message(&windows, msg).await;
+        }
     }
 
     async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
@@ -416,8 +418,31 @@ impl ApplicationHandler<UserEvent> for Application {
                 }
             }
             UserEvent::TimerTick(_tick_time) => {
-                if let Some(sender) = &self.ui_sender {
-                    let _ = sender.send(UiMessage::TimerTick);
+                // Handle cursor blink directly on main thread to avoid double-toggle issue
+                let window_keys: Vec<u64> = {
+                    let windows = self.windows.blocking_read();
+                    windows.keys().copied().collect()
+                };
+                
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows = self.windows.blocking_read();
+                        if let Some(window) = windows.get(&window_id) {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        } else {
+                            None
+                        }
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.toggle_cursor_blink();
+                        }
+                    }
+                    
+                    self.render_dirty_window_sync(window_id);
                 }
             }
             UserEvent::CloseWindow(window_id) => {
@@ -510,7 +535,7 @@ impl ApplicationHandler<UserEvent> for Application {
                                 }
                             }
                             drop(windows);
-                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
+                            self.render_dirty_window_sync(window_id);
                         }
                     }
                     Ime::Preedit(text, _cursor) => {
@@ -527,7 +552,7 @@ impl ApplicationHandler<UserEvent> for Application {
                                 }
                             }
                             drop(windows);
-                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
+                            self.render_dirty_window_sync(window_id);
                         }
                     }
                     _ => {}
@@ -538,5 +563,39 @@ impl ApplicationHandler<UserEvent> for Application {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    }
+}
+
+impl Application {
+    fn render_dirty_window_sync(&self, window_id: u64) {
+        let windows = self.windows.blocking_read();
+        if let Some(window) = windows.get(&window_id) {
+            let view_id = {
+                let win = window.lock().unwrap();
+                win.view_id
+            };
+
+            if let Some(view_id) = view_id {
+                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                    {
+                        let registry = widget_registry.lock().unwrap();
+                        if registry.get_dirty_widgets().is_empty() {
+                            return;
+                        }
+                    }
+
+                    {
+                        let mut registry = widget_registry.lock().unwrap();
+                        let mut win = window.lock().unwrap();
+                        registry.update_scroll_offsets(win.render.as_mut());
+                        registry.render_dirty_widgets(win.render.as_mut());
+                        win.present();
+                    }
+
+                    let mut registry = widget_registry.lock().unwrap();
+                    registry.clear_dirty();
+                }
+            }
+        }
     }
 }
