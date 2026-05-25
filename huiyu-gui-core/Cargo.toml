@@ -29,7 +29,6 @@ huiyu-gui-ui = {path = "../huiyu-gui-ui"}
 tokio = { version = "1.52.3", features = ["full"] }
 async-trait = { workspace = true }
 tracing = "0.1.44"
-lazy_static = "1.5.0"
 [features]
 default = ["tiny-skia"]
 tiny-skia=["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]

@@ -119,7 +119,7 @@ impl LayoutCore {
     }
 }
 
-pub trait WidgetBase {
+pub trait WidgetBase: Send {
     fn core(&self) -> &LayoutCore;
     fn core_mut(&mut self) -> &mut LayoutCore;
 

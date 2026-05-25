@@ -180,3 +180,28 @@ pub enum InnerEvent {
     FocusInEvent(WindowId),
     FocusOutEvent(WindowId),
 }
+
+#[derive(Clone, Debug)]
+pub enum UiMessage {
+    InnerEvent(WindowId, InnerEvent),
+    RenderRequest(WindowId),
+    RenderDirtyRequest(WindowId),
+    TimerTick,
+    CloseWindow(WindowId),
+    UserInput(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowHandle(pub u64);
+
+impl From<u64> for WindowHandle {
+    fn from(id: u64) -> Self {
+        WindowHandle(id)
+    }
+}
+
+impl From<WindowHandle> for u64 {
+    fn from(handle: WindowHandle) -> Self {
+        handle.0
+    }
+}

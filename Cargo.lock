@@ -571,7 +571,6 @@ dependencies = [
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
  "kurbo",
- "lazy_static",
  "once_cell",
  "softbuffer",
  "tiny-skia 0.12.0",
