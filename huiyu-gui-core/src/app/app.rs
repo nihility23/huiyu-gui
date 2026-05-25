@@ -242,15 +242,23 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
+                        let mut clicked_widget: Option<(ViewId, u64)> = None;
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
                                     if let Ok(mut registry) = widget_registry.lock() {
-                                        registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
+                                        if let Some(widget_id) = registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut()) {
+                                            clicked_widget = Some((view_id, widget_id));
+                                        }
                                     }
                                 }
                             }
                             window.draw_dirty();
+                        }
+                        if let Some((view_id, widget_id)) = clicked_widget {
+                            if let Ok(view_registry) = WidgetFactory::get_view_registry().lock() {
+                                view_registry.trigger_click(view_id, widget_id);
+                            }
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));

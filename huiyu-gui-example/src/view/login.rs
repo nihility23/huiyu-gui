@@ -32,6 +32,17 @@ impl View for Login {
     fn get_ui_content(&self) -> &str {
         &self.ui_name
     }
+
+    fn on_callback(&mut self, handler_name: &str) {
+
+        match handler_name {
+            "login" => {
+                // 执行登录逻辑
+                println!("Login button clicked!");
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Login {

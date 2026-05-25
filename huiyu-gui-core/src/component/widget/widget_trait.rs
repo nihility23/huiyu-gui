@@ -101,8 +101,9 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Option<u64> {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
+        let mut clicked_widget_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -118,17 +119,12 @@ impl WidgetRegistry {
                         input.set_cursor_from_click(x, render);
                         tracing::debug!("Input cursor set to: {}", input.cursor);
                         self.dirty_widgets.insert(*id);
-                    } else if let Some(clickable) = w.as_clickable() {
+                    } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
                         }
                         self.dirty_widgets.insert(*id);
-                        drop(w);
-                        if let Ok(mut w) = widget.lock() {
-                            if let Some(mut clickable) = w.as_clickable() {
-                                clickable.on_click();
-                            }
-                        }
+                        clicked_widget_id = Some(*id);
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -141,6 +137,7 @@ impl WidgetRegistry {
                 }
             }
         }
+        clicked_widget_id
     }
 
     pub fn handle_mouse_release(&mut self) {

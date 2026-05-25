@@ -90,13 +90,13 @@ VLayout {
             font-weight: bold
             height: match_parent
             width: match_parent
-            @on_click: "login"
-            @on_blur: "on_blur"
-            @on_focus: "on_focus"
-            @on_change: "on_change"
-            @on_input: "on_input"
-            @on_clear: "on_clear"
-            @on_select: "on_select"
+            @click: "login"
+            @blur: "on_blur"
+            @focus: "on_focus"
+            @change: "on_change"
+            @input: "on_input"
+            @clear: "on_clear"
+            @select: "on_select"
         }
     }
 }
