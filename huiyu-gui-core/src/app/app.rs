@@ -242,26 +242,24 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        if let Some(window) = self.windows.get(&window_id.into()) {
+                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
                                     if let Ok(mut registry) = widget_registry.lock() {
-                                        registry.handle_mouse_click(pos.x, pos.y);
+                                        registry.handle_mouse_click(pos.x, pos.y, window.render.as_mut());
                                     }
                                 }
                             }
+                            window.draw_dirty();
                         }
                         self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
                         self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<300 {
                             self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
                         }
-                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
-                            window.draw_dirty();
-                        }
                     }
                     ElementState::Released => {
-                        if let Some(window) = self.windows.get(&window_id.into()) {
+                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
                                     if let Ok(mut registry) = widget_registry.lock() {
@@ -269,8 +267,6 @@ impl ApplicationHandler<UserEvent> for Application {
                                     }
                                 }
                             }
-                        }
-                        if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             window.draw_dirty();
                         }
                         self.emit(Event::MouseReleaseEvent(window_id.into(), mouse, pos));

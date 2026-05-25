@@ -111,18 +111,6 @@ impl ViewRegistry {
         self.views.get(&id).map(|v| v.get_widget_registry())
     }
 
-    pub fn trigger_click(&self, view_id: ViewId, handler_name: &str) -> bool {
-        if let Some(view_info) = self.views.get(&view_id) {
-            if let Some(view_ref) = view_info.get_view_ref() {
-                if let Ok(mut view) = view_ref.lock() {
-                    view.on_click(handler_name);
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     pub fn clear(&mut self) {
         self.views.clear();
     }

@@ -4,10 +4,14 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
 
+pub type ClickCallback = Box<dyn FnMut() + Send>;
+
 pub trait Widget: Send {
     fn render(&self, render: &mut dyn Render);
     fn set_position(&mut self, x: f32, y: f32);
     fn set_size(&mut self, width: f32, height: f32);
+    fn get_position(&self) -> (f32, f32);
+    fn get_size(&self) -> (f32, f32);
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
@@ -15,8 +19,7 @@ pub trait Widget: Send {
 
 pub trait Clickable: Widget {
     fn on_click(&mut self);
-    fn get_click_handler(&self) -> Option<&str>;
-    fn set_click_handler(&mut self, handler: String);
+    fn set_click_callback(&mut self, callback: ClickCallback);
 }
 
 pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
@@ -98,30 +101,41 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_click(&mut self, x: f32, y: f32) {
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    let clicked = x >= input.x && x <= input.x + input.width
-                        && y >= input.y && y <= input.y + input.height;
-                    tracing::debug!("Input at ({}, {}) size ({}, {}), clicked={}", 
-                                   input.x, input.y, input.width, input.height, clicked);
-                    input.set_focused(clicked);
-                    if clicked {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                let clicked = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                
+                tracing::debug!("Widget id={}, pos=({}, {}), size=({}, {}), clicked={}", id, wx, wy, ww, wh, clicked);
+                
+                if clicked {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        tracing::debug!("Input clicked, setting cursor from click position");
+                        input.set_focused(true);
+                        input.set_cursor_from_click(x, render);
+                        tracing::debug!("Input cursor set to: {}", input.cursor);
                         self.dirty_widgets.insert(*id);
+                    } else if let Some(clickable) = w.as_clickable() {
+                        if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                            btn.is_pressed = true;
+                        }
+                        self.dirty_widgets.insert(*id);
+                        drop(w);
+                        if let Ok(mut w) = widget.lock() {
+                            if let Some(mut clickable) = w.as_clickable() {
+                                clickable.on_click();
+                            }
+                        }
                     }
-                }
-                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    let clicked = x >= button.x && x <= button.x + button.width
-                        && y >= button.y && y <= button.y + button.height;
-                    tracing::debug!("Button at ({}, {}) size ({}, {}), clicked={}", 
-                                   button.x, button.y, button.width, button.height, clicked);
-                    if clicked {
-                        button.is_pressed = true;
-                        self.dirty_widgets.insert(*id);
-                        if let Some(handler) = button.get_click_handler() {
-                            tracing::info!("Button '{}' clicked, handler: {}", button.label, handler);
+                } else {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_focused {
+                            tracing::debug!("Input lost focus");
+                            input.set_focused(false);
+                            self.dirty_widgets.insert(*id);
                         }
                     }
                 }
@@ -256,11 +270,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.x, layout.y, layout.width, layout.height, &text
             );
             button.set_font_size(font_size);
-            
-            if let Some(handler) = get_attr_string(component, "@click") {
-                tracing::debug!("Button click handler set: {}", handler);
-                button.set_click_handler(handler);
-            }
             
             tracing::debug!("Created Button: text={}, font_size={}", text, font_size);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))

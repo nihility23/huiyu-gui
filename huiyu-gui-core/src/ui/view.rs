@@ -11,6 +11,4 @@ pub trait View: Send {
     fn on_leave(&mut self);
     
     fn get_ui_content(&self) -> &str;
-    
-    fn on_click(&mut self, handler_name: &str);
 }

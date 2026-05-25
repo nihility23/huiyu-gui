@@ -320,6 +320,14 @@ impl Widget for Label {
         self.height = height;
     }
 
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

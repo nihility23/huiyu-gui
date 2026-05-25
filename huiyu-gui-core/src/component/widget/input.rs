@@ -285,6 +285,41 @@ impl Input {
         }
         self.ime_preedit = None;
     }
+
+    pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
+        let border_width = 1.5f32;
+        let text_start_x = self.x + self.padding_left + border_width;
+        let relative_x = click_x - text_start_x + self.scroll_offset;
+        
+        tracing::debug!("set_cursor_from_click: click_x={}, text_start_x={}, scroll_offset={}, relative_x={}", 
+                       click_x, text_start_x, self.scroll_offset, relative_x);
+        
+        if relative_x <= 0.0 {
+            self.cursor = 0;
+            tracing::debug!("set_cursor_from_click: cursor set to 0");
+            return;
+        }
+        
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut best_pos = 0;
+        let mut best_diff = relative_x;
+        
+        for i in 0..=chars.len() {
+            let text_before: String = chars.iter().take(i).collect();
+            let width = render.get_text_width(&text_before, self.font_size);
+            let diff = (relative_x - width).abs();
+            
+            tracing::debug!("position {}: text_before='{}', width={}, diff={}", i, text_before, width, diff);
+            
+            if diff < best_diff {
+                best_diff = diff;
+                best_pos = i;
+            }
+        }
+        
+        self.cursor = best_pos;
+        tracing::debug!("set_cursor_from_click: cursor set to {} (char position)", best_pos);
+    }
 }
 
 impl Input {
@@ -520,6 +555,14 @@ impl Widget for Input {
     fn set_size(&mut self, width: f32, height: f32) {
         self.width = width;
         self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
