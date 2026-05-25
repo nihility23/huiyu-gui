@@ -35,41 +35,25 @@ impl View for Login {
     fn get_ui_content(&self) -> &str {
         &self.ui_name
     }
-
-    async fn on_callback(&mut self, handler_name: &str, event: &Event) {
-        info!("on_callback called: handler={}, event={:?}", handler_name, event);
-
-        match handler_name {
-            "login" => {
-                Self::login().await;
-            }
-            "on_username_changed" => {
-                if let Some(value) = &event.value {
-                    info!("Username value: {}", value);
-                }
-                Self::on_username_changed(self).await;
-            }
-            "on_password_changed" => {
-                if let Some(value) = &event.value {
-                    info!("Password value: {}", value);
-                }
-                Self::on_password_changed(self).await;
-            }
-            _ => {}
-        }
-    }
 }
 
+#[huiyu_gui_macros::view_impl]
 impl Login {
-    pub async fn login() {
+    /// Login callback - no event parameter needed
+    #[callback]
+    pub async fn login(&mut self) {
         info!("Login called");
     }
 
-    pub async fn on_username_changed(&mut self) {
+    /// Username changed callback - receives &Event
+    #[callback]
+    pub async fn on_username_changed(&mut self, _event: &Event) {
         info!("Username changed");
     }
     
-    pub async fn on_password_changed(&mut self) {
+    /// Password changed callback - receives &Event
+    #[callback]
+    pub async fn on_password_changed(&mut self, _event: &Event) {
         info!("Password changed");
     }
 }

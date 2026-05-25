@@ -147,7 +147,7 @@ impl ViewRegistry {
                     let mut view = view_ref.lock().await;
                     tracing::info!("Triggering {:?} handler '{}' for widget {} with value {:?}",
                         event.event_type, handler_name, event.widget_id, event.value);
-                    view.as_mut().on_callback(handler_name, &event).await;
+                    view.handle_callback(handler_name, &event).await;
                     return true;
                 }
             }

@@ -10,15 +10,13 @@ use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use huiyu_gui_ui::tree::locate::LayoutResult;
-use huiyu_gui_ui::tree::tokenizer::Component;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
 use tokio::runtime::Runtime;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, RwLock};
 use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
@@ -191,7 +189,7 @@ impl Application {
                     }
                     
                     {
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
@@ -526,9 +524,10 @@ impl ApplicationHandler<UserEvent> for Application {
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
                             {
-                                let mut win = window.lock().unwrap();
+                                let win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
                                     if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                        drop(win);
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_commit(&text);
                                     }
@@ -543,9 +542,10 @@ impl ApplicationHandler<UserEvent> for Application {
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
                             {
-                                let mut win = window.lock().unwrap();
+                                let win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
                                     if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                        drop(win);
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
                                     }
@@ -585,7 +585,7 @@ impl Application {
                     }
 
                     {
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
