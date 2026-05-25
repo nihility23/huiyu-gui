@@ -14,67 +14,13 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::{WidgetRegistry, WidgetPtr, create_widget};
 use crate::ui::view::View;
+use crate::event::{EventType, Event};
 
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub type ViewId = u64;
 
 pub type ViewRef = Arc<Mutex<Box<dyn View>>>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EventType {
-    Click,
-    Focus,
-    Blur,
-    Change,
-    Input,
-    Clear,
-    Select,
-}
-
-impl EventType {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "click" => Some(EventType::Click),
-            "focus" => Some(EventType::Focus),
-            "blur" => Some(EventType::Blur),
-            "change" => Some(EventType::Change),
-            "input" => Some(EventType::Input),
-            "clear" => Some(EventType::Clear),
-            "select" => Some(EventType::Select),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct CallbackEvent {
-    pub event_type: EventType,
-    pub widget_id: u64,
-    pub value: Option<String>,
-    pub old_value: Option<String>,
-}
-
-impl CallbackEvent {
-    pub fn new(event_type: EventType, widget_id: u64) -> Self {
-        Self {
-            event_type,
-            widget_id,
-            value: None,
-            old_value: None,
-        }
-    }
-
-    pub fn with_value(mut self, value: String) -> Self {
-        self.value = Some(value);
-        self
-    }
-
-    pub fn with_old_value(mut self, old_value: String) -> Self {
-        self.old_value = Some(old_value);
-        self
-    }
-}
 
 pub struct ViewInfo {
     pub id: ViewId,
@@ -186,11 +132,11 @@ impl ViewRegistry {
     }
 
     pub fn trigger_event(&self, view_id: ViewId, widget_id: u64, event_type: EventType) -> bool {
-        let event = CallbackEvent::new(event_type, widget_id);
+        let event = Event::new(event_type, widget_id);
         self.trigger_event_with_callback(view_id, event)
     }
 
-    pub fn trigger_event_with_callback(&self, view_id: ViewId, event: CallbackEvent) -> bool {
+    pub fn trigger_event_with_callback(&self, view_id: ViewId, event: Event) -> bool {
         if let Some(view_info) = self.views.get(&view_id) {
             if let Some(handler_name) = view_info.get_callback_handler(event.widget_id, event.event_type) {
                 if let Some(view_ref) = view_info.get_view_ref() {

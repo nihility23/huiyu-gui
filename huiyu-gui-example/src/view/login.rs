@@ -1,6 +1,6 @@
 use tracing::info;
 use huiyu_gui_core::ui::view::View;
-use huiyu_gui_core::ui::CallbackEvent;
+use huiyu_gui_core::event::Event;
 use huiyu_gui_macros::view;
 
 #[view("index.ui")]
@@ -34,7 +34,7 @@ impl View for Login {
         &self.ui_name
     }
 
-    fn on_callback(&mut self, handler_name: &str, event: &CallbackEvent) {
+    fn on_callback(&mut self, handler_name: &str, event: &Event) {
         info!("on_callback called: handler={}, event={:?}", handler_name, event);
 
         match handler_name {

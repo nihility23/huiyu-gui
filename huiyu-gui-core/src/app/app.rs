@@ -1,28 +1,27 @@
 
 #![allow(static_mut_refs)]
+use crate::common::global::Mouse;
+use crate::component::layout::layout_base::LayoutNode;
+use crate::event::{Event, InnerEvent, Pos};
+use crate::ui::view::View;
+use crate::ui::UiBuilder;
+use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
+use huiyu_gui_common::util::time_util;
+use huiyu_gui_render_tiny_skia::TinySkiaRender;
+use huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui_ui::tree::tokenizer::Component;
 use softbuffer::Surface;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
-use std::path::PathBuf;
 use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::Window as WinitWindow;
 use winit::window::WindowId;
-use huiyu_gui_common::util::time_util;
-use crate::common::global::Mouse;
-use crate::component::layout::layout_base::LayoutNode;
-use crate::event::event::{Event, Pos};
-use crate::ui::UiBuilder;
-use huiyu_gui_ui::tree::tokenizer::Component;
-use huiyu_gui_ui::tree::locate::LayoutResult;
-use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use crate::ui::{WidgetFactory, ViewId, EventType, CallbackEvent};
-use crate::ui::view::View;
-use crate::component::widget::WidgetEvent;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
@@ -30,7 +29,7 @@ static INIT: Once = Once::new();
 pub struct Application {
     windows: HashMap<u64, Window>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
-    event_queue: VecDeque<Event>,
+    event_queue: VecDeque<InnerEvent>,
     last_mouse_pos: Option<Pos>,
     last_mouse_time: Option<u128>,
     start_view: Option<Box<dyn View>>,
@@ -160,20 +159,20 @@ impl Application {
         }
     }
 
-    pub fn emit(&mut self, event:Event){
+    pub fn emit(&mut self, event: InnerEvent) {
         self.event_queue.push_back(event);
     }
 
-    fn deal_events(&mut self){
+    fn deal_events(&mut self) {
         loop { 
             let e = self.event_queue.pop_front();
-            if e.is_none(){
+            if e.is_none() {
                 break;
             }
             self.deal_event(e.unwrap());
         }
     }
-    fn deal_event(&mut self, e:Event){
+    fn deal_event(&mut self, e: InnerEvent) {
         
     }
 }
@@ -227,7 +226,7 @@ impl ApplicationHandler<UserEvent> for Application {
             WindowEvent::CursorMoved { device_id: _, position } => {
                 let pos = Pos::new(position.x as f32, position.y as f32);
                 self.last_mouse_pos = Some(pos.clone());
-                self.emit(Event::MouseMoveEvent(window_id.into(), pos));
+                self.emit(InnerEvent::MouseMoveEvent(window_id.into(), pos));
             }
             WindowEvent::MouseInput {device_id: _, state, button }=>{
                 warn!("click mouse!!!");
@@ -243,7 +242,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 match state {
                     ElementState::Pressed => {
-                        let mut widget_events: Vec<WidgetEvent> = Vec::new();
+                        let mut widget_events: Vec<Event> = Vec::new();
                         if let Some(window) = self.windows.get_mut(&window_id.into()) {
                             if let Some(view_id) = window.view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry(view_id) {
@@ -258,18 +257,15 @@ impl ApplicationHandler<UserEvent> for Application {
                             if let Some(view_id) = window.view_id {
                                 if let Ok(view_registry) = WidgetFactory::get_view_registry().lock() {
                                     for widget_event in widget_events {
-                                        let callback_event = CallbackEvent::new(widget_event.event_type, widget_event.widget_id)
-                                            .with_value(widget_event.value.unwrap_or_default())
-                                            .with_old_value(widget_event.old_value.unwrap_or_default());
-                                        view_registry.trigger_event_with_callback(view_id, callback_event);
+                                        view_registry.trigger_event_with_callback(view_id, widget_event);
                                     }
                                 }
                             }
                         }
-                        self.emit(Event::MousePressedEvent(window_id.into(), mouse, pos.clone()));
-                        self.emit(Event::MouseClickEvent(window_id.into(), mouse, pos.clone()));
+                        self.emit(InnerEvent::MousePressedEvent(window_id.into(), mouse, pos.clone()));
+                        self.emit(InnerEvent::MouseClickEvent(window_id.into(), mouse, pos.clone()));
                         if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis()<300 {
-                            self.emit(Event::MouseDbClickEvent(window_id.into(), mouse, pos));
+                            self.emit(InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos));
                         }
                     }
                     ElementState::Released => {
@@ -283,7 +279,7 @@ impl ApplicationHandler<UserEvent> for Application {
                             }
                             window.draw_dirty();
                         }
-                        self.emit(Event::MouseReleaseEvent(window_id.into(), mouse, pos));
+                        self.emit(InnerEvent::MouseReleaseEvent(window_id.into(), mouse, pos));
                     }
                 }
             }
