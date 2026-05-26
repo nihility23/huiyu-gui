@@ -1,7 +1,7 @@
 Window {
     title: "Huiyu GUI"
-    width: 1800px
-    height: 1600px
+    width: 800px
+    height: 600px
     VLayout {
         width: match_parent
         height: match_parent
@@ -15,7 +15,7 @@ Window {
             background-color: red
             Label {
                 text: "用户名"
-                width: 60px
+                width: 160px
                 height: match_parent
                 font-size: 16px
                 font-family: sans-serif
@@ -37,7 +37,7 @@ Window {
             background-color: red
             Label {
                 text: "密码"
-                width: 60px
+                width: 160px
                 height: match_parent
                 font-size: 16px
                 background-color: red

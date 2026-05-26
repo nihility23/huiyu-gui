@@ -186,7 +186,7 @@ pub enum UiMessage {
     InnerEvent(WindowId, InnerEvent),
     RenderRequest(WindowId),
     RenderDirtyRequest(WindowId),
-    TimerTick,
+    CursorBlinkTick,
     CloseWindow(WindowId),
     UserInput(String),
 }

@@ -89,13 +89,31 @@ impl WidgetRegistry {
         }
     }
 
+    pub fn has_focused_input(&self) -> bool {
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn toggle_cursor_blink(&mut self) {
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if input.is_focused {
-                        input.toggle_cursor();
-                        self.dirty_widgets.insert(*id);
+                        drop(w);
+                        if let Ok(mut w) = widget.lock() {
+                            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                                input.toggle_cursor();
+                                self.dirty_widgets.insert(*id);
+                            }
+                        }
                     }
                 }
             }

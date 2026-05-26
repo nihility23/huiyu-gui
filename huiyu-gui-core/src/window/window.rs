@@ -116,16 +116,6 @@ impl Window {
         buffer.present().unwrap();
         let end_time = start_time.elapsed();
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
-        
-        if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
-            tiny_skia_render.save_pixmap();
-        }
-    }
-
-    pub fn restore_pixmap(&mut self) {
-        if let Some(tiny_skia_render) = self.render.as_any_mut().downcast_mut::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
-            tiny_skia_render.restore_pixmap();
-        }
     }
 
     pub fn resize_surface(&mut self){

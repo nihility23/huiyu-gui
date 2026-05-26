@@ -87,22 +87,20 @@ impl Application {
         
         let windows = self.windows.clone();
         
-        std::thread::spawn(move || {
-            let rt = Runtime::new().unwrap();
-            rt.block_on(async {
-                loop {
-                    while let Some(msg) = ui_receiver.recv().await {
-                        Self::handle_ui_message(&windows, msg).await;
-                    }
+        self.runtime.spawn(async move {
+            loop {
+                while let Some(msg) = ui_receiver.recv().await {
+                    Self::handle_ui_message(&windows, msg).await;
                 }
-            });
+            }
         });
         
-        let timer_sender = ui_sender.clone();
-        std::thread::spawn(move || {
+        let cursor_timer_sender = ui_sender.clone();
+        self.runtime.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(530));
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(530));
-                let _ = timer_sender.send(UiMessage::TimerTick);
+                interval.tick().await;
+                let _ = cursor_timer_sender.send(UiMessage::CursorBlinkTick);
             }
         });
         
@@ -130,7 +128,7 @@ impl Application {
             UiMessage::RenderDirtyRequest(window_id) => {
                 Self::render_dirty_window(windows, window_id).await;
             }
-            UiMessage::TimerTick => {
+            UiMessage::CursorBlinkTick => {
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
@@ -147,13 +145,21 @@ impl Application {
                     };
                     
                     if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let mut registry = widget_registry.lock().unwrap();
-                            registry.toggle_cursor_blink();
+                        let has_focused = if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.has_focused_input()
+                        } else {
+                            false
+                        };
+                        
+                        if has_focused {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                registry.toggle_cursor_blink();
+                            }
+                            Self::render_dirty_window(windows, window_id).await;
                         }
                     }
-                    
-                    Self::render_dirty_window(windows, window_id).await;
                 }
             }
             UiMessage::CloseWindow(window_id) => {
@@ -188,7 +194,6 @@ impl Application {
                     {
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
-                        win.restore_pixmap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.present();

@@ -26,7 +26,6 @@ pub struct TinySkiaRender {
     pixmap: RwLock<Pixmap>,
     font: RwLock<Option<Arc<FontRef<'static>>>>,
     layers: RwLock<Vec<Layer>>,
-    saved_pixmap: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
@@ -57,25 +56,6 @@ impl TinySkiaRender {
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
             font: RwLock::new(font),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
-            saved_pixmap: RwLock::new(None),
-        }
-    }
-
-    pub fn save_pixmap(&self) {
-        if let Ok(mut saved) = self.saved_pixmap.write() {
-            if let Ok(pixmap) = self.pixmap.read() {
-                *saved = Some(pixmap.clone());
-            }
-        }
-    }
-
-    pub fn restore_pixmap(&self) {
-        if let Ok(mut pixmap) = self.pixmap.write() {
-            if let Ok(saved) = self.saved_pixmap.read() {
-                if let Some(ref saved_pixmap) = *saved {
-                    *pixmap = saved_pixmap.clone();
-                }
-            }
         }
     }
 
@@ -553,9 +533,6 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             *pixmap = Pixmap::new(width, height).unwrap();
         }
-        if let Ok(mut saved) = self.saved_pixmap.write() {
-            *saved = None;
-        }
     }
 
     fn clear(&mut self) {
@@ -585,8 +562,6 @@ impl Render for TinySkiaRender {
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         tracing::debug!("TinySkiaRender::render_to_buffer called");
-        
-        self.restore_pixmap();
         
         let text_indices: Vec<usize>;
         {
