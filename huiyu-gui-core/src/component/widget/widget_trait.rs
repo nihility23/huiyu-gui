@@ -307,8 +307,24 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             label.set_font_size(font_size);
             label.set_color(color);
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
                 label.set_background(bg_color);
+            }
+            
+            if let Some(h_align_str) = get_attr_string(component, "h-align") {
+                match h_align_str.to_lowercase().as_str() {
+                    "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
+                    "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
+                    _ => label.set_h_align(crate::component::widget::label::HAlign::Left),
+                }
+            }
+            
+            if let Some(v_align_str) = get_attr_string(component, "v-align") {
+                match v_align_str.to_lowercase().as_str() {
+                    "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
+                    "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
+                    _ => label.set_v_align(crate::component::widget::label::VAlign::Top),
+                }
             }
             
             tracing::debug!("Created Label: text={}, font_size={}", text, font_size);
@@ -398,12 +414,22 @@ fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
             _ => None,
         }
     } else {
-        match value {
+        match value.to_lowercase().as_str() {
             "red" => Some(Color::rgb(255, 0, 0)),
             "green" => Some(Color::rgb(0, 255, 0)),
             "blue" => Some(Color::rgb(0, 0, 255)),
             "white" => Some(Color::rgb(255, 255, 255)),
             "black" => Some(Color::rgb(0, 0, 0)),
+            "yellow" => Some(Color::rgb(255, 255, 0)),
+            "cyan" => Some(Color::rgb(0, 255, 255)),
+            "magenta" => Some(Color::rgb(255, 0, 255)),
+            "orange" => Some(Color::rgb(255, 165, 0)),
+            "purple" => Some(Color::rgb(128, 0, 128)),
+            "pink" => Some(Color::rgb(255, 192, 203)),
+            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
+            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
+            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
+            "brown" => Some(Color::rgb(165, 42, 42)),
             "transparent" => Some(Color::rgba(0, 0, 0, 0)),
             _ => None,
         }

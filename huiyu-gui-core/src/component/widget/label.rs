@@ -12,10 +12,17 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::Widget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextAlign {
+pub enum HAlign {
     Left,
     Center,
     Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VAlign {
+    Top,
+    Center,
+    Bottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +38,8 @@ pub struct Label {
     pub background_color: Option<Color>,
     pub font_size: f32,
     pub font_weight: FontWeight,
-    pub text_align: TextAlign,
+    pub h_align: HAlign,
+    pub v_align: VAlign,
     pub multiline: bool,
     pub auto_size: bool,
     pub visible: bool,
@@ -56,7 +64,8 @@ impl Label {
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
-            text_align: TextAlign::Left,
+            h_align: HAlign::Left,
+            v_align: VAlign::Center,
             multiline: false,
             auto_size: true,
             visible: true,
@@ -72,7 +81,8 @@ impl Label {
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
-            text_align: TextAlign::Left,
+            h_align: HAlign::Left,
+            v_align: VAlign::Center,
             multiline: false,
             auto_size: false,
             visible: true,
@@ -114,8 +124,12 @@ impl Label {
         self.font_weight = weight;
     }
 
-    pub fn set_text_align(&mut self, align: TextAlign) {
-        self.text_align = align;
+    pub fn set_h_align(&mut self, align: HAlign) {
+        self.h_align = align;
+    }
+
+    pub fn set_v_align(&mut self, align: VAlign) {
+        self.v_align = align;
     }
 
     pub fn set_multiline(&mut self, multiline: bool) {
@@ -187,12 +201,19 @@ impl Label {
         use huiyu_gui_ui::style::font::Font;
         
         let text_width = render.get_text_width(&self.text, self.font_size);
-        let text_x = match self.text_align {
-            TextAlign::Left => self.x,
-            TextAlign::Center => self.x + (self.width - text_width) / 2.0,
-            TextAlign::Right => self.x + self.width - text_width,
+        let text_height = self.font_size;
+        
+        let text_x = match self.h_align {
+            HAlign::Left => self.x,
+            HAlign::Center => self.x + (self.width - text_width) / 2.0,
+            HAlign::Right => self.x + self.width - text_width,
         };
-        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
+        
+        let text_y = match self.v_align {
+            VAlign::Top => self.y + text_height * 0.8,
+            VAlign::Center => self.y + (self.height - text_height) / 2.0 + text_height * 0.8,
+            VAlign::Bottom => self.y + self.height - text_height * 0.2,
+        };
 
         if matches!(self.font_weight, FontWeight::Bold) {
             let shadow_color = Color::rgba(
@@ -218,15 +239,22 @@ impl Label {
         
         let lines: Vec<&str> = self.text.split('\n').collect();
         let line_height = self.font_size + 4.0;
+        let total_text_height = lines.len() as f32 * line_height;
+        
+        let start_y = match self.v_align {
+            VAlign::Top => self.y,
+            VAlign::Center => self.y + (self.height - total_text_height) / 2.0,
+            VAlign::Bottom => self.y + self.height - total_text_height,
+        };
 
         for (i, line) in lines.iter().enumerate() {
-            let line_y = self.y + (i as f32) * line_height + self.font_size + 2.0;
+            let line_y = start_y + (i as f32) * line_height + self.font_size * 0.8;
             let line_width = render.get_text_width(line, self.font_size);
 
-            let text_x = match self.text_align {
-                TextAlign::Left => self.x,
-                TextAlign::Center => self.x + (self.width - line_width) / 2.0,
-                TextAlign::Right => self.x + self.width - line_width,
+            let text_x = match self.h_align {
+                HAlign::Left => self.x,
+                HAlign::Center => self.x + (self.width - line_width) / 2.0,
+                HAlign::Right => self.x + self.width - line_width,
             };
 
             if matches!(self.font_weight, FontWeight::Bold) {

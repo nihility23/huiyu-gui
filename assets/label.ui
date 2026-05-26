@@ -16,6 +16,7 @@ Window {
                 h-align: center
                 v-align: center
                 width: match_parent
+                background-color: green
                 height: 0
                 weight: 1
             }
@@ -26,6 +27,7 @@ Window {
                 h-align: left
                 v-align: top
                 width: match_parent
+                background-color: yellow
                 height: 0
                 weight: 1
 
@@ -37,6 +39,7 @@ Window {
                 h-align: right
                 v-align: top
                 width: match_parent
+                background-color: yellow
                 height: 0
                 weight: 1
     
@@ -47,6 +50,7 @@ Window {
                 color: red
                 h-align: left
                 v-align: bottom
+                background-color: yellow
                 width: match_parent
                 height: 0
                 weight: 1
