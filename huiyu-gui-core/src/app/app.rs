@@ -4,7 +4,6 @@ use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::{Event, InnerEvent, Pos, UiMessage};
 use crate::ui::view::View;
-use crate::ui::UiBuilder;
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -12,7 +11,6 @@ use huiyu_gui_render_tiny_skia::TinySkiaRender;
 use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
 use softbuffer::Surface;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
 use tokio::runtime::Runtime;
@@ -372,35 +370,7 @@ impl Application {
             warn!("Loading UI from View with {} windows, view_id: {}", multi_result.windows.len(), view_id);
             self.window_definitions = multi_result.windows;
         } else {
-            let ui_path = PathBuf::from("../../../huiyu-gui-example/assets/index.ui");
-            
-            if ui_path.exists() {
-                match UiBuilder::parse_file(&ui_path) {
-                    Ok(components) => {
-                        warn!("Successfully parsed UI file with {} components", components.len());
-                        let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-                        
-                        if multi_result.windows.is_empty() {
-                            warn!("No Window tags found, using default window");
-                            let default_config = WindowConfig::new();
-                            let default_window = WindowDefinition {
-                                config: default_config,
-                                components: components,
-                                layouts: multi_result.non_window_layouts,
-                            };
-                            self.window_definitions.push(default_window);
-                        } else {
-                            warn!("Found {} Window tags", multi_result.windows.len());
-                            self.window_definitions = multi_result.windows;
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to parse UI file: {}", e);
-                    }
-                }
-            } else {
-                warn!("UI file not found at {:?}", ui_path);
-            }
+            panic!("start_view is required. Call app.set_start_view() before running the application.");
         }
     }
 }

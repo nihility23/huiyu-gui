@@ -1,7 +1,7 @@
 Window {
     title: "Huiyu GUI"
-    width: 800px
-    height: 600px
+    width: 1800px
+    height: 1600px
     VLayout {
         width: match_parent
         height: match_parent
