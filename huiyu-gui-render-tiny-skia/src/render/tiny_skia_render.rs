@@ -553,6 +553,9 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             *pixmap = Pixmap::new(width, height).unwrap();
         }
+        if let Ok(mut saved) = self.saved_pixmap.write() {
+            *saved = None;
+        }
     }
 
     fn clear(&mut self) {
@@ -648,6 +651,10 @@ impl Render for TinySkiaRender {
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
 }

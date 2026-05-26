@@ -1,5 +1,4 @@
 
-
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
@@ -10,6 +9,7 @@ use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
+use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::Window as WinitWindow;
+use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
 
 static mut APP: Option<Application> = None;
@@ -39,7 +39,7 @@ pub struct Application {
     last_mouse_pos: Option<Pos>,
     last_mouse_time: Option<u128>,
     start_view: Option<Box<dyn View>>,
-    view_id: Option<ViewId>,
+    window_definitions: Vec<WindowDefinition>,
 }
 
 impl Application {
@@ -52,7 +52,7 @@ impl Application {
             last_mouse_pos: None,
             last_mouse_time: None,
             start_view: None,
-            view_id: None,
+            window_definitions: Vec::new(),
         }
     }
     
@@ -84,35 +84,32 @@ impl Application {
         let proxy = Arc::new(event_loop.create_proxy());
         self.event_loop_proxy = Some(proxy.clone());
         
-        let (ui_sender, ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+        let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
         self.ui_sender = Some(ui_sender.clone());
         
         let windows = self.windows.clone();
         
-        // Use tokio::spawn instead of std::thread::spawn for UI message handling
-        self.runtime.spawn(async move {
-            Self::handle_ui_loop(windows, ui_receiver).await;
+        std::thread::spawn(move || {
+            let rt = Runtime::new().unwrap();
+            rt.block_on(async {
+                loop {
+                    while let Some(msg) = ui_receiver.recv().await {
+                        Self::handle_ui_message(&windows, msg).await;
+                    }
+                }
+            });
         });
         
-        // Use tokio::time::interval instead of std::thread::sleep for cursor blink timer
-        let timer_proxy = proxy.clone();
-        self.runtime.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(530));
+        let timer_sender = ui_sender.clone();
+        std::thread::spawn(move || {
             loop {
-                interval.tick().await;
-                // Only send via winit proxy to trigger redraw on main thread
-                let _ = timer_proxy.send_event(UserEvent::TimerTick(0));
+                std::thread::sleep(std::time::Duration::from_millis(530));
+                let _ = timer_sender.send(UiMessage::TimerTick);
             }
         });
         
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
-    }
-
-    async fn handle_ui_loop(windows: WindowMap, mut ui_receiver: UiReceiver) {
-        while let Some(msg) = ui_receiver.recv().await {
-            Self::handle_ui_message(&windows, msg).await;
-        }
     }
 
     async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
@@ -184,13 +181,16 @@ impl Application {
                     {
                         let registry = widget_registry.lock().unwrap();
                         if registry.get_dirty_widgets().is_empty() {
+                            tracing::debug!("No dirty widgets for window {}", window_id);
                             return;
                         }
+                        tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
                     }
                     
                     {
-                        let registry = widget_registry.lock().unwrap();
+                        let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
+                        win.restore_pixmap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.present();
@@ -211,12 +211,40 @@ impl Application {
         self.start_view = Some(Box::new(view));
     }
 
-    pub fn get_view_id(&self) -> Option<ViewId> {
-        self.view_id
-    }
-
     pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
+    }
+
+    async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
+        let windows_read = windows.read().await;
+        if let Some(window) = windows_read.get(&window_id) {
+            let view_id = {
+                let win = window.lock().unwrap();
+                win.view_id
+            };
+            
+            if let Some(view_id) = view_id {
+                let view_registry = WidgetFactory::get_view_registry();
+                let view_reg = view_registry.lock().await;
+                if let Some(view_info) = view_reg.get(view_id) {
+                    let components = view_info.components.clone();
+                    drop(view_reg);
+                    drop(windows_read);
+                    
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &components, new_width as u32, new_height as u32
+                    );
+                    
+                    WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+                    
+                    let windows_read = windows.read().await;
+                    if let Some(window) = windows_read.get(&window_id) {
+                        let mut win = window.lock().unwrap();
+                        win.draw();
+                    }
+                }
+            }
+        }
     }
 
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
@@ -328,32 +356,50 @@ impl Application {
         }
     }
 
-    fn load_ui(&mut self) -> Option<ViewId> {
+    fn load_ui(&mut self) {
         if let Some(view) = self.start_view.take() {
+            let ui_content = view.get_ui_content();
+            let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+            
+            if components.is_empty() || components[0].tag != "Window" {
+                panic!("start_view root must be Window tag, but found: {}", 
+                    if components.is_empty() { "empty" } else { &components[0].tag });
+            }
+            
+            let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+            
             let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
-            warn!("Loading UI from View, view_id: {}", view_id);
-            Some(view_id)
+            warn!("Loading UI from View with {} windows, view_id: {}", multi_result.windows.len(), view_id);
+            self.window_definitions = multi_result.windows;
         } else {
-            let ui_path = PathBuf::from("assets/index.ui");
+            let ui_path = PathBuf::from("../../../huiyu-gui-example/assets/index.ui");
             
             if ui_path.exists() {
                 match UiBuilder::parse_file(&ui_path) {
                     Ok(components) => {
                         warn!("Successfully parsed UI file with {} components", components.len());
-                        let layout_results = UiBuilder::locate(&components);
-                        let view_id = self.runtime.block_on(
-                            WidgetFactory::register_view_with_components("index.ui".to_string(), components, layout_results)
-                        );
-                        Some(view_id)
+                        let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+                        
+                        if multi_result.windows.is_empty() {
+                            warn!("No Window tags found, using default window");
+                            let default_config = WindowConfig::new();
+                            let default_window = WindowDefinition {
+                                config: default_config,
+                                components: components,
+                                layouts: multi_result.non_window_layouts,
+                            };
+                            self.window_definitions.push(default_window);
+                        } else {
+                            warn!("Found {} Window tags", multi_result.windows.len());
+                            self.window_definitions = multi_result.windows;
+                        }
                     }
                     Err(e) => {
                         warn!("Failed to parse UI file: {}", e);
-                        None
                     }
                 }
             } else {
                 warn!("UI file not found at {:?}", ui_path);
-                None
             }
         }
     }
@@ -362,50 +408,131 @@ impl Application {
 #[derive(Debug)]
 pub enum UserEvent {
     UserInput(String),
-    TimerTick(u32),
     CloseWindow(u64),
 }
 
 impl ApplicationHandler<UserEvent> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         warn!("create window");
-        let win = event_loop.create_window(WinitWindow::default_attributes()).unwrap();
-        let arc_win = Arc::new(win);
-        arc_win.set_ime_allowed(true);
-        let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+
+        self.load_ui();
         
-        let view_id = self.load_ui();
+        let window_defs = std::mem::take(&mut self.window_definitions);
         
-        if let Some(vid) = view_id {
-            warn!("View loaded with id: {}", vid);
-            self.view_id = Some(vid);
+        for window_def in window_defs {
+            let view_id = self.runtime.block_on(
+                WidgetFactory::register_view_with_components(
+                    window_def.config.title.clone(),
+                    window_def.components.clone(),
+                    window_def.layouts.clone()
+                )
+            );
+            warn!("Created view {} for window '{}'", view_id, window_def.config.title);
+            
+            let win_width = window_def.config.width;
+            let win_height = window_def.config.height;
+
+            let mut window_attrs = WinitWindow::default_attributes()
+                .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+
+            if !window_def.config.title.is_empty() {
+                window_attrs = window_attrs.with_title(&window_def.config.title);
+            }
+            
+            if window_def.config.x >= 0 && window_def.config.y >= 0 {
+                window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
+                    window_def.config.x,
+                    window_def.config.y
+                ));
+            }
+            
+            if window_def.config.min_width > 0 || window_def.config.min_height > 0 {
+                let min_w = if window_def.config.min_width > 0 { window_def.config.min_width } else { 1 };
+                let min_h = if window_def.config.min_height > 0 { window_def.config.min_height } else { 1 };
+                window_attrs = window_attrs.with_min_inner_size(winit::dpi::PhysicalSize::new(min_w, min_h));
+            }
+            
+            if window_def.config.max_width > 0 && window_def.config.max_height > 0 {
+                window_attrs = window_attrs.with_max_inner_size(winit::dpi::PhysicalSize::new(window_def.config.max_width, window_def.config.max_height));
+            }
+            
+            if !window_def.config.resizable {
+                window_attrs = window_attrs.with_resizable(false);
+            }
+            
+            let mut buttons = WindowButtons::empty();
+            if window_def.config.minimizable {
+                buttons |= WindowButtons::MINIMIZE;
+            }
+            if window_def.config.maximizable {
+                buttons |= WindowButtons::MAXIMIZE;
+            }
+            if window_def.config.closeable {
+                buttons |= WindowButtons::CLOSE;
+            }
+            window_attrs = window_attrs.with_enabled_buttons(buttons);
+            
+            if !window_def.config.decorations {
+                window_attrs = window_attrs.with_decorations(false);
+            }
+            
+            if window_def.config.transparent {
+                window_attrs = window_attrs.with_transparent(true);
+            }
+            
+            if window_def.config.always_on_top {
+                window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+            }
+            
+            if window_def.config.maximized {
+                window_attrs = window_attrs.with_maximized(true);
+            }
+            
+            if !window_def.config.visible {
+                window_attrs = window_attrs.with_visible(false);
+            }
+            
+            if window_def.config.fullscreen {
+                if let Some(monitor) = event_loop.primary_monitor() {
+                    window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
+                }
+            }
+            
+            window_attrs = window_attrs.with_active(window_def.config.focused);
+
+            let win = event_loop.create_window(window_attrs).unwrap();
+            let arc_win = Arc::new(win);
+            arc_win.set_ime_allowed(true);
+            let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+            
+            let window_attr = WindowAttr::from_window_config(&window_def.config);
+
+            let win = Window {
+                winit_window: arc_win.clone(),
+                surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                window_attr,
+                render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                root: LayoutNode::None,
+                view_id: Some(view_id),
+            };
+            
+            let window_id: u64 = arc_win.id().into();
+            let win = Arc::new(std::sync::Mutex::new(win));
+            
+            {
+                let mut win_guard = win.lock().unwrap();
+                win_guard.draw();
+            }
+            
+            if let Some(sender) = &self.ui_sender {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
+            
+            self.runtime.block_on(async {
+                let mut windows = self.windows.write().await;
+                windows.insert(window_id, win);
+            });
         }
-        
-        let win = Window {
-            winit_window: arc_win.clone(),
-            surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
-            window_attr: WindowAttr::new(),
-            render: Box::new(TinySkiaRender::new(800, 600)),
-            root: LayoutNode::None,
-            view_id: self.view_id,
-        };
-        
-        let window_id: u64 = arc_win.id().into();
-        let win = Arc::new(std::sync::Mutex::new(win));
-        
-        {
-            let mut win_guard = win.lock().unwrap();
-            win_guard.draw();
-        }
-        
-        if let Some(sender) = &self.ui_sender {
-            let _ = sender.send(UiMessage::RenderRequest(window_id));
-        }
-        
-        self.runtime.block_on(async {
-            let mut windows = self.windows.write().await;
-            windows.insert(window_id, win);
-        });
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -413,34 +540,6 @@ impl ApplicationHandler<UserEvent> for Application {
             UserEvent::UserInput(input) => {
                 if let Some(sender) = &self.ui_sender {
                     let _ = sender.send(UiMessage::UserInput(input));
-                }
-            }
-            UserEvent::TimerTick(_tick_time) => {
-                // Handle cursor blink directly on main thread to avoid double-toggle issue
-                let window_keys: Vec<u64> = {
-                    let windows = self.windows.blocking_read();
-                    windows.keys().copied().collect()
-                };
-                
-                for window_id in window_keys {
-                    let view_id = {
-                        let windows = self.windows.blocking_read();
-                        if let Some(window) = windows.get(&window_id) {
-                            let win = window.lock().unwrap();
-                            win.view_id
-                        } else {
-                            None
-                        }
-                    };
-                    
-                    if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let mut registry = widget_registry.lock().unwrap();
-                            registry.toggle_cursor_blink();
-                        }
-                    }
-                    
-                    self.render_dirty_window_sync(window_id);
                 }
             }
             UserEvent::CloseWindow(window_id) => {
@@ -476,6 +575,17 @@ impl ApplicationHandler<UserEvent> for Application {
                         win.draw();
                     }
                 });
+            }
+            WindowEvent::Resized(physical_size) => {
+                let new_width = physical_size.width as f32;
+                let new_height = physical_size.height as f32;
+                
+                if new_width == 0.0 || new_height == 0.0 {
+                    return;
+                }
+                
+                let wid: u64 = window_id.into();
+                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, new_width, new_height));
             }
             WindowEvent::CursorMoved { device_id: _, position } => {
                 let pos = Pos::new(position.x as f32, position.y as f32);
@@ -524,17 +634,16 @@ impl ApplicationHandler<UserEvent> for Application {
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
                             {
-                                let win = window.lock().unwrap();
+                                let mut win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
                                     if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                        drop(win);
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_commit(&text);
                                     }
                                 }
                             }
                             drop(windows);
-                            self.render_dirty_window_sync(window_id);
+                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
                         }
                     }
                     Ime::Preedit(text, _cursor) => {
@@ -542,17 +651,16 @@ impl ApplicationHandler<UserEvent> for Application {
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
                             {
-                                let win = window.lock().unwrap();
+                                let mut win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
                                     if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                        drop(win);
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
                                     }
                                 }
                             }
                             drop(windows);
-                            self.render_dirty_window_sync(window_id);
+                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
                         }
                     }
                     _ => {}
@@ -563,39 +671,5 @@ impl ApplicationHandler<UserEvent> for Application {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-    }
-}
-
-impl Application {
-    fn render_dirty_window_sync(&self, window_id: u64) {
-        let windows = self.windows.blocking_read();
-        if let Some(window) = windows.get(&window_id) {
-            let view_id = {
-                let win = window.lock().unwrap();
-                win.view_id
-            };
-
-            if let Some(view_id) = view_id {
-                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                    {
-                        let registry = widget_registry.lock().unwrap();
-                        if registry.get_dirty_widgets().is_empty() {
-                            return;
-                        }
-                    }
-
-                    {
-                        let registry = widget_registry.lock().unwrap();
-                        let mut win = window.lock().unwrap();
-                        registry.update_scroll_offsets(win.render.as_mut());
-                        registry.render_dirty_widgets(win.render.as_mut());
-                        win.present();
-                    }
-
-                    let mut registry = widget_registry.lock().unwrap();
-                    registry.clear_dirty();
-                }
-            }
-        }
     }
 }

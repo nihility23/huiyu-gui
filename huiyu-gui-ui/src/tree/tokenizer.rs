@@ -22,6 +22,7 @@ pub enum AttrValue {
     WrapContent,
     Weight(i32),                    // 权重值
     Interpolation(String),         // 如 {{username}}
+    Bool(bool),                    // 布尔值
 }
 
 // ======================== 2. 词法分析 (Tokenizer) ========================
@@ -41,6 +42,7 @@ enum Token {
     InterpolationStart,     // {{
     InterpolationEnd,       // }}
     Url(String),            // url(...) 里的内容
+    Bool(bool),             // 布尔值
 }
 
 struct Tokenizer<'a> {
@@ -360,11 +362,11 @@ impl Parser {
             if let Some(Token::Ident(s)) = self.peek() {
                 if s == "true" {
                     self.consume();
-                    return (key, AttrValue::String("true".to_string()));
+                    return (key, AttrValue::Bool(true));
                 }
                 if s == "false" {
                     self.consume();
-                    return (key, AttrValue::String("false".to_string()));
+                    return (key, AttrValue::Bool(false));
                 }
             }
             self.parse_attr_value()

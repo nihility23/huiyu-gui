@@ -1,5 +1,5 @@
 use huiyu_gui_ui::tree::tokenizer::{parse_layout, Component, AttrValue};
-use huiyu_gui_ui::tree::locate::{locate, LayoutResult};
+use huiyu_gui_ui::tree::locate::{locate, locate_with_window_config, locate_with_window_config_and_size, LayoutResult, LocateResult};
 use huiyu_gui_ui::style::color::Color;
 use std::path::Path;
 use std::fs;
@@ -19,6 +19,14 @@ impl UiBuilder {
 
     pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
         locate(tree)
+    }
+
+    pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
+        locate_with_window_config(tree)
+    }
+
+    pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
+        locate_with_window_config_and_size(tree, width, height)
     }
 
     pub fn build_from_file(path: &Path) -> Result<Vec<LayoutResult>, String> {

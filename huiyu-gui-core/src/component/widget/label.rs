@@ -192,7 +192,7 @@ impl Label {
             TextAlign::Center => self.x + (self.width - text_width) / 2.0,
             TextAlign::Right => self.x + self.width - text_width,
         };
-        let text_y = self.y + self.height / 2.0;
+        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
 
         if matches!(self.font_weight, FontWeight::Bold) {
             let shadow_color = Color::rgba(

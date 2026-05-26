@@ -406,7 +406,7 @@ impl Input {
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
 
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
-        let text_y = self.y + (self.height + self.font_size) / 2.0 - self.padding_top;
+        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
 
         let clip_rect = Rect::new(
             self.x + border_width,

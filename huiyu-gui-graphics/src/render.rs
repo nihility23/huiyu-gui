@@ -12,4 +12,6 @@ pub trait Render: Send + Sync {
     fn render_to_buffer(&mut self, buffer: &mut [u32]);
     
     fn as_any(&self) -> &dyn std::any::Any;
+    
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }

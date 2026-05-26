@@ -3,6 +3,143 @@ use crate::tree::tokenizer::{AttrValue, Component};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug, Clone, Default)]
+pub struct WindowConfig {
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub resizable: bool,
+    pub minimizable: bool,
+    pub maximizable: bool,
+    pub closeable: bool,
+    pub decorations: bool,
+    pub transparent: bool,
+    pub always_on_top: bool,
+    pub maximized: bool,
+    pub visible: bool,
+    pub fullscreen: bool,
+    pub focused: bool,
+}
+
+impl WindowConfig {
+    pub fn new() -> Self {
+        Self {
+            title: String::new(),
+            width: 800,
+            height: 600,
+            x: -1,
+            y: -1,
+            min_width: 0,
+            min_height: 0,
+            max_width: 0,
+            max_height: 0,
+            resizable: true,
+            minimizable: true,
+            maximizable: true,
+            closeable: true,
+            decorations: true,
+            transparent: false,
+            always_on_top: false,
+            maximized: false,
+            visible: true,
+            fullscreen: false,
+            focused: true,
+        }
+    }
+
+    pub fn from_component(component: &Component) -> Self {
+        let mut config = Self::new();
+        
+        if let Some(AttrValue::String(title)) = component.attributes.get("title") {
+            config.title = title.clone();
+        }
+        if let Some(AttrValue::Number(width, _)) = component.attributes.get("width") {
+            config.width = *width as u32;
+        }
+        if let Some(AttrValue::Number(height, _)) = component.attributes.get("height") {
+            config.height = *height as u32;
+        }
+        if let Some(AttrValue::Number(x, _)) = component.attributes.get("x") {
+            config.x = *x as i32;
+        }
+        if let Some(AttrValue::Number(y, _)) = component.attributes.get("y") {
+            config.y = *y as i32;
+        }
+        if let Some(AttrValue::Number(min_width, _)) = component.attributes.get("min_width") {
+            config.min_width = *min_width as u32;
+        }
+        if let Some(AttrValue::Number(min_height, _)) = component.attributes.get("min_height") {
+            config.min_height = *min_height as u32;
+        }
+        if let Some(AttrValue::Number(max_width, _)) = component.attributes.get("max_width") {
+            config.max_width = *max_width as u32;
+        }
+        if let Some(AttrValue::Number(max_height, _)) = component.attributes.get("max_height") {
+            config.max_height = *max_height as u32;
+        }
+        if let Some(AttrValue::Bool(resizable)) = component.attributes.get("resizable") {
+            config.resizable = *resizable;
+        }
+        if let Some(AttrValue::Bool(minimizable)) = component.attributes.get("minimizable") {
+            config.minimizable = *minimizable;
+        }
+        if let Some(AttrValue::Bool(maximizable)) = component.attributes.get("maximizable") {
+            config.maximizable = *maximizable;
+        }
+        if let Some(AttrValue::Bool(closeable)) = component.attributes.get("closeable") {
+            config.closeable = *closeable;
+        }
+        if let Some(AttrValue::Bool(decorations)) = component.attributes.get("decorations") {
+            config.decorations = *decorations;
+        }
+        if let Some(AttrValue::Bool(transparent)) = component.attributes.get("transparent") {
+            config.transparent = *transparent;
+        }
+        if let Some(AttrValue::Bool(always_on_top)) = component.attributes.get("always_on_top") {
+            config.always_on_top = *always_on_top;
+        }
+        if let Some(AttrValue::Bool(maximized)) = component.attributes.get("maximized") {
+            config.maximized = *maximized;
+        }
+        if let Some(AttrValue::Bool(visible)) = component.attributes.get("visible") {
+            config.visible = *visible;
+        }
+        if let Some(AttrValue::Bool(fullscreen)) = component.attributes.get("fullscreen") {
+            config.fullscreen = *fullscreen;
+        }
+        if let Some(AttrValue::Bool(focused)) = component.attributes.get("focused") {
+            config.focused = *focused;
+        }
+        
+        config
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocateResult {
+    pub layouts: Vec<LayoutResult>,
+    pub window_config: Option<WindowConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowDefinition {
+    pub config: WindowConfig,
+    pub components: Vec<Component>,
+    pub layouts: Vec<LayoutResult>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MultiWindowResult {
+    pub windows: Vec<WindowDefinition>,
+    pub non_window_layouts: Vec<LayoutResult>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LayoutResult {
     pub id: u64,
@@ -37,6 +174,156 @@ pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
         results.push(result);
     }
     results
+}
+
+pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
+    let mut window_config: Option<WindowConfig> = None;
+    let mut results = Vec::new();
+    
+    println!("=== Layout Results with Window Config ===");
+    for (i, component) in tree.iter().enumerate() {
+        if component.tag == "Window" {
+            window_config = Some(WindowConfig::from_component(component));
+            
+            for (child_idx, child) in component.children.iter().enumerate() {
+                let context = LayoutContext {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_width: if let Some(ref config) = window_config { config.width as f32 } else { 800.0 },
+                    parent_height: if let Some(ref config) = window_config { config.height as f32 } else { 600.0 },
+                    parent_padding: (0.0, 0.0, 0.0, 0.0),
+                };
+                let result = locate_component(child, &context, child_idx, 0);
+                results.push(result);
+            }
+            break;
+        } else {
+            let context = LayoutContext {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_width: 800.0,
+                parent_height: 600.0,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let result = locate_component(component, &context, i, 0);
+            results.push(result);
+        }
+    }
+    
+    LocateResult {
+        layouts: results,
+        window_config,
+    }
+}
+
+pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
+    let mut window_config: Option<WindowConfig> = None;
+    let mut results = Vec::new();
+    
+    println!("=== Layout Results with Window Config and Size ===");
+    for (i, component) in tree.iter().enumerate() {
+        if component.tag == "Window" {
+            let mut config = WindowConfig::from_component(component);
+            if config.width == 800 && width != 800 {
+                config.width = width;
+            }
+            if config.height == 600 && height != 600 {
+                config.height = height;
+            }
+            window_config = Some(config);
+            
+            for (child_idx, child) in component.children.iter().enumerate() {
+                let context = LayoutContext {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_width: if let Some(ref config) = window_config { config.width as f32 } else { width as f32 },
+                    parent_height: if let Some(ref config) = window_config { config.height as f32 } else { height as f32 },
+                    parent_padding: (0.0, 0.0, 0.0, 0.0),
+                };
+                let result = locate_component(child, &context, child_idx, 0);
+                results.push(result);
+            }
+            break;
+        } else {
+            let context = LayoutContext {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_width: width as f32,
+                parent_height: height as f32,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let result = locate_component(component, &context, i, 0);
+            results.push(result);
+        }
+    }
+    
+    LocateResult {
+        layouts: results,
+        window_config,
+    }
+}
+
+pub fn locate_with_size(components: &[Component], width: u32, height: u32) -> Vec<LayoutResult> {
+    let mut results = Vec::new();
+    
+    for (i, component) in components.iter().enumerate() {
+        let context = LayoutContext {
+            parent_x: 0.0,
+            parent_y: 0.0,
+            parent_width: width as f32,
+            parent_height: height as f32,
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
+        };
+        let result = locate_component(component, &context, i, 0);
+        results.push(result);
+    }
+    
+    results
+}
+
+pub fn locate_multi_window(tree: &Vec<Component>) -> MultiWindowResult {
+    let mut windows = Vec::new();
+    let mut non_window_layouts = Vec::new();
+    
+    for component in tree.iter() {
+        if component.tag == "Window" {
+            let config = WindowConfig::from_component(component);
+            let mut layouts = Vec::new();
+            
+            for (child_idx, child) in component.children.iter().enumerate() {
+                let context = LayoutContext {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_width: config.width as f32,
+                    parent_height: config.height as f32,
+                    parent_padding: (0.0, 0.0, 0.0, 0.0),
+                };
+                let result = locate_component(child, &context, child_idx, 0);
+                layouts.push(result);
+            }
+            
+            windows.push(WindowDefinition {
+                config,
+                components: component.children.clone(),
+                layouts,
+            });
+        } else {
+            let context = LayoutContext {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_width: 800.0,
+                parent_height: 600.0,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let result = locate_component(component, &context, non_window_layouts.len(), 0);
+            non_window_layouts.push(result);
+        }
+    }
+    
+    MultiWindowResult {
+        windows,
+        non_window_layouts,
+    }
 }
 
 fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
@@ -508,7 +795,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             if dimension == "width" { 
                 200.0 + margins.0 + margins.2 
             } else { 
-                font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 
+                font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 16.0
             }
         }
         "Button" => {

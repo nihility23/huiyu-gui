@@ -1,106 +1,90 @@
-VLayout {
-    width: 600px
-    height: 400px
-    padding: 10
-    space: 10
-    background: blue
-    HLayout {
+Window {
+    title: "Huiyu GUI"
+    width: 800px
+    height: 600px
+    VLayout {
         width: match_parent
-        height: 0
-        weight: 1
-        border: 1px solid red
-        background: url("assests/b.png")
-        Label {
-            text: "用户名"
-            width: 150px
-            height: match_parent
-            font-size: 16px
-            font-family: sans-serif
-            font-weight: bold
-            background: url(assests/b.png)
+        height: match_parent
+        padding: 20
+        background-color: blue
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            border: 1px solid black
+            background-color: red
+            Label {
+                text: "用户名"
+                width: 60px
+                height: match_parent
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                background-color: red
             }
-        Input {
-            placeholder:"请输入姓名"
-            value: {{username}}
-            height: match_parent
-            width: match_parent
-            placeholder-font-family: sans-serif
-            placeholder-font-weight: bold
-            placeholder-font-size: 16px
-            placeholder-font-color: #222
-            color: blue,
-            font-size: 16px
-            font-family: sans-serif
-            font-weight: bold
-            font-color: blue
-            prefix-icon:url(a.png)
-            prefix-icon-width: 16px;
-            prefix-icon-height: 16px;
-            suffix-icon:url(a.png)
-            suffix-icon-width: 16px;
-            suffix-icon-height: 16px;
-            clearable:true
-            readonly: false
-            @blur: "on_blur_username"
-            @focus: "on_focus_username"
-            @change: "on_change_username"
-            @input: "on_input_username"
-        }
-    }
-    HLayout {
-        width: match_parent
-        height: 0
-        weight: 1
-        border: 1px solid red
-        Label {
-            text: "密码"
-            font-size: 16px
-            width: 150px
-            height: match_parent
+            Input {
+                placeholder: "请输入姓名"
+                value: {{username}}
+                width: match_parent
+                height: match_parent
             }
-        Input {
-            value: {{password}}
-            height: match_parent
-            width: match_parent
-            placeholder:"请输入密码"
-            placeholder-font-family: sans-serif
-            placeholder-font-weight: bold
-            placeholder-font-size: 16px
-            placeholder-font-color: #222
-            color: blue,
-            font-size: 16px
-            font-family: sans-serif
-            font-weight: bold
-            font-color: blue
-            prefix-icon:url(a.png)
-            prefix-icon-width: 16px;
-            prefix-icon-height: 16px;
-            suffix-icon:url(a.png)
-            suffix-icon-width: 16px;
-            suffix-icon-height: 16px;
-            clearable:true
-            readonly: false
-            @blur: "on_blur_password"
-            @focus: "on_focus_password"
-            @change: "on_change_password"
-            @input: "on_input_password"
         }
-    }
-    HLayout {
-        width: match_parent
-        height: 80
-        border: 1px solid red
-        Button {
-            text: "登录"
-            color: blue,
-            font-size: 16px
-            font-family: sans-serif
-            font-weight: bold
-            height: match_parent
+        HLayout {
             width: match_parent
-            @click: "login"
-            @clear: "on_clear"
-            @select: "on_select"
+            height: 0
+            weight: 1
+            border: 1px solid black
+            background-color: red
+            Label {
+                text: "密码"
+                width: 60px
+                height: match_parent
+                font-size: 16px
+                background-color: red
+            }
+            Input {
+                value: {{password}}
+                height: match_parent
+                width: match_parent
+                placeholder: "请输入密码"
+                placeholder-font-family: sans-serif
+                placeholder-font-weight: bold
+                placeholder-font-size: 16px
+                placeholder-font-color: #222
+                color: blue
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                font-color: blue
+                prefix-icon: url('assests/a.png')
+                prefix-icon-width: 16px
+                prefix-icon-height: 16px
+                suffix-icon: url('assests/a.png')
+                suffix-icon-width: 16px
+                suffix-icon-height: 16px
+                clearable: true
+                readonly: false
+            }
+        }
+        HLayout {
+            width: match_parent
+            height: 40
+            Button {
+                text: "登录"
+                color: blue
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                height: match_parent
+                width: match_parent
+                @on_click: "login"
+                @on_blur: "on_blur"
+                @on_focus: "on_focus"
+                @on_change: "on_change"
+                @on_input: "on_input"
+                @on_clear: "on_clear"
+                @on_select: "on_select"
+            }
         }
     }
 }

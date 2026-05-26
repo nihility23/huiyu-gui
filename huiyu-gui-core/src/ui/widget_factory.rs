@@ -259,6 +259,9 @@ impl WidgetFactory {
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.layout_results = layout_results.to_vec();
+            view_info.components = components.to_vec();
+            
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
             widget_registry.clear();
             view_info.callback_handlers.clear();
@@ -292,6 +295,10 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
+            if component.tag == "Window" {
+                continue;
+            }
+            
             if let Some(widget) = create_widget(component, layout) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
@@ -322,6 +329,10 @@ impl WidgetFactory {
         registry: &WidgetRegistry
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
+            if component.tag == "Window" {
+                continue;
+            }
+            
             tracing::debug!("Rendering component: {} at ({}, {}) size ({}, {})", 
                            component.tag, layout.x, layout.y, layout.width, layout.height);
             

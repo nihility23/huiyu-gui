@@ -6,6 +6,7 @@ use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::ui::{WidgetFactory, ViewId};
+use huiyu_gui_ui::tree::locate::WindowConfig;
 
 type WindowItem = Arc<WinitWindow>;
 
@@ -13,22 +14,73 @@ pub struct WindowAttr{
     pub title: String,
     pub width: u32,
     pub height: u32,
+    pub x: i32,
+    pub y: i32,
     pub min_width: u32,
     pub min_height: u32,
     pub max_width: u32,
     pub max_height: u32,
+    pub resizable: bool,
+    pub minimizable: bool,
+    pub maximizable: bool,
+    pub closeable: bool,
+    pub decorations: bool,
+    pub transparent: bool,
+    pub always_on_top: bool,
+    pub maximized: bool,
+    pub visible: bool,
+    pub fullscreen: bool,
+    pub focused: bool,
 }
 
 impl WindowAttr{
     pub fn new()->Self{
         Self{
             title:String::new(),
-            width:0,
-            height:0,
+            width:800,
+            height:600,
+            x: -1,
+            y: -1,
             min_width:0,
             min_height:0,
             max_width:0,
             max_height:0,
+            resizable: true,
+            minimizable: true,
+            maximizable: true,
+            closeable: true,
+            decorations: true,
+            transparent: false,
+            always_on_top: false,
+            maximized: false,
+            visible: true,
+            fullscreen: false,
+            focused: true,
+        }
+    }
+    
+    pub fn from_window_config(config: &WindowConfig) -> Self {
+        Self {
+            title: config.title.clone(),
+            width: config.width,
+            height: config.height,
+            x: config.x,
+            y: config.y,
+            min_width: config.min_width,
+            min_height: config.min_height,
+            max_width: config.max_width,
+            max_height: config.max_height,
+            resizable: config.resizable,
+            minimizable: config.minimizable,
+            maximizable: config.maximizable,
+            closeable: config.closeable,
+            decorations: config.decorations,
+            transparent: config.transparent,
+            always_on_top: config.always_on_top,
+            maximized: config.maximized,
+            visible: config.visible,
+            fullscreen: config.fullscreen,
+            focused: config.focused,
         }
     }
 }
@@ -67,6 +119,12 @@ impl Window {
         
         if let Some(tiny_skia_render) = self.render.as_any().downcast_ref::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
             tiny_skia_render.save_pixmap();
+        }
+    }
+
+    pub fn restore_pixmap(&mut self) {
+        if let Some(tiny_skia_render) = self.render.as_any_mut().downcast_mut::<huiyu_gui_render_tiny_skia::render::tiny_skia_render::TinySkiaRender>() {
+            tiny_skia_render.restore_pixmap();
         }
     }
 
