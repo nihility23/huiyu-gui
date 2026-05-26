@@ -1,0 +1,56 @@
+Window {
+        title: "Huiyu GUI Label"
+        width: 800px
+        height: 600px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            padding: 10px
+            background-color: blue
+            space: 10px
+
+            Label{
+                text:"标签"
+                font-size: 20px
+                color: red
+                h-align: center
+                v-align: center
+                width: match_parent
+                height: 0
+                weight: 1
+            }
+            Label{
+                text:"标签"
+                font-size: 26px
+                color: red
+                h-align: left
+                v-align: top
+                width: match_parent
+                height: 0
+                weight: 1
+
+            }
+            Label{
+                text:"标签"
+                font-size: 26px
+                color: red
+                h-align: right
+                v-align: top
+                width: match_parent
+                height: 0
+                weight: 1
+    
+            }
+            Label{
+                text:"标签"
+                font-size: 26px
+                color: red
+                h-align: left
+                v-align: bottom
+                width: match_parent
+                height: 0
+                weight: 1
+            }
+
+        }
+}

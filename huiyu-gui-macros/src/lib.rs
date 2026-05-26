@@ -178,7 +178,13 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
 
 /// Read and parse UI file, returning the content.
 fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
-    let ui_path = Path::new("assets").join(ui_file_name);
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+        .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
+    let ui_path = Path::new(&manifest_dir)
+        .parent()
+        .ok_or_else(|| "Failed to get parent directory".to_string())?
+        .join("assets")
+        .join(ui_file_name);
     fs::read_to_string(&ui_path).map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))
 }
 
@@ -240,13 +246,14 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     let struct_name = &input.ident;
     let vis = &input.vis;
 
-    let original_fields = match &input.data {
+    let (original_fields, is_unit_struct) = match &input.data {
         Data::Struct(data_struct) => {
             match &data_struct.fields {
-                Fields::Named(fields_named) => &fields_named.named,
-                _ => {
+                Fields::Named(fields_named) => (Some(&fields_named.named), false),
+                Fields::Unit => (None, true),
+                Fields::Unnamed(_) => {
                     let expanded = quote! {
-                        compile_error!("View attribute can only be used on structs with named fields");
+                        compile_error!("View attribute can only be used on structs with named fields or unit structs");
                     };
                     return expanded.into();
                 }
@@ -260,43 +267,81 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    let has_ui_name_field = original_fields.iter().any(|field| {
-        field.ident.as_ref().map(|ident| ident == "ui_name").unwrap_or(false)
-    });
+    let ui_name_value = ui_file_name.strip_suffix(".ui").unwrap_or(&ui_file_name);
 
-    if has_ui_name_field {
-        let expanded = quote! {
-            compile_error!("Struct already has a 'ui_name' field, View macro will add this field automatically");
-        };
-        return expanded.into();
+    if let Some(fields) = original_fields {
+        let has_ui_name_field = fields.iter().any(|field| {
+            field.ident.as_ref().map(|ident| ident == "ui_name").unwrap_or(false)
+        });
+        let has_ui_str_field = fields.iter().any(|field| {
+            field.ident.as_ref().map(|ident| ident == "ui_str").unwrap_or(false)
+        });
+
+        if has_ui_name_field {
+            let expanded = quote! {
+                compile_error!("Struct already has a 'ui_name' field, View macro will add this field automatically");
+            };
+            return expanded.into();
+        }
+        if has_ui_str_field {
+            let expanded = quote! {
+                compile_error!("Struct already has a 'ui_str' field, View macro will add this field automatically");
+            };
+            return expanded.into();
+        }
     }
 
-    let field_names: Vec<&Ident> = original_fields.iter()
+    let field_names: Vec<&Ident> = original_fields
+        .iter()
+        .flat_map(|fields| fields.iter())
         .filter_map(|f| f.ident.as_ref())
         .collect();
 
-    let expanded = quote! {
-        #vis struct #struct_name {
-            #original_fields
-            pub ui_name: String,
-        }
+    let expanded = if is_unit_struct {
+        quote! {
+            #vis struct #struct_name {
+                pub ui_name: String,
+                pub ui_str: String,
+            }
 
-        impl Default for #struct_name {
-            fn default() -> Self {
-                Self {
-                    #( #field_names: Default::default(), )*
-                    ui_name: #ui_content.to_string(),
+            impl Default for #struct_name {
+                fn default() -> Self {
+                    Self {
+                        ui_name: #ui_name_value.to_string(),
+                        ui_str: #ui_content.to_string(),
+                    }
+                }
+            }
+
+            impl #struct_name {
+                pub fn new() -> Self {
+                    Self::default()
                 }
             }
         }
-
-        impl #struct_name {
-            pub fn new() -> Self {
-                Self::default()
+    } else {
+        let original_fields = original_fields.unwrap();
+        quote! {
+            #vis struct #struct_name {
+                #original_fields
+                pub ui_name: String,
+                pub ui_str: String,
             }
 
-            pub fn get_ui_content(&self) -> &str {
-                &self.ui_name
+            impl Default for #struct_name {
+                fn default() -> Self {
+                    Self {
+                        #( #field_names: Default::default(), )*
+                        ui_name: #ui_name_value.to_string(),
+                        ui_str: #ui_content.to_string(),
+                    }
+                }
+            }
+
+            impl #struct_name {
+                pub fn new() -> Self {
+                    Self::default()
+                }
             }
         }
     };
@@ -381,15 +426,27 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // 1. Marked with #[callback]
     // 2. AND their name exists in the UI file's @-attributes (if UI file was readable)
     let mut callback_methods: Vec<(Ident, bool)> = Vec::new();
+    let mut lifecycle_methods: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for item in &mut impl_block.items {
         if let syn::ImplItem::Fn(method) = item {
+            let method_name_str = method.sig.ident.to_string();
+            
+            let is_lifecycle = matches!(
+                method_name_str.as_str(),
+                "on_create" | "on_destroy" | "on_update" | "on_render" | "on_leave"
+            );
+            
+            if is_lifecycle {
+                lifecycle_methods.insert(method_name_str);
+            }
+
             let mut is_callback = false;
 
             let attrs_to_keep: Vec<syn::Attribute> = method.attrs.drain(..).filter(|attr| {
                 if attr.path().is_ident("callback") {
                     is_callback = true;
-                    false // Remove the attribute from output
+                    false
                 } else {
                     true
                 }
@@ -400,8 +457,6 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             if is_callback {
                 let method_name_str = method.sig.ident.to_string();
                 
-                // Only include if the method name exists in UI handlers
-                // (If UI file was not readable, ui_handlers is empty, so include all #[callback] methods)
                 let in_ui = ui_handlers.is_empty() || ui_handlers.contains(&method_name_str);
                 
                 if in_ui {
@@ -412,7 +467,6 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
-    // Generate CallbackHandler impl with match dispatch
     let match_arms: Vec<_> = callback_methods.iter().map(|(method_name, takes_event)| {
         let handler_str = method_name.to_string();
         if *takes_event {
@@ -432,8 +486,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let callback_handler_impl = if callback_methods.is_empty() {
         quote! {
-            #[async_trait::async_trait]
-            impl huiyu_gui_core::event::callback::CallbackHandler for #struct_name {}
+            #[::huiyu_gui_core::async_trait::async_trait]
+            impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {}
         }
     } else {
         let fallback = quote! {
@@ -442,9 +496,9 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
         quote! {
-            #[async_trait::async_trait]
-            impl huiyu_gui_core::event::callback::CallbackHandler for #struct_name {
-                async fn handle_callback(&mut self, handler_name: &str, __event: &huiyu_gui_core::event::Event) {
+            #[::huiyu_gui_core::async_trait::async_trait]
+            impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {
+                async fn handle_callback(&mut self, handler_name: &str, __event: &::huiyu_gui_core::event::Event) {
                     match handler_name {
                         #(#match_arms)*
                         #fallback
@@ -454,10 +508,52 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
+    let on_create_impl = if lifecycle_methods.contains("on_create") {
+        quote! { async fn on_create(&mut self) { self.on_create().await; } }
+    } else {
+        quote! {}
+    };
+    let on_destroy_impl = if lifecycle_methods.contains("on_destroy") {
+        quote! { async fn on_destroy(&mut self) { self.on_destroy().await; } }
+    } else {
+        quote! {}
+    };
+    let on_update_impl = if lifecycle_methods.contains("on_update") {
+        quote! { async fn on_update(&mut self) { self.on_update().await; } }
+    } else {
+        quote! {}
+    };
+    let on_render_impl = if lifecycle_methods.contains("on_render") {
+        quote! { async fn on_render(&mut self) { self.on_render().await; } }
+    } else {
+        quote! {}
+    };
+    let on_leave_impl = if lifecycle_methods.contains("on_leave") {
+        quote! { async fn on_leave(&mut self) { self.on_leave().await; } }
+    } else {
+        quote! {}
+    };
+
+    let view_impl = quote! {
+        #[::huiyu_gui_core::async_trait::async_trait]
+        impl ::huiyu_gui_core::ui::view::View for #struct_name {
+            fn get_ui_content(&self) -> &str {
+                &self.ui_str
+            }
+            #on_create_impl
+            #on_destroy_impl
+            #on_update_impl
+            #on_render_impl
+            #on_leave_impl
+        }
+    };
+
     let expanded = quote! {
         #impl_block
 
         #callback_handler_impl
+
+        #view_impl
     };
 
     expanded.into()
