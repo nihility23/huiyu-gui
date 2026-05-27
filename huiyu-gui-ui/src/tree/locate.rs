@@ -1,7 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use crate::tree::tokenizer::{AttrValue, Component};
-
-static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Default)]
 pub struct WindowConfig {
@@ -180,11 +177,11 @@ pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
     let mut window_config: Option<WindowConfig> = None;
     let mut results = Vec::new();
     
-    println!("=== Layout Results with Window Config ===");
     for (i, component) in tree.iter().enumerate() {
         if component.tag == "Window" {
             window_config = Some(WindowConfig::from_component(component));
             
+            let mut children_layouts = Vec::new();
             for (child_idx, child) in component.children.iter().enumerate() {
                 let context = LayoutContext {
                     parent_x: 0.0,
@@ -194,9 +191,19 @@ pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                 };
                 let result = locate_component(child, &context, child_idx, 0);
-                results.push(result);
+                children_layouts.push(result);
             }
-            break;
+            
+            let window_layout = LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: if let Some(ref config) = window_config { config.width as f32 } else { 800.0 },
+                height: if let Some(ref config) = window_config { config.height as f32 } else { 600.0 },
+                children: children_layouts,
+            };
+            results.push(window_layout);
         } else {
             let context = LayoutContext {
                 parent_x: 0.0,
@@ -220,7 +227,6 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
     let mut window_config: Option<WindowConfig> = None;
     let mut results = Vec::new();
     
-    println!("=== Layout Results with Window Config and Size ===");
     for (i, component) in tree.iter().enumerate() {
         if component.tag == "Window" {
             let mut config = WindowConfig::from_component(component);
@@ -232,6 +238,7 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
             }
             window_config = Some(config);
             
+            let mut children_layouts = Vec::new();
             for (child_idx, child) in component.children.iter().enumerate() {
                 let context = LayoutContext {
                     parent_x: 0.0,
@@ -241,9 +248,19 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                 };
                 let result = locate_component(child, &context, child_idx, 0);
-                results.push(result);
+                children_layouts.push(result);
             }
-            break;
+            
+            let window_layout = LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: if let Some(ref config) = window_config { config.width as f32 } else { width as f32 },
+                height: if let Some(ref config) = window_config { config.height as f32 } else { height as f32 },
+                children: children_layouts,
+            };
+            results.push(window_layout);
         } else {
             let context = LayoutContext {
                 parent_x: 0.0,
@@ -329,7 +346,7 @@ pub fn locate_multi_window(tree: &Vec<Component>) -> MultiWindowResult {
 fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
     let (x, y, width, mut height) = calculate_position_and_size(component, context);
     
-    let id = generate_uuid();
+    let id = component.id;
     let name = component.tag.clone();
     
     let has_weight = component.attributes.get("weight").is_some();
@@ -636,10 +653,6 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     }
     
     (results, actual_height)
-}
-
-fn generate_uuid() -> u64 {
-    ID_COUNTER.fetch_add(1, Ordering::SeqCst)
 }
 
 fn calculate_position_and_size(component: &Component, context: &LayoutContext) -> (f32, f32, f32, f32) {

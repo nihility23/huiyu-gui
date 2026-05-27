@@ -1,14 +1,31 @@
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-// ======================== 1. 定义 Tree 对象 ========================
+static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_component_id() -> u64 {
+    COMPONENT_ID_COUNTER.fetch_add(1, Ordering::SeqCst)
+}
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Component {
+    pub id: u64,
     pub tag: String,
     pub attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
+}
+
+impl Component {
+    pub fn new(tag: String) -> Self {
+        Self {
+            id: generate_component_id(),
+            tag,
+            attributes: HashMap::new(),
+            children: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -306,36 +323,28 @@ impl Parser {
     /// 解析单个组件，例如 `VLayout { ... }` 或 `Label { text: "Hi" }`
     fn parse_component(&mut self) -> Component {
         let tag = self.expect_ident();
-        let mut attributes = HashMap::new();
-        let mut children = Vec::new();
-
-        // 解析属性和子组件块
+        let mut component = Component::new(tag);
+        
         if let Some(Token::LBrace) = self.peek() {
-            self.consume(); // 吃掉 '{'
+            self.consume();
             while let Some(tok) = self.peek() {
                 if *tok == Token::RBrace {
                     break;
                 }
-                // 检查下一个 token 是否是标识符且后面跟着 '{'（子组件）
                 if let Token::Ident(_) = tok {
                     let next_pos = self.pos + 1;
                     if next_pos < self.tokens.len() && self.tokens[next_pos] == Token::LBrace {
-                        children.push(self.parse_component());
+                        component.children.push(self.parse_component());
                         continue;
                     }
                 }
-                // 否则解析为属性
                 let (key, value) = self.parse_attribute();
-                attributes.insert(key, value);
+                component.attributes.insert(key, value);
             }
             self.expect(Token::RBrace);
         }
-
-        Component {
-            tag,
-            attributes,
-            children,
-        }
+        
+        component
     }
 
     /// 解析一个属性: `key : value`

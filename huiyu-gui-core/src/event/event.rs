@@ -345,6 +345,7 @@ pub enum UiMessage {
     CloseWindow(WindowId),
     UserInput(String),
     NavigateToView { window_id: WindowId, ui_name: String, new_window: bool },
+    CreateWindowForView { view_id: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

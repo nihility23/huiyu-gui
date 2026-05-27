@@ -11,8 +11,7 @@ use huiyu_gui_render_tiny_skia::TinySkiaRender;
 use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
 use softbuffer::Surface;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, warn};
@@ -39,6 +38,7 @@ pub struct Application {
     start_view_name: Option<String>,
     main_view_id: Option<ViewId>,
     window_definitions: Vec<WindowDefinition>,
+    pending_create_windows: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Application {
@@ -53,6 +53,7 @@ impl Application {
             start_view_name: None,
             main_view_id: None,
             window_definitions: Vec::new(),
+            pending_create_windows: Arc::new(Mutex::new(Vec::new())),
         }
     }
     
@@ -172,47 +173,52 @@ impl Application {
                 warn!("user input: {:?}", input);
             }
             UiMessage::NavigateToView { window_id, ui_name, new_window } => {
-                let current_view_id = {
+                let actual_window_id = if window_id == 0 {
                     let windows_read = windows.read().await;
-                    windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    windows_read.keys().next().copied()
+                } else {
+                    Some(window_id)
                 };
                 
-                if let Some(current_view_id) = current_view_id {
-                    if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
-                        if is_new_window {
-                            if let Some(components) = WidgetFactory::get_view_components(new_view_id) {
-                                let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-                                
-                                if let Some(view_ref) = WidgetFactory::get_view_ref(new_view_id) {
-                                    for window_def in multi_result.windows {
-                                        let new_view_id_for_window = Self::get_instance().runtime.block_on(
-                                            WidgetFactory::register_view_with_components_and_view_ref(
-                                                window_def.config.title.clone(),
-                                                window_def.config.title.clone(),
-                                                window_def.components.clone(),
-                                                window_def.layouts.clone(),
-                                                Some(view_ref.clone())
-                                            )
-                                        );
-                                        
-                                        if let Some(sender) = Self::get_ui_sender() {
-                                            let _ = sender.send(UiMessage::RenderRequest(new_view_id_for_window));
-                                        }
+                if let Some(actual_window_id) = actual_window_id {
+                    let current_view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&actual_window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    
+                    if let Some(current_view_id) = current_view_id {
+                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
+                            if is_new_window {
+                                if let Some(sender) = Self::get_ui_sender() {
+                                    let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
+                                }
+                            } else {
+                                {
+                                    let mut windows_write = windows.write().await;
+                                    if let Some(window) = windows_write.get(&actual_window_id) {
+                                        let mut win = window.lock().unwrap();
+                                        win.view_id = Some(new_view_id);
+                                        win.resize_surface();
+                                        WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
+                                        win.present();
                                     }
                                 }
-                            }
-                        } else {
-                            let mut windows_write = windows.write().await;
-                            if let Some(window) = windows_write.get(&window_id) {
-                                let mut win = window.lock().unwrap();
-                                win.view_id = Some(new_view_id);
-                                win.resize_surface();
-                                WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
-                                win.present();
+                                
+                                if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
+                                    let mut v = vr.lock().await;
+                                    v.on_render().await;
+                                    WidgetFactory::set_first_render_done(new_view_id);
+                                }
                             }
                         }
                     }
                 }
+            }
+            UiMessage::CreateWindowForView { view_id } => {
+                tracing::info!("CreateWindowForView received for view_id={}", view_id);
+                let pending = Self::get_instance().pending_create_windows.clone();
+                let mut pending_guard = pending.lock().unwrap();
+                pending_guard.push(view_id);
             }
         }
     }
@@ -268,25 +274,23 @@ impl Application {
     }
 
     pub fn navigate_to_view(&self, ui_name: &str) {
-        if let Some(window_id) = Self::get_focused_window_id().or_else(|| Self::get_current_window_id()) {
-            if let Some(sender) = Self::get_ui_sender() {
-                let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
-                let _ = sender.send(UiMessage::NavigateToView {
-                    window_id,
-                    ui_name: ui_name.to_string(),
-                    new_window: is_window_root,
-                });
-            }
+        if let Some(sender) = Self::get_ui_sender() {
+            let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id: 0,
+                ui_name: ui_name.to_string(),
+                new_window: is_window_root,
+            });
         }
     }
 
     pub fn get_current_window_id() -> Option<u64> {
-        let windows = Self::get_instance().windows.blocking_read();
+        let windows = Self::get_instance().windows.try_read().ok()?;
         windows.keys().next().copied()
     }
 
     pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
-        let windows = Self::get_instance().windows.blocking_read();
+        let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
             if window.lock().unwrap().view_id == Some(view_id) {
                 return Some(*window_id);
@@ -296,12 +300,14 @@ impl Application {
     }
 
     pub fn get_all_window_ids() -> Vec<u64> {
-        let windows = Self::get_instance().windows.blocking_read();
-        windows.keys().copied().collect()
+        match Self::get_instance().windows.try_read() {
+            Ok(windows) => windows.keys().copied().collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn get_focused_window_id() -> Option<u64> {
-        let windows = Self::get_instance().windows.blocking_read();
+        let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
             let win = window.lock().unwrap();
             if win.winit_window.has_focus() {
@@ -790,7 +796,114 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let pending_view_ids: Vec<u64> = {
+            let mut pending = self.pending_create_windows.lock().unwrap();
+            pending.drain(..).collect()
+        };
+        
+        for view_id in pending_view_ids {
+            tracing::info!("Creating window for view_id={}", view_id);
+            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
+                
+                if let Some(window_config) = locate_result.window_config {
+                    let win_width = window_config.width;
+                    let win_height = window_config.height;
+                    
+                    let mut window_attrs = WinitWindow::default_attributes()
+                        .with_title(&window_config.title)
+                        .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                    
+                    let mut buttons = WindowButtons::empty();
+                    if window_config.minimizable {
+                        buttons |= WindowButtons::MINIMIZE;
+                    }
+                    if window_config.maximizable {
+                        buttons |= WindowButtons::MAXIMIZE;
+                    }
+                    if window_config.closeable {
+                        buttons |= WindowButtons::CLOSE;
+                    }
+                    window_attrs = window_attrs.with_enabled_buttons(buttons);
+                    
+                    if !window_config.decorations {
+                        window_attrs = window_attrs.with_decorations(false);
+                    }
+                    
+                    if window_config.transparent {
+                        window_attrs = window_attrs.with_transparent(true);
+                    }
+                    
+                    if window_config.always_on_top {
+                        window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                    }
+                    
+                    if window_config.maximized {
+                        window_attrs = window_attrs.with_maximized(true);
+                    }
+                    
+                    if !window_config.visible {
+                        window_attrs = window_attrs.with_visible(false);
+                    }
+                    
+                    if window_config.fullscreen {
+                        if let Some(monitor) = event_loop.primary_monitor() {
+                            window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
+                        }
+                    }
+                    
+                    window_attrs = window_attrs.with_active(window_config.focused);
+                    
+                    let win = event_loop.create_window(window_attrs).unwrap();
+                    let arc_win = Arc::new(win);
+                    arc_win.set_ime_allowed(true);
+                    let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+                    
+                    let window_attr = WindowAttr::from_window_config(&window_config);
+                    
+                    let win = Window {
+                        winit_window: arc_win.clone(),
+                        surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                        window_attr,
+                        render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                        root: LayoutNode::None,
+                        view_id: Some(view_id),
+                    };
+                    
+                    let window_id: u64 = arc_win.id().into();
+                    let win = Arc::new(std::sync::Mutex::new(win));
+                    
+                    self.runtime.block_on(async {
+                        let mut windows = self.windows.write().await;
+                        windows.insert(window_id, win.clone());
+                    });
+                    
+                    {
+                        let mut win_guard = win.lock().unwrap();
+                        win_guard.resize_surface();
+                        if let Some(vid) = win_guard.view_id {
+                            WidgetFactory::update_view_layout_results(vid, locate_result.layouts.clone());
+                            WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
+                        }
+                        win_guard.present();
+                    }
+                    
+                    if let Some(sender) = &self.ui_sender {
+                        let _ = sender.send(UiMessage::RenderRequest(window_id));
+                    }
+                    
+                    self.runtime.block_on(async {
+                        if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                            let mut v = vr.lock().await;
+                            v.on_render().await;
+                        }
+                        
+                        WidgetFactory::set_first_render_done(view_id);
+                    });
+                }
+            }
+        }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {

@@ -414,6 +414,24 @@ impl WidgetFactory {
         }
     }
 
+    pub fn update_view_layout_results(view_id: ViewId, layout_results: Vec<LayoutResult>) {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.layout_results = layout_results;
+        }
+    }
+
+    pub fn render_with_layout(render: &mut dyn Render, view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.layout_results = layout_results.to_vec();
+            view_info.components = components.to_vec();
+            
+            let widget_registry = view_info.widget_registry.lock().unwrap();
+            Self::render_widgets_recursive(render, components, layout_results, &widget_registry);
+        }
+    }
+
     pub async fn on_dirty_update(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -546,6 +564,9 @@ impl WidgetFactory {
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
+                if !component.children.is_empty() && !layout.children.is_empty() {
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings);
+                }
                 continue;
             }
             
@@ -585,6 +606,9 @@ impl WidgetFactory {
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
+                if !component.children.is_empty() && !layout.children.is_empty() {
+                    Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
+                }
                 continue;
             }
             
