@@ -14,4 +14,6 @@ pub trait View: Send + CallbackHandler {
     async fn on_leave(&mut self){}
     
     fn get_ui_content(&self) -> &str;
+    
+    fn get_ui_name(&self) -> &str;
 }

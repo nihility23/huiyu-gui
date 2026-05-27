@@ -210,9 +210,9 @@ impl Label {
         };
         
         let text_y = match self.v_align {
-            VAlign::Top => self.y + text_height * 0.8,
-            VAlign::Center => self.y + (self.height - text_height) / 2.0 + text_height * 0.8,
-            VAlign::Bottom => self.y + self.height - text_height * 0.2,
+            VAlign::Top => self.y + text_height * 0.85,
+            VAlign::Center => self.y + self.height / 2.0 + text_height * 0.35,
+            VAlign::Bottom => self.y + self.height - text_height * 0.15,
         };
 
         if matches!(self.font_weight, FontWeight::Bold) {
@@ -242,13 +242,13 @@ impl Label {
         let total_text_height = lines.len() as f32 * line_height;
         
         let start_y = match self.v_align {
-            VAlign::Top => self.y,
-            VAlign::Center => self.y + (self.height - total_text_height) / 2.0,
-            VAlign::Bottom => self.y + self.height - total_text_height,
+            VAlign::Top => self.y + self.font_size * 0.85,
+            VAlign::Center => self.y + (self.height - total_text_height) / 2.0 + self.font_size * 0.85,
+            VAlign::Bottom => self.y + self.height - total_text_height + self.font_size * 0.85,
         };
 
         for (i, line) in lines.iter().enumerate() {
-            let line_y = start_y + (i as f32) * line_height + self.font_size * 0.8;
+            let line_y = start_y + (i as f32) * line_height;
             let line_width = render.get_text_width(line, self.font_size);
 
             let text_x = match self.h_align {

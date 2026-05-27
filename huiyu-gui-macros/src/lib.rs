@@ -405,6 +405,11 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // Resolve UI file path from the #[view("...")] attribute on the struct in the same source file
     let ui_file_name = resolve_view_ui_file(&struct_name);
+    
+    let ui_name_value = match ui_file_name {
+        Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
+        None => struct_name.to_string().to_lowercase(),
+    };
 
     // Read UI file to get handler names
     let ui_handlers = match ui_file_name {
@@ -540,11 +545,29 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn get_ui_content(&self) -> &str {
                 &self.ui_str
             }
+            fn get_ui_name(&self) -> &str {
+                &self.ui_name
+            }
             #on_create_impl
             #on_destroy_impl
             #on_update_impl
             #on_render_impl
             #on_leave_impl
+        }
+    };
+
+    let register_fn_name = syn::Ident::new(
+        &format!("__register_view_{}", struct_name.to_string().to_lowercase()),
+        struct_name.span()
+    );
+
+    let register_block = quote! {
+        #[::huiyu_gui_core::ctor::ctor]
+        fn #register_fn_name() {
+            ::huiyu_gui_core::ui::widget_factory::WidgetFactory::register_view_factory(
+                &#ui_name_value,
+                || Box::new(#struct_name::default())
+            );
         }
     };
 
@@ -554,6 +577,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #callback_handler_impl
 
         #view_impl
+
+        #register_block
     };
 
     expanded.into()

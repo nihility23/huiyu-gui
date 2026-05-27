@@ -28,6 +28,7 @@ pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 pub struct ViewInfo {
     pub id: ViewId,
     pub view_name: String,
+    pub ui_name: String,
     pub components: Vec<Component>,
     pub layout_results: Vec<LayoutResult>,
     pub widget_registry: Arc<Mutex<WidgetRegistry>>,
@@ -36,10 +37,11 @@ pub struct ViewInfo {
 }
 
 impl ViewInfo {
-    pub fn new(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
+    pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
         Self {
             id,
             view_name,
+            ui_name,
             components,
             layout_results,
             widget_registry,
@@ -48,10 +50,11 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_view(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
         Self {
             id,
             view_name,
+            ui_name,
             components,
             layout_results,
             widget_registry,
@@ -60,10 +63,11 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_components(id: ViewId, view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
         Self {
             id,
             view_name,
+            ui_name,
             components,
             layout_results,
             widget_registry,
@@ -78,6 +82,10 @@ impl ViewInfo {
 
     pub fn get_view_name(&self) -> &str {
         &self.view_name
+    }
+
+    pub fn get_ui_name(&self) -> &str {
+        &self.ui_name
     }
 
     pub fn get_components(&self) -> &[Component] {
@@ -104,23 +112,31 @@ impl ViewInfo {
 #[derive(Clone)]
 pub struct ViewRegistry {
     views: HashMap<ViewId, ViewInfo>,
+    ui_name_map: HashMap<String, ViewId>,
 }
 
 impl ViewRegistry {
     pub fn new() -> Self {
         Self {
             views: HashMap::new(),
+            ui_name_map: HashMap::new(),
         }
     }
 
     pub fn register(&mut self, view_info: ViewInfo) -> ViewId {
         let id = view_info.get_id();
+        let ui_name = view_info.get_ui_name().to_string();
+        self.ui_name_map.insert(ui_name, id);
         self.views.insert(id, view_info);
         id
     }
 
     pub fn unregister(&mut self, id: ViewId) -> Option<ViewInfo> {
-        self.views.remove(&id)
+        if let Some(view_info) = self.views.remove(&id) {
+            self.ui_name_map.remove(view_info.get_ui_name());
+            return Some(view_info);
+        }
+        None
     }
 
     pub fn get(&self, id: ViewId) -> Option<&ViewInfo> {
@@ -129,6 +145,14 @@ impl ViewRegistry {
 
     pub fn get_mut(&mut self, id: ViewId) -> Option<&mut ViewInfo> {
         self.views.get_mut(&id)
+    }
+
+    pub fn get_by_ui_name(&self, ui_name: &str) -> Option<&ViewInfo> {
+        self.ui_name_map.get(ui_name).and_then(|id| self.views.get(id))
+    }
+
+    pub fn get_id_by_ui_name(&self, ui_name: &str) -> Option<ViewId> {
+        self.ui_name_map.get(ui_name).copied()
     }
 
     pub fn get_widget_registry(&self, id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
@@ -172,9 +196,25 @@ static VIEW_REGISTRY: Lazy<Arc<RwLock<ViewRegistry>>> = Lazy::new(|| {
     Arc::new(RwLock::new(ViewRegistry::new()))
 });
 
+type ViewFactory = fn() -> Box<dyn View>;
+
+static VIEW_FACTORY_REGISTRY: Lazy<RwLock<HashMap<String, ViewFactory>>> = Lazy::new(|| {
+    RwLock::new(HashMap::new())
+});
+
 pub struct WidgetFactory;
 
 impl WidgetFactory {
+    pub fn register_view_factory(ui_name: &str, factory: ViewFactory) {
+        let mut registry = VIEW_FACTORY_REGISTRY.write().unwrap();
+        registry.insert(ui_name.to_string(), factory);
+    }
+
+    pub fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
+        let registry = VIEW_FACTORY_REGISTRY.read().unwrap();
+        registry.get(ui_name).map(|f| f())
+    }
+
     pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>> {
         let registry = VIEW_REGISTRY.read().unwrap().clone();
         Arc::new(AsyncMutex::new(registry))
@@ -200,22 +240,24 @@ impl WidgetFactory {
 
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
+        let ui_name = view.get_ui_name().to_string();
         let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         let view_name = std::any::type_name::<V>().to_string();
-        Self::register_view_with_box(view_name, view as Box<dyn View>, components, layout_results).await
+        Self::register_view_with_box(view_name, ui_name, view as Box<dyn View>, components, layout_results).await
     }
 
     pub async fn register_view_from_box(view: Box<dyn View>) -> ViewId {
         let ui_content = view.get_ui_content();
+        let ui_name = view.get_ui_name().to_string();
         let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
-        Self::register_view_with_box("dynamic_view".to_string(), view, components, layout_results).await
+        Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
     }
 
-    pub async fn register_view_with_box(view_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         
@@ -226,7 +268,7 @@ impl WidgetFactory {
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name, components, layout_results, widget_registry, view_ref, callback_handlers);
+        let view_info = ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, view_ref, callback_handlers);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -236,7 +278,7 @@ impl WidgetFactory {
         view_id
     }
 
-    pub async fn register_view_with_components(view_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+    pub async fn register_view_with_components(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         
@@ -246,7 +288,7 @@ impl WidgetFactory {
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_components(view_id, view_name, components, layout_results, widget_registry, callback_handlers);
+        let view_info = ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();

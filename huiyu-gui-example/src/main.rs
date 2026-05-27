@@ -12,7 +12,7 @@ fn main() {
 
     tracing::info!("Starting Huiyu GUI Example");
     
-    let mut app = Application::new();
-    app.set_start_view(view::label::LabelModel::default());
+    let app = Application::new();
+    app.set_start_view("label");
     app.run();
 }

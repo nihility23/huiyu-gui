@@ -36,7 +36,7 @@ pub struct Application {
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
     last_mouse_pos: Option<Pos>,
     last_mouse_time: Option<u128>,
-    start_view: Option<Box<dyn View>>,
+    start_view_name: Option<String>,
     window_definitions: Vec<WindowDefinition>,
 }
 
@@ -49,7 +49,7 @@ impl Application {
             event_loop_proxy: None,
             last_mouse_pos: None,
             last_mouse_time: None,
-            start_view: None,
+            start_view_name: None,
             window_definitions: Vec::new(),
         }
     }
@@ -210,8 +210,8 @@ impl Application {
         self.exec();
     }
 
-    pub fn set_start_view<V: View + 'static>(&mut self, view: V) {
-        self.start_view = Some(Box::new(view));
+    pub fn set_start_view(&mut self, ui_name: &str) {
+        self.start_view_name = Some(ui_name.to_string());
     }
 
     pub fn send_user_event(&self, user_event: UserEvent) {
@@ -360,20 +360,24 @@ impl Application {
     }
 
     fn load_ui(&mut self) {
-        if let Some(view) = self.start_view.take() {
-            let ui_content = view.get_ui_content();
-            let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
-            
-            if components.is_empty() || components[0].tag != "Window" {
-                panic!("start_view root must be Window tag, but found: {}", 
-                    if components.is_empty() { "empty" } else { &components[0].tag });
+        if let Some(ui_name) = self.start_view_name.take() {
+            if let Some(view) = WidgetFactory::create_view(&ui_name) {
+                let ui_content = view.get_ui_content();
+                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+                
+                if components.is_empty() || components[0].tag != "Window" {
+                    panic!("start_view root must be Window tag, but found: {}", 
+                        if components.is_empty() { "empty" } else { &components[0].tag });
+                }
+                
+                let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+                
+                let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
+                warn!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
+                self.window_definitions = multi_result.windows;
+            } else {
+                panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name);
             }
-            
-            let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-            
-            let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
-            warn!("Loading UI from View with {} windows, view_id: {}", multi_result.windows.len(), view_id);
-            self.window_definitions = multi_result.windows;
         } else {
             panic!("start_view is required. Call app.set_start_view() before running the application.");
         }
@@ -397,6 +401,7 @@ impl ApplicationHandler<UserEvent> for Application {
         for window_def in window_defs {
             let view_id = self.runtime.block_on(
                 WidgetFactory::register_view_with_components(
+                    window_def.config.title.clone(),
                     window_def.config.title.clone(),
                     window_def.components.clone(),
                     window_def.layouts.clone()
