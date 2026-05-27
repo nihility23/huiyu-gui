@@ -3,7 +3,7 @@ use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_macros::view;
 
-#[view("index.ui")]
+#[view("login.ui")]
 pub struct Login {
     pub username: Option<String>,
     pub password: Option<String>,

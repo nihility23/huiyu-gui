@@ -189,22 +189,28 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_char_input(&mut self, c: char) {
+    pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.insert_char(c);
                         self.dirty_widgets.insert(*id);
+                        let value = input.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
                     }
                 }
             }
         }
+        events
     }
 
-    pub fn handle_key_event(&mut self, key: &str) {
+    pub fn handle_key_event(&mut self, key: &str) -> Vec<Event> {
         use winit::keyboard::NamedKey;
         
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -238,11 +244,15 @@ impl WidgetRegistry {
                         };
                         if handled {
                             self.dirty_widgets.insert(*id);
+                            let value = input.text.clone();
+                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                            events.push(Event::new(EventType::Change, *id).with_value(value));
                         }
                     }
                 }
             }
         }
+        events
     }
 
     pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
@@ -270,17 +280,22 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_ime_commit(&mut self, text: &str) {
+    pub fn handle_ime_commit(&mut self, text: &str) -> Vec<Event> {
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
+                        let value = input.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
                     }
                 }
             }
         }
+        events
     }
 
     pub fn get_input_bindings(&self) -> Vec<(String, String)> {

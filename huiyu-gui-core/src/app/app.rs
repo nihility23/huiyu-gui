@@ -434,15 +434,17 @@ impl Application {
                                 win.view_id
                             };
                             
+                            let mut widget_events = Vec::new();
                             if let Some(view_id) = view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                     let mut registry = widget_registry.lock().unwrap();
                                     if is_special_key {
-                                        registry.handle_key_event(text);
+                                        widget_events = registry.handle_key_event(text);
                                     } else {
                                         for c in text.chars() {
                                             if !c.is_control() {
-                                                registry.handle_char_input(c);
+                                                let mut events = registry.handle_char_input(c);
+                                                widget_events.append(&mut events);
                                             }
                                         }
                                     }
@@ -452,6 +454,15 @@ impl Application {
                             }
                             
                             Self::render_dirty_window(windows, window_id).await;
+                            
+                            if !widget_events.is_empty() {
+                                if let Some(view_id) = view_id {
+                                    let view_registry = WidgetFactory::get_view_registry();
+                                    for widget_event in widget_events {
+                                        view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -765,10 +776,11 @@ impl ApplicationHandler<UserEvent> for Application {
                                 let win = window.lock().unwrap();
                                 win.view_id
                             };
+                            let mut widget_events = Vec::new();
                             if let Some(view_id) = view_id {
                                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                     let mut registry = widget_registry.lock().unwrap();
-                                    registry.handle_ime_commit(&text);
+                                    widget_events = registry.handle_ime_commit(&text);
                                 }
                             }
                             drop(windows);
@@ -776,6 +788,17 @@ impl ApplicationHandler<UserEvent> for Application {
                                 self.runtime.block_on(WidgetFactory::sync_bindings_to_view(view_id));
                             }
                             self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
+                            
+                            if !widget_events.is_empty() {
+                                if let Some(view_id) = view_id {
+                                    let view_registry = WidgetFactory::get_view_registry();
+                                    for widget_event in widget_events {
+                                        self.runtime.block_on(async {
+                                            view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                     Ime::Preedit(text, _cursor) => {
@@ -783,7 +806,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
                             {
-                                let mut win = window.lock().unwrap();
+                                let win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
                                     if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                         let mut registry = widget_registry.lock().unwrap();

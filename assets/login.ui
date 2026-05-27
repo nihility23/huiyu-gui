@@ -27,6 +27,8 @@ Window {
                 value: {{username}}
                 width: match_parent
                 height: match_parent
+                @change: "on_username_changed"
+
             }
         }
         HLayout {
@@ -64,6 +66,7 @@ Window {
                 suffix-icon-height: 16px
                 clearable: true
                 readonly: false
+                @change: "on_password_changed"
             }
         }
         HLayout {
