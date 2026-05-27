@@ -28,6 +28,7 @@ pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
 pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
     dirty_widgets: HashSet<u64>,
+    reverse_bindings: HashMap<u64, String>,
 }
 
 impl WidgetRegistry {
@@ -35,7 +36,16 @@ impl WidgetRegistry {
         Self {
             widgets: HashMap::new(),
             dirty_widgets: HashSet::new(),
+            reverse_bindings: HashMap::new(),
         }
+    }
+
+    pub fn set_reverse_bindings(&mut self, bindings: HashMap<u64, String>) {
+        self.reverse_bindings = bindings;
+    }
+
+    pub fn get_binding_field(&self, widget_id: u64) -> Option<&str> {
+        self.reverse_bindings.get(&widget_id).map(|s| s.as_str())
     }
 
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
@@ -53,6 +63,7 @@ impl WidgetRegistry {
     pub fn clear(&mut self) {
         self.widgets.clear();
         self.dirty_widgets.clear();
+        self.reverse_bindings.clear();
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -270,6 +281,20 @@ impl WidgetRegistry {
                 }
             }
         }
+    }
+
+    pub fn get_input_bindings(&self) -> Vec<(String, String)> {
+        let mut result = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                        result.push((field_name.clone(), input.text.clone()));
+                    }
+                }
+            }
+        }
+        result
     }
 }
 

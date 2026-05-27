@@ -20,7 +20,7 @@ impl Login {
     }
 
     async fn on_update(&mut self) {
-        info!("Login view updated")
+        info!("Login view updated username:{} password:{}", self.username.as_ref().unwrap_or(&"".to_string()), self.password.as_ref().unwrap_or(&"".to_string()))
     }
 
     async fn on_render(&mut self) {

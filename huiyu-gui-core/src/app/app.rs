@@ -447,6 +447,8 @@ impl Application {
                                         }
                                     }
                                 }
+                                
+                                WidgetFactory::sync_bindings_to_view(view_id).await;
                             }
                             
                             Self::render_dirty_window(windows, window_id).await;
@@ -759,16 +761,20 @@ impl ApplicationHandler<UserEvent> for Application {
                         let window_id: u64 = window_id.into();
                         let windows = self.windows.blocking_read();
                         if let Some(window) = windows.get(&window_id) {
-                            {
-                                let mut win = window.lock().unwrap();
-                                if let Some(view_id) = win.view_id {
-                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                        let mut registry = widget_registry.lock().unwrap();
-                                        registry.handle_ime_commit(&text);
-                                    }
+                            let view_id = {
+                                let win = window.lock().unwrap();
+                                win.view_id
+                            };
+                            if let Some(view_id) = view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                    let mut registry = widget_registry.lock().unwrap();
+                                    registry.handle_ime_commit(&text);
                                 }
                             }
                             drop(windows);
+                            if let Some(view_id) = view_id {
+                                self.runtime.block_on(WidgetFactory::sync_bindings_to_view(view_id));
+                            }
                             self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
                         }
                     }

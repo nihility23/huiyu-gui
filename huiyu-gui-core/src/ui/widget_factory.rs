@@ -302,10 +302,12 @@ impl WidgetFactory {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
+        let mut reverse_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
@@ -335,10 +337,12 @@ impl WidgetFactory {
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
+        let mut reverse_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -366,8 +370,10 @@ impl WidgetFactory {
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
+            let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings);
+            widget_registry.set_reverse_bindings(reverse_bindings);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }
@@ -444,6 +450,28 @@ impl WidgetFactory {
         }
     }
 
+    pub async fn sync_bindings_to_view(view_id: ViewId) {
+        let (view_ref, bindings) = {
+            let view_registry = VIEW_REGISTRY.read().unwrap();
+            if let Some(view_info) = view_registry.get(view_id) {
+                let view_ref = view_info.get_view_ref();
+                let widget_registry = view_info.widget_registry.lock().unwrap();
+                let bindings = widget_registry.get_input_bindings();
+                (view_ref, bindings)
+            } else {
+                (None, Vec::new())
+            }
+        };
+        
+        if let Some(view_ref) = view_ref {
+            let mut v = view_ref.lock().await;
+            for (field_name, value) in bindings {
+                v.set_field(&field_name, &value);
+                tracing::debug!("Synced binding: {} = {}", field_name, value);
+            }
+        }
+    }
+
     pub async fn on_view_leave(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -504,10 +532,12 @@ impl WidgetFactory {
                 let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
                 let mut callback_handlers = HashMap::new();
                 let mut bindings = HashMap::new();
+                let mut reverse_bindings = HashMap::new();
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+                    reg.set_reverse_bindings(reverse_bindings);
                 }
                 
                 let view_ref = Arc::new(AsyncMutex::new(view));
@@ -561,11 +591,12 @@ impl WidgetFactory {
         registry: &mut WidgetRegistry,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
                 }
                 continue;
             }
@@ -588,12 +619,13 @@ impl WidgetFactory {
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     bindings.insert(field_name.clone(), layout.id);
+                    reverse_bindings.insert(layout.id, field_name.clone());
                     tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
                 }
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
             }
         }
     }
