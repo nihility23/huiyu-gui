@@ -297,6 +297,65 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         .filter_map(|f| f.ident.as_ref())
         .collect();
 
+    let user_fields: Vec<_> = original_fields
+        .iter()
+        .flat_map(|fields| fields.iter())
+        .filter_map(|f| {
+            let name = f.ident.as_ref()?;
+            let name_str = name.to_string();
+            if name_str == "ui_name" || name_str == "ui_str" {
+                return None;
+            }
+            Some((name, &f.ty))
+        })
+        .collect();
+
+    let set_field_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+        
+        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+            quote! {
+                #field_name_str => {
+                    self.#field_name = Some(value.to_string());
+                }
+            }
+        } else if ty_str.contains("String") {
+            quote! {
+                #field_name_str => {
+                    self.#field_name = value.to_string();
+                }
+            }
+        } else {
+            quote! {
+                #field_name_str => {
+                    if let Ok(parsed) = value.parse() {
+                        self.#field_name = parsed;
+                    }
+                }
+            }
+        }
+    }).collect();
+
+    let get_field_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+        
+        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+            quote! {
+                #field_name_str => self.#field_name.clone(),
+            }
+        } else if ty_str.contains("String") {
+            quote! {
+                #field_name_str => Some(self.#field_name.clone()),
+            }
+        } else {
+            quote! {
+                #field_name_str => Some(self.#field_name.to_string()),
+            }
+        }
+    }).collect();
+
     let expanded = if is_unit_struct {
         quote! {
             #vis struct #struct_name {
@@ -317,6 +376,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 pub fn new() -> Self {
                     Self::default()
                 }
+                
+                pub fn set_field_inner(&mut self, _name: &str, _value: &str) {}
+                
+                pub fn get_field_inner(&self, _name: &str) -> Option<String> { None }
             }
         }
     } else {
@@ -341,6 +404,20 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             impl #struct_name {
                 pub fn new() -> Self {
                     Self::default()
+                }
+                
+                pub fn set_field_inner(&mut self, name: &str, value: &str) {
+                    match name {
+                        #(#set_field_arms)*
+                        _ => {}
+                    }
+                }
+                
+                pub fn get_field_inner(&self, name: &str) -> Option<String> {
+                    match name {
+                        #(#get_field_arms)*
+                        _ => None,
+                    }
                 }
             }
         }
@@ -548,6 +625,15 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn get_ui_name(&self) -> &str {
                 &self.ui_name
             }
+            
+            fn set_field(&mut self, name: &str, value: &str) {
+                self.set_field_inner(name, value);
+            }
+            
+            fn get_field(&self, name: &str) -> Option<String> {
+                self.get_field_inner(name)
+            }
+            
             #on_create_impl
             #on_destroy_impl
             #on_update_impl

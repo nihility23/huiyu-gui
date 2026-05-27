@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::Once;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
-use tracing::warn;
+use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -37,6 +37,7 @@ pub struct Application {
     last_mouse_pos: Option<Pos>,
     last_mouse_time: Option<u128>,
     start_view_name: Option<String>,
+    main_view_id: Option<ViewId>,
     window_definitions: Vec<WindowDefinition>,
 }
 
@@ -50,6 +51,7 @@ impl Application {
             last_mouse_pos: None,
             last_mouse_time: None,
             start_view_name: None,
+            main_view_id: None,
             window_definitions: Vec::new(),
         }
     }
@@ -199,8 +201,12 @@ impl Application {
                         win.present();
                     }
                     
-                    let mut registry = widget_registry.lock().unwrap();
-                    registry.clear_dirty();
+                    {
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.clear_dirty();
+                    }
+                    
+                    WidgetFactory::on_dirty_update(view_id).await;
                 }
             }
         }
@@ -361,7 +367,9 @@ impl Application {
 
     fn load_ui(&mut self) {
         if let Some(ui_name) = self.start_view_name.take() {
+            debug!("Attempting to create view '{}'", ui_name);
             if let Some(view) = WidgetFactory::create_view(&ui_name) {
+                debug!("View '{}' created successfully, ui_name: {}", ui_name, view.get_ui_name());
                 let ui_content = view.get_ui_content();
                 let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
                 
@@ -372,8 +380,10 @@ impl Application {
                 
                 let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
                 
+                debug!("Registering view from box...");
                 let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
-                warn!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
+                self.main_view_id = Some(view_id);
+                debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
                 self.window_definitions = multi_result.windows;
             } else {
                 panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name);
@@ -392,22 +402,47 @@ pub enum UserEvent {
 
 impl ApplicationHandler<UserEvent> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        warn!("create window");
-
-        self.load_ui();
+        tracing::info!("resumed called, main_view_id: {:?}, start_view_name: {:?}", self.main_view_id, self.start_view_name);
+        
+        if self.main_view_id.is_none() {
+            self.load_ui();
+        }
+        
+        if self.window_definitions.is_empty() {
+            debug!("No window definitions, skipping window creation");
+            return;
+        }
+        
+        let main_view_ref = if let Some(view_id) = self.main_view_id {
+            WidgetFactory::get_view_ref(view_id)
+        } else {
+            None
+        };
         
         let window_defs = std::mem::take(&mut self.window_definitions);
         
         for window_def in window_defs {
-            let view_id = self.runtime.block_on(
-                WidgetFactory::register_view_with_components(
-                    window_def.config.title.clone(),
-                    window_def.config.title.clone(),
-                    window_def.components.clone(),
-                    window_def.layouts.clone()
+            let view_id = if let Some(ref vr) = main_view_ref {
+                self.runtime.block_on(
+                    WidgetFactory::register_view_with_components_and_view_ref(
+                        window_def.config.title.clone(),
+                        window_def.config.title.clone(),
+                        window_def.components.clone(),
+                        window_def.layouts.clone(),
+                        Some(vr.clone())
+                    )
                 )
-            );
-            warn!("Created view {} for window '{}'", view_id, window_def.config.title);
+            } else {
+                self.runtime.block_on(
+                    WidgetFactory::register_view_with_components(
+                        window_def.config.title.clone(),
+                        window_def.config.title.clone(),
+                        window_def.components.clone(),
+                        window_def.layouts.clone()
+                    )
+                )
+            };
+            debug!("Created view {} for window '{}'", view_id, window_def.config.title);
             
             let win_width = window_def.config.width;
             let win_height = window_def.config.height;
@@ -509,6 +544,15 @@ impl ApplicationHandler<UserEvent> for Application {
             }
             
             self.runtime.block_on(async {
+                if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                    let mut v = vr.lock().await;
+                    v.on_render().await;
+                }
+                
+                WidgetFactory::set_first_render_done(view_id);
+            });
+            
+            self.runtime.block_on(async {
                 let mut windows = self.windows.write().await;
                 windows.insert(window_id, win);
             });
@@ -536,6 +580,15 @@ impl ApplicationHandler<UserEvent> for Application {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
                 self.runtime.block_on(async {
+                    let view_id = {
+                        let windows = self.windows.read().await;
+                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    
+                    if let Some(vid) = view_id {
+                        WidgetFactory::on_view_leave(vid).await;
+                    }
+                    
                     let mut windows = self.windows.write().await;
                     windows.remove(&window_id);
                 });
@@ -651,5 +704,24 @@ impl ApplicationHandler<UserEvent> for Application {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        warn!("Application exiting, calling on_destroy for all views");
+        self.runtime.block_on(async {
+            let view_ids: Vec<ViewId> = {
+                let windows = self.windows.read().await;
+                windows.values()
+                    .filter_map(|w| w.lock().unwrap().view_id)
+                    .collect()
+            };
+            
+            for view_id in view_ids {
+                WidgetFactory::unregister_view(view_id).await;
+            }
+            
+            let mut windows = self.windows.write().await;
+            windows.clear();
+        });
     }
 }
