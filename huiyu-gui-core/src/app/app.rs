@@ -171,6 +171,49 @@ impl Application {
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
+            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+                let current_view_id = {
+                    let windows_read = windows.read().await;
+                    windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                };
+                
+                if let Some(current_view_id) = current_view_id {
+                    if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
+                        if is_new_window {
+                            if let Some(components) = WidgetFactory::get_view_components(new_view_id) {
+                                let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+                                
+                                if let Some(view_ref) = WidgetFactory::get_view_ref(new_view_id) {
+                                    for window_def in multi_result.windows {
+                                        let new_view_id_for_window = Self::get_instance().runtime.block_on(
+                                            WidgetFactory::register_view_with_components_and_view_ref(
+                                                window_def.config.title.clone(),
+                                                window_def.config.title.clone(),
+                                                window_def.components.clone(),
+                                                window_def.layouts.clone(),
+                                                Some(view_ref.clone())
+                                            )
+                                        );
+                                        
+                                        if let Some(sender) = Self::get_ui_sender() {
+                                            let _ = sender.send(UiMessage::RenderRequest(new_view_id_for_window));
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut windows_write = windows.write().await;
+                            if let Some(window) = windows_write.get(&window_id) {
+                                let mut win = window.lock().unwrap();
+                                win.view_id = Some(new_view_id);
+                                win.resize_surface();
+                                WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
+                                win.present();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -222,6 +265,50 @@ impl Application {
 
     pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
+    }
+
+    pub fn navigate_to_view(&self, ui_name: &str) {
+        if let Some(window_id) = Self::get_focused_window_id().or_else(|| Self::get_current_window_id()) {
+            if let Some(sender) = Self::get_ui_sender() {
+                let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
+                let _ = sender.send(UiMessage::NavigateToView {
+                    window_id,
+                    ui_name: ui_name.to_string(),
+                    new_window: is_window_root,
+                });
+            }
+        }
+    }
+
+    pub fn get_current_window_id() -> Option<u64> {
+        let windows = Self::get_instance().windows.blocking_read();
+        windows.keys().next().copied()
+    }
+
+    pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+        let windows = Self::get_instance().windows.blocking_read();
+        for (window_id, window) in windows.iter() {
+            if window.lock().unwrap().view_id == Some(view_id) {
+                return Some(*window_id);
+            }
+        }
+        None
+    }
+
+    pub fn get_all_window_ids() -> Vec<u64> {
+        let windows = Self::get_instance().windows.blocking_read();
+        windows.keys().copied().collect()
+    }
+
+    pub fn get_focused_window_id() -> Option<u64> {
+        let windows = Self::get_instance().windows.blocking_read();
+        for (window_id, window) in windows.iter() {
+            let win = window.lock().unwrap();
+            if win.winit_window.has_focus() {
+                return Some(*window_id);
+            }
+        }
+        None
     }
 
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {

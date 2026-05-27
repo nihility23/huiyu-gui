@@ -344,6 +344,7 @@ pub enum UiMessage {
     CursorBlinkTick,
     CloseWindow(WindowId),
     UserInput(String),
+    NavigateToView { window_id: WindowId, ui_name: String, new_window: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

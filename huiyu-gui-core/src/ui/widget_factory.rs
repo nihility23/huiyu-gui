@@ -267,6 +267,11 @@ impl WidgetFactory {
         Self::clear_registry_sync();
     }
 
+    pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get(view_id).map(|v| v.components.clone())
+    }
+
     pub fn set_first_render_done(view_id: ViewId) {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = registry.get_mut(view_id) {
@@ -444,6 +449,91 @@ impl WidgetFactory {
                 let mut v = view_ref.lock().await;
                 v.on_destroy().await;
             }
+        }
+    }
+
+    pub fn check_ui_is_window_root(ui_name: &str) -> bool {
+        if let Some(view) = Self::create_view(ui_name) {
+            let ui_content = view.get_ui_content();
+            let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+            !components.is_empty() && components[0].tag == "Window"
+        } else {
+            false
+        }
+    }
+
+    pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str) -> Option<(ViewId, bool)> {
+        let is_window_root = Self::check_ui_is_window_root(ui_name);
+        
+        if is_window_root {
+            if let Some(view) = Self::create_view(ui_name) {
+                let new_view_id = Self::register_view_from_box(view).await;
+                return Some((new_view_id, true));
+            }
+        } else {
+            Self::on_view_leave(current_view_id).await;
+            
+            let window_view_id = {
+                let registry = VIEW_REGISTRY.read().unwrap();
+                registry.get(current_view_id).map(|v| v.id)
+            };
+            
+            if let Some(view) = Self::create_view(ui_name) {
+                let ui_content = view.get_ui_content();
+                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                
+                let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
+                let mut callback_handlers = HashMap::new();
+                let mut bindings = HashMap::new();
+                
+                {
+                    let mut reg = widget_registry.lock().unwrap();
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings);
+                }
+                
+                let view_ref = Arc::new(AsyncMutex::new(view));
+                let new_view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+                let view_name = ui_name.to_string();
+                
+                let view_info = ViewInfo::with_view(
+                    new_view_id,
+                    view_name.clone(),
+                    ui_name.to_string(),
+                    components,
+                    layout_results,
+                    widget_registry,
+                    view_ref.clone(),
+                    callback_handlers
+                );
+                
+                {
+                    let mut registry = VIEW_REGISTRY.write().unwrap();
+                    registry.register(view_info);
+                }
+                
+                tracing::debug!("Calling on_create for view '{}' (id={})", view_name, new_view_id);
+                {
+                    let mut v = view_ref.lock().await;
+                    v.on_create().await;
+                }
+                tracing::debug!("on_create completed for view '{}' (id={})", view_name, new_view_id);
+                
+                Self::unregister_view(current_view_id).await;
+                
+                return Some((new_view_id, false));
+            }
+        }
+        
+        None
+    }
+
+    pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        if let Some(_view_info) = registry.get(new_view_id) {
+            true
+        } else {
+            false
         }
     }
 

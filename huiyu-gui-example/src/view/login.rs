@@ -1,4 +1,5 @@
 use tracing::info;
+use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_macros::view;
 
@@ -33,6 +34,7 @@ impl Login {
     #[callback]
     pub async fn login(&mut self) {
         info!("Login called");
+        Application::get_instance().navigate_to_view("label");
     }
 
     #[callback]
