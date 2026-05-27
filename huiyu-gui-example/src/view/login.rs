@@ -34,7 +34,7 @@ impl Login {
     #[callback]
     pub async fn login(&mut self) {
         info!("Login called");
-        Application::get_instance().navigate_to_view("label");
+        Application::get_instance().navigate_to_view("label1");
     }
 
     #[callback]
