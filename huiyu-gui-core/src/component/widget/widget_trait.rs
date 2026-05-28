@@ -166,12 +166,18 @@ impl WidgetRegistry {
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Click, *id));
                         }
                         if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                            let old_checked = checkbox.checked;
                             checkbox.toggle();
+                            let new_checked = checkbox.checked;
+                            self.dirty_widgets.insert(*id);
+                            if old_checked != new_checked {
+                                events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            }
                         }
-                        self.dirty_widgets.insert(*id);
-                        events.push(Event::new(EventType::Click, *id));
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -575,13 +581,19 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
+            let font_size = get_attr_float(component, "font-size").unwrap_or(16.0);
+            let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
+            let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
             );
             checkbox.checked = checked;
+            checkbox.font_size = font_size;
+            checkbox.font_family = font_family;
+            checkbox.font_weight = font_weight;
             
-            tracing::debug!("Created CheckBox: text={}, checked={}", text, checked);
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}", text, checked, font_size);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
         }
         _ => {

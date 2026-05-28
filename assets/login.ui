@@ -117,6 +117,7 @@ Window {
             }
             CheckBox {
                 text: "记住密码"
+                checked: true
                 width: 160px
                 height: match_parent
                 font-size: 16px
@@ -125,6 +126,7 @@ Window {
                 background-color: red
                 v-align: center
                 h-align: center
+                @change: "on_remember_password_changed"
             }
         }
     }

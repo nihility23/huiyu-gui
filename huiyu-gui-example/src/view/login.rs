@@ -1,6 +1,6 @@
 use tracing::info;
 use huiyu_gui_core::app::app::Application;
-use huiyu_gui_core::event::Event;
+use huiyu_gui_core::event::{Event, EventValue};
 use huiyu_gui_macros::view;
 
 #[view("login.ui")]
@@ -45,5 +45,10 @@ impl Login {
     #[callback]
     pub async fn on_password_changed(&mut self, _event: &Event) {
         info!("Password changed");
+    }
+
+    #[callback]
+    pub async fn on_remember_password_changed(&mut self, _event: &Event) {
+        info!("Login view on_remember_password_changed: {}", _event.value.clone().unwrap_or(EventValue::from(false)).as_bool().unwrap());
     }
 }

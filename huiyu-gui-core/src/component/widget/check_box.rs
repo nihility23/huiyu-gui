@@ -1,4 +1,3 @@
-use std::time::Instant;
 use huiyu_gui_graphics::basic_shape::text::Text;
 
 pub struct CheckBox {
@@ -11,10 +10,10 @@ pub struct CheckBox {
     pub checked: bool,
     pub is_focused: bool,
     pub is_hovered: bool,
-    pub animation_progress: f32,
-    pub is_animating: bool,
-    last_animation_time: Instant,
     pub is_pressed: bool,
+    pub font_size: f32,
+    pub font_family: String,
+    pub font_weight: String,
 }
 
 impl CheckBox {
@@ -22,16 +21,16 @@ impl CheckBox {
         Self {
             id: 0,
             x, y,
-            width: 20.0,
-            height: 20.0,
+            width: 14.0,
+            height: 14.0,
             label: label.to_string(),
             checked: false,
             is_focused: false,
             is_hovered: false,
-            animation_progress: 0.0,
-            is_animating: false,
-            last_animation_time: Instant::now(),
             is_pressed: false,
+            font_size: 16.0,
+            font_family: "微软雅黑".to_string(),
+            font_weight: "normal".to_string(),
         }
     }
     
@@ -44,41 +43,19 @@ impl CheckBox {
             checked: false,
             is_focused: false,
             is_hovered: false,
-            animation_progress: 0.0,
-            is_animating: false,
-            last_animation_time: Instant::now(),
             is_pressed: false,
+            font_size: 16.0,
+            font_family: "微软雅黑".to_string(),
+            font_weight: "normal".to_string(),
         }
     }
 
     pub fn set_checked(&mut self, checked: bool) {
-        if self.checked != checked {
-            self.checked = checked;
-            self.start_animation();
-        }
+        self.checked = checked;
     }
 
     pub fn toggle(&mut self) {
         self.set_checked(!self.checked);
-    }
-
-    fn start_animation(&mut self) {
-        self.is_animating = true;
-        self.animation_progress = 0.0;
-        self.last_animation_time = Instant::now();
-    }
-
-    pub fn update_animation(&mut self) {
-        if !self.is_animating {
-            return;
-        }
-
-        let elapsed = self.last_animation_time.elapsed().as_secs_f32();
-        self.animation_progress = (elapsed * 10.0).min(1.0);
-
-        if self.animation_progress >= 1.0 {
-            self.is_animating = false;
-        }
     }
 
     fn contains_point(&self, mx: f32, my: f32) -> bool {
@@ -89,8 +66,10 @@ impl CheckBox {
 
 impl crate::component::widget::widget_trait::Widget for CheckBox {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
         use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
         use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
         use huiyu_gui_ui::style::color::Color;
         use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -103,7 +82,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             Color::rgb(50, 50, 55)
         };
 
-        let box_size = self.height.min(self.width);
+        let box_size = 28.0f32;
         let box_x = self.x;
         let box_y = self.y + (self.height - box_size) / 2.0;
 
@@ -112,7 +91,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
 
-        let border_width = 1.5f32;
+        let border_width = 2.0f32;
         let border_color = if self.is_focused {
             Color::rgb(100, 150, 250)
         } else if self.is_hovered {
@@ -132,28 +111,67 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         let right_rect = Rectangle::new((box_x + box_size - border_width) as i32, box_y as i32, border_width as i32, box_size as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
 
-        if self.checked || self.animation_progress > 0.0 {
-            let anim_scale = if self.is_animating {
-                self.animation_progress
-            } else {
-                1.0
+        if self.checked {
+            let check_color = Color::rgb(255, 255, 255);
+            let line_width = box_size * 0.08;
+            
+            let padding = box_size * 0.22;
+            let check_height = box_size * 0.5;
+            let check_width = box_size * 0.25;
+            
+            let short_line_start_x = box_x + padding;
+            let short_line_start_y = box_y + box_size * 0.55;
+            let short_line_end_x = short_line_start_x + check_width;
+            let short_line_end_y = short_line_start_y + check_height * 0.4;
+            
+            let long_line_end_x = box_x + box_size - padding;
+            let long_line_end_y = box_y + padding;
+            
+            let short_line = Line {
+                p1: Point::new(short_line_start_x as i32, short_line_start_y as i32),
+                p2: Point::new(short_line_end_x as i32, short_line_end_y as i32),
+                width: line_width,
+                color: check_color,
             };
-
-            let check_size = box_size * 0.4 * anim_scale;
-            let check_x = box_x + box_size * 0.3;
-            let check_y = box_y + box_size * 0.3;
-            let check_rect = Rectangle::new(check_x as i32, check_y as i32, check_size as i32, check_size as i32);
-            let check_color = Color::rgba(255, 255, 255, (255.0 * anim_scale) as u8);
-            let check_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(check_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(check_rect, check_draw_attr)));
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(line_width as u32).color_style(ColorStyle::Color(check_color)));
+            render.draw_shape(Shape::Line(ShapeAttr(short_line, line_draw_attr.clone())));
+            
+            let long_line = Line {
+                p1: Point::new(short_line_end_x as i32, short_line_end_y as i32),
+                p2: Point::new(long_line_end_x as i32, long_line_end_y as i32),
+                width: line_width,
+                color: check_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(long_line, line_draw_attr)));
         }
 
         if !self.label.is_empty() {
+            use huiyu_gui_ui::style::font::{Font, FontWeight};
+            
             let text_x = self.x + box_size + 8.0;
-            let text_y = self.y + self.height - 6.0;
+            let font_size = self.font_size;
+            let box_center_y = box_y + box_size / 2.0;
+            let text_y = box_center_y + font_size / 2.0 - 2.0;
             let text_color = Color::rgb(220, 220, 220);
-            let text = Text::new(text_x as i32, text_y as i32, self.label.clone());
+            
+            let weight = match self.font_weight.to_lowercase().as_str() {
+                "bold" => FontWeight::Bold,
+                "thin" => FontWeight::Thin,
+                "light" => FontWeight::Light,
+                "medium" => FontWeight::Medium,
+                _ => FontWeight::Normal,
+            };
+            
+            let font = Font {
+                family: self.font_family.clone(),
+                size: font_size,
+                weight,
+                ..Default::default()
+            };
+            
+            let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
+                .with_font(font);
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
@@ -232,11 +250,5 @@ impl CheckBoxGroup {
             .filter(|(_, cb)| cb.checked)
             .map(|(i, _)| i)
             .collect()
-    }
-
-    pub fn update_animation(&mut self) {
-        for check_box in &mut self.check_boxes {
-            check_box.update_animation();
-        }
     }
 }
