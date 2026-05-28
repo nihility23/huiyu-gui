@@ -389,7 +389,35 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 input.font_size = font_size;
             }
             
-            tracing::debug!("Created Input: placeholder={:?}", input.placeholder);
+            if let Some(prefix_icon) = get_attr_url(component, "prefix-icon") {
+                input.prefix_icon = Some(prefix_icon);
+            }
+            if let Some(width) = get_attr_float(component, "prefix-icon-width") {
+                input.prefix_icon_width = width;
+            }
+            if let Some(height) = get_attr_float(component, "prefix-icon-height") {
+                input.prefix_icon_height = height;
+            }
+            
+            if let Some(suffix_icon) = get_attr_url(component, "suffix-icon") {
+                input.suffix_icon = Some(suffix_icon);
+            }
+            if let Some(width) = get_attr_float(component, "suffix-icon-width") {
+                input.suffix_icon_width = width;
+            }
+            if let Some(height) = get_attr_float(component, "suffix-icon-height") {
+                input.suffix_icon_height = height;
+            }
+            
+            if let Some(clearable) = get_attr_bool(component, "clearable") {
+                input.is_clearable = clearable;
+            }
+            if let Some(readonly) = get_attr_bool(component, "readonly") {
+                input.is_readonly = readonly;
+            }
+            
+            tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}", 
+                           input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly);
             Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
         }
         "Image" => {
@@ -494,6 +522,21 @@ fn get_attr_string(component: &Component, key: &str) -> Option<String> {
 fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     match component.attributes.get(key) {
         Some(AttrValue::Number(v, _)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn get_attr_url(component: &Component, key: &str) -> Option<String> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Url(u)) => Some(u.clone()),
+        Some(AttrValue::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Bool(b)) => Some(*b),
         _ => None,
     }
 }

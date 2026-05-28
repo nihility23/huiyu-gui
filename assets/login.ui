@@ -25,6 +25,7 @@ Window {
                 background-color: red
                 v-align: center
                 h-align: center
+                clearable: true
             }
             Input {
                 placeholder: "请输入姓名"
