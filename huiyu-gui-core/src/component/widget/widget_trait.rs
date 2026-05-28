@@ -214,8 +214,9 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
-                        input.update_drag_selection(x, render);
-                        self.dirty_widgets.insert(*id);
+                        if input.update_drag_selection(x, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
             }

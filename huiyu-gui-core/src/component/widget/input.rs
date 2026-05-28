@@ -333,19 +333,22 @@ impl Input {
         tracing::debug!("start_drag_selection: start_cursor={}", self.cursor);
     }
     
-    pub fn update_drag_selection(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
+    pub fn update_drag_selection(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) -> bool {
         if !self.is_dragging {
-            return;
+            return false;
         }
         
-        let old_cursor = self.cursor;
+        let old_selection_end = self.selection_end;
         self.set_cursor_from_click(click_x, render);
         
-        if self.cursor != old_cursor || self.selection_end != Some(self.cursor) {
+        let new_selection_end = Some(self.cursor);
+        if old_selection_end != new_selection_end {
             self.selection_start = Some(self.drag_start_cursor);
-            self.selection_end = Some(self.cursor);
+            self.selection_end = new_selection_end;
             tracing::debug!("update_drag_selection: start={}, end={}", self.drag_start_cursor, self.cursor);
+            return true;
         }
+        false
     }
     
     pub fn end_drag_selection(&mut self) -> Option<String> {
