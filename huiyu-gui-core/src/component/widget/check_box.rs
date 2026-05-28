@@ -1,5 +1,44 @@
 use huiyu_gui_graphics::basic_shape::text::Text;
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum CheckBoxSize {
+    Medium,
+    Small,
+    Mini,
+}
+
+impl Default for CheckBoxSize {
+    fn default() -> Self {
+        Self::Medium
+    }
+}
+
+impl CheckBoxSize {
+    pub fn box_size(&self) -> f32 {
+        match self {
+            Self::Medium => 28.0,
+            Self::Small => 20.0,
+            Self::Mini => 14.0,
+        }
+    }
+    
+    pub fn border_width(&self) -> f32 {
+        match self {
+            Self::Medium => 2.0,
+            Self::Small => 1.5,
+            Self::Mini => 1.0,
+        }
+    }
+    
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "small" => Self::Small,
+            "mini" => Self::Mini,
+            _ => Self::Medium,
+        }
+    }
+}
+
 pub struct CheckBox {
     pub id: i64,
     pub x: f32,
@@ -14,6 +53,7 @@ pub struct CheckBox {
     pub font_size: f32,
     pub font_family: String,
     pub font_weight: String,
+    pub size: CheckBoxSize,
 }
 
 impl CheckBox {
@@ -31,6 +71,7 @@ impl CheckBox {
             font_size: 16.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
+            size: CheckBoxSize::Medium,
         }
     }
     
@@ -47,6 +88,7 @@ impl CheckBox {
             font_size: 16.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
+            size: CheckBoxSize::Medium,
         }
     }
 
@@ -82,7 +124,8 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             Color::rgb(50, 50, 55)
         };
 
-        let box_size = 28.0f32;
+        let box_size = self.size.box_size();
+        let border_width = self.size.border_width();
         let box_x = self.x;
         let box_y = self.y + (self.height - box_size) / 2.0;
 
@@ -91,7 +134,6 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
 
-        let border_width = 2.0f32;
         let border_color = if self.is_focused {
             Color::rgb(100, 150, 250)
         } else if self.is_hovered {

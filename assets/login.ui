@@ -123,9 +123,7 @@ Window {
                 font-size: 16px
                 font-family: sans-serif
                 font-weight: bold
-                background-color: red
-                v-align: center
-                h-align: center
+                size: small
                 @change: "on_remember_password_changed"
             }
         }
