@@ -1,5 +1,40 @@
 use huiyu_gui_graphics::basic_shape::text::Text;
 
+fn parse_border_color(color: &str) -> huiyu_gui_ui::style::color::Color {
+    use huiyu_gui_ui::style::color::Color;
+    
+    let color = color.trim();
+    if color.starts_with('#') {
+        let hex = color.trim_start_matches('#');
+        match hex.len() {
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                Color::rgb(r, g, b)
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
+                Color::rgb(r, g, b)
+            }
+            _ => Color::rgb(100, 100, 110),
+        }
+    } else {
+        match color.to_lowercase().as_str() {
+            "red" => Color::rgb(255, 0, 0),
+            "green" => Color::rgb(0, 255, 0),
+            "blue" => Color::rgb(0, 0, 255),
+            "white" => Color::rgb(255, 255, 255),
+            "black" => Color::rgb(0, 0, 0),
+            "gray" => Color::rgb(128, 128, 128),
+            _ => Color::rgb(100, 100, 110),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckBoxSize {
     Medium,
@@ -54,6 +89,9 @@ pub struct CheckBox {
     pub font_family: String,
     pub font_weight: String,
     pub size: CheckBoxSize,
+    pub border_width: Option<f32>,
+    pub border_color: Option<String>,
+    pub border_radius: f32,
 }
 
 impl CheckBox {
@@ -72,6 +110,9 @@ impl CheckBox {
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
         }
     }
     
@@ -89,6 +130,9 @@ impl CheckBox {
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
         }
     }
 
@@ -115,6 +159,8 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
         use huiyu_gui_ui::style::color::Color;
         use huiyu_gui_ui::style::color_style::ColorStyle;
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
 
         let bg_color = if self.checked {
             Color::rgb(100, 150, 250)
@@ -125,33 +171,64 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         };
 
         let box_size = self.size.box_size();
-        let border_width = self.size.border_width();
+        let default_border_width = self.size.border_width();
+        let actual_border_width = self.border_width.unwrap_or(default_border_width);
         let box_x = self.x;
         let box_y = self.y + (self.height - box_size) / 2.0;
+        let radius = self.border_radius.min(box_size / 2.0);
 
-        let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
-        let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let rounded_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
 
-        let border_color = if self.is_focused {
-            Color::rgb(100, 150, 250)
-        } else if self.is_hovered {
-            Color::rgb(120, 120, 130)
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    parse_border_color(color)
+                } else if self.is_focused {
+                    Color::rgb(100, 150, 250)
+                } else if self.is_hovered {
+                    Color::rgb(120, 120, 130)
+                } else {
+                    Color::rgb(100, 100, 110)
+                };
+                
+                let border_draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                let border_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+            }
         } else {
-            Color::rgb(100, 100, 110)
-        };
-        let border_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
 
-        let top_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
-        let bottom_rect = Rectangle::new(box_x as i32, (box_y + box_size - border_width) as i32, box_size as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
-        let left_rect = Rectangle::new(box_x as i32, box_y as i32, border_width as i32, box_size as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
-        let right_rect = Rectangle::new((box_x + box_size - border_width) as i32, box_y as i32, border_width as i32, box_size as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    parse_border_color(color)
+                } else if self.is_focused {
+                    Color::rgb(100, 150, 250)
+                } else if self.is_hovered {
+                    Color::rgb(120, 120, 130)
+                } else {
+                    Color::rgb(100, 100, 110)
+                };
+                let border_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+                let top_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+                let bottom_rect = Rectangle::new(box_x as i32, (box_y + box_size - actual_border_width) as i32, box_size as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+                let left_rect = Rectangle::new(box_x as i32, box_y as i32, actual_border_width as i32, box_size as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+                let right_rect = Rectangle::new((box_x + box_size - actual_border_width) as i32, box_y as i32, actual_border_width as i32, box_size as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+            }
+        }
 
         if self.checked {
             let check_color = Color::rgb(255, 255, 255);

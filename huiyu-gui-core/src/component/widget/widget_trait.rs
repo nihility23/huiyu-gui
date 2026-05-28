@@ -585,6 +585,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
             let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
             let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius").unwrap_or(0.0);
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -594,8 +597,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             checkbox.font_family = font_family;
             checkbox.font_weight = font_weight;
             checkbox.size = crate::component::widget::check_box::CheckBoxSize::from_str(&size_str);
+            checkbox.border_width = border_width;
+            checkbox.border_color = border_color;
+            checkbox.border_radius = border_radius;
             
-            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}", text, checked, font_size, size_str);
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
+                text, checked, font_size, size_str, border_width, border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
         }
         _ => {
