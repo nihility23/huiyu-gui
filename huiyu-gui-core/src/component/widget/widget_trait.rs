@@ -398,6 +398,81 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
         }
+        "VLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::VLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created VLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "HLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::HLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created HLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "BoxLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::BoxLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None

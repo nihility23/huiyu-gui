@@ -28,5 +28,7 @@ pub mod tree_view;
 pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;
+pub mod layout;
 
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
+pub use layout::{Layout, LayoutType};
