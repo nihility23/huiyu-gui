@@ -69,16 +69,20 @@ impl WindowConfig {
         if let Some(AttrValue::Number(y, _)) = component.attributes.get("y") {
             config.y = *y as i32;
         }
-        if let Some(AttrValue::Number(min_width, _)) = component.attributes.get("min_width") {
+        if let Some(AttrValue::Number(min_width, _)) = component.attributes.get("min_width")
+            .or_else(|| component.attributes.get("min-width")) {
             config.min_width = *min_width as u32;
         }
-        if let Some(AttrValue::Number(min_height, _)) = component.attributes.get("min_height") {
+        if let Some(AttrValue::Number(min_height, _)) = component.attributes.get("min_height")
+            .or_else(|| component.attributes.get("min-height")) {
             config.min_height = *min_height as u32;
         }
-        if let Some(AttrValue::Number(max_width, _)) = component.attributes.get("max_width") {
+        if let Some(AttrValue::Number(max_width, _)) = component.attributes.get("max_width")
+            .or_else(|| component.attributes.get("max-width")) {
             config.max_width = *max_width as u32;
         }
-        if let Some(AttrValue::Number(max_height, _)) = component.attributes.get("max_height") {
+        if let Some(AttrValue::Number(max_height, _)) = component.attributes.get("max_height")
+            .or_else(|| component.attributes.get("max-height")) {
             config.max_height = *max_height as u32;
         }
         if let Some(AttrValue::Bool(resizable)) = component.attributes.get("resizable") {
@@ -576,9 +580,13 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 }
             }
             Some(AttrValue::MatchParent) => {
-                let w = (available_width_without_border - used_width).max(0.0);
-                debug!("DEBUG [{}] Child {}: width=MatchParent, available={}, used={}, result={}",
-                         depth, child.tag, available_width_without_border, used_width, w);
+                let w = if is_vertical {
+                    available_width_without_border.max(0.0)
+                } else {
+                    (available_width_without_border - used_width - child_borders.0 - child_borders.2).max(0.0)
+                };
+                debug!("DEBUG [{}] Child {}: width=MatchParent, is_vertical={}, borders=({},{}), result={}",
+                         depth, child.tag, is_vertical, child_borders.0, child_borders.2, w);
                 w
             }
             _ => calculate_content_size(child, "width"),
@@ -610,8 +618,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             Some(AttrValue::MatchParent) => {
-                let h = (available_height_without_border - used_height - child_borders.1 - child_borders.3).max(0.0);
-                debug!("DEBUG [{}] Child {}: height=MatchParent, borders=({},{}), result={}", depth, child.tag, child_borders.1, child_borders.3, h);
+                let h = if is_vertical {
+                    (available_height_without_border - used_height - child_borders.1 - child_borders.3).max(0.0)
+                } else {
+                    available_height_without_border.max(0.0)
+                };
+                debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, borders=({},{}), result={}", depth, child.tag, is_vertical, child_borders.1, child_borders.3, h);
                 h
             }
             _ => {
@@ -850,12 +862,6 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
         };
         if border > 0.0 {
             return (border, border, border, border);
-        }
-    }
-    
-    if border_left == 0.0 && border_top == 0.0 && border_right == 0.0 && border_bottom == 0.0 {
-        if component.tag == "Input" {
-            return (1.5, 1.5, 1.5, 1.5);
         }
     }
     

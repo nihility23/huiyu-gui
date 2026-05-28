@@ -2,6 +2,9 @@ Window {
     title: "Huiyu GUI"
     width: 800px
     height: 600px
+    min-width: 800px
+    min-height: 600px
+
     VLayout {
         width: match_parent
         height: match_parent
@@ -20,6 +23,8 @@ Window {
                 font-family: sans-serif
                 font-weight: bold
                 background-color: red
+                v-align: center
+                h-align: center
             }
             Input {
                 placeholder: "请输入姓名"
@@ -41,6 +46,8 @@ Window {
                 height: match_parent
                 font-size: 16px
                 background-color: red
+                v-align: center
+                h-align: center
             }
             Input {
                 value: {{password}}
@@ -67,10 +74,12 @@ Window {
                 @change: "on_password_changed"
             }
         }
-        HLayout {
+        BoxLayout {
             width: match_parent
             height: 0
             weight: 1
+            v-align: center
+            h-align: center
             Button {
                 text: "登录"
                 color: blue

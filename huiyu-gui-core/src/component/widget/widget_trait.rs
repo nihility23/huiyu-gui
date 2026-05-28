@@ -352,6 +352,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             }
             
             if let Some(h_align_str) = get_attr_string(component, "h-align") {
+                tracing::debug!("Label h-align: {}", h_align_str);
                 match h_align_str.to_lowercase().as_str() {
                     "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
                     "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
@@ -360,6 +361,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             }
             
             if let Some(v_align_str) = get_attr_string(component, "v-align") {
+                tracing::debug!("Label v-align: {}", v_align_str);
                 match v_align_str.to_lowercase().as_str() {
                     "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
                     "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
@@ -367,7 +369,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 }
             }
             
-            tracing::debug!("Created Label: text={}, font_size={}", text, font_size);
+            tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}", text, font_size, label.h_align, label.v_align);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
         }
         "Input" | "TextInput" => {
