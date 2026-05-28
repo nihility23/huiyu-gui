@@ -42,6 +42,8 @@ pub struct Input {
     pub is_readonly: bool,
     pub is_multiline: bool,
     pub is_clearable: bool,
+    pub is_dragging: bool,
+    pub drag_start_cursor: usize,
     pub background_color: Option<Color>,
     pub foreground_color: Color,
     pub cursor_color: Color,
@@ -97,6 +99,8 @@ impl Default for Input {
             is_readonly: false,
             is_multiline: false,
             is_clearable: false,
+            is_dragging: false,
+            drag_start_cursor: 0,
             background_color: Some(Color::rgb(50, 50, 55)),
             foreground_color: Color::rgb(220, 220, 220),
             cursor_color: Color::rgb(100, 150, 250),
@@ -319,6 +323,72 @@ impl Input {
         
         self.cursor = best_pos;
         tracing::debug!("set_cursor_from_click: cursor set to {} (char position)", best_pos);
+    }
+    
+    pub fn start_drag_selection(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {
+        self.is_dragging = true;
+        self.drag_start_cursor = self.cursor;
+        self.selection_start = Some(self.cursor);
+        self.selection_end = Some(self.cursor);
+        tracing::debug!("start_drag_selection: start_cursor={}", self.cursor);
+    }
+    
+    pub fn update_drag_selection(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
+        if !self.is_dragging {
+            return;
+        }
+        
+        let old_cursor = self.cursor;
+        self.set_cursor_from_click(click_x, render);
+        
+        if self.cursor != old_cursor || self.selection_end != Some(self.cursor) {
+            self.selection_start = Some(self.drag_start_cursor);
+            self.selection_end = Some(self.cursor);
+            tracing::debug!("update_drag_selection: start={}, end={}", self.drag_start_cursor, self.cursor);
+        }
+    }
+    
+    pub fn end_drag_selection(&mut self) -> Option<String> {
+        if !self.is_dragging {
+            return None;
+        }
+        
+        self.is_dragging = false;
+        let selected = self.get_selected_text();
+        
+        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
+            if start == end {
+                self.selection_start = None;
+                self.selection_end = None;
+                tracing::debug!("end_drag_selection: no selection (start == end)");
+                return None;
+            }
+        }
+        
+        tracing::debug!("end_drag_selection: selected text='{}'", selected.as_ref().unwrap_or(&String::new()));
+        selected
+    }
+    
+    pub fn get_selected_text(&self) -> Option<String> {
+        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
+            if start == end {
+                return None;
+            }
+            let (min, max) = if start < end { (start, end) } else { (end, start) };
+            let selected: String = self.text.chars().skip(min).take(max - min).collect();
+            if selected.is_empty() {
+                None
+            } else {
+                Some(selected)
+            }
+        } else {
+            None
+        }
+    }
+    
+    pub fn clear_selection(&mut self) {
+        self.selection_start = None;
+        self.selection_end = None;
     }
 }
 

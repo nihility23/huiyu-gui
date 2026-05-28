@@ -154,6 +154,8 @@ impl WidgetRegistry {
                             let was_focused = input.is_focused;
                             input.set_focused(true);
                             input.set_cursor_from_click(x, render);
+                            input.start_drag_selection(render);
+                            input.clear_selection();
                             tracing::debug!("Input cursor set to: {}", input.cursor);
                             self.dirty_widgets.insert(*id);
                             
@@ -183,12 +185,36 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_mouse_release(&mut self) {
+    pub fn handle_mouse_release(&mut self, render: &mut dyn Render) -> Vec<Event> {
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_pressed {
                         button.is_pressed = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        if let Some(selected_text) = input.end_drag_selection() {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Select, *id).with_value(selected_text));
+                        }
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        input.update_drag_selection(x, render);
                         self.dirty_widgets.insert(*id);
                     }
                 }

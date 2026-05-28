@@ -409,10 +409,23 @@ impl Application {
                         win.view_id
                     };
                     
+                    let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_release();
+                            {
+                                let mut win = window.lock().unwrap();
+                                widget_events = registry.handle_mouse_release(win.render.as_mut());
+                            }
+                        }
+                        
+                        WidgetFactory::sync_bindings_to_view(view_id).await;
+                        
+                        if !widget_events.is_empty() {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
                         }
                     }
                     
@@ -432,6 +445,13 @@ impl Application {
                     
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            {
+                                let mut win = window.lock().unwrap();
+                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                            }
+                            drop(registry);
+                            
                             let mut registry = widget_registry.lock().unwrap();
                             registry.handle_mouse_move(pos.x, pos.y);
                         }
