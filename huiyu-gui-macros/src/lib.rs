@@ -361,6 +361,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             #vis struct #struct_name {
                 pub ui_name: String,
                 pub ui_str: String,
+                pub ui_path: String,
             }
 
             impl Default for #struct_name {
@@ -368,6 +369,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                     Self {
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
+                        ui_path: #ui_file_name.to_string(),
                     }
                 }
             }
@@ -389,6 +391,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 #original_fields
                 pub ui_name: String,
                 pub ui_str: String,
+                pub ui_path: String,
             }
 
             impl Default for #struct_name {
@@ -397,6 +400,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         #( #field_names: Default::default(), )*
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
+                        ui_path: #ui_file_name.to_string(),
                     }
                 }
             }
@@ -624,6 +628,19 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
             fn get_ui_name(&self) -> &str {
                 &self.ui_name
+            }
+            
+            fn get_ui_path(&self) -> Option<&str> {
+                Some(&self.ui_path)
+            }
+            
+            fn reload_ui(&mut self) -> bool {
+                if let Ok(content) = std::fs::read_to_string(&self.ui_path) {
+                    self.ui_str = content;
+                    true
+                } else {
+                    false
+                }
             }
             
             fn set_field(&mut self, name: &str, value: &str) {

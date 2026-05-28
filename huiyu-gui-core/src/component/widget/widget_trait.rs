@@ -167,6 +167,9 @@ impl WidgetRegistry {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
                         }
+                        if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                            checkbox.toggle();
+                        }
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Click, *id));
                     }
@@ -236,6 +239,19 @@ impl WidgetRegistry {
                         input.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
                         tracing::debug!("Input {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
+                if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    let was_hovered = checkbox.is_hovered;
+                    let (wx, wy) = (checkbox.x, checkbox.y);
+                    let (ww, wh) = (checkbox.width, checkbox.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        checkbox.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("CheckBox {} hover state changed to {}", id, is_hovered);
                     }
                 }
             }
@@ -555,6 +571,18 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             
             tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "CheckBox" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let checked = get_attr_bool(component, "checked").unwrap_or(false);
+            
+            let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            checkbox.checked = checked;
+            
+            tracing::debug!("Created CheckBox: text={}, checked={}", text, checked);
+            Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);

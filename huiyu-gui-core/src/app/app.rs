@@ -532,6 +532,9 @@ impl Application {
                 self.main_view_id = Some(view_id);
                 debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
                 self.window_definitions = multi_result.windows;
+                
+                crate::ui::hot_reload::start_hot_reload();
+                self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(view_id));
             } else {
                 panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name);
             }

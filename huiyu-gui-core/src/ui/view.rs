@@ -17,6 +17,10 @@ pub trait View: Send + CallbackHandler {
     
     fn get_ui_name(&self) -> &str;
     
+    fn get_ui_path(&self) -> Option<&str> { None }
+    
+    fn reload_ui(&mut self) -> bool { false }
+    
     fn set_field(&mut self, _name: &str, _value: &str) {}
     
     fn get_field(&self, _name: &str) -> Option<String> { None }

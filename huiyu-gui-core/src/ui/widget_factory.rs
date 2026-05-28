@@ -378,6 +378,55 @@ impl WidgetFactory {
         }
     }
 
+    pub async fn reload_view(view_id: ViewId) -> bool {
+        let view_ref = {
+            let view_registry = VIEW_REGISTRY.read().unwrap();
+            view_registry.get(view_id).and_then(|v| v.get_view_ref())
+        };
+        
+        if let Some(view_ref) = view_ref {
+            let mut v = view_ref.lock().await;
+            if v.reload_ui() {
+                let ui_content = v.get_ui_content().to_string();
+                drop(v);
+                
+                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
+                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                
+                Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
+                
+                tracing::info!("View {} reloaded successfully", view_id);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn reload_view_sync(view_id: ViewId) -> bool {
+        let view_ref = {
+            let view_registry = VIEW_REGISTRY.read().unwrap();
+            view_registry.get(view_id).and_then(|v| v.get_view_ref())
+        };
+        
+        if let Some(view_ref) = view_ref {
+            let rt = tokio::runtime::Handle::current();
+            let mut v = rt.block_on(view_ref.lock());
+            if v.reload_ui() {
+                let ui_content = v.get_ui_content().to_string();
+                drop(v);
+                
+                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
+                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                
+                Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
+                
+                tracing::info!("View {} reloaded successfully", view_id);
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn build_widgets_for_view(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
         Self::build_widgets_for_view_sync(view_id, components, layout_results);
     }
