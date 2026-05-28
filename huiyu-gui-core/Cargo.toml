@@ -15,22 +15,23 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-kurbo = {workspace = true}
+kurbo = { workspace = true }
 winit = { workspace = true }
-bytemuck = {workspace = true}
-softbuffer = {workspace = true}
-once_cell = {workspace = true}
-tiny-skia = {workspace = true, optional = true}
-huiyu-gui-common = {path = "../huiyu-gui-common"}
-huiyu-gui-macros = {path = "../huiyu-gui-macros"}
-huiyu-gui-render-tiny-skia={path = "../huiyu-gui-render-tiny-skia",optional = true}
-huiyu-gui-graphics={path = "../huiyu-gui-graphics" }
-huiyu-gui-ui = {path = "../huiyu-gui-ui"}
-tokio = { version = "1.52.3", features = ["full"] }
+bytemuck = { workspace = true }
+softbuffer = { workspace = true }
+once_cell = { workspace = true }
+tiny-skia = { workspace = true, optional = true }
+huiyu-gui-common = { workspace = true }
+huiyu-gui-macros = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+tokio = { workspace = true }
 async-trait = { workspace = true }
-tracing = "0.1.44"
-ctor = "0.2"
+tracing = { workspace = true }
+ctor = { workspace = true }
+
 [features]
 default = ["tiny-skia"]
-tiny-skia=["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
+tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]

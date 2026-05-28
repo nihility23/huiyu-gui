@@ -13,13 +13,11 @@ readme = {workspace = true}
 keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
+
 [dependencies]
-huiyu-gui-common = { workspace = true}
-huiyu-gui-core = { workspace = true}
-huiyu-gui-graphics = {workspace = true}
-huiyu-gui-macros = { workspace = true}
-huiyu-gui-render-tiny-skia = { workspace = true, optional = true}
-huiyu-gui-ui = { workspace = true}
-[features]
-default = ["tiny-skia"]
-tiny-skia = ["huiyu-gui-render-tiny-skia","huiyu-gui-core/tiny-skia"]
+huiyu-gui-core = { workspace = true }
+huiyu-gui-common = { workspace = true }
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-macros = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true }
+huiyu-gui-ui = { workspace = true }
