@@ -25,7 +25,7 @@ Window {
                 background-color: red
                 v-align: center
                 h-align: center
-                clearable: true
+
             }
             Input {
                 placeholder: "请输入姓名"
@@ -33,6 +33,7 @@ Window {
                 width: match_parent
                 height: match_parent
                 @change: "on_username_changed"
+                clearable: true
 
             }
         }

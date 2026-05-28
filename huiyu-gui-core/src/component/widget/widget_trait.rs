@@ -144,15 +144,22 @@ impl WidgetRegistry {
                 
                 if clicked {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                        tracing::debug!("Input clicked, setting cursor from click position");
-                        let was_focused = input.is_focused;
-                        input.set_focused(true);
-                        input.set_cursor_from_click(x, render);
-                        tracing::debug!("Input cursor set to: {}", input.cursor);
-                        self.dirty_widgets.insert(*id);
-                        
-                        if !was_focused {
-                            events.push(Event::new(EventType::Focus, *id));
+                        if input.is_clear_button_clicked(x, y) {
+                            tracing::debug!("Clear button clicked, clearing text");
+                            input.clear_text();
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Clear, *id));
+                        } else {
+                            tracing::debug!("Input clicked, setting cursor from click position");
+                            let was_focused = input.is_focused;
+                            input.set_focused(true);
+                            input.set_cursor_from_click(x, render);
+                            tracing::debug!("Input cursor set to: {}", input.cursor);
+                            self.dirty_widgets.insert(*id);
+                            
+                            if !was_focused {
+                                events.push(Event::new(EventType::Focus, *id));
+                            }
                         }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -183,6 +190,25 @@ impl WidgetRegistry {
                     if button.is_pressed {
                         button.is_pressed = false;
                         self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let was_hovered = input.is_hovered;
+                    let (wx, wy) = (input.x, input.y);
+                    let (ww, wh) = (input.width, input.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        input.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Input {} hover state changed to {}", id, is_hovered);
                     }
                 }
             }

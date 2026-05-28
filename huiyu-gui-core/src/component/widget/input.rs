@@ -471,6 +471,87 @@ impl Input {
         }
 
         self.render_cursor(render);
+        self.render_clear_button(render);
+    }
+    
+    fn render_clear_button(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        if !self.is_clearable || !self.is_hovered || self.text.is_empty() {
+            return;
+        }
+        
+        let clear_btn_size = 16.0f32;
+        let clear_btn_x = self.x + self.width - clear_btn_size - 8.0;
+        let clear_btn_y = self.y + (self.height - clear_btn_size) / 2.0;
+        
+        let clear_bg_color = Color::rgba(100, 100, 110, 200);
+        let bg_rect = Rectangle {
+            x: clear_btn_x as i32,
+            y: clear_btn_y as i32,
+            width: clear_btn_size as i32,
+            height: clear_btn_size as i32,
+            radius: None,
+        };
+        let bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(clear_bg_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
+        
+        let x_color = Color::rgb(200, 200, 200);
+        let x_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(x_color),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        
+        let padding = 4.0f32;
+        let line_width = 2.0f32;
+        
+        let line1 = Rectangle {
+            x: (clear_btn_x + padding) as i32,
+            y: (clear_btn_y + padding) as i32,
+            width: line_width as i32,
+            height: (clear_btn_size - 2.0 * padding) as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(line1, x_draw_attr.clone())));
+        
+        let line2 = Rectangle {
+            x: (clear_btn_x + clear_btn_size - padding - line_width) as i32,
+            y: (clear_btn_y + padding) as i32,
+            width: line_width as i32,
+            height: (clear_btn_size - 2.0 * padding) as i32,
+            radius: None,
+        };
+        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(line2, x_draw_attr)));
+    }
+    
+    pub fn is_clear_button_clicked(&self, click_x: f32, click_y: f32) -> bool {
+        if !self.is_clearable || self.text.is_empty() {
+            return false;
+        }
+        
+        let clear_btn_size = 16.0f32;
+        let clear_btn_x = self.x + self.width - clear_btn_size - 8.0;
+        let clear_btn_y = self.y + (self.height - clear_btn_size) / 2.0;
+        
+        click_x >= clear_btn_x && click_x <= clear_btn_x + clear_btn_size &&
+        click_y >= clear_btn_y && click_y <= clear_btn_y + clear_btn_size
+    }
+    
+    pub fn clear_text(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.scroll_offset = 0.0;
+        self.selection_start = None;
+        self.selection_end = None;
     }
     
     pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {

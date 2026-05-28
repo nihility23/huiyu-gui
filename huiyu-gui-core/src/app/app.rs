@@ -419,6 +419,27 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
                 }
             }
+            InnerEvent::MouseMoveEvent(_, pos) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+                
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.handle_mouse_move(pos.x, pos.y);
+                        }
+                    }
+                    
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             InnerEvent::KeyPressEvent(_, key) => {
                 if let Some(text) = key.to_text() {
                     if !text.is_empty() {
