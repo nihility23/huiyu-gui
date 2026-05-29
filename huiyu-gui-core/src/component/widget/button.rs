@@ -20,6 +20,9 @@ pub struct Button {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    pub hover_bg_color: Option<String>,
+    pub hover_border_color: Option<String>,
+    pub hover_text_color: Option<String>,
     click_callback: Option<ClickCallback>,
 }
 
@@ -35,6 +38,9 @@ impl Button {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            hover_bg_color: None,
+            hover_border_color: None,
+            hover_text_color: None,
             click_callback: None,
         }
     }
@@ -90,7 +96,11 @@ impl Button {
         } else if self.is_pressed {
             Color::rgb(80, 130, 200)
         } else if self.is_hovered {
-            Color::rgb(100, 150, 250)
+            if let Some(ref color) = self.hover_bg_color {
+                Self::parse_border_color(color)
+            } else {
+                Color::rgb(100, 150, 250)
+            }
         } else {
             Color::rgb(80, 80, 85)
         };
@@ -112,7 +122,11 @@ impl Button {
                 } else if self.is_pressed {
                     Color::rgb(60, 110, 180)
                 } else if self.is_hovered {
-                    Color::rgb(120, 170, 255)
+                    if let Some(ref color) = self.hover_border_color {
+                        Self::parse_border_color(color)
+                    } else {
+                        Color::rgb(120, 170, 255)
+                    }
                 } else {
                     Color::rgb(100, 100, 110)
                 };
@@ -156,6 +170,12 @@ impl Button {
 
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
+        } else if self.is_hovered {
+            if let Some(ref color) = self.hover_text_color {
+                Self::parse_border_color(color)
+            } else {
+                Color::rgb(255, 255, 255)
+            }
         } else {
             Color::rgb(255, 255, 255)
         };

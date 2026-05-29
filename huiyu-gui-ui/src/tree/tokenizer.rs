@@ -14,6 +14,7 @@ pub struct Component {
     pub id: u64,
     pub tag: String,
     pub attributes: HashMap<String, AttrValue>,
+    pub hover_attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
 }
 
@@ -23,6 +24,7 @@ impl Component {
             id: generate_component_id(),
             tag,
             attributes: HashMap::new(),
+            hover_attributes: HashMap::new(),
             children: Vec::new(),
         }
     }
@@ -325,14 +327,54 @@ impl Parser {
         let tag = self.expect_ident();
         let mut component = Component::new(tag);
         
+        if let Some(Token::Colon) = self.peek() {
+            self.consume();
+            let pseudo = self.expect_ident();
+            if pseudo == "hover" {
+                self.expect(Token::LBrace);
+                while let Some(tok) = self.peek() {
+                    if *tok == Token::RBrace {
+                        break;
+                    }
+                    let (key, value) = self.parse_attribute();
+                    component.hover_attributes.insert(key, value);
+                }
+                self.expect(Token::RBrace);
+            } else {
+                panic!("Unknown pseudo-class: :{}", pseudo);
+            }
+            return component;
+        }
+        
         if let Some(Token::LBrace) = self.peek() {
             self.consume();
             while let Some(tok) = self.peek() {
                 if *tok == Token::RBrace {
                     break;
                 }
+                
+                if let Some(Token::Colon) = self.peek() {
+                    self.consume();
+                    let pseudo = self.expect_ident();
+                    if pseudo == "hover" {
+                        self.expect(Token::LBrace);
+                        while let Some(tok) = self.peek() {
+                            if *tok == Token::RBrace {
+                                break;
+                            }
+                            let (key, value) = self.parse_attribute();
+                            component.hover_attributes.insert(key, value);
+                        }
+                        self.expect(Token::RBrace);
+                        continue;
+                    } else {
+                        panic!("Unknown pseudo-class: :{}", pseudo);
+                    }
+                }
+                
                 if let Token::Ident(_) = tok {
                     let next_pos = self.pos + 1;
+                    
                     if next_pos < self.tokens.len() && self.tokens[next_pos] == Token::LBrace {
                         component.children.push(self.parse_component());
                         continue;

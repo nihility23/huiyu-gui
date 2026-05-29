@@ -98,6 +98,9 @@ Window {
                 @click: "login"
                 @blur: "on_blur"
                 border-radius: 3hx
+                :hover {
+                    background-color: yellow
+                }
             }
         }
         HLayout {

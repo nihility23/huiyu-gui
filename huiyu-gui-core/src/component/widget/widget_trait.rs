@@ -415,6 +415,20 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             button.border_color = border_color;
             button.border_radius = border_radius.unwrap_or(0.0);
             
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    button.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
+                    button.hover_border_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
+                    button.hover_text_color = Some(color.clone());
+                }
+            }
+            
             tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
                 text, font_size, border_width, button.border_radius);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
