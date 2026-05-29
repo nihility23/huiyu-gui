@@ -248,6 +248,32 @@ impl WidgetRegistry {
                     }
                 }
                 
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    let was_hovered = button.is_hovered;
+                    let (wx, wy) = (button.x, button.y);
+                    let (ww, wh) = (button.width, button.height);
+                    let is_hovered = !button.is_disabled && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        button.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Button {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
+                if let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
+                    let was_hovered = label.is_hovered;
+                    let (wx, wy) = (label.x, label.y);
+                    let (ww, wh) = (label.width, label.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        label.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Label {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                     let was_hovered = checkbox.is_hovered;
                     let (wx, wy) = (checkbox.x, checkbox.y);
@@ -472,6 +498,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    label.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
+                    label.hover_color = Some(color.clone());
+                }
+            }
+            
             tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}, border_width={:?}, border_radius={:?}", 
                 text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
@@ -528,6 +564,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
                 input.border_radius = border_radius;
+            }
+            
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    input.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
+                    input.hover_border_color = Some(color.clone());
+                }
             }
             
             tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}, border_width={:?}, border_radius={}", 
@@ -721,7 +767,7 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
     }
 }
 
-fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+pub(crate) fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
     use huiyu_gui_ui::style::color::Color;
     
     let value = value.trim();
