@@ -3,7 +3,7 @@ use crate::tree::tokenizer::{AttrValue, Component};
 
 fn convert_to_px(value: f32, unit: Option<&str>, dpi: f32) -> f32 {
     match unit {
-        Some("hx") => value * dpi / 96.0,
+        Some("hx") => value,
         Some("dp") => value * dpi / 160.0,
         Some("pt") => value * dpi / 72.0,
         Some("px") => value,
@@ -72,32 +72,32 @@ impl WindowConfig {
             config.title = title.clone();
         }
         if let Some(AttrValue::Number(width, unit)) = component.attributes.get("width") {
-            config.width = *width as u32;
+            config.width = convert_to_px(*width, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Number(height, unit)) = component.attributes.get("height") {
-            config.height = *height as u32;
+            config.height = convert_to_px(*height, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Number(x, unit)) = component.attributes.get("x") {
-            config.x = *x as i32;
+            config.x = convert_to_px(*x, unit.as_deref(), dpi) as i32;
         }
         if let Some(AttrValue::Number(y, unit)) = component.attributes.get("y") {
-            config.y = *y as i32;
+            config.y = convert_to_px(*y, unit.as_deref(), dpi) as i32;
         }
         if let Some(AttrValue::Number(min_width, unit)) = component.attributes.get("min_width")
             .or_else(|| component.attributes.get("min-width")) {
-            config.min_width = *min_width as u32;
+            config.min_width = convert_to_px(*min_width, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Number(min_height, unit)) = component.attributes.get("min_height")
             .or_else(|| component.attributes.get("min-height")) {
-            config.min_height = *min_height as u32;
+            config.min_height = convert_to_px(*min_height, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Number(max_width, unit)) = component.attributes.get("max_width")
             .or_else(|| component.attributes.get("max-width")) {
-            config.max_width = *max_width as u32;
+            config.max_width = convert_to_px(*max_width, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Number(max_height, unit)) = component.attributes.get("max_height")
             .or_else(|| component.attributes.get("max-height")) {
-            config.max_height = *max_height as u32;
+            config.max_height = convert_to_px(*max_height, unit.as_deref(), dpi) as u32;
         }
         if let Some(AttrValue::Bool(resizable)) = component.attributes.get("resizable") {
             config.resizable = *resizable;
@@ -202,10 +202,16 @@ pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
 }
 
 pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, height: u32, dpi: f32) -> LocateResult {
+    tracing::info!("=== locate_with_window_config_and_dpi ===");
+    tracing::info!("Window size: {}x{}, DPI: {}", width, height, dpi);
+    
     let mut window_config: Option<WindowConfig> = None;
     let mut results = Vec::new();
     
+    tracing::info!("Root context: width={}, height={}", width, height);
+    
     for (i, component) in tree.iter().enumerate() {
+        tracing::info!("Processing root component {}: {}", i, component.tag);
         if component.tag == "Window" {
             let mut config = WindowConfig::from_component_with_dpi(component, dpi);
             if width > 0 && config.width == 800 {
@@ -227,6 +233,7 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
                     dpi,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
+                tracing::info!("Layout {}: x={}, y={}, width={}, height={}", child.id, result.x, result.y, result.width, result.height);
                 children_layouts.push(result);
             }
             
@@ -250,6 +257,7 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
                 dpi,
             };
             let result = locate_component(component, &context, i, 0);
+            tracing::info!("Layout {}: x={}, y={}, width={}, height={}", component.id, result.x, result.y, result.width, result.height);
             results.push(result);
         }
     }
@@ -349,9 +357,8 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
     
     let mut effective_height = height;
     if has_weight && is_height_zero && context.parent_height > 0.0 {
-        let borders = get_borders(component);
-        let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - borders.1 - borders.3;
-        let margins = get_margins(component);
+        let margins = get_margins_with_dpi(component, context.dpi);
+        let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
         effective_height = available_height - margins.1 - margins.3;
     }
     
@@ -386,9 +393,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_box_layout(parent, context, depth);
     }
     
-    let parent_borders = get_borders_with_dpi(parent, context.dpi);
-    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
-    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - parent_borders.1 - parent_borders.3;
+    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
+    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
     
     let space = get_attr_as_float_with_dpi(parent, "space", 0.0, context.dpi)
         .max(get_attr_as_float_with_dpi(parent, "gap", 0.0, context.dpi));
@@ -397,38 +403,36 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut fixed_height = 0.0;
     let mut total_weight_x = 0;
     let mut total_weight_y = 0;
-    let mut weight_border_width = 0.0;
-    let mut weight_border_height = 0.0;
+    let weight_border_width = 0.0;
+    let weight_border_height = 0.0;
+    let mut match_parent_count_x = 0;
+    let mut match_parent_count_y = 0;
     
     for child in &parent.children {
-        let child_borders = get_borders_with_dpi(child, context.dpi);
-        
         match child.attributes.get("width") {
             Some(AttrValue::Weight(w)) => {
                 total_weight_x += w;
-                weight_border_width += child_borders.0 + child_borders.2;
             }
             Some(AttrValue::Number(v, unit)) => {
                 let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
                 if px_value.abs() > 0.0001 {
-                    fixed_width += px_value + child_borders.0 + child_borders.2;
+                    fixed_width += px_value;
                 } else {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         total_weight_x += w;
-                        weight_border_width += child_borders.0 + child_borders.2;
                     } else {
                         total_weight_x += 1;
-                        weight_border_width += child_borders.0 + child_borders.2;
                     }
                 }
             }
-            Some(AttrValue::MatchParent) => (),
+            Some(AttrValue::MatchParent) => {
+                match_parent_count_x += 1;
+            }
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     total_weight_x += w;
-                    weight_border_width += child_borders.0 + child_borders.2;
                 } else {
-                    fixed_width += calculate_content_size(child, "width");
+                    fixed_width += calculate_content_size(child, "width", context.dpi);
                 }
             }
         }
@@ -436,34 +440,33 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         match child.attributes.get("height") {
             Some(AttrValue::Weight(w)) => {
                 total_weight_y += w;
-                weight_border_height += child_borders.1 + child_borders.3;
-                debug!("DEBUG [{}] Child {}: height=Weight({}), borders=({},{}), added to total_weight_y and weight_border_height", depth, child.tag, w, child_borders.1, child_borders.3);
+                debug!("DEBUG [{}] Child {}: height=Weight({}), added to total_weight_y", depth, child.tag, w);
             }
             Some(AttrValue::Number(v, unit)) => {
                 let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
                 if px_value.abs() > 0.0001 {
-                    fixed_height += px_value + child_borders.1 + child_borders.3;
-                    debug!("DEBUG [{}] Child {}: height=Number({}), borders=({},{}), added to fixed_height", depth, child.tag, v, child_borders.1, child_borders.3);
+                    fixed_height += px_value;
+                    debug!("DEBUG [{}] Child {}: height=Number({}), added to fixed_height", depth, child.tag, v);
                 } else {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         total_weight_y += w;
-                        weight_border_height += child_borders.1 + child_borders.3;
-                        debug!("DEBUG [{}] Child {}: height=0, weight={}, borders=({},{}), added to total_weight_y and weight_border_height", depth, child.tag, w, child_borders.1, child_borders.3);
+                        debug!("DEBUG [{}] Child {}: height=0, weight={}, added to total_weight_y", depth, child.tag, w);
                     } else {
                         total_weight_y += 1;
-                        weight_border_height += child_borders.1 + child_borders.3;
                         debug!("DEBUG [{}] Child {}: height=0, no weight, added 1 to total_weight_y", depth, child.tag);
                     }
                 }
             }
-            Some(AttrValue::MatchParent) => debug!("DEBUG [{}] Child {}: height=MatchParent", depth, child.tag),
+            Some(AttrValue::MatchParent) => {
+                match_parent_count_y += 1;
+                debug!("DEBUG [{}] Child {}: height=MatchParent, match_parent_count_y={}", depth, child.tag, match_parent_count_y);
+            }
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     total_weight_y += w;
-                    weight_border_height += child_borders.1 + child_borders.3;
                     debug!("[{}] Child {}: no height, weight={}, added to total_weight_y", depth, child.tag, w);
                 } else {
-                    let content_size = calculate_content_size(child, "height");
+                    let content_size = calculate_content_size(child, "height", context.dpi);
                     fixed_height += content_size;
                     debug!("[{}] Child {}: no height, no weight, content_size={}", depth, child.tag, content_size);
                 }
@@ -479,62 +482,53 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let weight_available_width = (available_width - fixed_width - weight_border_width).max(0.0);
     let weight_available_height = (available_height - fixed_height - weight_border_height).max(0.0);
     
-    println!("DEBUG [{}] weight_available_height={}, available_height={}, fixed_height={}, weight_border_height={}",
-             depth, weight_available_height, available_height, fixed_height, weight_border_height);
+    let match_parent_unit_width = if match_parent_count_x > 0 {
+        weight_available_width / match_parent_count_x as f32
+    } else {
+        0.0
+    };
+    let match_parent_unit_height = if match_parent_count_y > 0 {
+        weight_available_height / match_parent_count_y as f32
+    } else {
+        0.0
+    };
     
     let mut results = Vec::new();
-    let mut actual_height: f32 = available_height;
     
     let is_vertical = parent.tag == "VLayout";
     let mut offset_x = 0.0f32;
     let mut offset_y = 0.0f32;
-    let mut used_width = 0.0f32;
-    let mut used_height = 0.0f32;
     
     let space = get_attr_as_float_with_dpi(parent, "space", 0.0, context.dpi)
         .max(get_attr_as_float_with_dpi(parent, "gap", 0.0, context.dpi));
     
-    let is_vertical = parent.tag == "VLayout";
-    
     for child in &parent.children {
-        let child_borders = get_borders_with_dpi(child, context.dpi);
-        
         if !is_vertical {
-            let width_contribution = match child.attributes.get("width") {
+            let _width_contribution = match child.attributes.get("width") {
                 Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
                     let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
-                    px_value + child_borders.0 + child_borders.2
+                    px_value
                 }
                 Some(AttrValue::MatchParent) => 0.0,
                 Some(AttrValue::Weight(_)) => 0.0,
                 _ => {
-                    calculate_content_size(child, "width") + child_borders.0 + child_borders.2
+                    calculate_content_size(child, "width", context.dpi)
                 }
             };
-            used_width += width_contribution;
         }
         
         if is_vertical {
-            let height_contribution = match child.attributes.get("height") {
+            let _height_contribution = match child.attributes.get("height") {
                 Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
                     let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
-                    px_value + child_borders.1 + child_borders.3
+                    px_value
                 }
                 Some(AttrValue::MatchParent) => 0.0,
                 Some(AttrValue::Weight(_)) => 0.0,
                 _ => {
-                    calculate_content_size(child, "height") + child_borders.1 + child_borders.3
+                    calculate_content_size(child, "height", context.dpi)
                 }
             };
-            used_height += height_contribution;
-        }
-    }
-    
-    if parent.children.len() > 1 && space > 0.0 {
-        if is_vertical {
-            used_height += space * (parent.children.len() - 1) as f32;
-        } else {
-            used_width += space * (parent.children.len() - 1) as f32;
         }
     }
     
@@ -548,7 +542,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 if total_weight_x > 0 {
                     weight_available_width * (*w as f32) / (total_weight_x as f32)
                 } else {
-                    calculate_content_size(child, "width")
+                    calculate_content_size(child, "width", context.dpi)
                 }
             }
             Some(AttrValue::Number(v, unit)) => {
@@ -558,20 +552,20 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 } else if total_weight_x > 0 {
                     weight_available_width / (total_weight_x as f32)
                 } else {
-                    calculate_content_size(child, "width")
+                    calculate_content_size(child, "width", context.dpi)
                 }
             }
             Some(AttrValue::MatchParent) => {
                 let w = if is_vertical {
                     available_width_without_border.max(0.0)
                 } else {
-                    (available_width_without_border - used_width - child_borders.0 - child_borders.2).max(0.0)
+                    match_parent_unit_width.max(0.0)
                 };
-                debug!("DEBUG [{}] Child {}: width=MatchParent, is_vertical={}, borders=({},{}), result={}",
-                         depth, child.tag, is_vertical, child_borders.0, child_borders.2, w);
+                debug!("DEBUG [{}] Child {}: width=MatchParent, is_vertical={}, result={}",
+                         depth, child.tag, is_vertical, w);
                 w
             }
-            _ => calculate_content_size(child, "width"),
+            _ => calculate_content_size(child, "width", context.dpi),
         };
         
         let child_height = match child.attributes.get("height") {
@@ -602,11 +596,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
             Some(AttrValue::MatchParent) => {
                 let h = if is_vertical {
-                    (available_height_without_border - used_height - child_borders.1 - child_borders.3).max(0.0)
+                    match_parent_unit_height.max(0.0)
                 } else {
                     available_height_without_border.max(0.0)
                 };
-                debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, borders=({},{}), result={}", depth, child.tag, is_vertical, child_borders.1, child_borders.3, h);
+                debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, result={}", depth, child.tag, is_vertical, h);
                 h
             }
             _ => {
@@ -625,8 +619,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         };
         
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + offset_x,
-            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + offset_y,
+            parent_x: context.parent_x + context.parent_padding.0 + offset_x,
+            parent_y: context.parent_y + context.parent_padding.1 + offset_y,
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: get_padding_with_dpi(child, context.dpi),
@@ -640,19 +634,20 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         if is_vertical {
             debug!("DEBUG [{}] After child {}: offset_y={}, child_height={}, borders=({},{}), margins=({},{}), space={}",
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
-            offset_y += child_height + child_borders.1 + child_borders.3 + child_margins.1 + child_margins.3;
+            offset_y += child_height + child_margins.1 + child_margins.3;
             if i < parent.children.len() - 1 {
                 offset_y += space;
             }
             debug!("DEBUG [{}] New offset_y={}", depth, offset_y);
         } else {
-            offset_x += child_width + child_borders.0 + child_borders.2 + child_margins.0 + child_margins.2;
+            offset_x += child_width + child_margins.0 + child_margins.2;
             if i < parent.children.len() - 1 {
                 offset_x += space;
             }
         }
     }
     
+    let actual_height = if is_vertical { offset_y } else { available_height };
     (results, actual_height)
 }
 
@@ -667,23 +662,22 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     
     let mut results = Vec::new();
     let mut max_child_height = 0.0f32;
-    let mut total_child_width = 0.0f32;
+    let mut _total_child_width = 0.0f32;
     
     let mut child_sizes: Vec<(f32, f32)> = Vec::new();
     for child in &parent.children {
         let child_margins = get_margins_with_dpi(child, context.dpi);
-        let child_borders = get_borders_with_dpi(child, context.dpi);
         
         let child_width = get_dimension_with_dpi(child, "width", 
-            available_width - child_margins.0 - child_margins.2 - child_borders.0 - child_borders.2,
+            available_width,
             available_height, context.dpi);
         let child_height = get_dimension_with_dpi(child, "height",
             available_width,
-            available_height - child_margins.1 - child_margins.3 - child_borders.1 - child_borders.3, context.dpi);
+            available_height, context.dpi);
         
         child_sizes.push((child_width, child_height));
-        total_child_width += child_width + child_margins.0 + child_margins.2 + child_borders.0 + child_borders.2;
-        max_child_height = max_child_height.max(child_height + child_margins.1 + child_margins.3 + child_borders.1 + child_borders.3);
+        _total_child_width += child_width + child_margins.0 + child_margins.2;
+        max_child_height = max_child_height.max(child_height + child_margins.1 + child_margins.3);
     }
     
     let start_x = context.parent_x + parent_padding.0 + parent_borders.0;
@@ -692,18 +686,17 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     for (i, child) in parent.children.iter().enumerate() {
         let (child_width, child_height) = child_sizes[i];
         let child_margins = get_margins_with_dpi(child, context.dpi);
-        let child_borders = get_borders_with_dpi(child, context.dpi);
         
         let x = match h_align.to_lowercase().as_str() {
-            "center" => start_x + (available_width - child_width - child_margins.0 - child_margins.2 - child_borders.0 - child_borders.2) / 2.0 + child_margins.0 + child_borders.0,
-            "right" => start_x + available_width - child_width - child_margins.2 - child_borders.2,
-            _ => start_x + child_margins.0 + child_borders.0,
+            "center" => start_x + (available_width - child_width - child_margins.0 - child_margins.2) / 2.0 + child_margins.0,
+            "right" => start_x + available_width - child_width - child_margins.2,
+            _ => start_x + child_margins.0,
         };
         
         let y = match v_align.to_lowercase().as_str() {
-            "center" => start_y + (available_height - child_height - child_margins.1 - child_margins.3 - child_borders.1 - child_borders.3) / 2.0 + child_margins.1 + child_borders.1,
-            "bottom" => start_y + available_height - child_height - child_margins.3 - child_borders.3,
-            _ => start_y + child_margins.1 + child_borders.1,
+            "center" => start_y + (available_height - child_height - child_margins.1 - child_margins.3) / 2.0 + child_margins.1,
+            "bottom" => start_y + available_height - child_height - child_margins.3,
+            _ => start_y + child_margins.1,
         };
         
         let child_context = LayoutContext {
@@ -752,7 +745,7 @@ fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_widt
         Some(AttrValue::Number(value, unit)) => {
             let val = *value;
             match unit {
-                Some(u) if u == "hx" => val * dpi / 96.0,
+                Some(u) if u == "hx" => val,
                 Some(u) if u == "dp" => val * dpi / 160.0,
                 Some(u) if u == "pt" => val * dpi / 72.0,
                 Some(u) if u == "px" => val,
@@ -767,18 +760,17 @@ fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_widt
             }
         }
         Some(AttrValue::MatchParent) => {
-            let margins = get_margins_with_dpi(component, dpi);
             if attr_name == "width" {
-                available_width - margins.0 - margins.2
+                available_width
             } else {
-                available_height - margins.1 - margins.3
+                available_height
             }
         }
         Some(AttrValue::WrapContent) => {
-            calculate_content_size(component, attr_name)
+            calculate_content_size(component, attr_name, dpi)
         }
         _ => {
-            calculate_content_size(component, attr_name)
+            calculate_content_size(component, attr_name, dpi)
         }
     }
 }
@@ -885,44 +877,44 @@ fn get_borders_with_dpi(component: &Component, dpi: f32) -> (f32, f32, f32, f32)
     (border_left, border_top, border_right, border_bottom)
 }
 
-fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
+fn calculate_content_size(component: &Component, dimension: &str, dpi: f32) -> f32 {
     let tag = component.tag.as_str();
     
-    let font_size = get_font_size(component);
-    let margins = get_margins(component);
-    let paddings = get_padding(component);
-    let borders = get_borders(component);
+    let font_size = get_attr_as_float_with_dpi(component, "font_size", 14.0, dpi);
+    let margins = get_margins_with_dpi(component, dpi);
+    let paddings = get_padding_with_dpi(component, dpi);
+    let borders = get_borders_with_dpi(component, dpi);
     
     match tag {
         "Label" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
                     let text_width = text.len() as f32 * font_size * 0.6;
-                    text_width + paddings.0 + paddings.2 + borders.0 + borders.2 + margins.0 + margins.2
+                    text_width + paddings.0 + paddings.2 + margins.0 + margins.2
                 } else {
-                    font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3
+                    font_size + paddings.1 + paddings.3 + margins.1 + margins.3
                 }
             } else {
-                if dimension == "width" { 100.0 } else { font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 }
+                if dimension == "width" { 100.0 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 }
             }
         }
         "Input" => {
             if dimension == "width" { 
                 200.0 + margins.0 + margins.2 
             } else { 
-                font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 16.0
+                font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 16.0
             }
         }
         "Button" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
                     let text_width = text.len() as f32 * font_size * 0.6;
-                    text_width + paddings.0 + paddings.2 + borders.0 + borders.2 + margins.0 + margins.2 + 20.0
+                    text_width + paddings.0 + paddings.2 + margins.0 + margins.2 + 20.0
                 } else {
-                    font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 8.0
+                    font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0
                 }
             } else {
-                if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + borders.1 + borders.3 + margins.1 + margins.3 + 8.0 }
+                if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
         "HLayout" | "VLayout" | "BoxLayout" => {
@@ -931,14 +923,14 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 if tag == "HLayout" {
                     let mut total_width = 0.0;
                     for child in children {
-                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        let child_width = get_dimension_with_dpi(child, "width", 800.0, 600.0, dpi);
                         total_width += child_width;
                     }
                     total_width.max(100.0)
                 } else {
                     let mut max_width: f32 = 0.0;
                     for child in children {
-                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        let child_width = get_dimension_with_dpi(child, "width", 800.0, 600.0, dpi);
                         max_width = max_width.max(child_width);
                     }
                     max_width.max(100.0)
@@ -947,14 +939,14 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 if tag == "VLayout" {
                     let mut total_height = 0.0;
                     for child in children {
-                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        let child_height = get_dimension_with_dpi(child, "height", 800.0, 600.0, dpi);
                         total_height += child_height;
                     }
                     total_height.max(50.0)
                 } else {
                     let mut max_height: f32 = 0.0;
                     for child in children {
-                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        let child_height = get_dimension_with_dpi(child, "height", 800.0, 600.0, dpi);
                         max_height = max_height.max(child_height);
                     }
                     max_height.max(50.0)

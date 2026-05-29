@@ -127,8 +127,8 @@ Window {
                 font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
-                size: small
-                border-radius: 5hx
+                size: medium
+                border-radius: 1hx
                 @change: "on_remember_password_changed"
             }
         }
