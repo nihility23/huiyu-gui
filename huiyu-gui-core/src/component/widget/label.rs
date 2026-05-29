@@ -9,7 +9,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Widget, parse_color};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HAlign {
@@ -51,6 +51,9 @@ pub struct Label {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    pub is_hovered: bool,
+    pub hover_bg_color: Option<String>,
+    pub hover_color: Option<String>,
 }
 
 impl Label {
@@ -76,6 +79,9 @@ impl Label {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            is_hovered: false,
+            hover_bg_color: None,
+            hover_color: None,
         }
     }
 
@@ -96,6 +102,9 @@ impl Label {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            is_hovered: false,
+            hover_bg_color: None,
+            hover_color: None,
         }
     }
 
@@ -174,25 +183,43 @@ impl Label {
         let has_background = self.background_color.is_some();
         let actual_border_width = self.border_width.unwrap_or(0.0);
         let has_border = actual_border_width > 0.0;
+        let has_hover_bg = self.is_hovered && self.hover_bg_color.is_some();
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
-        if has_background || has_border {
-            if let Some(bg_color) = self.background_color {
-                let bg_with_opacity = Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity);
-                let bg_rect = if radius > 0.0 {
-                    let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-                    Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius)
+        if has_background || has_border || has_hover_bg {
+            let bg_color = if self.is_hovered {
+                if let Some(ref hover_bg) = self.hover_bg_color {
+                    parse_color(hover_bg).unwrap_or(Color::rgba(60, 60, 65, self.opacity))
+                } else if let Some(bg_color) = self.background_color {
+                    Color::rgba(
+                        (bg_color.red as f32 * 1.1).min(255.0) as u8,
+                        (bg_color.green as f32 * 1.1).min(255.0) as u8,
+                        (bg_color.blue as f32 * 1.1).min(255.0) as u8,
+                        self.opacity,
+                    )
                 } else {
-                    Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32)
-                };
-                let draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_with_opacity)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
-            }
+                    Color::rgba(60, 60, 65, self.opacity)
+                }
+            } else if let Some(bg_color) = self.background_color {
+                Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity)
+            } else {
+                Color::rgba(50, 50, 55, self.opacity)
+            };
+            let bg_rect = if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius)
+            } else {
+                Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32)
+            };
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+
+
 
             if has_border {
                 let border_color = if let Some(ref color) = self.border_color {
-                    Self::parse_border_color(color)
+                    parse_color(color).unwrap_or(Color::rgba(80, 80, 90, 255))
                 } else {
                     Color::rgba(80, 80, 90, 255)
                 };
@@ -226,45 +253,21 @@ impl Label {
             return;
         }
 
-        let color_with_opacity = Color::rgba(self.color.red, self.color.green, self.color.blue, self.opacity);
+        let color_with_opacity = if self.is_hovered {
+            if let Some(ref hover_c) = self.hover_color {
+                parse_color(hover_c).map(|c| Color::rgba(c.red, c.green, c.blue, self.opacity))
+                    .unwrap_or_else(|| Color::rgba(self.color.red, self.color.green, self.color.blue, self.opacity))
+            } else {
+                Color::rgba(self.color.red, self.color.green, self.color.blue, self.opacity)
+            }
+        } else {
+            Color::rgba(self.color.red, self.color.green, self.color.blue, self.opacity)
+        };
 
         if self.multiline {
             self.render_multiline(render, color_with_opacity);
         } else {
             self.render_singleline(render, color_with_opacity);
-        }
-    }
-
-    fn parse_border_color(color: &str) -> Color {
-        let color = color.trim();
-        if color.starts_with('#') {
-            let hex = color.trim_start_matches('#');
-            match hex.len() {
-                6 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    Color::rgb(r, g, b)
-                }
-                8 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
-                    Color::rgb(r, g, b)
-                }
-                _ => Color::rgb(80, 80, 90),
-            }
-        } else {
-            match color.to_lowercase().as_str() {
-                "red" => Color::rgb(255, 0, 0),
-                "green" => Color::rgb(0, 255, 0),
-                "blue" => Color::rgb(0, 0, 255),
-                "white" => Color::rgb(255, 255, 255),
-                "black" => Color::rgb(0, 0, 0),
-                "gray" => Color::rgb(128, 128, 128),
-                _ => Color::rgb(80, 80, 90),
-            }
         }
     }
 

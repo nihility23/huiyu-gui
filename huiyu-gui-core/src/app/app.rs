@@ -320,21 +320,24 @@ impl Application {
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
-            let view_id = {
+            let (view_id, dpi) = {
                 let win = window.lock().unwrap();
-                win.view_id
+                (win.view_id, win.get_dpi_value())
             };
             
             if let Some(view_id) = view_id {
                 let view_registry = WidgetFactory::get_view_registry();
-                let view_reg = view_registry.lock().await;
-                if let Some(view_info) = view_reg.get(view_id) {
+                let mut view_reg = view_registry.lock().await;
+                if let Some(view_info) = view_reg.get_mut(view_id) {
+                    view_info.window_width = new_width as u32;
+                    view_info.window_height = new_height as u32;
+                    view_info.dpi = dpi;
                     let components = view_info.components.clone();
                     drop(view_reg);
                     drop(windows_read);
                     
-                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                        &components, new_width as u32, new_height as u32
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
+                        &components, new_width as u32, new_height as u32, dpi
                     );
                     
                     WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
@@ -596,6 +599,9 @@ impl ApplicationHandler<UserEvent> for Application {
             
             let win_width = window_def.config.width;
             let win_height = window_def.config.height;
+            
+            tracing::info!("=== Creating window ===");
+            tracing::info!("Config size: {}x{}", win_width, win_height);
 
             let mut window_attrs = WinitWindow::default_attributes()
                 .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
@@ -684,6 +690,27 @@ impl ApplicationHandler<UserEvent> for Application {
             let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
+            let actual_size = arc_win.inner_size();
+            tracing::info!("Window created with ID: {}", window_id);
+            tracing::info!("Requested size: {}x{}", win_width, win_height);
+            tracing::info!("Actual size: {}x{}", actual_size.width, actual_size.height);
+            tracing::info!("Scale factor: {}", arc_win.scale_factor());
+            
+            let actual_width = actual_size.width;
+            let actual_height = actual_size.height;
+            
+            let dpi = crate::common::dpi::Dpi::from_window(&arc_win).effective_dpi;
+            tracing::info!("Setting view size and DPI: {}x{}, DPI={}", actual_width, actual_height, dpi);
+            WidgetFactory::set_view_window_size_and_dpi(view_id, actual_width, actual_height, dpi);
+            
+            let components = WidgetFactory::get_view_components(view_id);
+            if let Some(components) = components {
+                tracing::info!("Calculating layout for {} components", components.len());
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, actual_width, actual_height, dpi);
+                tracing::info!("Layout result: {} layouts", locate_result.layouts.len());
+                WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
+            }
+            
             {
                 let mut win_guard = win.lock().unwrap();
                 win_guard.draw();
@@ -767,8 +794,77 @@ impl ApplicationHandler<UserEvent> for Application {
                     return;
                 }
                 
+                tracing::info!("=== Window Resized ===");
+                tracing::info!("Physical size: {}x{}", new_width, new_height);
+                
                 let wid: u64 = window_id.into();
                 self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, new_width, new_height));
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
+                let wid: u64 = window_id.into();
+                tracing::info!("=== Scale factor changed to {} for window {} ===", scale_factor, wid);
+                
+                self.runtime.block_on(async {
+                    let windows = self.windows.read().await;
+                    if let Some(window) = windows.get(&wid) {
+                        let (view_id, new_dpi, old_dpi, current_width, current_height) = {
+                            let win = window.lock().unwrap();
+                            let old_dpi = win.get_dpi_value();
+                            let dpi = crate::common::dpi::Dpi::from_scale_factor(scale_factor);
+                            let (width, height) = win.get_size();
+                            tracing::info!("Old DPI: {}, New DPI: {}, Window size: {}x{}", old_dpi, dpi.effective_dpi, width, height);
+                            (win.view_id, dpi.effective_dpi, old_dpi, width, height)
+                        };
+                        
+                        let scale_ratio = new_dpi / old_dpi;
+                        let new_width = (current_width as f32 / scale_ratio) as u32;
+                        let new_height = (current_height as f32 / scale_ratio) as u32;
+                        
+                        tracing::info!("Adjusting window size from {}x{} to {}x{}", current_width, current_height, new_width, new_height);
+                        
+                        if let Err(e) = inner_size_writer.request_inner_size(winit::dpi::PhysicalSize::new(new_width, new_height)) {
+                            tracing::error!("Failed to request new window size: {:?}", e);
+                        }
+                        
+                        if let Some(view_id) = view_id {
+                            tracing::info!("Processing DPI change for view {}", view_id);
+                            
+                            let components = {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                let mut view_reg = view_registry.lock().await;
+                                if let Some(view_info) = view_reg.get_mut(view_id) {
+                                    tracing::info!("Updating view DPI from {} to {}", view_info.dpi, new_dpi);
+                                    view_info.dpi = new_dpi;
+                                    view_info.window_width = new_width;
+                                    view_info.window_height = new_height;
+                                    view_info.components.clone()
+                                } else {
+                                    tracing::warn!("View {} not found in registry", view_id);
+                                    return;
+                                }
+                            };
+                            
+                            tracing::info!("Recalculating layout with DPI {} for {}x{}", new_dpi, new_width, new_height);
+                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
+                                &components, new_width, new_height, new_dpi
+                            );
+                            
+                            tracing::info!("Rebuilding widgets with new layout");
+                            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+                            
+                            let windows = self.windows.read().await;
+                            if let Some(window) = windows.get(&wid) {
+                                let mut win = window.lock().unwrap();
+                                win.draw();
+                                tracing::info!("Window redrawn with new DPI");
+                            }
+                        } else {
+                            tracing::warn!("No view_id for window {}", wid);
+                        }
+                    } else {
+                        tracing::warn!("Window {} not found", wid);
+                    }
+                });
             }
             WindowEvent::CursorMoved { device_id: _, position } => {
                 let pos = Pos::new(position.x as f32, position.y as f32);

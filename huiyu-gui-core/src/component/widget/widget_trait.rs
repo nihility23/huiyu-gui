@@ -248,6 +248,32 @@ impl WidgetRegistry {
                     }
                 }
                 
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    let was_hovered = button.is_hovered;
+                    let (wx, wy) = (button.x, button.y);
+                    let (ww, wh) = (button.width, button.height);
+                    let is_hovered = !button.is_disabled && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        button.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Button {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
+                if let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
+                    let was_hovered = label.is_hovered;
+                    let (wx, wy) = (label.x, label.y);
+                    let (ww, wh) = (label.width, label.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        label.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Label {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                     let was_hovered = checkbox.is_hovered;
                     let (wx, wy) = (checkbox.x, checkbox.y);
@@ -394,7 +420,7 @@ impl Default for WidgetRegistry {
     }
 }
 
-pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<WidgetPtr> {
+pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> Option<WidgetPtr> {
     let tag = component.tag.as_str();
     tracing::debug!("Creating widget: {} with layout x={}, y={}, w={}, h={}", 
                     tag, layout.x, layout.y, layout.width, layout.height);
@@ -402,10 +428,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
     match tag {
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
-            let border_width = get_attr_float(component, "border-width");
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0);
+            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float(component, "border-radius");
+            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
             
             let mut button = crate::component::widget::button::Button::new(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -415,17 +441,31 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             button.border_color = border_color;
             button.border_radius = border_radius.unwrap_or(0.0);
             
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    button.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
+                    button.hover_border_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
+                    button.hover_text_color = Some(color.clone());
+                }
+            }
+            
             tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
                 text, font_size, border_width, button.border_radius);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
         }
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0);
             let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
-            let border_width = get_attr_float(component, "border-width");
+            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float(component, "border-radius");
+            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
             
             let mut label = crate::component::widget::label::Label::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -458,6 +498,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 }
             }
             
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    label.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
+                    label.hover_color = Some(color.clone());
+                }
+            }
+            
             tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}, border_width={:?}, border_radius={:?}", 
                 text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
@@ -475,27 +525,27 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             if let Some(value) = get_attr_string(component, "value") {
                 input.set_text(&value);
             }
-            if let Some(font_size) = get_attr_float(component, "font-size") {
+            if let Some(font_size) = get_attr_float_with_dpi(component, "font-size", dpi) {
                 input.font_size = font_size;
             }
             
             if let Some(prefix_icon) = get_attr_url(component, "prefix-icon") {
                 input.prefix_icon = Some(prefix_icon);
             }
-            if let Some(width) = get_attr_float(component, "prefix-icon-width") {
+            if let Some(width) = get_attr_float_with_dpi(component, "prefix-icon-width", dpi) {
                 input.prefix_icon_width = width;
             }
-            if let Some(height) = get_attr_float(component, "prefix-icon-height") {
+            if let Some(height) = get_attr_float_with_dpi(component, "prefix-icon-height", dpi) {
                 input.prefix_icon_height = height;
             }
             
             if let Some(suffix_icon) = get_attr_url(component, "suffix-icon") {
                 input.suffix_icon = Some(suffix_icon);
             }
-            if let Some(width) = get_attr_float(component, "suffix-icon-width") {
+            if let Some(width) = get_attr_float_with_dpi(component, "suffix-icon-width", dpi) {
                 input.suffix_icon_width = width;
             }
-            if let Some(height) = get_attr_float(component, "suffix-icon-height") {
+            if let Some(height) = get_attr_float_with_dpi(component, "suffix-icon-height", dpi) {
                 input.suffix_icon_height = height;
             }
             
@@ -506,14 +556,24 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 input.is_readonly = readonly;
             }
             
-            if let Some(border_width) = get_attr_float(component, "border-width") {
+            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
                 input.border_width = Some(border_width);
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
                 input.border_color = Some(border_color);
             }
-            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
                 input.border_radius = border_radius;
+            }
+            
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    input.hover_bg_color = Some(color.clone());
+                }
+                if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
+                    input.hover_border_color = Some(color.clone());
+                }
             }
             
             tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}, border_width={:?}, border_radius={}", 
@@ -540,13 +600,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float(component, "border-radius") {
+            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
                 layout.set_border_radius(radius);
             }
             
@@ -565,13 +623,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float(component, "border-radius") {
+            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
                 layout.set_border_radius(radius);
             }
             
@@ -590,13 +646,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float(component, "border-radius") {
+            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
                 layout.set_border_radius(radius);
             }
             
@@ -606,13 +660,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
-            let font_size = get_attr_float(component, "font-size").unwrap_or(16.0);
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(16.0);
             let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
             let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
             let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
-            let border_width = get_attr_float(component, "border-width");
+            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float(component, "border-radius");
+            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -653,6 +707,21 @@ fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     }
 }
 
+fn get_attr_float_with_dpi(component: &Component, key: &str, dpi: f32) -> Option<f32> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Number(v, unit)) => {
+            match unit {
+                Some(u) if u == "hx" => Some(*v),
+                Some(u) if u == "dp" => Some(*v * dpi / 160.0),
+                Some(u) if u == "pt" => Some(*v * dpi / 72.0),
+                Some(u) if u == "px" => Some(*v),
+                _ => Some(*v),
+            }
+        }
+        _ => None,
+    }
+}
+
 fn get_attr_url(component: &Component, key: &str) -> Option<String> {
     match component.attributes.get(key) {
         Some(AttrValue::Url(u)) => Some(u.clone()),
@@ -678,7 +747,27 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     }
 }
 
-fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::color::Color)> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    match component.attributes.get("border") {
+        Some(AttrValue::Border(width, _style, color)) => {
+            let w = match **width {
+                AttrValue::Number(n, _) => n,
+                _ => return None,
+            };
+            let c = match &**color {
+                AttrValue::Color(c) => parse_color(c),
+                AttrValue::String(s) => parse_color(s.as_str()),
+                _ => None,
+            }?;
+            Some((w, c))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
     use huiyu_gui_ui::style::color::Color;
     
     let value = value.trim();

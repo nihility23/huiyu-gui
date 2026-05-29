@@ -12,7 +12,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 #[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::rect::Rect;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Widget, parse_color};
 use std::cell::Cell;
 
 #[derive(Debug)]
@@ -65,6 +65,8 @@ pub struct Input {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    pub hover_bg_color: Option<String>,
+    pub hover_border_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +127,8 @@ impl Default for Input {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            hover_bg_color: None,
+            hover_border_color: None,
         }
     }
 }
@@ -412,7 +416,15 @@ impl Input {
         }
 
         let actual_border_width = self.border_width.unwrap_or(1.5);
-        let bg_color = if let Some(color) = self.background_color {
+        let bg_color = if self.is_hovered {
+            if let Some(ref hover_bg) = self.hover_bg_color {
+                parse_color(hover_bg).unwrap_or(Color::rgba(60, 60, 65, self.opacity))
+            } else if let Some(color) = self.background_color {
+                Color::rgba(color.red, color.green, color.blue, self.opacity)
+            } else {
+                Color::rgba(60, 60, 65, self.opacity)
+            }
+        } else if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
             Color::rgba(50, 50, 55, self.opacity)
@@ -428,11 +440,15 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    Self::parse_border_color(color)
+                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
                 } else if self.is_focused {
                     Color::rgb(100, 150, 250)
                 } else if self.is_hovered {
-                    Color::rgb(100, 100, 110)
+                    if let Some(ref hover_border) = self.hover_border_color {
+                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                    } else {
+                        Color::rgb(100, 100, 110)
+                    }
                 } else {
                     Color::rgb(80, 80, 90)
                 };
@@ -448,11 +464,15 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    Self::parse_border_color(color)
+                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
                 } else if self.is_focused {
                     Color::rgb(100, 150, 250)
                 } else if self.is_hovered {
-                    Color::rgb(100, 100, 110)
+                    if let Some(ref hover_border) = self.hover_border_color {
+                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                    } else {
+                        Color::rgb(100, 100, 110)
+                    }
                 } else {
                     Color::rgb(80, 80, 90)
                 };
@@ -689,38 +709,6 @@ impl Input {
         }
     }
 
-    fn parse_border_color(color: &str) -> Color {
-        let color = color.trim();
-        if color.starts_with('#') {
-            let hex = color.trim_start_matches('#');
-            match hex.len() {
-                6 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    Color::rgb(r, g, b)
-                }
-                8 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
-                    Color::rgb(r, g, b)
-                }
-                _ => Color::rgb(80, 80, 90),
-            }
-        } else {
-            match color.to_lowercase().as_str() {
-                "red" => Color::rgb(255, 0, 0),
-                "green" => Color::rgb(0, 255, 0),
-                "blue" => Color::rgb(0, 0, 255),
-                "white" => Color::rgb(255, 255, 255),
-                "black" => Color::rgb(0, 0, 0),
-                "gray" => Color::rgb(128, 128, 128),
-                _ => Color::rgb(80, 80, 90),
-            }
-        }
-    }
 }
 
 impl Widget for Input {

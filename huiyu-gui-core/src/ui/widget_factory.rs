@@ -37,6 +37,9 @@ pub struct ViewInfo {
     pub callback_handlers: HashMap<(u64, EventType), String>,
     pub bindings: HashMap<String, u64>,
     pub first_render_done: bool,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub dpi: f32,
 }
 
 impl ViewInfo {
@@ -52,9 +55,12 @@ impl ViewInfo {
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
             first_render_done: false,
+            window_width: 800,
+            window_height: 600,
+            dpi: 96.0,
         }
     }
-
+    
     pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
         Self {
             id,
@@ -67,6 +73,9 @@ impl ViewInfo {
             callback_handlers,
             bindings: HashMap::new(),
             first_render_done: false,
+            window_width: 800,
+            window_height: 600,
+            dpi: 96.0,
         }
     }
 
@@ -82,6 +91,9 @@ impl ViewInfo {
             callback_handlers,
             bindings: HashMap::new(),
             first_render_done: false,
+            window_width: 800,
+            window_height: 600,
+            dpi: 96.0,
         }
     }
 
@@ -97,6 +109,9 @@ impl ViewInfo {
             callback_handlers,
             bindings,
             first_render_done: false,
+            window_width: 800,
+            window_height: 600,
+            dpi: 96.0,
         }
     }
 
@@ -306,7 +321,7 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -341,7 +356,7 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -366,13 +381,15 @@ impl WidgetFactory {
             view_info.layout_results = layout_results.to_vec();
             view_info.components = components.to_vec();
             
+            let dpi = view_info.dpi;
+            
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
@@ -391,11 +408,22 @@ impl WidgetFactory {
                 drop(v);
                 
                 let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
-                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                
+                let (width, height, dpi) = {
+                    let view_registry = VIEW_REGISTRY.read().unwrap();
+                    if let Some(view_info) = view_registry.get(view_id) {
+                        (view_info.window_width, view_info.window_height, view_info.dpi)
+                    } else {
+                        (800, 600, 96.0)
+                    }
+                };
+                
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, width, height, dpi);
+                let layout_results = locate_result.layouts;
                 
                 Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
                 
-                tracing::info!("View {} reloaded successfully", view_id);
+                tracing::info!("View {} reloaded successfully with size {}x{} dpi {}", view_id, width, height, dpi);
                 return true;
             }
         }
@@ -416,11 +444,22 @@ impl WidgetFactory {
                 drop(v);
                 
                 let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
-                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                
+                let (width, height, dpi) = {
+                    let view_registry = VIEW_REGISTRY.read().unwrap();
+                    if let Some(view_info) = view_registry.get(view_id) {
+                        (view_info.window_width, view_info.window_height, view_info.dpi)
+                    } else {
+                        (800, 600, 96.0)
+                    }
+                };
+                
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, width, height, dpi);
+                let layout_results = locate_result.layouts;
                 
                 Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
                 
-                tracing::info!("View {} reloaded successfully", view_id);
+                tracing::info!("View {} reloaded successfully with size {}x{} dpi {}", view_id, width, height, dpi);
                 return true;
             }
         }
@@ -429,6 +468,30 @@ impl WidgetFactory {
 
     pub async fn build_widgets_for_view(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
         Self::build_widgets_for_view_sync(view_id, components, layout_results);
+    }
+
+    pub fn set_view_window_size(view_id: ViewId, width: u32, height: u32) {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.window_width = width;
+            view_info.window_height = height;
+        }
+    }
+
+    pub fn set_view_dpi(view_id: ViewId, dpi: f32) {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.dpi = dpi;
+        }
+    }
+
+    pub fn set_view_window_size_and_dpi(view_id: ViewId, width: u32, height: u32, dpi: f32) {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            view_info.window_width = width;
+            view_info.window_height = height;
+            view_info.dpi = dpi;
+        }
     }
 
     pub async fn render_tree_for_view(render: &mut dyn Render, view_id: ViewId) {
@@ -585,7 +648,7 @@ impl WidgetFactory {
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -641,16 +704,17 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
+        dpi: f32,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
                 }
                 continue;
             }
             
-            if let Some(widget) = create_widget(component, layout) {
+            if let Some(widget) = create_widget(component, layout, dpi) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
             }
@@ -674,7 +738,7 @@ impl WidgetFactory {
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
             }
         }
     }

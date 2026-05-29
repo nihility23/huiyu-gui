@@ -96,8 +96,17 @@ pub struct Window{
 }
 
 impl Window {
-    pub fn get_dpi(&self)->f32{
-        self.winit_window.scale_factor() as f32
+    pub fn get_dpi(&self) -> crate::common::dpi::Dpi {
+        crate::common::dpi::Dpi::from_window(&self.winit_window)
+    }
+    
+    pub fn get_dpi_value(&self) -> f32 {
+        self.get_dpi().effective_dpi
+    }
+    
+    pub fn get_size(&self) -> (u32, u32) {
+        let size = self.winit_window.inner_size();
+        (size.width, size.height)
     }
 
     pub fn draw(&mut self){

@@ -1,9 +1,11 @@
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 
 use crate::component::widget::Widget;
 
@@ -52,37 +54,50 @@ impl Layout {
     pub fn set_border_radius(&mut self, radius: f32) {
         self.border_radius = Some(radius);
     }
-
-    fn draw_border(&self, render: &mut dyn Render) {
-        if let (Some(width), Some(color)) = (self.border_width, self.border_color) {
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-
-            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, width as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr.clone())));
-
-            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - width) as i32, self.width as i32, width as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr.clone())));
-
-            let left = Rectangle::new(self.x as i32, self.y as i32, width as i32, self.height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr.clone())));
-
-            let right = Rectangle::new((self.x + self.width - width) as i32, self.y as i32, width as i32, self.height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
-        }
-    }
 }
 
 impl Widget for Layout {
     fn render(&self, render: &mut dyn Render) {
+        let radius = self.border_radius.unwrap_or(0.0).min(self.width.min(self.height) / 2.0);
+        
         if let Some(bg_color) = self.background {
-            let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+            
+            if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+            } else {
+                let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+            }
         }
 
-        self.draw_border(render);
+        if let (Some(width), Some(color)) = (self.border_width, self.border_color) {
+            if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                let draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+            } else {
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+
+                let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr.clone())));
+
+                let bottom = Rectangle::new(self.x as i32, (self.y + self.height - width) as i32, self.width as i32, width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr.clone())));
+
+                let left = Rectangle::new(self.x as i32, self.y as i32, width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr.clone())));
+
+                let right = Rectangle::new((self.x + self.width - width) as i32, self.y as i32, width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+            }
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {

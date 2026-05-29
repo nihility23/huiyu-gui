@@ -5,7 +5,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback};
+use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, parse_color};
 
 pub struct Button {
     pub x: f32,
@@ -20,6 +20,9 @@ pub struct Button {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    pub hover_bg_color: Option<String>,
+    pub hover_border_color: Option<String>,
+    pub hover_text_color: Option<String>,
     click_callback: Option<ClickCallback>,
 }
 
@@ -35,6 +38,9 @@ impl Button {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            hover_bg_color: None,
+            hover_border_color: None,
+            hover_text_color: None,
             click_callback: None,
         }
     }
@@ -90,7 +96,11 @@ impl Button {
         } else if self.is_pressed {
             Color::rgb(80, 130, 200)
         } else if self.is_hovered {
-            Color::rgb(100, 150, 250)
+            if let Some(ref color) = self.hover_bg_color {
+                parse_color(color).unwrap_or(Color::rgb(100, 150, 250))
+            } else {
+                Color::rgb(100, 150, 250)
+            }
         } else {
             Color::rgb(80, 80, 85)
         };
@@ -106,13 +116,17 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    Self::parse_border_color(color)
+                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
                 } else if self.is_disabled {
                     Color::rgb(80, 80, 90)
                 } else if self.is_pressed {
                     Color::rgb(60, 110, 180)
                 } else if self.is_hovered {
-                    Color::rgb(120, 170, 255)
+                    if let Some(ref color) = self.hover_border_color {
+                        parse_color(color).unwrap_or(Color::rgb(120, 170, 255))
+                    } else {
+                        Color::rgb(120, 170, 255)
+                    }
                 } else {
                     Color::rgb(100, 100, 110)
                 };
@@ -128,7 +142,7 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    Self::parse_border_color(color)
+                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
                 } else if self.is_disabled {
                     Color::rgb(80, 80, 90)
                 } else if self.is_pressed {
@@ -156,6 +170,12 @@ impl Button {
 
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
+        } else if self.is_hovered {
+            if let Some(ref color) = self.hover_text_color {
+                parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
+            } else {
+                Color::rgb(255, 255, 255)
+            }
         } else {
             Color::rgb(255, 255, 255)
         };
@@ -165,39 +185,6 @@ impl Button {
             .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-    }
-
-    fn parse_border_color(color: &str) -> Color {
-        let color = color.trim();
-        if color.starts_with('#') {
-            let hex = color.trim_start_matches('#');
-            match hex.len() {
-                6 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    Color::rgb(r, g, b)
-                }
-                8 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-                    let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
-                    Color::rgb(r, g, b)
-                }
-                _ => Color::rgb(100, 100, 110),
-            }
-        } else {
-            match color.to_lowercase().as_str() {
-                "red" => Color::rgb(255, 0, 0),
-                "green" => Color::rgb(0, 255, 0),
-                "blue" => Color::rgb(0, 0, 255),
-                "white" => Color::rgb(255, 255, 255),
-                "black" => Color::rgb(0, 0, 0),
-                "gray" => Color::rgb(128, 128, 128),
-                _ => Color::rgb(100, 100, 110),
-            }
-        }
     }
 }
 
