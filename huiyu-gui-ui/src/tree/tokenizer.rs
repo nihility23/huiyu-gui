@@ -183,8 +183,8 @@ impl<'a> Tokenizer<'a> {
                     if ident == "wrap_content" {
                         return Some(Token::WrapContent);
                     }
-                    if ident == "px" {
-                        return Some(Token::Unit("px".to_string()));
+                    if ident == "px" || ident == "hx" || ident == "dp" || ident == "pt" || ident == "xh" {
+                        return Some(Token::Unit(ident));
                     }
                     if ident == "url" {
                         // 吃掉后面可能的空格，然后检查是否是 '('

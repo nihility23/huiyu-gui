@@ -540,10 +540,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -565,10 +563,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -590,10 +586,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 layout.set_background(bg_color);
             }
             
-            if let Some(border_width) = get_attr_float(component, "border") {
-                if let Some(border_color) = get_attr_color(component, "border-color") {
-                    layout.set_border(border_width, border_color);
-                }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -674,6 +668,26 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     match component.attributes.get(key) {
         Some(AttrValue::Color(c)) => parse_color(c),
         Some(AttrValue::String(s)) => parse_color(s.as_str()),
+        _ => None,
+    }
+}
+
+fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::color::Color)> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    match component.attributes.get("border") {
+        Some(AttrValue::Border(width, _style, color)) => {
+            let w = match **width {
+                AttrValue::Number(n, _) => n,
+                _ => return None,
+            };
+            let c = match &**color {
+                AttrValue::Color(c) => parse_color(c),
+                AttrValue::String(s) => parse_color(s.as_str()),
+                _ => None,
+            }?;
+            Some((w, c))
+        }
         _ => None,
     }
 }

@@ -320,21 +320,24 @@ impl Application {
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
-            let view_id = {
+            let (view_id, dpi) = {
                 let win = window.lock().unwrap();
-                win.view_id
+                (win.view_id, win.winit_window.scale_factor() as f32)
             };
             
             if let Some(view_id) = view_id {
                 let view_registry = WidgetFactory::get_view_registry();
-                let view_reg = view_registry.lock().await;
-                if let Some(view_info) = view_reg.get(view_id) {
+                let mut view_reg = view_registry.lock().await;
+                if let Some(view_info) = view_reg.get_mut(view_id) {
+                    view_info.window_width = new_width as u32;
+                    view_info.window_height = new_height as u32;
+                    view_info.dpi = dpi;
                     let components = view_info.components.clone();
                     drop(view_reg);
                     drop(windows_read);
                     
-                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                        &components, new_width as u32, new_height as u32
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
+                        &components, new_width as u32, new_height as u32, dpi
                     );
                     
                     WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
@@ -683,6 +686,15 @@ impl ApplicationHandler<UserEvent> for Application {
             
             let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
+            
+            let dpi = arc_win.scale_factor() as f32;
+            WidgetFactory::set_view_window_size_and_dpi(view_id, win_width, win_height, dpi);
+            
+            let components = WidgetFactory::get_view_components(view_id);
+            if let Some(components) = components {
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, win_width, win_height, dpi);
+                WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
+            }
             
             {
                 let mut win_guard = win.lock().unwrap();

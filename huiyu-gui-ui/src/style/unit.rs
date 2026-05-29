@@ -1,4 +1,4 @@
-use crate::style::unit::Unit::{Dp, Pt, Px, Xh};
+use crate::style::unit::Unit::{Dp, Hx, Pt, Px, Xh};
 use huiyu_gui_common::util::str_util;
 
 // #[derive(Debug, PartialEq, Clone, Copy)]
@@ -83,6 +83,9 @@ pub enum Unit{
     Dp(i32),
     // 框架特有单位,(字体时候代表Pt,桌面应用代表Px,android代表Dp)
     Xh(i32),
+    // DPI相关单位，根据DPI缩放，保证不同分辨率下大小一致
+    // 公式: px = hx * dpi / 96 (96是标准DPI)
+    Hx(i32),
 }
 
 impl Default for Unit {
@@ -112,6 +115,7 @@ impl Unit{
             "pt" => Ok(Pt(value)),
             "dp" => Ok(Dp(value)),
             "xh" => Ok(Xh(value)),
+            "hx" => Ok(Hx(value)),
             _=>Err("Not a valid unit".to_string())
         }
     }
@@ -122,6 +126,7 @@ impl Unit{
             Pt(e)=> *e == 0,
             Dp(e)=> *e == 0,
             Xh(e)=> *e == 0,
+            Hx(e)=> *e == 0,
         }
     }
 
@@ -131,6 +136,27 @@ impl Unit{
             Pt(v) => *v as f32,
             Dp(v) => *v as f32,
             Xh(v) => *v as f32,
+            Hx(v) => *v as f32,
+        }
+    }
+
+    pub fn to_px(&self, dpi: f32) -> i32 {
+        match self {
+            Px(v) => *v,
+            Pt(v) => (*v as f32 * dpi / 72.0) as i32,
+            Dp(v) => (*v as f32 * dpi / 160.0) as i32,
+            Xh(v) => *v,
+            Hx(v) => (*v as f32 * dpi / 96.0) as i32,
+        }
+    }
+
+    pub fn to_px_f32(&self, dpi: f32) -> f32 {
+        match self {
+            Px(v) => *v as f32,
+            Pt(v) => *v as f32 * dpi / 72.0,
+            Dp(v) => *v as f32 * dpi / 160.0,
+            Xh(v) => *v as f32,
+            Hx(v) => *v as f32 * dpi / 96.0,
         }
     }
 }
