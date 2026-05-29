@@ -321,7 +321,7 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -356,7 +356,7 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -381,13 +381,15 @@ impl WidgetFactory {
             view_info.layout_results = layout_results.to_vec();
             view_info.components = components.to_vec();
             
+            let dpi = view_info.dpi;
+            
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
@@ -646,7 +648,7 @@ impl WidgetFactory {
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -702,16 +704,17 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
+        dpi: f32,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
                 }
                 continue;
             }
             
-            if let Some(widget) = create_widget(component, layout) {
+            if let Some(widget) = create_widget(component, layout, dpi) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
             }
@@ -735,7 +738,7 @@ impl WidgetFactory {
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
             }
         }
     }

@@ -182,7 +182,6 @@ pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
 
 pub fn locate_with_dpi(tree: &Vec<Component>, dpi: f32) -> Vec<LayoutResult> {
     let mut results = Vec::new();
-    println!("=== Layout Results ===");
     for (i, component) in tree.iter().enumerate() {
         let context = LayoutContext {
             parent_x: 0.0,
@@ -371,10 +370,6 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
         height = actual_height;
     }
     
-    let indent = "  ".repeat(depth);
-    println!("{}{}[{}]: id={}, x={}, y={}, width={}, height={}", 
-             indent, name, index, id, x, y, width, height);
-    
     LayoutResult {
         id,
         name,
@@ -394,9 +389,6 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let parent_borders = get_borders_with_dpi(parent, context.dpi);
     let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
     let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - parent_borders.1 - parent_borders.3;
-    
-    println!("DEBUG [{}] Parent: {} - parent_height={}, parent_padding={:?}, parent_borders={:?}, available_height={}", 
-             depth, parent.tag, context.parent_height, context.parent_padding, parent_borders, available_height);
     
     let space = get_attr_as_float_with_dpi(parent, "space", 0.0, context.dpi)
         .max(get_attr_as_float_with_dpi(parent, "gap", 0.0, context.dpi));
@@ -499,18 +491,19 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut used_width = 0.0f32;
     let mut used_height = 0.0f32;
     
-    let space = get_attr_as_float(parent, "space", 0.0)
-        .max(get_attr_as_float(parent, "gap", 0.0));
+    let space = get_attr_as_float_with_dpi(parent, "space", 0.0, context.dpi)
+        .max(get_attr_as_float_with_dpi(parent, "gap", 0.0, context.dpi));
     
     let is_vertical = parent.tag == "VLayout";
     
     for child in &parent.children {
-        let child_borders = get_borders(child);
+        let child_borders = get_borders_with_dpi(child, context.dpi);
         
         if !is_vertical {
             let width_contribution = match child.attributes.get("width") {
-                Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
-                    *v + child_borders.0 + child_borders.2
+                Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
+                    let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
+                    px_value + child_borders.0 + child_borders.2
                 }
                 Some(AttrValue::MatchParent) => 0.0,
                 Some(AttrValue::Weight(_)) => 0.0,
@@ -523,8 +516,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         
         if is_vertical {
             let height_contribution = match child.attributes.get("height") {
-                Some(AttrValue::Number(v, _)) if v.abs() > 0.0001 => {
-                    *v + child_borders.1 + child_borders.3
+                Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
+                    let px_value = convert_to_px(*v, unit.as_deref(), context.dpi);
+                    px_value + child_borders.1 + child_borders.3
                 }
                 Some(AttrValue::MatchParent) => 0.0,
                 Some(AttrValue::Weight(_)) => 0.0,
@@ -533,10 +527,6 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 }
             };
             used_height += height_contribution;
-            
-            println!("DEBUG [{}] Child {}: borders=({},{},{},{}), height_contribution={}, used_height={}", 
-                     depth, child.tag, child_borders.0, child_borders.1, child_borders.2, child_borders.3, 
-                     height_contribution, used_height);
         }
     }
     
@@ -550,9 +540,6 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     
     let available_width_without_border = available_width;
     let available_height_without_border = available_height;
-    
-    println!("DEBUG [{}] available_width_without_border={}, used_width={}, available_height_without_border={}, used_height={}", 
-             depth, available_width_without_border, used_width, available_height_without_border, used_height);
     
     for (i, child) in parent.children.iter().enumerate() {
         let child_borders = get_borders_with_dpi(child, context.dpi);

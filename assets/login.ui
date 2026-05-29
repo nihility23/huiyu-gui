@@ -1,28 +1,28 @@
 Window {
     title: "Huiyu GUI"
-    width: 800px
-    height: 600px
-    min-width: 800px
-    min-height: 600px
+    width: 800hx
+    height: 600hx
+    min-width: 800hx
+    min-height: 600hx
 
     VLayout {
         width: match_parent
         height: match_parent
-        padding: 5px
+        padding: 5hx
         background-color: blue
 
         HLayout {
             width: match_parent
-            height: 50px
-            border: 1px solid black
+            height: 50hx
+            border: 1hx solid black
             background-color: red
-            border-radius: 10px
-            padding: 3px
+            border-radius: 10hx
+            padding: 3hx
             Label {
                 text: "用户名"
-                width: 160px
+                width: 160hx
                 height: match_parent
-                font-size: 16px
+                font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
                 background-color: red
@@ -42,16 +42,16 @@ Window {
         }
         HLayout {
             width: match_parent
-            height: 50px
-            border: 1px solid black
+            height: 50hx
+            border: 1hx solid black
             background-color: red
-            border-radius:10px
-            padding:3px
+            border-radius:10hx
+            padding:3hx
             Label {
                 text: "密码"
-                width: 160px
+                width: 160hx
                 height: match_parent
-                font-size: 16px
+                font-size: 16hx
                 background-color: red
                 v-align: center
                 h-align: center
@@ -63,19 +63,19 @@ Window {
                 placeholder: "请输入密码"
                 placeholder-font-family: sans-serif
                 placeholder-font-weight: bold
-                placeholder-font-size: 16px
+                placeholder-font-size: 16hx
                 placeholder-font-color: #222
                 color: blue
-                font-size: 16px
+                font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
                 font-color: blue
                 prefix-icon: url('assests/a.png')
-                prefix-icon-width: 16px
-                prefix-icon-height: 16px
+                prefix-icon-width: 16hx
+                prefix-icon-height: 16hx
                 suffix-icon: url('assests/a.png')
-                suffix-icon-width: 16px
-                suffix-icon-height: 16px
+                suffix-icon-width: 16hx
+                suffix-icon-height: 16hx
                 clearable: true
                 readonly: false
                 @change: "on_password_changed"
@@ -90,45 +90,45 @@ Window {
             Button {
                 text: "登录"
                 color: blue
-                font-size: 16px
+                font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
-                height: 50px
+                height: 50hx
                 width: match_parent
                 @click: "login"
                 @blur: "on_blur"
-                border-radius: 5px
+                border-radius: 5hx
             }
         }
         HLayout {
             width: match_parent
-            height: 50px
-            border: 1px solid black
+            height: 50hx
+            border: 1hx solid black
             background-color: red
             Label {
                 text: "忘记密码"
-                width: 160px
+                width: 160hx
                 height: match_parent
-                font-size: 16px
+                font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
                 background-color: blue
                 v-align: center
                 h-align: center
-                border-radius: 5px
+                border-radius: 5hx
             }
             CheckBox {
-                margin-left:10px
+                margin-left:10hx
                 text: "记住密码"
                 checked: true
-                width: 160px
+                width: 160hx
                 height: match_parent
-                border-width: 0px
-                font-size: 16px
+                border-width: 0hx
+                font-size: 16hx
                 font-family: sans-serif
                 font-weight: bold
                 size: small
-                border-radius: 5px
+                border-radius: 5hx
                 @change: "on_remember_password_changed"
             }
         }

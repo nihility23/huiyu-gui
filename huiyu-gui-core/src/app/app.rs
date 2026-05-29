@@ -322,7 +322,7 @@ impl Application {
         if let Some(window) = windows_read.get(&window_id) {
             let (view_id, dpi) = {
                 let win = window.lock().unwrap();
-                (win.view_id, win.winit_window.scale_factor() as f32)
+                (win.view_id, win.winit_window.scale_factor() as f32 * 96.0)
             };
             
             if let Some(view_id) = view_id {
@@ -687,7 +687,7 @@ impl ApplicationHandler<UserEvent> for Application {
             let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
-            let dpi = arc_win.scale_factor() as f32;
+            let dpi = arc_win.scale_factor() as f32 * 96.0;
             WidgetFactory::set_view_window_size_and_dpi(view_id, win_width, win_height, dpi);
             
             let components = WidgetFactory::get_view_components(view_id);

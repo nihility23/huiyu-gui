@@ -97,7 +97,7 @@ pub struct Window{
 
 impl Window {
     pub fn get_dpi(&self)->f32{
-        self.winit_window.scale_factor() as f32
+        self.winit_window.scale_factor() as f32 * 96.0
     }
 
     pub fn draw(&mut self){
