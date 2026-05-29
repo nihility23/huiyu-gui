@@ -1,5 +1,5 @@
 use crate::style::unit::Unit::{Dp, Pt, Px, Xh};
-use huiyu_gui_util::util::str_util;
+use huiyu_gui_common::util::str_util;
 
 // #[derive(Debug, PartialEq, Clone, Copy)]
 // pub enum IntType{
@@ -126,6 +126,11 @@ impl Unit{
     }
 
     pub fn to_f32(&self)->f32{
-        0.0
+        match self {
+            Px(v) => *v as f32,
+            Pt(v) => *v as f32,
+            Dp(v) => *v as f32,
+            Xh(v) => *v as f32,
+        }
     }
 }

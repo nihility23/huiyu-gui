@@ -88,4 +88,9 @@ impl DrawAttr {
         self.fill_attr = Some(fill_attr);
         self
     }
+
+    pub fn clip_mask(mut self, clip_mask: Rect) -> Self{
+        self.clip_mask = Some(clip_mask);
+        self
+    }
 }

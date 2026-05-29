@@ -1,34 +1,60 @@
 
 #![allow(static_mut_refs)]
-
+use crate::common::global::Mouse;
+use crate::component::layout::layout_base::LayoutNode;
+use crate::event::{Event, InnerEvent, Pos, UiMessage};
+use crate::ui::view::View;
+use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
+use huiyu_gui_common::util::time_util;
+use huiyu_gui_render_tiny_skia::TinySkiaRender;
+use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
 use softbuffer::Surface;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once};
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::Window as WinitWindow;
+use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
-use crate::component::layout::layout_base::LayoutNode;
-use crate::renderer::renderer;
 
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
-pub struct Global{
-    app: Application,
-}
+pub type WindowMap = Arc<RwLock<HashMap<u64, Arc<std::sync::Mutex<Window>>>>>;
+pub type UiSender = mpsc::UnboundedSender<UiMessage>;
+pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
 
-pub struct Application{
-    windows: HashMap<u64,Window>,
+pub struct Application {
+    runtime: Runtime,
+    windows: WindowMap,
+    ui_sender: Option<UiSender>,
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
+    last_mouse_pos: Option<Pos>,
+    last_mouse_time: Option<u128>,
+    start_view_name: Option<String>,
+    main_view_id: Option<ViewId>,
+    window_definitions: Vec<WindowDefinition>,
+    pending_create_windows: Arc<Mutex<Vec<u64>>>,
 }
 
-impl Application{
-    fn init()->Self{
-        Application{windows: HashMap::new(), event_loop_proxy: None}
+impl Application {
+    fn init() -> Self {
+        Application {
+            runtime: Runtime::new().unwrap(),
+            windows: Arc::new(RwLock::new(HashMap::new())),
+            ui_sender: None,
+            event_loop_proxy: None,
+            last_mouse_pos: None,
+            last_mouse_time: None,
+            start_view_name: None,
+            main_view_id: None,
+            window_definitions: Vec::new(),
+            pending_create_windows: Arc::new(Mutex::new(Vec::new())),
+        }
     }
     
     pub fn new() -> &'static mut Self {
@@ -46,65 +72,654 @@ impl Application{
         }
     }
 
+    pub fn get_windows() -> WindowMap {
+        Self::get_instance().windows.clone()
+    }
+
+    pub fn get_ui_sender() -> Option<UiSender> {
+        Self::get_instance().ui_sender.clone()
+    }
+
     pub fn exec(&'static mut self){
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
-        let event_loop_proxy = event_loop.create_proxy();
-        self.event_loop_proxy = Some(Arc::new(event_loop_proxy));
+        let proxy = Arc::new(event_loop.create_proxy());
+        self.event_loop_proxy = Some(proxy.clone());
+        
+        let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+        self.ui_sender = Some(ui_sender.clone());
+        
+        let windows = self.windows.clone();
+        
+        self.runtime.spawn(async move {
+            loop {
+                while let Some(msg) = ui_receiver.recv().await {
+                    Self::handle_ui_message(&windows, msg).await;
+                }
+            }
+        });
+        
+        let cursor_timer_sender = ui_sender.clone();
+        self.runtime.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(530));
+            loop {
+                interval.tick().await;
+                let _ = cursor_timer_sender.send(UiMessage::CursorBlinkTick);
+            }
+        });
+        
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
     }
 
-    pub fn send_user_event(&self, user_event: UserEvent){
+    async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
+        match msg {
+            UiMessage::InnerEvent(window_id, event) => {
+                Self::handle_inner_event(windows, window_id, event).await;
+            }
+            UiMessage::RenderRequest(window_id) => {
+                let windows_read = windows.read().await;
+                if let Some(window) = windows_read.get(&window_id) {
+                    let mut win = window.lock().unwrap();
+                    win.resize_surface();
+                    if let Some(view_id) = win.view_id {
+                        let render = win.render.as_mut();
+                        WidgetFactory::render_tree_for_view_sync(render, view_id);
+                    }
+                    win.present();
+                }
+            }
+            UiMessage::RenderDirtyRequest(window_id) => {
+                Self::render_dirty_window(windows, window_id).await;
+            }
+            UiMessage::CursorBlinkTick => {
+                let windows_read = windows.read().await;
+                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+                drop(windows_read);
+                
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        if let Some(window) = windows_read.get(&window_id) {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        } else {
+                            None
+                        }
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        let has_focused = if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.has_focused_input()
+                        } else {
+                            false
+                        };
+                        
+                        if has_focused {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                registry.toggle_cursor_blink();
+                            }
+                            Self::render_dirty_window(windows, window_id).await;
+                        }
+                    }
+                }
+            }
+            UiMessage::CloseWindow(window_id) => {
+                let mut windows_write = windows.write().await;
+                windows_write.remove(&window_id);
+            }
+            UiMessage::UserInput(input) => {
+                warn!("user input: {:?}", input);
+            }
+            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+                let actual_window_id = if window_id == 0 {
+                    let windows_read = windows.read().await;
+                    windows_read.keys().next().copied()
+                } else {
+                    Some(window_id)
+                };
+                
+                if let Some(actual_window_id) = actual_window_id {
+                    let current_view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&actual_window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    
+                    if let Some(current_view_id) = current_view_id {
+                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
+                            if is_new_window {
+                                if let Some(sender) = Self::get_ui_sender() {
+                                    let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
+                                }
+                            } else {
+                                {
+                                    let mut windows_write = windows.write().await;
+                                    if let Some(window) = windows_write.get(&actual_window_id) {
+                                        let mut win = window.lock().unwrap();
+                                        win.view_id = Some(new_view_id);
+                                        win.resize_surface();
+                                        WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
+                                        win.present();
+                                    }
+                                }
+                                
+                                if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
+                                    let mut v = vr.lock().await;
+                                    v.on_render().await;
+                                    WidgetFactory::set_first_render_done(new_view_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            UiMessage::CreateWindowForView { view_id } => {
+                tracing::info!("CreateWindowForView received for view_id={}", view_id);
+                let pending = Self::get_instance().pending_create_windows.clone();
+                let mut pending_guard = pending.lock().unwrap();
+                pending_guard.push(view_id);
+            }
+        }
+    }
+
+    async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
+        let windows_read = windows.read().await;
+        if let Some(window) = windows_read.get(&window_id) {
+            let view_id = {
+                let win = window.lock().unwrap();
+                win.view_id
+            };
+            
+            if let Some(view_id) = view_id {
+                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                    {
+                        let registry = widget_registry.lock().unwrap();
+                        if registry.get_dirty_widgets().is_empty() {
+                            tracing::debug!("No dirty widgets for window {}", window_id);
+                            return;
+                        }
+                        tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
+                    }
+                    
+                    {
+                        let mut registry = widget_registry.lock().unwrap();
+                        let mut win = window.lock().unwrap();
+                        registry.update_scroll_offsets(win.render.as_mut());
+                        registry.render_dirty_widgets(win.render.as_mut());
+                        win.present();
+                    }
+                    
+                    {
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.clear_dirty();
+                    }
+                    
+                    WidgetFactory::on_dirty_update(view_id).await;
+                }
+            }
+        }
+    }
+
+    pub fn run(&'static mut self) {
+        self.exec();
+    }
+
+    pub fn set_start_view(&mut self, ui_name: &str) {
+        self.start_view_name = Some(ui_name.to_string());
+    }
+
+    pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
-    pub fn close_window(&mut self, window_id: u64, event_loop: &ActiveEventLoop){
-        self.windows.remove(&window_id.into());
-        if self.windows.is_empty(){
-            event_loop.exit();
+    pub fn navigate_to_view(&self, ui_name: &str) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id: 0,
+                ui_name: ui_name.to_string(),
+                new_window: is_window_root,
+            });
         }
-        println!("windows size {}",self.windows.len());
     }
 
-    pub fn create_window(&mut self, event_loop: &ActiveEventLoop){
-        println!("create window");
-        let win = event_loop.create_window(WinitWindow::default_attributes()).unwrap();
-        let arc_win = Arc::new(win);
-        let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
-        let mut win = Window{
-            winit_window:arc_win.clone(),
-            surface:Surface::new(&ctx, arc_win.clone()).unwrap(),
-            window_attr: WindowAttr::new(),
-            renderer: Box::new(renderer::create_render(800,600)),
-            root: LayoutNode::None,
-        };
-        win.draw();
-        self.windows.insert(arc_win.clone().id().into(), win);
+    pub fn get_current_window_id() -> Option<u64> {
+        let windows = Self::get_instance().windows.try_read().ok()?;
+        windows.keys().next().copied()
+    }
+
+    pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+        let windows = Self::get_instance().windows.try_read().ok()?;
+        for (window_id, window) in windows.iter() {
+            if window.lock().unwrap().view_id == Some(view_id) {
+                return Some(*window_id);
+            }
+        }
+        None
+    }
+
+    pub fn get_all_window_ids() -> Vec<u64> {
+        match Self::get_instance().windows.try_read() {
+            Ok(windows) => windows.keys().copied().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn get_focused_window_id() -> Option<u64> {
+        let windows = Self::get_instance().windows.try_read().ok()?;
+        for (window_id, window) in windows.iter() {
+            let win = window.lock().unwrap();
+            if win.winit_window.has_focus() {
+                return Some(*window_id);
+            }
+        }
+        None
+    }
+
+    async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
+        let windows_read = windows.read().await;
+        if let Some(window) = windows_read.get(&window_id) {
+            let view_id = {
+                let win = window.lock().unwrap();
+                win.view_id
+            };
+            
+            if let Some(view_id) = view_id {
+                let view_registry = WidgetFactory::get_view_registry();
+                let view_reg = view_registry.lock().await;
+                if let Some(view_info) = view_reg.get(view_id) {
+                    let components = view_info.components.clone();
+                    drop(view_reg);
+                    drop(windows_read);
+                    
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &components, new_width as u32, new_height as u32
+                    );
+                    
+                    WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+                    
+                    let windows_read = windows.read().await;
+                    if let Some(window) = windows_read.get(&window_id) {
+                        let mut win = window.lock().unwrap();
+                        win.draw();
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
+        match event {
+            InnerEvent::MousePressedEvent(_, _mouse, pos) => {
+                let mut widget_events: Vec<Event> = Vec::new();
+                {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+                    
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+                        
+                        if let Some(view_id) = view_id {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                {
+                                    let mut win = window.lock().unwrap();
+                                    widget_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
+                                }
+                            }
+                        }
+                        
+                        Self::render_dirty_window(windows, window_id).await;
+                    }
+                }
+                
+                if !widget_events.is_empty() {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+                    
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+                        
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                    }
+                }
+            }
+            InnerEvent::MouseReleaseEvent(_, _mouse, _pos) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+                
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+                    
+                    let mut widget_events = Vec::new();
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            {
+                                let mut win = window.lock().unwrap();
+                                widget_events = registry.handle_mouse_release(win.render.as_mut());
+                            }
+                        }
+                        
+                        WidgetFactory::sync_bindings_to_view(view_id).await;
+                        
+                        if !widget_events.is_empty() {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                    }
+                    
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
+            InnerEvent::MouseMoveEvent(_, pos) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+                
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            {
+                                let mut win = window.lock().unwrap();
+                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                            }
+                            drop(registry);
+                            
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.handle_mouse_move(pos.x, pos.y);
+                        }
+                    }
+                    
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
+            InnerEvent::KeyPressEvent(_, key) => {
+                if let Some(text) = key.to_text() {
+                    if !text.is_empty() {
+                        let is_special_key = matches!(text, "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "Tab" | "Enter" | "Escape");
+                        
+                        let windows_read = windows.read().await;
+                        let window = windows_read.get(&window_id).cloned();
+                        drop(windows_read);
+                        
+                        if let Some(window) = window {
+                            let view_id = {
+                                let win = window.lock().unwrap();
+                                win.view_id
+                            };
+                            
+                            let mut widget_events = Vec::new();
+                            if let Some(view_id) = view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                    let mut registry = widget_registry.lock().unwrap();
+                                    if is_special_key {
+                                        widget_events = registry.handle_key_event(text);
+                                    } else {
+                                        for c in text.chars() {
+                                            if !c.is_control() {
+                                                let mut events = registry.handle_char_input(c);
+                                                widget_events.append(&mut events);
+                                            }
+                                        }
+                                    }
+                                }
+                                
+                                WidgetFactory::sync_bindings_to_view(view_id).await;
+                            }
+                            
+                            Self::render_dirty_window(windows, window_id).await;
+                            
+                            if !widget_events.is_empty() {
+                                if let Some(view_id) = view_id {
+                                    let view_registry = WidgetFactory::get_view_registry();
+                                    for widget_event in widget_events {
+                                        view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn load_ui(&mut self) {
+        if let Some(ui_name) = self.start_view_name.take() {
+            debug!("Attempting to create view '{}'", ui_name);
+            if let Some(view) = WidgetFactory::create_view(&ui_name) {
+                debug!("View '{}' created successfully, ui_name: {}", ui_name, view.get_ui_name());
+                let ui_content = view.get_ui_content();
+                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+                
+                if components.is_empty() || components[0].tag != "Window" {
+                    panic!("start_view root must be Window tag, but found: {}", 
+                        if components.is_empty() { "empty" } else { &components[0].tag });
+                }
+                
+                let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+                
+                debug!("Registering view from box...");
+                let view_id = self.runtime.block_on(WidgetFactory::register_view_from_box(view));
+                self.main_view_id = Some(view_id);
+                debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
+                self.window_definitions = multi_result.windows;
+                
+                crate::ui::hot_reload::start_hot_reload();
+                self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(view_id));
+            } else {
+                panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name);
+            }
+        } else {
+            panic!("start_view is required. Call app.set_start_view() before running the application.");
+        }
     }
 }
 
 #[derive(Debug)]
-pub enum  UserEvent{
+pub enum UserEvent {
     UserInput(String),
-    TimerTick(u32),
     CloseWindow(u64),
 }
 
 impl ApplicationHandler<UserEvent> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        self.create_window(event_loop);
+        tracing::info!("resumed called, main_view_id: {:?}, start_view_name: {:?}", self.main_view_id, self.start_view_name);
+        
+        if self.main_view_id.is_none() {
+            self.load_ui();
+        }
+        
+        if self.window_definitions.is_empty() {
+            debug!("No window definitions, skipping window creation");
+            return;
+        }
+        
+        let main_view_ref = if let Some(view_id) = self.main_view_id {
+            WidgetFactory::get_view_ref(view_id)
+        } else {
+            None
+        };
+        
+        let window_defs = std::mem::take(&mut self.window_definitions);
+        
+        for window_def in window_defs {
+            let view_id = if let Some(ref vr) = main_view_ref {
+                self.runtime.block_on(
+                    WidgetFactory::register_view_with_components_and_view_ref(
+                        window_def.config.title.clone(),
+                        window_def.config.title.clone(),
+                        window_def.components.clone(),
+                        window_def.layouts.clone(),
+                        Some(vr.clone())
+                    )
+                )
+            } else {
+                self.runtime.block_on(
+                    WidgetFactory::register_view_with_components(
+                        window_def.config.title.clone(),
+                        window_def.config.title.clone(),
+                        window_def.components.clone(),
+                        window_def.layouts.clone()
+                    )
+                )
+            };
+            debug!("Created view {} for window '{}'", view_id, window_def.config.title);
+            
+            let win_width = window_def.config.width;
+            let win_height = window_def.config.height;
+
+            let mut window_attrs = WinitWindow::default_attributes()
+                .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+
+            if !window_def.config.title.is_empty() {
+                window_attrs = window_attrs.with_title(&window_def.config.title);
+            }
+            
+            if window_def.config.x >= 0 && window_def.config.y >= 0 {
+                window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
+                    window_def.config.x,
+                    window_def.config.y
+                ));
+            }
+            
+            if window_def.config.min_width > 0 || window_def.config.min_height > 0 {
+                let min_w = if window_def.config.min_width > 0 { window_def.config.min_width } else { 1 };
+                let min_h = if window_def.config.min_height > 0 { window_def.config.min_height } else { 1 };
+                window_attrs = window_attrs.with_min_inner_size(winit::dpi::PhysicalSize::new(min_w, min_h));
+            }
+            
+            if window_def.config.max_width > 0 && window_def.config.max_height > 0 {
+                window_attrs = window_attrs.with_max_inner_size(winit::dpi::PhysicalSize::new(window_def.config.max_width, window_def.config.max_height));
+            }
+            
+            if !window_def.config.resizable {
+                window_attrs = window_attrs.with_resizable(false);
+            }
+            
+            let mut buttons = WindowButtons::empty();
+            if window_def.config.minimizable {
+                buttons |= WindowButtons::MINIMIZE;
+            }
+            if window_def.config.maximizable {
+                buttons |= WindowButtons::MAXIMIZE;
+            }
+            if window_def.config.closeable {
+                buttons |= WindowButtons::CLOSE;
+            }
+            window_attrs = window_attrs.with_enabled_buttons(buttons);
+            
+            if !window_def.config.decorations {
+                window_attrs = window_attrs.with_decorations(false);
+            }
+            
+            if window_def.config.transparent {
+                window_attrs = window_attrs.with_transparent(true);
+            }
+            
+            if window_def.config.always_on_top {
+                window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+            }
+            
+            if window_def.config.maximized {
+                window_attrs = window_attrs.with_maximized(true);
+            }
+            
+            if !window_def.config.visible {
+                window_attrs = window_attrs.with_visible(false);
+            }
+            
+            if window_def.config.fullscreen {
+                if let Some(monitor) = event_loop.primary_monitor() {
+                    window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
+                }
+            }
+            
+            window_attrs = window_attrs.with_active(window_def.config.focused);
+
+            let win = event_loop.create_window(window_attrs).unwrap();
+            let arc_win = Arc::new(win);
+            arc_win.set_ime_allowed(true);
+            let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+            
+            let window_attr = WindowAttr::from_window_config(&window_def.config);
+
+            let win = Window {
+                winit_window: arc_win.clone(),
+                surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                window_attr,
+                render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                root: LayoutNode::None,
+                view_id: Some(view_id),
+            };
+            
+            let window_id: u64 = arc_win.id().into();
+            let win = Arc::new(std::sync::Mutex::new(win));
+            
+            {
+                let mut win_guard = win.lock().unwrap();
+                win_guard.draw();
+            }
+            
+            if let Some(sender) = &self.ui_sender {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
+            
+            self.runtime.block_on(async {
+                if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                    let mut v = vr.lock().await;
+                    v.on_render().await;
+                }
+                
+                WidgetFactory::set_first_render_done(view_id);
+            });
+            
+            self.runtime.block_on(async {
+                let mut windows = self.windows.write().await;
+                windows.insert(window_id, win);
+            });
+        }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::UserInput(input) => {
-                println!("user input: {:?}", input);
-            }
-            UserEvent::TimerTick(tick_time) => {
-                println!("timer tick: {:?}", tick_time);
+                if let Some(sender) = &self.ui_sender {
+                    let _ = sender.send(UiMessage::UserInput(input));
+                }
             }
             UserEvent::CloseWindow(window_id) => {
-                self.close_window(window_id.into(), event_loop);
+                if let Some(sender) = &self.ui_sender {
+                    let _ = sender.send(UiMessage::CloseWindow(window_id));
+                }
             }
         }
     }
@@ -112,40 +727,274 @@ impl ApplicationHandler<UserEvent> for Application {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                println!("The close button was pressed; stopping");
-                self.close_window(window_id.into(), event_loop);
+                warn!("The close button was pressed; stopping");
+                let window_id: u64 = window_id.into();
+                self.runtime.block_on(async {
+                    let view_id = {
+                        let windows = self.windows.read().await;
+                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    
+                    if let Some(vid) = view_id {
+                        WidgetFactory::on_view_leave(vid).await;
+                    }
+                    
+                    let mut windows = self.windows.write().await;
+                    windows.remove(&window_id);
+                });
+                if self.runtime.block_on(async {
+                    let windows = self.windows.read().await;
+                    windows.is_empty()
+                }) {
+                    event_loop.exit();
+                }
             }
             WindowEvent::RedrawRequested => {
-                println!("The window redraw requested");
-                println!("dpi = {}",self.windows.get_mut(&window_id.into()).unwrap().get_dpi());
-                self.windows.get_mut(&window_id.into()).unwrap().draw()
+                let window_id: u64 = window_id.into();
+                self.runtime.block_on(async {
+                    let windows = self.windows.read().await;
+                    if let Some(window) = windows.get(&window_id) {
+                        let mut win = window.lock().unwrap();
+                        win.draw();
+                    }
+                });
             }
-            WindowEvent::MouseInput {device_id: _, state, button }=>{
-                println!("click mouse!!!");
-                let mut btn_status = String::new();
-                match state {
-                    ElementState::Pressed => {btn_status.push_str("pressed");}
-                    ElementState::Released => {btn_status.push_str("released");}
+            WindowEvent::Resized(physical_size) => {
+                let new_width = physical_size.width as f32;
+                let new_height = physical_size.height as f32;
+                
+                if new_width == 0.0 || new_height == 0.0 {
+                    return;
                 }
-                let mut btn = String::new();
+                
+                let wid: u64 = window_id.into();
+                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, new_width, new_height));
+            }
+            WindowEvent::CursorMoved { device_id: _, position } => {
+                let pos = Pos::new(position.x as f32, position.y as f32);
+                self.last_mouse_pos = Some(pos.clone());
+                if let Some(sender) = &self.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseMoveEvent(window_id.into(), pos)));
+                }
+            }
+            WindowEvent::MouseInput { device_id: _, state, button } => {
+                let mut mouse = Mouse::Other;
                 match button {
-                    MouseButton::Left => {btn.push_str("Mouse Left");}
-                    MouseButton::Middle => {btn.push_str("Mouse Middle");}
-                    MouseButton::Right => {btn.push_str("Mouse Right");}
-                    MouseButton::Forward => {btn.push_str("Mouse Forward");}
-                    MouseButton::Back => {btn.push_str("Mouse Back");}
-                    _=>{btn.push_str("Mouse Other");}
+                    MouseButton::Left => { mouse = Mouse::Left; }
+                    MouseButton::Middle => { mouse = Mouse::Middle; }
+                    MouseButton::Right => { mouse = Mouse::Right; }
+                    MouseButton::Forward => { mouse = Mouse::Forward; }
+                    MouseButton::Back => { mouse = Mouse::Back; }
+                    _ => {}
                 }
-                if button == MouseButton::Left && state.is_pressed(){
-                    self.create_window(event_loop);
+                let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
+                if let Some(sender) = &self.ui_sender {
+                    match state {
+                        ElementState::Pressed => {
+                            let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MousePressedEvent(window_id.into(), mouse, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseClickEvent(window_id.into(), mouse, pos.clone())));
+                            if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis() < 300 {
+                                let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos)));
+                            }
+                        }
+                        ElementState::Released => {
+                            let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseReleaseEvent(window_id.into(), mouse, pos)));
+                        }
+                    }
                 }
-                if button == MouseButton::Right && state.is_pressed(){
-                    let key = self.windows.keys().last().unwrap();
-                    self.send_user_event(UserEvent::CloseWindow(*key));
+            }
+            WindowEvent::KeyboardInput { device_id: _, event, is_synthetic: _ } => {
+                if event.state == ElementState::Pressed {
+                    if let Some(sender) = &self.ui_sender {
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key)));
+                    }
                 }
-                self.send_user_event(UserEvent::UserInput(format!("{} {} !!!",btn,btn_status)));
+            }
+            WindowEvent::Ime(ime_event) => {
+                match ime_event {
+                    Ime::Commit(text) => {
+                        let window_id: u64 = window_id.into();
+                        let windows = self.windows.blocking_read();
+                        if let Some(window) = windows.get(&window_id) {
+                            let view_id = {
+                                let win = window.lock().unwrap();
+                                win.view_id
+                            };
+                            let mut widget_events = Vec::new();
+                            if let Some(view_id) = view_id {
+                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                    let mut registry = widget_registry.lock().unwrap();
+                                    widget_events = registry.handle_ime_commit(&text);
+                                }
+                            }
+                            drop(windows);
+                            if let Some(view_id) = view_id {
+                                self.runtime.block_on(WidgetFactory::sync_bindings_to_view(view_id));
+                            }
+                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
+                            
+                            if !widget_events.is_empty() {
+                                if let Some(view_id) = view_id {
+                                    let view_registry = WidgetFactory::get_view_registry();
+                                    for widget_event in widget_events {
+                                        self.runtime.block_on(async {
+                                            view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ime::Preedit(text, _cursor) => {
+                        let window_id: u64 = window_id.into();
+                        let windows = self.windows.blocking_read();
+                        if let Some(window) = windows.get(&window_id) {
+                            {
+                                let win = window.lock().unwrap();
+                                if let Some(view_id) = win.view_id {
+                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                        let mut registry = widget_registry.lock().unwrap();
+                                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
+                                    }
+                                }
+                            }
+                            drop(windows);
+                            self.runtime.block_on(Self::render_dirty_window(&self.windows, window_id));
+                        }
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let pending_view_ids: Vec<u64> = {
+            let mut pending = self.pending_create_windows.lock().unwrap();
+            pending.drain(..).collect()
+        };
+        
+        for view_id in pending_view_ids {
+            tracing::info!("Creating window for view_id={}", view_id);
+            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
+                
+                if let Some(window_config) = locate_result.window_config {
+                    let win_width = window_config.width;
+                    let win_height = window_config.height;
+                    
+                    let mut window_attrs = WinitWindow::default_attributes()
+                        .with_title(&window_config.title)
+                        .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                    
+                    let mut buttons = WindowButtons::empty();
+                    if window_config.minimizable {
+                        buttons |= WindowButtons::MINIMIZE;
+                    }
+                    if window_config.maximizable {
+                        buttons |= WindowButtons::MAXIMIZE;
+                    }
+                    if window_config.closeable {
+                        buttons |= WindowButtons::CLOSE;
+                    }
+                    window_attrs = window_attrs.with_enabled_buttons(buttons);
+                    
+                    if !window_config.decorations {
+                        window_attrs = window_attrs.with_decorations(false);
+                    }
+                    
+                    if window_config.transparent {
+                        window_attrs = window_attrs.with_transparent(true);
+                    }
+                    
+                    if window_config.always_on_top {
+                        window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                    }
+                    
+                    if window_config.maximized {
+                        window_attrs = window_attrs.with_maximized(true);
+                    }
+                    
+                    if !window_config.visible {
+                        window_attrs = window_attrs.with_visible(false);
+                    }
+                    
+                    if window_config.fullscreen {
+                        if let Some(monitor) = event_loop.primary_monitor() {
+                            window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
+                        }
+                    }
+                    
+                    window_attrs = window_attrs.with_active(window_config.focused);
+                    
+                    let win = event_loop.create_window(window_attrs).unwrap();
+                    let arc_win = Arc::new(win);
+                    arc_win.set_ime_allowed(true);
+                    let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+                    
+                    let window_attr = WindowAttr::from_window_config(&window_config);
+                    
+                    let win = Window {
+                        winit_window: arc_win.clone(),
+                        surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                        window_attr,
+                        render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                        root: LayoutNode::None,
+                        view_id: Some(view_id),
+                    };
+                    
+                    let window_id: u64 = arc_win.id().into();
+                    let win = Arc::new(std::sync::Mutex::new(win));
+                    
+                    self.runtime.block_on(async {
+                        let mut windows = self.windows.write().await;
+                        windows.insert(window_id, win.clone());
+                    });
+                    
+                    {
+                        let mut win_guard = win.lock().unwrap();
+                        win_guard.resize_surface();
+                        if let Some(vid) = win_guard.view_id {
+                            WidgetFactory::update_view_layout_results(vid, locate_result.layouts.clone());
+                            WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
+                        }
+                        win_guard.present();
+                    }
+                    
+                    if let Some(sender) = &self.ui_sender {
+                        let _ = sender.send(UiMessage::RenderRequest(window_id));
+                    }
+                    
+                    self.runtime.block_on(async {
+                        if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                            let mut v = vr.lock().await;
+                            v.on_render().await;
+                        }
+                        
+                        WidgetFactory::set_first_render_done(view_id);
+                    });
+                }
+            }
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        warn!("Application exiting, calling on_destroy for all views");
+        self.runtime.block_on(async {
+            let view_ids: Vec<ViewId> = {
+                let windows = self.windows.read().await;
+                windows.values()
+                    .filter_map(|w| w.lock().unwrap().view_id)
+                    .collect()
+            };
+            
+            for view_id in view_ids {
+                WidgetFactory::unregister_view(view_id).await;
+            }
+            
+            let mut windows = self.windows.write().await;
+            windows.clear();
+        });
     }
 }

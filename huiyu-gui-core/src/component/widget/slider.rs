@@ -1,0 +1,209 @@
+use super::common::LayoutDirection;
+use crate::operation::clickable::Clickable;
+use crate::operation::hoverable::Hoverable;
+use huiyu_gui_graphics::basic_shape::text::Text;
+
+pub struct Slider {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_value: f32,
+    pub max_value: f32,
+    pub value: f32,
+    pub step: f32,
+    pub is_dragging: bool,
+    pub is_focused: bool,
+    pub orientation: LayoutDirection,
+    pub show_value: bool,
+    pub is_pressed: bool,
+    pub is_hovered: bool,
+}
+
+impl Slider {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            min_value: 0.0,
+            max_value: 100.0,
+            value: 50.0,
+            step: 1.0,
+            is_dragging: false,
+            is_focused: false,
+            orientation: LayoutDirection::Horizontal,
+            show_value: true,
+            is_pressed: false,
+            is_hovered: false,
+        }
+    }
+
+    pub fn set_range(&mut self, min: f32, max: f32) {
+        self.min_value = min;
+        self.max_value = max;
+        self.value = self.value.clamp(min, max);
+    }
+
+    pub fn set_value(&mut self, value: f32) {
+        self.value = value.clamp(self.min_value, self.max_value);
+    }
+
+    pub fn set_step(&mut self, step: f32) {
+        self.step = step;
+    }
+
+    pub fn set_orientation(&mut self, orientation: LayoutDirection) {
+        self.orientation = orientation;
+    }
+
+    fn update_value_from_position(&mut self, mx: f32, my: f32) {
+        let percent = match self.orientation {
+            LayoutDirection::Horizontal => {
+                ((mx - self.x) / self.width).clamp(0.0, 1.0)
+            }
+            LayoutDirection::Vertical => {
+                ((self.y + self.height - my) / self.height).clamp(0.0, 1.0)
+            }
+        };
+
+        let raw_value = self.min_value + percent * (self.max_value - self.min_value);
+        let stepped_value = (raw_value / self.step).round() * self.step;
+        self.set_value(stepped_value);
+    }
+
+    fn is_point_inside(&self, mx: f32, my: f32) -> bool {
+        mx >= self.x && mx <= self.x + self.width &&
+        my >= self.y && my <= self.y + self.height
+    }
+}
+
+impl Clickable for Slider {
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        if self.is_point_inside(mx, my) {
+            self.is_focused = true;
+            self.is_dragging = true;
+            self.is_pressed = true;
+            self.update_value_from_position(mx, my);
+            return true;
+        }
+        self.is_focused = false;
+        false
+    }
+
+    fn handle_mouse_release(&mut self) {
+        self.is_dragging = false;
+        self.is_pressed = false;
+    }
+
+    fn is_pressed(&self) -> bool {
+        self.is_pressed
+    }
+}
+
+impl Hoverable for Slider {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        if self.is_dragging {
+            self.update_value_from_position(mx, my);
+        }
+        self.is_hovered = self.is_point_inside(mx, my);
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.is_hovered
+    }
+}
+
+impl Slider {
+    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+
+        let track_rect = match self.orientation {
+            LayoutDirection::Horizontal => {
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 3.0) as i32, self.width as i32, 6)
+            }
+            LayoutDirection::Vertical => {
+                Rectangle::new((self.x + self.width/2.0 - 3.0) as i32, self.y as i32, 6, self.height as i32)
+            }
+        };
+
+        let track_color = Color::rgb(60, 60, 65);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, draw_attr)));
+
+        let percent = (self.value - self.min_value) / (self.max_value - self.min_value);
+        let filled_rect = match self.orientation {
+            LayoutDirection::Horizontal => {
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 3.0) as i32, (self.width * percent) as i32, 6)
+            }
+            LayoutDirection::Vertical => {
+                let filled_height = self.height * percent;
+                Rectangle::new((self.x + self.width/2.0 - 3.0) as i32, (self.y + self.height - filled_height) as i32, 6, filled_height as i32)
+            }
+        };
+
+        let filled_color = Color::rgb(100, 150, 250);
+        let filled_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(filled_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(filled_rect, filled_draw_attr)));
+
+        let handle_pos = match self.orientation {
+            LayoutDirection::Horizontal => self.x + self.width * percent,
+            LayoutDirection::Vertical => self.y + self.height * (1.0 - percent),
+        };
+
+        let handle_rect = match self.orientation {
+            LayoutDirection::Horizontal => {
+                Rectangle::new((handle_pos - 8.0) as i32, self.y as i32, 16, self.height as i32)
+            }
+            LayoutDirection::Vertical => {
+                Rectangle::new(self.x as i32, (handle_pos - 8.0) as i32, self.width as i32, 16)
+            }
+        };
+
+        let handle_color = if self.is_focused || self.is_dragging {
+            Color::rgb(150, 200, 255)
+        } else if self.is_hovered {
+            Color::rgb(120, 120, 130)
+        } else {
+            Color::rgb(100, 100, 110)
+        };
+
+        let handle_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(handle_color)));
+        
+        let (hx, hy, hw, hh) = (handle_rect.x, handle_rect.y, handle_rect.width, handle_rect.height);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(handle_rect, handle_draw_attr)));
+
+        let border_width = 1;
+        let border_color = Color::rgb(120, 120, 130);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+
+        let h_top = Rectangle::new(hx, hy, hw, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(h_top, border_draw_attr.clone())));
+        let h_bottom = Rectangle::new(hx, hy + hh - border_width, hw, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(h_bottom, border_draw_attr.clone())));
+        let h_left = Rectangle::new(hx, hy, border_width, hh);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(h_left, border_draw_attr.clone())));
+        let h_right = Rectangle::new(hx + hw - border_width, hy, border_width, hh);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(h_right, border_draw_attr)));
+
+        if self.show_value {
+            let value_text = format!("{:.0}", self.value);
+            let text_x = match self.orientation {
+                LayoutDirection::Horizontal => self.x + self.width + 10.0,
+                LayoutDirection::Vertical => self.x + self.width + 10.0,
+            };
+            let text_y = self.y + self.height/2.0 + 5.0;
+            let text_color = Color::rgb(220, 220, 220);
+            let text = Text::new(text_x as i32, text_y as i32, value_text);
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+        }
+    }
+}

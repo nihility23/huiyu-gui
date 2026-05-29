@@ -1,9 +1,18 @@
+mod view;
 
+use huiyu_gui_core::app::app::Application;
 
 fn main() {
-    // 构建ui树
-    // build_tree();
-    println!("Hello, world!");
+    {
+        use tracing_subscriber::EnvFilter;
+        tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::from_default_env().add_directive("debug".parse().unwrap()))
+            .init();
+    }
 
+    tracing::info!("Starting Huiyu GUI Example");
+    
+    let app = Application::new();
+    app.set_start_view("login");
+    app.run();
 }
-

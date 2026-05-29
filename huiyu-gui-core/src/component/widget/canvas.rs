@@ -1,8 +1,8 @@
-use crate::renderer::canvas::create_canvas_impl;
+use huiyu_gui_render_tiny_skia::TinySkiaCanvas;
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::image::Image;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_render::render::canvas::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
+use huiyu_gui_graphics::canvas_trait::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
 
 
 pub struct Canvas {
@@ -15,7 +15,7 @@ pub struct Canvas {
 impl Canvas {
     fn new(width: u32, height: u32)->Self{
         Self{
-            canvas_impl: Box::new(create_canvas_impl(width, height)),
+            canvas_impl: Box::new(TinySkiaCanvas::new(width, height)),
             states: vec![CanvasState::default()],
         }
     }

@@ -1,26 +1,17 @@
-use crate::basic_shape::{arc::Arc, circle::Circle, line::Line, rectangle::Rectangle, triangle::Triangle};
-use crate::image::Image;
+use crate::shape::Shape;
 
 pub struct Layer{
-    pub rectangles: Vec<Rectangle>,
-    pub circles: Vec<Circle>,
-    pub triangles: Vec<Triangle>,
-    pub polygons: Vec<Rectangle>,
-    pub images: Vec<Image>,
-    pub lines: Vec<Line>,
-    pub arcs: Vec<Arc>,
-    pub texts: Vec<String>,
-    pub rounded_rectangles: Vec<Rectangle>,
+    pub shapes: Vec<Shape>,
+    pub width: u32,
+    pub height: u32,
 }
 
-pub trait  LayerTrait{
-    fn draw_rectangle();
-    fn draw_round_rectangle();
-    fn draw_arc();
-    fn draw_circle();
-    fn draw_polygon();
-    fn draw_text();
-    fn draw_image();
-
-    fn diff(layer:&Layer);
+impl Layer {
+    pub fn new(width: u32, height: u32, shapes: Vec<Shape>) -> Layer {
+        Layer{
+            width,
+            height,
+            shapes
+        }
+    }
 }

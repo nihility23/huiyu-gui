@@ -1,0 +1,131 @@
+Window {
+    title: "Huiyu GUI"
+    width: 800px
+    height: 600px
+    min-width: 800px
+    min-height: 600px
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        padding: 20
+        background-color: blue
+        HLayout {
+            width: match_parent
+            height: 50px
+            border: 1px solid black
+            background-color: red
+            Label {
+                text: "用户名"
+                width: 160px
+                height: match_parent
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                background-color: red
+                v-align: center
+                h-align: center
+
+            }
+            Input {
+                placeholder: "请输入姓名"
+                value: {{username}}
+                width: match_parent
+                height: match_parent
+                @change: "on_username_changed"
+                clearable: true
+
+            }
+        }
+        HLayout {
+            width: match_parent
+            height: 50px
+            border: 1px solid black
+            background-color: red
+            Label {
+                text: "密码"
+                width: 160px
+                height: match_parent
+                font-size: 16px
+                background-color: red
+                v-align: center
+                h-align: center
+            }
+            Input {
+                value: {{password}}
+                height: match_parent
+                width: match_parent
+                placeholder: "请输入密码"
+                placeholder-font-family: sans-serif
+                placeholder-font-weight: bold
+                placeholder-font-size: 16px
+                placeholder-font-color: #222
+                color: blue
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                font-color: blue
+                prefix-icon: url('assests/a.png')
+                prefix-icon-width: 16px
+                prefix-icon-height: 16px
+                suffix-icon: url('assests/a.png')
+                suffix-icon-width: 16px
+                suffix-icon-height: 16px
+                clearable: true
+                readonly: false
+                @change: "on_password_changed"
+            }
+        }
+        BoxLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            v-align: center
+            h-align: center
+            Button {
+                text: "登录"
+                color: blue
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                height: 50px
+                width: match_parent
+                @click: "login"
+                @blur: "on_blur"
+                border-radius: 5px
+            }
+        }
+        HLayout {
+            width: match_parent
+            height: 50px
+            border: 1px solid black
+            background-color: red
+            Label {
+                text: "忘记密码"
+                width: 160px
+                height: match_parent
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                background-color: blue
+                v-align: center
+                h-align: center
+                border-radius: 5px
+            }
+            CheckBox {
+                margin-left:10px
+                text: "记住密码"
+                checked: true
+                width: 160px
+                height: match_parent
+                border-width: 0px
+                font-size: 16px
+                font-family: sans-serif
+                font-weight: bold
+                size: small
+                border-radius: 5px
+                @change: "on_remember_password_changed"
+            }
+        }
+    }
+}

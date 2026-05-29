@@ -1,0 +1,27 @@
+use async_trait::async_trait;
+use crate::event::callback::CallbackHandler;
+
+#[async_trait]
+pub trait View: Send + CallbackHandler {
+    async fn on_create(&mut self){}
+    
+    async fn on_destroy(&mut self){}
+    
+    async fn on_update(&mut self){}
+    
+    async fn on_render(&mut self){}
+    
+    async fn on_leave(&mut self){}
+    
+    fn get_ui_content(&self) -> &str;
+    
+    fn get_ui_name(&self) -> &str;
+    
+    fn get_ui_path(&self) -> Option<&str> { None }
+    
+    fn reload_ui(&mut self) -> bool { false }
+    
+    fn set_field(&mut self, _name: &str, _value: &str) {}
+    
+    fn get_field(&self, _name: &str) -> Option<String> { None }
+}

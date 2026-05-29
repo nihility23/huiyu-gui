@@ -1,4 +1,5 @@
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Mouse{
     Left,
     Right,

@@ -1,0 +1,724 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+use huiyu_gui_ui::tree::locate::LayoutResult;
+use crate::event::{EventType, Event};
+
+pub type ClickCallback = Box<dyn FnMut() + Send>;
+
+pub trait Widget: Send {
+    fn render(&self, render: &mut dyn Render);
+    fn set_position(&mut self, x: f32, y: f32);
+    fn set_size(&mut self, width: f32, height: f32);
+    fn get_position(&self) -> (f32, f32);
+    fn get_size(&self) -> (f32, f32);
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
+}
+
+pub trait Clickable: Widget {
+    fn on_click(&mut self);
+    fn set_click_callback(&mut self, callback: ClickCallback);
+}
+
+pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
+
+pub struct WidgetRegistry {
+    widgets: HashMap<u64, WidgetPtr>,
+    dirty_widgets: HashSet<u64>,
+    reverse_bindings: HashMap<u64, String>,
+}
+
+impl WidgetRegistry {
+    pub fn new() -> Self {
+        Self {
+            widgets: HashMap::new(),
+            dirty_widgets: HashSet::new(),
+            reverse_bindings: HashMap::new(),
+        }
+    }
+
+    pub fn set_reverse_bindings(&mut self, bindings: HashMap<u64, String>) {
+        self.reverse_bindings = bindings;
+    }
+
+    pub fn get_binding_field(&self, widget_id: u64) -> Option<&str> {
+        self.reverse_bindings.get(&widget_id).map(|s| s.as_str())
+    }
+
+    pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
+        self.widgets.insert(id, widget);
+    }
+
+    pub fn get(&self, id: u64) -> Option<WidgetPtr> {
+        self.widgets.get(&id).cloned()
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<WidgetPtr> {
+        self.widgets.remove(&id)
+    }
+
+    pub fn clear(&mut self) {
+        self.widgets.clear();
+        self.dirty_widgets.clear();
+        self.reverse_bindings.clear();
+    }
+
+    pub fn contains(&self, id: u64) -> bool {
+        self.widgets.contains_key(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.widgets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.widgets.is_empty()
+    }
+
+    pub fn mark_dirty(&mut self, id: u64) {
+        self.dirty_widgets.insert(id);
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty_widgets.clear();
+    }
+
+    pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
+        &self.dirty_widgets
+    }
+
+    pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
+        for id in &self.dirty_widgets {
+            if let Some(widget_ptr) = self.widgets.get(id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    widget.render(render);
+                }
+            }
+        }
+    }
+
+    pub fn has_focused_input(&self) -> bool {
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn toggle_cursor_blink(&mut self) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        drop(w);
+                        if let Ok(mut w) = widget.lock() {
+                            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                                input.toggle_cursor();
+                                self.dirty_widgets.insert(*id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
+        tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                let clicked = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                
+                tracing::debug!("Widget id={}, pos=({}, {}), size=({}, {}), clicked={}", id, wx, wy, ww, wh, clicked);
+                
+                if clicked {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_clear_button_clicked(x, y) {
+                            tracing::debug!("Clear button clicked, clearing text");
+                            input.clear_text();
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Clear, *id));
+                        } else {
+                            tracing::debug!("Input clicked, setting cursor from click position");
+                            let was_focused = input.is_focused;
+                            input.set_focused(true);
+                            input.set_cursor_from_click(x, render);
+                            input.start_drag_selection(render);
+                            input.clear_selection();
+                            tracing::debug!("Input cursor set to: {}", input.cursor);
+                            self.dirty_widgets.insert(*id);
+                            
+                            if !was_focused {
+                                events.push(Event::new(EventType::Focus, *id));
+                            }
+                        }
+                    } else if w.as_clickable().is_some() {
+                        if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                            btn.is_pressed = true;
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Click, *id));
+                        }
+                        if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                            let old_checked = checkbox.checked;
+                            checkbox.toggle();
+                            let new_checked = checkbox.checked;
+                            self.dirty_widgets.insert(*id);
+                            if old_checked != new_checked {
+                                events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            }
+                        }
+                    }
+                } else {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_focused {
+                            tracing::debug!("Input lost focus");
+                            input.set_focused(false);
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Blur, *id));
+                        }
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn handle_mouse_release(&mut self, render: &mut dyn Render) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if button.is_pressed {
+                        button.is_pressed = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        if let Some(selected_text) = input.end_drag_selection() {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Select, *id).with_value(selected_text));
+                        }
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        if input.update_drag_selection(x, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let was_hovered = input.is_hovered;
+                    let (wx, wy) = (input.x, input.y);
+                    let (ww, wh) = (input.width, input.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        input.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Input {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
+                if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    let was_hovered = checkbox.is_hovered;
+                    let (wx, wy) = (checkbox.x, checkbox.y);
+                    let (ww, wh) = (checkbox.width, checkbox.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    
+                    if was_hovered != is_hovered {
+                        checkbox.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("CheckBox {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.insert_char(c);
+                        self.dirty_widgets.insert(*id);
+                        let value = input.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn handle_key_event(&mut self, key: &str) -> Vec<Event> {
+        use winit::keyboard::NamedKey;
+        
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        let handled = match key {
+                            "Backspace" => {
+                                input.backspace();
+                                true
+                            }
+                            "Delete" => {
+                                input.delete();
+                                true
+                            }
+                            "ArrowLeft" => {
+                                input.move_cursor_left();
+                                true
+                            }
+                            "ArrowRight" => {
+                                input.move_cursor_right();
+                                true
+                            }
+                            "Home" => {
+                                input.move_cursor_home();
+                                true
+                            }
+                            "End" => {
+                                input.move_cursor_end();
+                                true
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            self.dirty_widgets.insert(*id);
+                            let value = input.text.clone();
+                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                            events.push(Event::new(EventType::Change, *id).with_value(value));
+                        }
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.update_scroll_offset(render);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_ime_preedit(&mut self, text: Option<String>) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_ime_preedit(text.clone());
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_ime_commit(&mut self, text: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.commit_ime_text(text);
+                        self.dirty_widgets.insert(*id);
+                        let value = input.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn get_input_bindings(&self) -> Vec<(String, String)> {
+        let mut result = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                        result.push((field_name.clone(), input.text.clone()));
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
+impl Default for WidgetRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<WidgetPtr> {
+    let tag = component.tag.as_str();
+    tracing::debug!("Creating widget: {} with layout x={}, y={}, w={}, h={}", 
+                    tag, layout.x, layout.y, layout.width, layout.height);
+    
+    match tag {
+        "Button" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius");
+            
+            let mut button = crate::component::widget::button::Button::new(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            button.set_font_size(font_size);
+            button.border_width = border_width;
+            button.border_color = border_color;
+            button.border_radius = border_radius.unwrap_or(0.0);
+            
+            tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
+                text, font_size, border_width, button.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
+        }
+        "Label" | "Text" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius");
+            
+            let mut label = crate::component::widget::label::Label::with_size(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            label.set_font_size(font_size);
+            label.set_color(color);
+            label.border_width = border_width;
+            label.border_color = border_color;
+            label.border_radius = border_radius.unwrap_or(0.0);
+            
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                label.set_background(bg_color);
+            }
+            
+            if let Some(h_align_str) = get_attr_string(component, "h-align") {
+                tracing::debug!("Label h-align: {}", h_align_str);
+                match h_align_str.to_lowercase().as_str() {
+                    "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
+                    "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
+                    _ => label.set_h_align(crate::component::widget::label::HAlign::Left),
+                }
+            }
+            
+            if let Some(v_align_str) = get_attr_string(component, "v-align") {
+                tracing::debug!("Label v-align: {}", v_align_str);
+                match v_align_str.to_lowercase().as_str() {
+                    "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
+                    "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
+                    _ => label.set_v_align(crate::component::widget::label::VAlign::Top),
+                }
+            }
+            
+            tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}, border_width={:?}, border_radius={:?}", 
+                text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
+        }
+        "Input" | "TextInput" => {
+            let mut input = crate::component::widget::input::Input::new();
+            input.x = layout.x;
+            input.y = layout.y;
+            input.width = layout.width;
+            input.height = layout.height;
+            
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                input.placeholder = placeholder;
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                input.set_text(&value);
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                input.font_size = font_size;
+            }
+            
+            if let Some(prefix_icon) = get_attr_url(component, "prefix-icon") {
+                input.prefix_icon = Some(prefix_icon);
+            }
+            if let Some(width) = get_attr_float(component, "prefix-icon-width") {
+                input.prefix_icon_width = width;
+            }
+            if let Some(height) = get_attr_float(component, "prefix-icon-height") {
+                input.prefix_icon_height = height;
+            }
+            
+            if let Some(suffix_icon) = get_attr_url(component, "suffix-icon") {
+                input.suffix_icon = Some(suffix_icon);
+            }
+            if let Some(width) = get_attr_float(component, "suffix-icon-width") {
+                input.suffix_icon_width = width;
+            }
+            if let Some(height) = get_attr_float(component, "suffix-icon-height") {
+                input.suffix_icon_height = height;
+            }
+            
+            if let Some(clearable) = get_attr_bool(component, "clearable") {
+                input.is_clearable = clearable;
+            }
+            if let Some(readonly) = get_attr_bool(component, "readonly") {
+                input.is_readonly = readonly;
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                input.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                input.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                input.border_radius = border_radius;
+            }
+            
+            tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}, border_width={:?}, border_radius={}", 
+                           input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly, input.border_width, input.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
+        }
+        "Image" => {
+            let image = crate::component::widget::image::Image::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            tracing::debug!("Created Image");
+            Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
+        "VLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::VLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created VLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "HLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::HLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created HLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "BoxLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::BoxLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some(border_width) = get_attr_float(component, "border") {
+                if let Some(border_color) = get_attr_color(component, "border-color") {
+                    layout.set_border(border_width, border_color);
+                }
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "CheckBox" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let checked = get_attr_bool(component, "checked").unwrap_or(false);
+            let font_size = get_attr_float(component, "font-size").unwrap_or(16.0);
+            let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
+            let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
+            let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius");
+            
+            let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            checkbox.checked = checked;
+            checkbox.font_size = font_size;
+            checkbox.font_family = font_family;
+            checkbox.font_weight = font_weight;
+            checkbox.size = crate::component::widget::check_box::CheckBoxSize::from_str(&size_str);
+            checkbox.border_width = border_width;
+            checkbox.border_color = border_color;
+            checkbox.border_radius = border_radius.unwrap_or(0.0);
+            
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
+                text, checked, font_size, size_str, border_width, checkbox.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
+        }
+        _ => {
+            tracing::debug!("Unknown widget type: {}, skipping", tag);
+            None
+        }
+    }
+}
+
+fn get_attr_string(component: &Component, key: &str) -> Option<String> {
+    match component.attributes.get(key) {
+        Some(AttrValue::String(s)) => Some(s.clone()),
+        Some(AttrValue::Color(c)) => Some(c.clone()),
+        Some(AttrValue::Url(u)) => Some(u.clone()),
+        _ => None,
+    }
+}
+
+fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Number(v, _)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn get_attr_url(component: &Component, key: &str) -> Option<String> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Url(u)) => Some(u.clone()),
+        Some(AttrValue::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
+    match component.attributes.get(key) {
+        Some(AttrValue::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    match component.attributes.get(key) {
+        Some(AttrValue::Color(c)) => parse_color(c),
+        Some(AttrValue::String(s)) => parse_color(s.as_str()),
+        _ => None,
+    }
+}
+
+fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
+    use huiyu_gui_ui::style::color::Color;
+    
+    let value = value.trim();
+    if value.starts_with('#') {
+        let hex = value.trim_start_matches('#');
+        match hex.len() {
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                Some(Color::rgb(r, g, b))
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+                Some(Color::rgba(r, g, b, a))
+            }
+            _ => None,
+        }
+    } else {
+        match value.to_lowercase().as_str() {
+            "red" => Some(Color::rgb(255, 0, 0)),
+            "green" => Some(Color::rgb(0, 255, 0)),
+            "blue" => Some(Color::rgb(0, 0, 255)),
+            "white" => Some(Color::rgb(255, 255, 255)),
+            "black" => Some(Color::rgb(0, 0, 0)),
+            "yellow" => Some(Color::rgb(255, 255, 0)),
+            "cyan" => Some(Color::rgb(0, 255, 255)),
+            "magenta" => Some(Color::rgb(255, 0, 255)),
+            "orange" => Some(Color::rgb(255, 165, 0)),
+            "purple" => Some(Color::rgb(128, 0, 128)),
+            "pink" => Some(Color::rgb(255, 192, 203)),
+            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
+            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
+            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
+            "brown" => Some(Color::rgb(165, 42, 42)),
+            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
+            _ => None,
+        }
+    }
+}

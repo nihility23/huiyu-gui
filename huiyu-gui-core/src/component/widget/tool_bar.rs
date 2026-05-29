@@ -1,0 +1,155 @@
+pub struct ToolBarButton {
+    pub label: String,
+    pub icon: Option<char>,
+    pub is_hovered: bool,
+    pub is_pressed: bool,
+    pub is_enabled: bool,
+    pub id: usize,
+}
+
+impl ToolBarButton {
+    pub fn new(label: &str, id: usize) -> Self {
+        Self {
+            label: label.to_string(),
+            icon: None,
+            is_hovered: false,
+            is_pressed: false,
+            is_enabled: true,
+            id,
+        }
+    }
+
+    pub fn with_icon(mut self, icon: char) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.is_enabled = enabled;
+    }
+}
+
+use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::ShapeAttr;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+
+pub struct ToolBar {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub buttons: Vec<ToolBarButton>,
+    pub is_focused: bool,
+    button_width: f32,
+    spacing: f32,
+}
+
+impl ToolBar {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            buttons: Vec::new(),
+            is_focused: false,
+            button_width: 40.0,
+            spacing: 5.0,
+        }
+    }
+
+    pub fn add_button(&mut self, label: &str, id: usize) {
+        self.buttons.push(ToolBarButton::new(label, id));
+    }
+
+    pub fn add_button_with_icon(&mut self, label: &str, icon: char, id: usize) {
+        let btn = ToolBarButton::new(label, id).with_icon(icon);
+        self.buttons.push(btn);
+    }
+
+    pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<usize> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+
+        let mut x_offset = self.x + self.spacing;
+        for (i, btn) in self.buttons.iter().enumerate() {
+            if mx >= x_offset && mx <= x_offset + self.button_width {
+                return Some(btn.id);
+            }
+            x_offset += self.button_width + self.spacing;
+        }
+
+        None
+    }
+
+    pub fn handle_hover(&mut self, mx: f32, my: f32) {
+        for (i, btn) in self.buttons.iter_mut().enumerate() {
+            let mut x_offset = self.x + self.spacing;
+            for _ in 0..i {
+                x_offset += self.button_width + self.spacing;
+            }
+
+            btn.is_hovered = mx >= x_offset && mx <= x_offset + self.button_width
+                && my >= self.y && my <= self.y + self.height;
+        }
+    }
+}
+
+impl ToolBar {
+    pub fn render(&self, render: &mut dyn Render) {
+        let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {
+            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        };
+
+        draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(50, 50, 55));
+
+        let border_width = 1.0;
+        draw_rect(render, self.x, self.y, self.width, border_width, Color::rgb(80, 80, 90));
+        draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, Color::rgb(80, 80, 90));
+
+        let mut x_offset = self.x + self.spacing;
+        for btn in &self.buttons {
+            let bg_color = if btn.is_hovered && btn.is_enabled {
+                Color::rgba(100, 150, 250, 80)
+            } else {
+                Color::rgb(60, 60, 65)
+            };
+            draw_rect(render, x_offset, self.y + 4.0, self.button_width, self.height - 8.0, bg_color);
+
+            if btn.is_hovered && btn.is_enabled {
+                let border_color = Color::rgb(100, 150, 250);
+                draw_rect(render, x_offset, self.y + 4.0, self.button_width, border_width, border_color);
+                draw_rect(render, x_offset, self.y + self.height - 4.0 - border_width, self.button_width, border_width, border_color);
+                draw_rect(render, x_offset, self.y + 4.0, border_width, self.height - 8.0, border_color);
+                draw_rect(render, x_offset + self.button_width - border_width, self.y + 4.0, border_width, self.height - 8.0, border_color);
+            }
+
+            let text_color = if btn.is_enabled {
+                Color::rgb(220, 220, 220)
+            } else {
+                Color::rgb(100, 100, 110)
+            };
+
+            if let Some(icon) = btn.icon {
+                let text = Text::new((x_offset + 12.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, icon.to_string())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+            } else {
+                let text = Text::new((x_offset + 5.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, btn.label.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+            }
+
+            x_offset += self.button_width + self.spacing;
+        }
+    }
+}

@@ -15,3 +15,5 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
+serde = { workspace = true }
+chrono = { workspace = true }
