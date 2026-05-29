@@ -8,7 +8,7 @@ Window {
     VLayout {
         width: match_parent
         height: match_parent
-        padding: 5hx
+        padding: 3hx
         background-color: blue
 
         HLayout {
@@ -16,7 +16,7 @@ Window {
             height: 50hx
             border: 1hx solid black
             background-color: red
-            border-radius: 10hx
+            border-radius: 5hx
             padding: 3hx
             Label {
                 text: "用户名"
@@ -45,7 +45,7 @@ Window {
             height: 50hx
             border: 1hx solid black
             background-color: red
-            border-radius:10hx
+            border-radius:5hx
             padding:3hx
             Label {
                 text: "密码"
@@ -97,7 +97,7 @@ Window {
                 width: match_parent
                 @click: "login"
                 @blur: "on_blur"
-                border-radius: 5hx
+                border-radius: 3hx
             }
         }
         HLayout {
@@ -115,10 +115,10 @@ Window {
                 background-color: blue
                 v-align: center
                 h-align: center
-                border-radius: 5hx
+                border-radius: 3hx
             }
             CheckBox {
-                margin-left:10hx
+                margin-left:5hx
                 text: "记住密码"
                 checked: true
                 width: 160hx
@@ -128,7 +128,7 @@ Window {
                 font-family: sans-serif
                 font-weight: bold
                 size: medium
-                border-radius: 1hx
+                border-radius: 2hx
                 @change: "on_remember_password_changed"
             }
         }
