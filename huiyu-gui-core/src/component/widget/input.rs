@@ -62,6 +62,9 @@ pub struct Input {
     cursor_visible: Cell<bool>,
     pub scroll_offset: f32,
     pub ime_preedit: Option<String>,
+    pub border_width: Option<f32>,
+    pub border_color: Option<String>,
+    pub border_radius: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +122,9 @@ impl Default for Input {
             cursor_visible: Cell::new(true),
             scroll_offset: 0.0,
             ime_preedit: None,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
         }
     }
 }
@@ -397,95 +403,83 @@ impl Input {
 
 impl Input {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+        
         if !self.visible {
             return;
         }
 
-        let border_width = 1.5f32;
+        let actual_border_width = self.border_width.unwrap_or(1.5);
         let bg_color = if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
             Color::rgba(50, 50, 55, self.opacity)
         };
 
-        let bg_rect = Rectangle {
-            x: self.x as i32,
-            y: self.y as i32,
-            width: self.width as i32,
-            height: self.height as i32,
-            radius: None,
-        };
-        let bg_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(bg_color),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
-        let border_color = if self.is_focused {
-            Color::rgb(100, 150, 250)
-        } else if self.is_hovered {
-            Color::rgb(100, 100, 110)
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let bg_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
+
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    Self::parse_border_color(color)
+                } else if self.is_focused {
+                    Color::rgb(100, 150, 250)
+                } else if self.is_hovered {
+                    Color::rgb(100, 100, 110)
+                } else {
+                    Color::rgb(80, 80, 90)
+                };
+                let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                let border_draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(border_rect, border_draw_attr)));
+            }
         } else {
-            Color::rgb(80, 80, 90)
-        };
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
 
-        let border_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(border_color),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    Self::parse_border_color(color)
+                } else if self.is_focused {
+                    Color::rgb(100, 150, 250)
+                } else if self.is_hovered {
+                    Color::rgb(100, 100, 110)
+                } else {
+                    Color::rgb(80, 80, 90)
+                };
+                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-        let top_rect = Rectangle {
-            x: self.x as i32,
-            y: self.y as i32,
-            width: self.width as i32,
-            height: border_width as i32,
-            radius: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(top_rect, border_draw_attr.clone())));
+                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(top_rect, border_draw_attr.clone())));
 
-        let bottom_rect = Rectangle {
-            x: self.x as i32,
-            y: (self.y + self.height - border_width) as i32,
-            width: self.width as i32,
-            height: border_width as i32,
-            radius: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bottom_rect, border_draw_attr.clone())));
+                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bottom_rect, border_draw_attr.clone())));
 
-        let left_rect = Rectangle {
-            x: self.x as i32,
-            y: self.y as i32,
-            width: border_width as i32,
-            height: self.height as i32,
-            radius: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(left_rect, border_draw_attr.clone())));
+                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(left_rect, border_draw_attr.clone())));
 
-        let right_rect = Rectangle {
-            x: (self.x + self.width - border_width) as i32,
-            y: self.y as i32,
-            width: border_width as i32,
-            height: self.height as i32,
-            radius: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
+                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
+            }
+        }
 
-        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
+        let text_x = self.x + self.padding_left + actual_border_width - self.scroll_offset;
         let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
 
         let clip_rect = Rect::new(
-            self.x + border_width,
-            self.y + border_width,
-            self.width - 2.0 * border_width,
-            self.height - 2.0 * border_width
+            self.x + actual_border_width,
+            self.y + actual_border_width,
+            self.width - 2.0 * actual_border_width,
+            self.height - 2.0 * actual_border_width
         );
 
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
@@ -692,6 +686,39 @@ impl Input {
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);
+        }
+    }
+
+    fn parse_border_color(color: &str) -> Color {
+        let color = color.trim();
+        if color.starts_with('#') {
+            let hex = color.trim_start_matches('#');
+            match hex.len() {
+                6 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                    Color::rgb(r, g, b)
+                }
+                8 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                    let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
+                    Color::rgb(r, g, b)
+                }
+                _ => Color::rgb(80, 80, 90),
+            }
+        } else {
+            match color.to_lowercase().as_str() {
+                "red" => Color::rgb(255, 0, 0),
+                "green" => Color::rgb(0, 255, 0),
+                "blue" => Color::rgb(0, 0, 255),
+                "white" => Color::rgb(255, 255, 255),
+                "black" => Color::rgb(0, 0, 0),
+                "gray" => Color::rgb(128, 128, 128),
+                _ => Color::rgb(80, 80, 90),
+            }
         }
     }
 }

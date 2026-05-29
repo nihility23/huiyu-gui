@@ -17,6 +17,9 @@ pub struct Button {
     pub is_hovered: bool,
     pub is_pressed: bool,
     pub is_disabled: bool,
+    pub border_width: Option<f32>,
+    pub border_color: Option<String>,
+    pub border_radius: f32,
     click_callback: Option<ClickCallback>,
 }
 
@@ -29,6 +32,9 @@ impl Button {
             is_hovered: false,
             is_pressed: false,
             is_disabled: false,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
             click_callback: None,
         }
     }
@@ -72,6 +78,10 @@ impl Button {
 
 impl Button {
     pub fn render(&self, render: &mut dyn Render) {
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+        
         tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}'", 
                        self.x, self.y, self.width, self.height, self.label);
         
@@ -85,33 +95,64 @@ impl Button {
             Color::rgb(80, 80, 85)
         };
 
-        let button_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
+        let actual_border_width = self.border_width.unwrap_or(2.0);
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
-        let border_width = 2.0;
-        let border_color = if self.is_disabled {
-            Color::rgb(80, 80, 90)
-        } else if self.is_pressed {
-            Color::rgb(60, 110, 180)
-        } else if self.is_hovered {
-            Color::rgb(120, 170, 255)
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let button_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
+
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    Self::parse_border_color(color)
+                } else if self.is_disabled {
+                    Color::rgb(80, 80, 90)
+                } else if self.is_pressed {
+                    Color::rgb(60, 110, 180)
+                } else if self.is_hovered {
+                    Color::rgb(120, 170, 255)
+                } else {
+                    Color::rgb(100, 100, 110)
+                };
+                let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                let border_draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+            }
         } else {
-            Color::rgb(100, 100, 110)
-        };
-        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            let button_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
 
-        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+            if actual_border_width > 0.0 {
+                let border_color = if let Some(ref color) = self.border_color {
+                    Self::parse_border_color(color)
+                } else if self.is_disabled {
+                    Color::rgb(80, 80, 90)
+                } else if self.is_pressed {
+                    Color::rgb(60, 110, 180)
+                } else if self.is_hovered {
+                    Color::rgb(120, 170, 255)
+                } else {
+                    Color::rgb(100, 100, 110)
+                };
+                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
 
-        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
 
-        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+
+                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+            }
+        }
 
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
@@ -124,6 +165,39 @@ impl Button {
             .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+    }
+
+    fn parse_border_color(color: &str) -> Color {
+        let color = color.trim();
+        if color.starts_with('#') {
+            let hex = color.trim_start_matches('#');
+            match hex.len() {
+                6 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                    Color::rgb(r, g, b)
+                }
+                8 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
+                    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
+                    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
+                    let _a = u8::from_str_radix(&hex[6..8], 16).unwrap_or(255);
+                    Color::rgb(r, g, b)
+                }
+                _ => Color::rgb(100, 100, 110),
+            }
+        } else {
+            match color.to_lowercase().as_str() {
+                "red" => Color::rgb(255, 0, 0),
+                "green" => Color::rgb(0, 255, 0),
+                "blue" => Color::rgb(0, 0, 255),
+                "white" => Color::rgb(255, 255, 255),
+                "black" => Color::rgb(0, 0, 0),
+                "gray" => Color::rgb(128, 128, 128),
+                _ => Color::rgb(100, 100, 110),
+            }
+        }
     }
 }
 

@@ -126,6 +126,11 @@ impl Unit{
     }
 
     pub fn to_f32(&self)->f32{
-        0.0
+        match self {
+            Px(v) => *v as f32,
+            Pt(v) => *v as f32,
+            Dp(v) => *v as f32,
+            Xh(v) => *v as f32,
+        }
     }
 }

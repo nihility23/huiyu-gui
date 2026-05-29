@@ -92,11 +92,7 @@ Window {
                 width: match_parent
                 @click: "login"
                 @blur: "on_blur"
-                @focus: "on_focus"
-                @change: "on_change"
-                @input: "on_input"
-                @clear: "on_clear"
-                @select: "on_select"
+                border-radius: 5px
             }
         }
         HLayout {
@@ -111,11 +107,13 @@ Window {
                 font-size: 16px
                 font-family: sans-serif
                 font-weight: bold
-                background-color: red
+                background-color: blue
                 v-align: center
                 h-align: center
+                border-radius: 5px
             }
             CheckBox {
+                margin-left:10px
                 text: "记住密码"
                 checked: true
                 width: 160px
@@ -124,7 +122,8 @@ Window {
                 font-size: 16px
                 font-family: sans-serif
                 font-weight: bold
-                size: medium
+                size: small
+                border-radius: 5px
                 @change: "on_remember_password_changed"
             }
         }

@@ -403,24 +403,38 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius");
+            
             let mut button = crate::component::widget::button::Button::new(
                 layout.x, layout.y, layout.width, layout.height, &text
             );
             button.set_font_size(font_size);
+            button.border_width = border_width;
+            button.border_color = border_color;
+            button.border_radius = border_radius.unwrap_or(0.0);
             
-            tracing::debug!("Created Button: text={}, font_size={}", text, font_size);
+            tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
+                text, font_size, border_width, button.border_radius);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
         }
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
             let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
+            let border_width = get_attr_float(component, "border-width");
+            let border_color = get_attr_string(component, "border-color");
+            let border_radius = get_attr_float(component, "border-radius");
             
             let mut label = crate::component::widget::label::Label::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
             );
             label.set_font_size(font_size);
             label.set_color(color);
+            label.border_width = border_width;
+            label.border_color = border_color;
+            label.border_radius = border_radius.unwrap_or(0.0);
             
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 label.set_background(bg_color);
@@ -444,7 +458,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 }
             }
             
-            tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}", text, font_size, label.h_align, label.v_align);
+            tracing::debug!("Created Label: text={}, font_size={}, h_align={:?}, v_align={:?}, border_width={:?}, border_radius={:?}", 
+                text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
         }
         "Input" | "TextInput" => {
@@ -491,8 +506,18 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
                 input.is_readonly = readonly;
             }
             
-            tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}", 
-                           input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly);
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                input.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                input.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                input.border_radius = border_radius;
+            }
+            
+            tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}, border_width={:?}, border_radius={}", 
+                           input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly, input.border_width, input.border_radius);
             Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
         }
         "Image" => {
@@ -587,7 +612,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
             let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float(component, "border-radius").unwrap_or(0.0);
+            let border_radius = get_attr_float(component, "border-radius");
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -599,10 +624,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult) -> Option<Wid
             checkbox.size = crate::component::widget::check_box::CheckBoxSize::from_str(&size_str);
             checkbox.border_width = border_width;
             checkbox.border_color = border_color;
-            checkbox.border_radius = border_radius;
+            checkbox.border_radius = border_radius.unwrap_or(0.0);
             
             tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
-                text, checked, font_size, size_str, border_width, border_radius);
+                text, checked, font_size, size_str, border_width, checkbox.border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
         }
         _ => {
@@ -648,7 +673,7 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     
     match component.attributes.get(key) {
         Some(AttrValue::Color(c)) => parse_color(c),
-        Some(AttrValue::String(s)) => parse_color(s),
+        Some(AttrValue::String(s)) => parse_color(s.as_str()),
         _ => None,
     }
 }
