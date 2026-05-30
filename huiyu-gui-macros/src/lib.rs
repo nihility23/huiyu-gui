@@ -7,6 +7,110 @@ use std::fs;
 use std::path::Path;
 use regex::Regex;
 
+#[proc_macro]
+pub fn make_option(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::Expr);
+    
+    let expanded = quote! {
+        {
+            let __opt = #input;
+            ::huiyu_gui_core::component::widget::select::SelectOption::new(
+                &::std::format!("{}", __opt.label),
+                &::std::format!("{}", __opt.key)
+            )
+        }
+    };
+    
+    expanded.into()
+}
+
+#[proc_macro]
+pub fn make_options(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::Expr);
+    
+    let expanded = quote! {
+        {
+            let __items = #input;
+            let mut opts = Vec::new();
+            for __opt in __items {
+                opts.push(::huiyu_gui_core::component::widget::select::SelectOption::new(
+                    &::std::format!("{}", __opt.label),
+                    &::std::format!("{}", __opt.key)
+                ));
+            }
+            opts
+        }
+    };
+    
+    expanded.into()
+}
+
+#[proc_macro_derive(SelectOption, attributes(label, key))]
+pub fn select_option(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    let struct_name = &input.ident;
+    
+    let mut label_field: Option<Ident> = None;
+    let mut key_field: Option<Ident> = None;
+    
+    if let Data::Struct(data_struct) = &input.data {
+        if let Fields::Named(fields_named) = &data_struct.fields {
+            for field in &fields_named.named {
+                for attr in &field.attrs {
+                    if attr.path().is_ident("label") {
+                        if let Some(ident) = &field.ident {
+                            label_field = Some(ident.clone());
+                        }
+                    } else if attr.path().is_ident("key") {
+                        if let Some(ident) = &field.ident {
+                            key_field = Some(ident.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    let label_field = match label_field {
+        Some(f) => f,
+        None => {
+            let expanded = quote! {
+                compile_error!("option_sel requires a field marked with #[label]");
+            };
+            return expanded.into();
+        }
+    };
+    
+    let key_field = match key_field {
+        Some(f) => f,
+        None => {
+            let expanded = quote! {
+                compile_error!("option_sel requires a field marked with #[key]");
+            };
+            return expanded.into();
+        }
+    };
+    
+    let expanded = quote! {
+        impl #struct_name {
+            pub fn to_select_option(&self) -> ::huiyu_gui_core::component::widget::select::SelectOption {
+                ::huiyu_gui_core::component::widget::select::SelectOption::new(
+                    &::std::format!("{}", self.#label_field),
+                    &::std::format!("{}", self.#key_field)
+                )
+            }
+            
+            pub fn to_select_options(items: &[Self]) -> Vec<::huiyu_gui_core::component::widget::select::SelectOption> {
+                items.iter()
+                    .map(|item| item.to_select_option())
+                    .collect()
+            }
+        }
+    };
+    
+    expanded.into()
+}
+
 #[proc_macro_derive(Widget)]
 pub fn widget_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -172,8 +276,69 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
             }
         }
     }
-
     None
+}
+
+/// Parse struct fields from the same source file
+fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type)> {
+    let manifest_dir = match std::env::var("CARGO_MANIFEST_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return Vec::new(),
+    };
+    let src_dir = Path::new(&manifest_dir).join("src");
+    
+    find_struct_fields_in_dir(&src_dir, &struct_name.to_string())
+}
+
+fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Type)> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let result = find_struct_fields_in_dir(&path, target_struct);
+            if !result.is_empty() {
+                return result;
+            }
+        } else if path.extension().map_or(false, |ext| ext == "rs") {
+            if let Ok(content) = fs::read_to_string(&path) {
+                let result = parse_struct_fields_from_source(&content, target_struct);
+                if !result.is_empty() {
+                    return result;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Ident, Type)> {
+    let file = match syn::parse_file(source) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+
+    for item in &file.items {
+        if let syn::Item::Struct(item_struct) = item {
+            if item_struct.ident != target_struct {
+                continue;
+            }
+            
+            let mut fields = Vec::new();
+            if let syn::Fields::Named(fields_named) = &item_struct.fields {
+                for field in &fields_named.named {
+                    if let Some(ident) = &field.ident {
+                        fields.push((ident.clone(), field.ty.clone()));
+                    }
+                }
+            }
+            return fields;
+        }
+    }
+    Vec::new()
 }
 
 /// Read and parse UI file, returning the content.
@@ -326,6 +491,12 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                     self.#field_name = value.to_string();
                 }
             }
+        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => {
+                    // Vec types are not parsed from UI bindings
+                }
+            }
         } else {
             quote! {
                 #field_name_str => {
@@ -349,9 +520,33 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             quote! {
                 #field_name_str => Some(self.#field_name.clone()),
             }
+        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => None,
+            }
         } else {
             quote! {
                 #field_name_str => Some(self.#field_name.to_string()),
+            }
+        }
+    }).collect();
+
+    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+        
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
             }
         }
     }).collect();
@@ -486,6 +681,29 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // Resolve UI file path from the #[view("...")] attribute on the struct in the same source file
     let ui_file_name = resolve_view_ui_file(&struct_name);
+    
+    // Parse struct fields from the same source file
+    let user_fields = parse_struct_fields(&struct_name);
+    
+    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+        
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
+            }
+        }
+    }).collect();
     
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
@@ -649,6 +867,13 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             
             fn get_field(&self, name: &str) -> Option<String> {
                 self.get_field_inner(name)
+            }
+            
+            fn get_select_options(&self, name: &str) -> Option<Vec<::huiyu_gui_core::component::widget::select::SelectOption>> {
+                match name {
+                    #(#get_select_options_arms)*
+                    _ => None,
+                }
             }
             
             #on_create_impl

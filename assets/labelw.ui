@@ -9,6 +9,12 @@ Window {
         background-color: blue
         space: 10px
 
+        Select{
+            width: match_parent
+            height: 0
+            weight: 1
+            options:{{options}}
+        }
         Label{
             text:"标签"
             font-size: 20px

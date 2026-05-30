@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use crate::event::callback::CallbackHandler;
+use crate::component::widget::select::SelectOption;
 
 #[async_trait]
 pub trait View: Send + CallbackHandler {
@@ -24,4 +25,6 @@ pub trait View: Send + CallbackHandler {
     fn set_field(&mut self, _name: &str, _value: &str) {}
     
     fn get_field(&self, _name: &str) -> Option<String> { None }
+    
+    fn get_select_options(&self, _field_name: &str) -> Option<Vec<SelectOption>> { None }
 }

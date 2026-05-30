@@ -1,3 +1,4 @@
+use crate::component::widget::widget_trait::Widget;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 
@@ -14,6 +15,11 @@ impl SelectOption {
             value: value.to_string(),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct SelectOptions {
+    pub options: Vec<SelectOption>,
 }
 
 #[cfg(feature = "tiny-skia")]
@@ -39,7 +45,7 @@ pub struct Select {
     pub width: f32,
     pub height: f32,
 
-    options: Vec<SelectOption>,
+    pub options: Vec<SelectOption>,
     pub selected_index: usize,
     pub is_expanded: bool,
     pub is_focused: bool,
@@ -101,6 +107,22 @@ impl Select {
         self.options.clear();
         self.selected_index = 0;
         self.is_expanded = false;
+    }
+
+    pub fn set_options(&mut self, options: Vec<SelectOption>) {
+        self.options = options;
+        if self.selected_index >= self.options.len() {
+            self.selected_index = 0;
+        }
+    }
+
+    pub fn set_options_from_pairs(&mut self, options: Vec<(String, String)>) {
+        self.options = options.into_iter()
+            .map(|(label, value)| SelectOption::new(&label, &value))
+            .collect();
+        if self.selected_index >= self.options.len() {
+            self.selected_index = 0;
+        }
     }
 }
 
@@ -175,8 +197,42 @@ impl Hoverable for Select {
     }
 }
 
+impl Widget for Select {
+    fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        #[cfg(feature = "tiny-skia")]
+        self.render_internal(render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[cfg(feature = "tiny-skia")]
 impl Select {
-    pub fn render(&self, render: &mut dyn Render) {
+    fn render_internal(&self, render: &mut dyn Render) {
         let bg_color = if self.is_focused {
             Color::rgb(60, 60, 70)
         } else {

@@ -412,6 +412,25 @@ impl WidgetRegistry {
         }
         result
     }
+
+    pub fn set_select_options(&mut self, widget_id: u64, options: Vec<crate::component::widget::select::SelectOption>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    select.set_options(options);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
+        self.reverse_bindings.iter()
+            .find(|(_, name)| *name == field_name)
+            .map(|(id, _)| *id)
+    }
 }
 
 impl Default for WidgetRegistry {
@@ -683,6 +702,28 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
                 text, checked, font_size, size_str, border_width, checkbox.border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
+        }
+        "Select" => {
+            let mut select = crate::component::widget::select::Select::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            let mut options: Vec<crate::component::widget::select::SelectOption> = Vec::new();
+            for child in &component.children {
+                if child.tag == "option" {
+                    let key = get_attr_string(child, "key").unwrap_or_default();
+                    let label = get_attr_string(child, "label").unwrap_or_default();
+                    let value = get_attr_string(child, "value").unwrap_or(key.clone());
+                    if !label.is_empty() && !key.is_empty() {
+                        options.push(crate::component::widget::select::SelectOption::new(&label, &value));
+                    }
+                }
+            }
+            select.set_options(options);
+            
+            tracing::debug!("Created Select at ({}, {}) size ({}, {}) with {} options", 
+                layout.x, layout.y, layout.width, layout.height, select.options.len());
+            Some(Arc::new(Mutex::new(Box::new(select) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);

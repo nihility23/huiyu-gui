@@ -36,6 +36,7 @@ pub struct ViewInfo {
     pub view_ref: Option<ViewRef>,
     pub callback_handlers: HashMap<(u64, EventType), String>,
     pub bindings: HashMap<String, u64>,
+    pub options_bindings: HashMap<String, u64>,
     pub first_render_done: bool,
     pub window_width: u32,
     pub window_height: u32,
@@ -54,6 +55,7 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
+            options_bindings: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -72,6 +74,7 @@ impl ViewInfo {
             view_ref: Some(view_ref),
             callback_handlers,
             bindings: HashMap::new(),
+            options_bindings: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -90,6 +93,7 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers,
             bindings: HashMap::new(),
+            options_bindings: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -108,6 +112,7 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers,
             bindings,
+            options_bindings: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -318,10 +323,11 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
+        let mut options_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -338,6 +344,24 @@ impl WidgetFactory {
         {
             let mut v = view_ref.lock().await;
             v.on_create().await;
+            
+            // Sync options fields to Select widgets
+            let (options_bindings, widget_registry) = {
+                let registry = VIEW_REGISTRY.read().unwrap();
+                if let Some(view_info) = registry.get(view_id) {
+                    (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                } else {
+                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                }
+            };
+            
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(options) = v.get_select_options(field_name) {
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_select_options(*widget_id, options);
+                    tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                }
+            }
         }
         tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
         
@@ -353,10 +377,11 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
+        let mut options_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -387,9 +412,10 @@ impl WidgetFactory {
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
+            view_info.options_bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, dpi);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
@@ -645,10 +671,11 @@ impl WidgetFactory {
                 let mut callback_handlers = HashMap::new();
                 let mut bindings = HashMap::new();
                 let mut reverse_bindings = HashMap::new();
+                let mut options_bindings = HashMap::new();
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -676,6 +703,24 @@ impl WidgetFactory {
                 {
                     let mut v = view_ref.lock().await;
                     v.on_create().await;
+                    
+                    // Sync options fields to Select widgets
+                    let (options_bindings, widget_registry) = {
+                        let registry = VIEW_REGISTRY.read().unwrap();
+                        if let Some(view_info) = registry.get(new_view_id) {
+                            (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                        } else {
+                            (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                        }
+                    };
+                    
+                    for (field_name, widget_id) in &options_bindings {
+                        if let Some(options) = v.get_select_options(field_name) {
+                            let mut reg = widget_registry.lock().unwrap();
+                            reg.set_select_options(*widget_id, options);
+                            tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                        }
+                    }
                 }
                 tracing::debug!("on_create completed for view '{}' (id={})", view_name, new_view_id);
                 
@@ -704,13 +749,18 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
         dpi: f32,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
                 }
+                continue;
+            }
+            
+            if component.tag == "option" {
                 continue;
             }
             
@@ -731,14 +781,19 @@ impl WidgetFactory {
                 }
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    bindings.insert(field_name.clone(), layout.id);
-                    reverse_bindings.insert(layout.id, field_name.clone());
-                    tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
+                    if attr_name == "options" {
+                        options_bindings.insert(field_name.clone(), layout.id);
+                        tracing::debug!("Registered options binding: {} -> widget id={}", field_name, layout.id);
+                    } else {
+                        bindings.insert(field_name.clone(), layout.id);
+                        reverse_bindings.insert(layout.id, field_name.clone());
+                        tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
+                    }
                 }
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
             }
         }
     }
