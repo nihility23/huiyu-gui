@@ -4,15 +4,15 @@ use huiyu_gui_macros::{SelectOption, view};
 pub struct OptionSel{
     #[label]
     pub label: String,
-    #[key]
-    pub key: String,
+    #[value]
+    pub value: String,
 }
 
 impl OptionSel{
-    pub fn new(label: String, key: String) -> OptionSel {
+    pub fn new(value: String,label: String) -> OptionSel {
         OptionSel{
             label,
-            key
+            value
         }
     }
 }

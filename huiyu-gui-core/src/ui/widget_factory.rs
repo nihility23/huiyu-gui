@@ -63,7 +63,7 @@ impl ViewInfo {
         }
     }
     
-    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
             view_name,
@@ -73,8 +73,8 @@ impl ViewInfo {
             widget_registry,
             view_ref: Some(view_ref),
             callback_handlers,
-            bindings: HashMap::new(),
-            options_bindings: HashMap::new(),
+            bindings,
+            options_bindings,
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -82,7 +82,7 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
             view_name,
@@ -92,8 +92,8 @@ impl ViewInfo {
             widget_registry,
             view_ref: None,
             callback_handlers,
-            bindings: HashMap::new(),
-            options_bindings: HashMap::new(),
+            bindings,
+            options_bindings,
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -333,7 +333,7 @@ impl WidgetFactory {
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers);
+        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers, bindings, options_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -386,15 +386,36 @@ impl WidgetFactory {
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = if let Some(vr) = view_ref {
-            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr, callback_handlers)
+        let view_info = if let Some(ref vr) = view_ref {
+            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr.clone(), callback_handlers, bindings, options_bindings)
         } else {
-            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers)
+            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers, bindings, options_bindings)
         };
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.register(view_info);
+        }
+        
+        // Sync options from view to Select widgets if view_ref is provided
+        if let Some(vr) = view_ref {
+            let v = vr.lock().await;
+            let (options_bindings, widget_registry) = {
+                let registry = VIEW_REGISTRY.read().unwrap();
+                if let Some(view_info) = registry.get(view_id) {
+                    (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                } else {
+                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                }
+            };
+            
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(options) = v.get_select_options(field_name) {
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_select_options(*widget_id, options);
+                    tracing::debug!("Synced options for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
+                }
+            }
         }
         
         view_id
@@ -411,7 +432,8 @@ impl WidgetFactory {
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
             
             let select_states = widget_registry.get_all_select_states();
-            tracing::debug!("Saving {} select states before rebuild", select_states.len());
+            let select_options = widget_registry.get_all_select_options();
+            tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
             view_info.callback_handlers.clear();
@@ -425,6 +447,12 @@ impl WidgetFactory {
             for (widget_id, selected_index) in select_states {
                 if widget_registry.set_select_selected_index(widget_id, selected_index) {
                     tracing::debug!("Restored select widget {} selected_index to {}", widget_id, selected_index);
+                }
+            }
+            
+            for (widget_id, options) in select_options {
+                if widget_registry.set_select_options(widget_id, options) {
+                    tracing::debug!("Restored select options for widget id={}", widget_id);
                 }
             }
             
@@ -702,7 +730,9 @@ impl WidgetFactory {
                     layout_results,
                     widget_registry,
                     view_ref.clone(),
-                    callback_handlers
+                    callback_handlers,
+                    bindings,
+                    options_bindings
                 );
                 
                 {

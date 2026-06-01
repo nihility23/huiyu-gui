@@ -16,7 +16,7 @@ pub fn make_option(input: TokenStream) -> TokenStream {
             let __opt = #input;
             ::huiyu_gui_core::component::widget::select::SelectOption::new(
                 &::std::format!("{}", __opt.label),
-                &::std::format!("{}", __opt.key)
+                &::std::format!("{}", __opt.value)
             )
         }
     };
@@ -35,7 +35,7 @@ pub fn make_options(input: TokenStream) -> TokenStream {
             for __opt in __items {
                 opts.push(::huiyu_gui_core::component::widget::select::SelectOption::new(
                     &::std::format!("{}", __opt.label),
-                    &::std::format!("{}", __opt.key)
+                    &::std::format!("{}", __opt.value)
                 ));
             }
             opts
@@ -45,7 +45,7 @@ pub fn make_options(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-#[proc_macro_derive(SelectOption, attributes(label, key))]
+#[proc_macro_derive(SelectOption, attributes(label, value))]
 pub fn select_option(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     let struct_name = &input.ident;
@@ -61,7 +61,7 @@ pub fn select_option(item: TokenStream) -> TokenStream {
                         if let Some(ident) = &field.ident {
                             label_field = Some(ident.clone());
                         }
-                    } else if attr.path().is_ident("key") {
+                    } else if attr.path().is_ident("value") {
                         if let Some(ident) = &field.ident {
                             key_field = Some(ident.clone());
                         }
@@ -75,7 +75,7 @@ pub fn select_option(item: TokenStream) -> TokenStream {
         Some(f) => f,
         None => {
             let expanded = quote! {
-                compile_error!("option_sel requires a field marked with #[label]");
+                compile_error!("SelectOption requires a field marked with #[label]");
             };
             return expanded.into();
         }
@@ -85,7 +85,7 @@ pub fn select_option(item: TokenStream) -> TokenStream {
         Some(f) => f,
         None => {
             let expanded = quote! {
-                compile_error!("option_sel requires a field marked with #[key]");
+                compile_error!("SelectOption requires a field marked with #[value]");
             };
             return expanded.into();
         }

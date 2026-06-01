@@ -674,6 +674,20 @@ impl WidgetRegistry {
         result
     }
 
+    pub fn get_all_select_options(&self) -> Vec<(u64, Vec<crate::component::widget::select::SelectOption>)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if !select.options.is_empty() {
+                        result.push((*id, select.options.clone()));
+                    }
+                }
+            }
+        }
+        result
+    }
+
     pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)

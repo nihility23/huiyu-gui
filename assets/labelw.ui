@@ -13,18 +13,7 @@ Window {
             width: match_parent
             height: 80px
             font-size: 16px
-            Option {
-                label: "选项1"
-                value: "1"
-            }
-            Option {
-                label: "选项2"
-                value: "2"
-            }
-            Option {
-                label: "选项3"
-                value: "3"
-            }
+            options: {{options}}
         }
         Label{
             text:"标签"
