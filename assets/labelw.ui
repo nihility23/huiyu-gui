@@ -61,6 +61,26 @@ Window {
             height: 0
             weight: 1
         }
+        BoxLayout{
+            width: match_parent
+            height: 0
+            weight: 1
+            background-color: yellow
+            RadioGroup {
+                width: match_parent
+                height: 40px
+                font-size: 16px
+                spacing: 30px
+                Radio{
+                    label: "女"
+                    value: 2
+                }
+                Radio{
+                    label:"男"
+                    value:1
+                }
+            }
+        }
 
     }
 }

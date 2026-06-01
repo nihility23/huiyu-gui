@@ -138,7 +138,7 @@ impl TinySkiaRender {
     }
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
-        let path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
+        let path = PathBuilder::from_circle(circle.center_x, circle.center_y, circle.radius).unwrap();
         self.draw_path(&path, draw_attr);
     }
 

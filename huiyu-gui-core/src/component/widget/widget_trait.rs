@@ -343,6 +343,17 @@ impl WidgetRegistry {
                                 tracing::debug!("Select expanded");
                             }
                         }
+                        if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                            let old_index = radio.selected_index;
+                            use crate::operation::clickable::Clickable;
+                            if radio.handle_mouse_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                if radio.selected_index != old_index {
+                                    events.push(Event::new(EventType::Change, *id).with_value(radio.get_selected_value().unwrap_or("")));
+                                    tracing::debug!("Radio value changed to index {}", radio.selected_index);
+                                }
+                            }
+                        }
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -496,6 +507,20 @@ impl WidgetRegistry {
                         tracing::debug!("Select {} body hover state changed to {}", id, is_hovered);
                     }
                 }
+                
+                if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                    let was_hovered = radio.is_hovered;
+                    let was_hovered_index = radio.hovered_index;
+                    use crate::operation::hoverable::Hoverable;
+                    radio.handle_mouse_move(x, y);
+                    let is_hovered = radio.is_hovered;
+                    let is_hovered_index = radio.hovered_index;
+                    if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Radio {} hover changed: is_hovered {}->{}, hovered_index {:?}->{:?}", 
+                            id, was_hovered, is_hovered, was_hovered_index, is_hovered_index);
+                    }
+                }
             }
         }
     }
@@ -627,7 +652,12 @@ impl WidgetRegistry {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                    select.set_options(options);
+                    select.set_options(options.clone());
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+                if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                    radio.set_options(options.clone());
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
@@ -657,6 +687,13 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                    if index < radio.options.len() {
+                        radio.selected_index = index;
+                        self.dirty_widgets.insert(widget_id);
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -668,6 +705,9 @@ impl WidgetRegistry {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
                     result.push((*id, select.selected_index));
+                }
+                if let Some(radio) = w.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
+                    result.push((*id, radio.selected_index));
                 }
             }
         }
@@ -681,6 +721,11 @@ impl WidgetRegistry {
                 if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
                     if !select.options.is_empty() {
                         result.push((*id, select.options.clone()));
+                    }
+                }
+                if let Some(radio) = w.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
+                    if !radio.options.is_empty() {
+                        result.push((*id, radio.options.clone()));
                     }
                 }
             }
@@ -1012,6 +1057,57 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Select at ({}, {}) size ({}, {}) with {} options", 
                 layout.x, layout.y, layout.width, layout.height, select.options.len());
             Some(Arc::new(Mutex::new(Box::new(select) as Box<dyn Widget>)))
+        }
+        "Radio" | "RadioGroup" => {
+            let mut radio = crate::component::widget::radio::RadioGroup::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            let mut options: Vec<crate::component::widget::select::SelectOption> = Vec::new();
+            for child in &component.children {
+                let tag_lower = child.tag.to_lowercase();
+                if tag_lower == "option" || tag_lower == "radio" {
+                    let label = get_attr_string(child, "label")
+                        .or_else(|| get_attr_string(child, "text"))
+                        .or_else(|| get_attr_string(child, "value"))
+                        .unwrap_or_default();
+                    let value = get_attr_string(child, "value")
+                        .or_else(|| get_attr_string(child, "key"))
+                        .unwrap_or_else(|| label.clone());
+                    
+                    if !label.is_empty() {
+                        options.push(crate::component::widget::select::SelectOption::new(&label, &value));
+                        tracing::debug!("Added radio option: label={}, value={}", label, value);
+                    }
+                }
+            }
+            radio.set_options(options);
+
+            if let Some(font_size) = get_attr_float_with_dpi(component, "font-size", dpi) {
+                radio.font_size = font_size;
+            }
+            if let Some(direction) = get_attr_string(component, "direction") {
+                radio.direction = match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => crate::component::widget::radio::RadioDirection::Vertical,
+                    _ => crate::component::widget::radio::RadioDirection::Horizontal,
+                };
+            }
+            if let Some(item_height) = get_attr_float_with_dpi(component, "item-height", dpi) {
+                radio.item_height = item_height;
+            }
+            if let Some(radio_size) = get_attr_float_with_dpi(component, "radio-size", dpi) {
+                radio.radio_size = radio_size;
+            }
+            if let Some(spacing) = get_attr_float_with_dpi(component, "spacing", dpi) {
+                radio.spacing = spacing;
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                radio.border_color = Some(border_color);
+            }
+
+            tracing::debug!("Created RadioGroup at ({}, {}) size ({}, {}) with {} options", 
+                layout.x, layout.y, layout.width, layout.height, radio.options.len());
+            Some(Arc::new(Mutex::new(Box::new(radio) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
