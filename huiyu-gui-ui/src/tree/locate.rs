@@ -373,8 +373,14 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
     
     let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
     
-    if has_weight && is_height_zero && actual_height > 0.0 {
-        height = actual_height;
+    if has_weight && is_height_zero {
+        height = if effective_height > 0.0 {
+            effective_height
+        } else if actual_height > 0.0 {
+            actual_height
+        } else {
+            0.0
+        };
     }
     
     LayoutResult {

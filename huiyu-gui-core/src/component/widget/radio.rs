@@ -2,22 +2,12 @@ use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::select::SelectOption;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
-
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::circle::Circle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::text::Text;
-#[cfg(feature = "tiny-skia")]
-use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::font::Font;
 
 pub struct RadioGroup {
@@ -104,13 +94,11 @@ impl RadioGroup {
         self.selected_index = 0;
     }
 
-    /// Estimate text width for layout
     fn estimate_text_width(&self, text: &str) -> f32 {
         let char_count = text.chars().count();
         char_count as f32 * self.font_size * 0.6
     }
 
-    /// Get the horizontal offset of each item for horizontal layout
     fn get_horizontal_offsets(&self) -> Vec<f32> {
         let mut offsets = Vec::with_capacity(self.options.len());
         let mut current_x = 0.0f32;
@@ -179,8 +167,69 @@ impl Hoverable for RadioGroup {
 
 impl Widget for RadioGroup {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        #[cfg(feature = "tiny-skia")]
-        self.render_internal(render);
+        use crate::component::widget::widget_trait::parse_color;
+
+        let border_width = 2.0f32;
+
+        for (i, option) in self.options.iter().enumerate() {
+            let (ix, iy, _iw, ih) = self.get_item_rect(i);
+            let is_selected = i == self.selected_index;
+            let is_item_hovered = self.hovered_index == Some(i);
+
+            let cx = ix + self.radio_size + border_width;
+            let cy = iy + ih / 2.0;
+
+            // Outer circle (border ring)
+            let border_color = if let Some(ref color) = self.border_color {
+                parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+            } else if is_selected {
+                Color::rgb(64, 158, 255)
+            } else if is_item_hovered {
+                Color::rgb(130, 130, 140)
+            } else {
+                Color::rgb(100, 100, 110)
+            };
+
+            let outer_circle = Circle::new(cx, cy, self.radio_size);
+            let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Circle(ShapeAttr(outer_circle, outer_draw_attr)));
+
+            // Inner circle (background)
+            let inner_radius = self.radio_size - border_width;
+            let bg_color = if is_selected {
+                Color::rgb(64, 158, 255)
+            } else if is_item_hovered {
+                Color::rgb(55, 55, 65)
+            } else {
+                Color::rgb(40, 40, 48)
+            };
+
+            let inner_circle = Circle::new(cx, cy, inner_radius);
+            let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Circle(ShapeAttr(inner_circle, inner_draw_attr)));
+
+            // Inner dot when selected
+            if is_selected {
+                let dot_radius = inner_radius * 0.5;
+                let dot_circle = Circle::new(cx, cy, dot_radius);
+                let dot_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+                render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
+            }
+
+            // Label text
+            let text_x = cx + self.radio_size + 8.0;
+            let text_y = cy + self.font_size * 0.35;
+            let text_color = if is_selected {
+                Color::rgb(230, 230, 230)
+            } else {
+                Color::rgb(200, 200, 200)
+            };
+            let text = Text::new(text_x as i32, text_y as i32, option.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -240,77 +289,4 @@ impl crate::component::widget::widget_trait::Clickable for RadioGroup {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
-}
-
-#[cfg(feature = "tiny-skia")]
-impl RadioGroup {
-    fn render_internal(&self, render: &mut dyn Render) {
-        use crate::component::widget::widget_trait::parse_color;
-
-        let border_width = 2.0f32;
-
-        for (i, option) in self.options.iter().enumerate() {
-            let (ix, iy, _iw, ih) = self.get_item_rect(i);
-            let is_selected = i == self.selected_index;
-            let is_item_hovered = self.hovered_index == Some(i);
-
-            // Circle center position - vertically centered in item area
-            let cx = ix + self.radio_size + border_width;
-            let cy = iy + ih / 2.0;
-
-            // --- Draw outer circle (border ring) ---
-            // Use two filled circles instead of stroke for smoother edges:
-            // 1. Draw outer filled circle (border color)
-            // 2. Draw inner filled circle (background color) on top
-            let border_color = if let Some(ref color) = self.border_color {
-                parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
-            } else if is_selected {
-                Color::rgb(64, 158, 255)
-            } else if is_item_hovered {
-                Color::rgb(130, 130, 140)
-            } else {
-                Color::rgb(100, 100, 110)
-            };
-
-            let outer_circle = Circle::new(cx, cy, self.radio_size);
-            let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Circle(ShapeAttr(outer_circle, outer_draw_attr)));
-
-            // --- Draw inner circle (background) ---
-            let inner_radius = self.radio_size - border_width;
-            let bg_color = if is_selected {
-                Color::rgb(64, 158, 255)
-            } else if is_item_hovered {
-                Color::rgb(55, 55, 65)
-            } else {
-                Color::rgb(40, 40, 48)
-            };
-
-            let inner_circle = Circle::new(cx, cy, inner_radius);
-            let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Circle(ShapeAttr(inner_circle, inner_draw_attr)));
-
-            // --- Draw inner dot when selected ---
-            if is_selected {
-                let dot_radius = inner_radius * 0.5;
-                let dot_circle = Circle::new(cx, cy, dot_radius);
-                let dot_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
-                render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
-            }
-
-            // --- Draw label text ---
-            let text_x = cx + self.radio_size + 8.0;
-            let text_y = cy + self.font_size * 0.35;
-            let text_color = if is_selected {
-                Color::rgb(230, 230, 230)
-            } else {
-                Color::rgb(200, 200, 200)
-            };
-            let text = Text::new(text_x as i32, text_y as i32, option.label.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
-        }
-    }
 }
