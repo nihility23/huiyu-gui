@@ -771,7 +771,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "option" {
+            if component.tag == "Option" {
                 continue;
             }
             
@@ -818,7 +818,7 @@ impl WidgetFactory {
         let mut expanded_select_id: Option<u64> = None;
         
         for (component, layout) in components.iter().zip(layout_results.iter()) {
-            if component.tag == "Window" {
+            if component.tag == "Window" || component.tag == "Option" {
                 continue;
             }
             
@@ -839,6 +839,10 @@ impl WidgetFactory {
                 if !component.children.is_empty() && !layout.children.is_empty() {
                     Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
                 }
+                continue;
+            }
+            
+            if component.tag == "Option" {
                 continue;
             }
             
