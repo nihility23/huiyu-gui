@@ -242,7 +242,22 @@ impl Application {
                         tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
                     }
                     
-                    {
+                    let has_expanded_select = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.has_expanded_select()
+                    };
+                    
+                    let select_just_collapsed = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.was_select_just_collapsed()
+                    };
+                    
+                    if has_expanded_select || select_just_collapsed {
+                        let mut win = window.lock().unwrap();
+                        win.render.clear();
+                        WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                        win.present();
+                    } else {
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());

@@ -44,25 +44,39 @@ pub struct Select {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub item_height: f32,
 
     pub options: Vec<SelectOption>,
     pub selected_index: usize,
     pub is_expanded: bool,
     pub is_focused: bool,
+    pub is_hovered: bool,
     hovered_index: Option<usize>,
     is_pressed: bool,
+    pub background_color: Option<Color>,
+    pub hover_bg_color: Option<String>,
+    pub border_radius: f32,
+    pub border_width: Option<f32>,
+    pub border_color: Option<String>,
 }
 
 impl Select {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
+            item_height: 24.0,
             options: Vec::new(),
             selected_index: 0,
             is_expanded: false,
             is_focused: false,
+            is_hovered: false,
             hovered_index: None,
             is_pressed: false,
+            background_color: None,
+            hover_bg_color: None,
+            border_radius: 0.0,
+            border_width: None,
+            border_color: None,
         }
     }
 
@@ -120,31 +134,38 @@ impl Select {
         self.options = options.into_iter()
             .map(|(label, value)| SelectOption::new(&label, &value))
             .collect();
-        if self.selected_index >= self.options.len() {
-            self.selected_index = 0;
-        }
+    }
+
+    pub fn get_hovered_index(&self) -> Option<usize> {
+        self.hovered_index
     }
 }
 
 impl Clickable for Select {
     fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
         let in_main = mx >= self.x && mx <= self.x + self.width
-            && my >= self.y && my <= self.y + self.height;
+            && my >= self.y && my <= self.y + display_h;
+
+        tracing::debug!("Select handle_mouse_click: mx={}, my={}, x={}, y={}, w={}, h={}, display_h={}, in_main={}", 
+            mx, my, self.x, self.y, self.width, self.height, display_h, in_main);
 
         if in_main {
             self.is_focused = true;
             self.is_expanded = !self.is_expanded;
             self.is_pressed = true;
+            tracing::debug!("Select toggled: is_expanded={}, options_count={}", self.is_expanded, self.options.len());
             return true;
         }
 
         if self.is_expanded {
-            let list_y = self.y + self.height;
-            let list_height = (self.options.len() as f32) * self.height;
+            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+            let list_y = self.y + display_h;
+            let list_height = (self.options.len() as f32) * item_h;
 
             if mx >= self.x && mx <= self.x + self.width
                 && my >= list_y && my <= list_y + list_height {
-                let clicked_index = ((my - list_y) / self.height) as usize;
+                let clicked_index = ((my - list_y) / item_h) as usize;
                 if clicked_index < self.options.len() {
                     self.selected_index = clicked_index;
                     self.is_expanded = false;
@@ -173,17 +194,31 @@ impl Clickable for Select {
 
 impl Hoverable for Select {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        let in_main = mx >= self.x && mx <= self.x + self.width
+            && my >= self.y && my <= self.y + display_h;
+
+        // 更新主体 hover 状态
+        self.is_hovered = in_main || (self.is_expanded && {
+            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+            let list_y = self.y + display_h;
+            let list_height = (self.options.len() as f32) * item_h;
+            mx >= self.x && mx <= self.x + self.width
+                && my >= list_y && my <= list_y + list_height
+        });
+
         if !self.is_expanded {
             self.hovered_index = None;
             return;
         }
 
-        let list_y = self.y + self.height;
-        let list_height = (self.options.len() as f32) * self.height;
+        let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+        let list_y = self.y + display_h;
+        let list_height = (self.options.len() as f32) * item_h;
 
         if mx >= self.x && mx <= self.x + self.width
             && my >= list_y && my <= list_y + list_height {
-            let hovered_idx = ((my - list_y) / self.height) as usize;
+            let hovered_idx = ((my - list_y) / item_h) as usize;
             if hovered_idx < self.options.len() {
                 self.hovered_index = Some(hovered_idx);
             }
@@ -193,7 +228,7 @@ impl Hoverable for Select {
     }
 
     fn is_hovered(&self) -> bool {
-        self.hovered_index.is_some()
+        self.is_hovered
     }
 }
 
@@ -218,7 +253,8 @@ impl Widget for Select {
     }
 
     fn get_size(&self) -> (f32, f32) {
-        (self.width, self.height)
+        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        (self.width, display_h)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -228,53 +264,111 @@ impl Widget for Select {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
+        Some(self)
+    }
+}
+
+impl crate::component::widget::widget_trait::Clickable for Select {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
 #[cfg(feature = "tiny-skia")]
 impl Select {
     fn render_internal(&self, render: &mut dyn Render) {
-        let bg_color = if self.is_focused {
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+        use crate::component::widget::widget_trait::parse_color;
+
+        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+
+        // 主体背景色
+        let bg_color = if self.is_hovered {
+            if let Some(ref hover_bg) = self.hover_bg_color {
+                parse_color(hover_bg).unwrap_or(Color::rgb(60, 60, 70))
+            } else if let Some(ref bg) = self.background_color {
+                Color::rgba(
+                    (bg.red as f32 * 1.1).min(255.0) as u8,
+                    (bg.green as f32 * 1.1).min(255.0) as u8,
+                    (bg.blue as f32 * 1.1).min(255.0) as u8,
+                    255,
+                )
+            } else {
+                Color::rgb(60, 60, 70)
+            }
+        } else if let Some(ref bg) = self.background_color {
+            *bg
+        } else if self.is_focused {
             Color::rgb(60, 60, 70)
         } else {
             Color::rgb(50, 50, 55)
         };
 
-        let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        let radius = self.border_radius.min(self.width.min(display_h) / 2.0);
 
-        let border_color = if self.is_focused {
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, display_h as i32, rounded_radius);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        } else {
+            let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, display_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+
+        // 边框
+        let border_color = if let Some(ref color) = self.border_color {
+            parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+        } else if self.is_focused {
             Color::rgb(100, 150, 250)
+        } else if self.is_hovered {
+            Color::rgb(100, 100, 110)
         } else {
             Color::rgb(80, 80, 90)
         };
 
-        let border_width = 2.0;
-        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        let actual_border_width = self.border_width.unwrap_or(2.0);
+
+        if radius > 0.0 {
+            use huiyu_gui_graphics::attr::StrokeAttr;
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, display_h as i32, rounded_radius);
+            let border_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        } else {
+            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (self.y + display_h - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, display_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, display_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        }
 
         if !self.options.is_empty() {
+            let display_h = if self.height > 0.0 { self.height } else { self.item_height };
             let text = Text::new(
                 (self.x + 10.0) as i32,
-                (self.y + self.height / 2.0 + 6.0) as i32,
+                (self.y + display_h / 2.0 + 6.0) as i32,
                 self.options[self.selected_index].label.clone(),
             ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
+        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
         let arrow_x = self.x + self.width - 15.0;
-        let arrow_y = self.y + self.height / 2.0;
+        let arrow_y = self.y + display_h / 2.0;
         let arrow_color = Color::rgb(200, 200, 200);
 
         if !self.is_expanded {
@@ -300,8 +394,12 @@ impl Select {
         }
 
         if self.is_expanded {
-            let list_y = self.y + self.height;
-            let list_height = (self.options.len() as f32) * self.height;
+            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+            let list_y = self.y + display_h;
+            let list_height = (self.options.len() as f32) * item_h;
+
+            tracing::debug!("Select rendering expanded: list_y={}, list_height={}, item_h={}, options={}", 
+                list_y, list_height, item_h, self.options.len());
 
             let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(45, 45, 50))));
@@ -323,17 +421,17 @@ impl Select {
             render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
 
             for (i, option) in self.options.iter().enumerate() {
-                let option_y = list_y + (i as f32) * self.height;
+                let option_y = list_y + (i as f32) * item_h;
 
                 if Some(i) == self.hovered_index || i == self.selected_index {
-                    let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, self.height as i32);
+                    let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
                     let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                 }
 
                 let text = Text::new(
                     (self.x + 10.0) as i32,
-                    (option_y + self.height / 2.0 + 6.0) as i32,
+                    (option_y + item_h / 2.0 + 6.0) as i32,
                     option.label.clone(),
                 ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));

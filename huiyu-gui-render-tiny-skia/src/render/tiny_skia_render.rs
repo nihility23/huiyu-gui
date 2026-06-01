@@ -563,17 +563,9 @@ impl Render for TinySkiaRender {
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         tracing::debug!("TinySkiaRender::render_to_buffer called");
         
-        let text_indices: Vec<usize>;
         {
             if let Ok(layers) = self.layers.read() {
                 tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
-                
-                text_indices = layers.get(0)
-                    .map(|l| l.shapes.iter().enumerate()
-                        .filter(|(_, s)| matches!(s, Shape::Text(_)))
-                        .map(|(i, _)| i)
-                        .collect())
-                    .unwrap_or_default();
                 
                 for layer in layers.iter() {
                     for shape in layer.shapes.iter() {
@@ -587,15 +579,7 @@ impl Render for TinySkiaRender {
                             Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
                             Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                             Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
-                            Shape::Text(_) => {}
-                        }
-                    }
-                }
-                
-                if let Some(layer) = layers.get(0) {
-                    for idx in text_indices.iter() {
-                        if let Some(Shape::Text(text)) = layer.shapes.get(*idx) {
-                            self.draw_text_shape(&(text.0), &text.1);
+                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
                         }
                     }
                 }

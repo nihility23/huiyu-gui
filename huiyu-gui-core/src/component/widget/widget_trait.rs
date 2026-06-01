@@ -29,6 +29,7 @@ pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
     dirty_widgets: HashSet<u64>,
     reverse_bindings: HashMap<u64, String>,
+    select_just_collapsed: bool,
 }
 
 impl WidgetRegistry {
@@ -37,6 +38,7 @@ impl WidgetRegistry {
             widgets: HashMap::new(),
             dirty_widgets: HashSet::new(),
             reverse_bindings: HashMap::new(),
+            select_just_collapsed: false,
         }
     }
 
@@ -84,17 +86,104 @@ impl WidgetRegistry {
 
     pub fn clear_dirty(&mut self) {
         self.dirty_widgets.clear();
+        self.select_just_collapsed = false;
     }
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
         &self.dirty_widgets
     }
 
+    pub fn has_expanded_select(&self) -> bool {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(widget) = widget_ptr.lock() {
+                if let Some(select) = widget.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn mark_select_collapsed(&mut self) {
+        self.select_just_collapsed = true;
+    }
+
+    pub fn was_select_just_collapsed(&self) -> bool {
+        self.select_just_collapsed
+    }
+
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
-        for id in &self.dirty_widgets {
-            if let Some(widget_ptr) = self.widgets.get(id) {
+        let mut expanded_select_id: Option<u64> = None;
+        
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(widget) = widget_ptr.lock() {
+                if let Some(select) = widget.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        expanded_select_id = Some(*id);
+                        break;
+                    }
+                }
+            }
+        }
+        
+        if let Some(select_id) = expanded_select_id {
+            let (select_x, select_y, select_width, total_height) = {
+                if let Some(widget_ptr) = self.widgets.get(&select_id) {
+                    if let Ok(widget) = widget_ptr.lock() {
+                        let select = widget.as_any().downcast_ref::<crate::component::widget::select::Select>().unwrap();
+                        let display_h = if select.height > 0.0 { select.height } else { select.item_height };
+                        let list_height = (select.options.len() as f32) * select.item_height;
+                        let total_height = display_h + list_height;
+                        (select.x, select.y, select.width, total_height)
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            };
+            
+            for id in &self.dirty_widgets {
+                if *id == select_id {
+                    continue;
+                }
+                if let Some(widget_ptr) = self.widgets.get(id) {
+                    if let Ok(widget) = widget_ptr.lock() {
+                        widget.render(render);
+                    }
+                }
+            }
+            
+            for (id, widget_ptr) in &self.widgets {
+                if *id == select_id {
+                    continue;
+                }
+                if self.dirty_widgets.contains(id) {
+                    continue;
+                }
+                if let Ok(widget) = widget_ptr.lock() {
+                    let (wx, wy) = widget.get_position();
+                    let (ww, wh) = widget.get_size();
+                    if wx < select_x + select_width && wx + ww > select_x
+                        && wy < select_y + total_height && wy + wh > select_y {
+                        widget.render(render);
+                    }
+                }
+            }
+            
+            if let Some(widget_ptr) = self.widgets.get(&select_id) {
                 if let Ok(widget) = widget_ptr.lock() {
                     widget.render(render);
+                }
+            }
+        } else {
+            for id in &self.dirty_widgets {
+                if let Some(widget_ptr) = self.widgets.get(id) {
+                    if let Ok(widget) = widget_ptr.lock() {
+                        widget.render(render);
+                    }
                 }
             }
         }
@@ -134,6 +223,64 @@ impl WidgetRegistry {
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         let mut events = Vec::new();
+        
+        let mut expanded_select_id: Option<u64> = None;
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        expanded_select_id = Some(*id);
+                        break;
+                    }
+                }
+            }
+        }
+        
+        if let Some(select_id) = expanded_select_id {
+            if let Some(widget) = self.widgets.get(&select_id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        let was_expanded = select.is_expanded;
+                        let old_index = select.selected_index;
+                        use crate::operation::clickable::Clickable;
+                        tracing::debug!("Expanded Select clicked at ({}, {})", x, y);
+                        select.handle_mouse_click(x, y);
+                        tracing::debug!("After click: is_expanded={}", select.is_expanded);
+                        self.dirty_widgets.insert(select_id);
+                        
+                        if was_expanded && !select.is_expanded {
+                            self.select_just_collapsed = true;
+                            if select.selected_index != old_index {
+                                events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
+                                tracing::debug!("Select value changed to index {}", select.selected_index);
+                            }
+                        }
+                        
+                        let item_h = if select.height > 0.0 { select.height } else { select.item_height };
+                        let list_y = select.y + if select.height > 0.0 { select.height } else { select.item_height };
+                        let list_height = (select.options.len() as f32) * item_h;
+                        
+                        for (other_id, other_widget) in self.widgets.iter() {
+                            if *other_id == select_id {
+                                continue;
+                            }
+                            if let Ok(ow) = other_widget.lock() {
+                                let (ox, oy) = ow.get_position();
+                                let (ow, oh) = ow.get_size();
+                                if ox < select.x + select.width && ox + ow > select.x
+                                    && oy < list_y + list_height && oy + oh > list_y {
+                                    drop(ow);
+                                    self.dirty_widgets.insert(*other_id);
+                                }
+                            }
+                        }
+                        
+                        return events;
+                    }
+                }
+            }
+        }
+        
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -176,6 +323,24 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             if old_checked != new_checked {
                                 events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            }
+                        }
+                        if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                            use crate::operation::clickable::Clickable;
+                            let was_expanded = select.is_expanded;
+                            let old_index = select.selected_index;
+                            tracing::debug!("Select clicked at ({}, {}), was_expanded={}", x, y, was_expanded);
+                            select.handle_mouse_click(x, y);
+                            tracing::debug!("After click: is_expanded={}", select.is_expanded);
+                            self.dirty_widgets.insert(*id);
+                            if was_expanded && !select.is_expanded {
+                                self.select_just_collapsed = true;
+                                if select.selected_index != old_index {
+                                    events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                    tracing::debug!("Select value changed to index {}", select.selected_index);
+                                }
+                            } else if !was_expanded && select.is_expanded {
+                                tracing::debug!("Select expanded");
                             }
                         }
                     }
@@ -233,6 +398,39 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
+        let mut expanded_select_id: Option<u64> = None;
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        expanded_select_id = Some(*id);
+                        break;
+                    }
+                }
+            }
+        }
+        
+        if let Some(select_id) = expanded_select_id {
+            if let Some(widget) = self.widgets.get(&select_id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = select.is_hovered;
+                        let was_hovered_index = select.get_hovered_index();
+                        select.handle_mouse_move(x, y);
+                        let is_hovered = select.is_hovered;
+                        let is_hovered_index = select.get_hovered_index();
+                        if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
+                            self.dirty_widgets.insert(select_id);
+                            tracing::debug!("Select {} hover changed: is_hovered {}->{}, hovered_index {:?}->{:?}", 
+                                select_id, was_hovered, is_hovered, was_hovered_index, is_hovered_index);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -284,6 +482,18 @@ impl WidgetRegistry {
                         checkbox.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
                         tracing::debug!("CheckBox {} hover state changed to {}", id, is_hovered);
+                    }
+                }
+                
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    let was_hovered = select.is_hovered;
+                    let display_h = if select.height > 0.0 { select.height } else { select.item_height };
+                    let is_hovered = x >= select.x && x <= select.x + select.width
+                        && y >= select.y && y <= select.y + display_h;
+                    if was_hovered != is_hovered {
+                        select.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                        tracing::debug!("Select {} body hover state changed to {}", id, is_hovered);
                     }
                 }
             }
@@ -424,6 +634,44 @@ impl WidgetRegistry {
             }
         }
         false
+    }
+
+    pub fn get_select_selected_index(&self, widget_id: u64) -> Option<usize> {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    return Some(select.selected_index);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn set_select_selected_index(&mut self, widget_id: u64, index: usize) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if index < select.options.len() {
+                        select.selected_index = index;
+                        self.dirty_widgets.insert(widget_id);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn get_all_select_states(&self) -> Vec<(u64, usize)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    result.push((*id, select.selected_index));
+                }
+            }
+        }
+        result
     }
 
     pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
@@ -710,16 +958,42 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             
             let mut options: Vec<crate::component::widget::select::SelectOption> = Vec::new();
             for child in &component.children {
-                if child.tag == "option" {
-                    let key = get_attr_string(child, "key").unwrap_or_default();
-                    let label = get_attr_string(child, "label").unwrap_or_default();
-                    let value = get_attr_string(child, "value").unwrap_or(key.clone());
-                    if !label.is_empty() && !key.is_empty() {
+                if child.tag.to_lowercase() == "option" {
+                    let label = get_attr_string(child, "label")
+                        .or_else(|| get_attr_string(child, "text"))
+                        .or_else(|| get_attr_string(child, "value"))
+                        .unwrap_or_default();
+                    let value = get_attr_string(child, "value")
+                        .or_else(|| get_attr_string(child, "key"))
+                        .unwrap_or_else(|| label.clone());
+                    
+                    if !label.is_empty() {
                         options.push(crate::component::widget::select::SelectOption::new(&label, &value));
+                        tracing::debug!("Added option: label={}, value={}", label, value);
                     }
                 }
             }
             select.set_options(options);
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                select.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
+                select.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                select.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+                select.border_radius = border_radius;
+            }
+
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    select.hover_bg_color = Some(color.clone());
+                }
+            }
             
             tracing::debug!("Created Select at ({}, {}) size ({}, {}) with {} options", 
                 layout.x, layout.y, layout.width, layout.height, select.options.len());

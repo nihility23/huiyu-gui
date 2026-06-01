@@ -409,6 +409,10 @@ impl WidgetFactory {
             let dpi = view_info.dpi;
             
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
+            
+            let select_states = widget_registry.get_all_select_states();
+            tracing::debug!("Saving {} select states before rebuild", select_states.len());
+            
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
@@ -417,6 +421,13 @@ impl WidgetFactory {
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
+            
+            for (widget_id, selected_index) in select_states {
+                if widget_registry.set_select_selected_index(widget_id, selected_index) {
+                    tracing::debug!("Restored select widget {} selected_index to {}", widget_id, selected_index);
+                }
+            }
+            
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }
@@ -804,11 +815,34 @@ impl WidgetFactory {
         layout_results: &[LayoutResult], 
         registry: &WidgetRegistry
     ) {
+        let mut expanded_select_id: Option<u64> = None;
+        
+        for (component, layout) in components.iter().zip(layout_results.iter()) {
+            if component.tag == "Window" {
+                continue;
+            }
+            
+            if let Some(widget_ptr) = registry.get(layout.id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    if let Some(select) = widget.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                        if select.is_expanded {
+                            expanded_select_id = Some(layout.id);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
                     Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
                 }
+                continue;
+            }
+            
+            if Some(layout.id) == expanded_select_id {
                 continue;
             }
             
@@ -827,6 +861,14 @@ impl WidgetFactory {
             
             if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
+            }
+        }
+        
+        if let Some(id) = expanded_select_id {
+            if let Some(widget_ptr) = registry.get(id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    widget.render(render);
+                }
             }
         }
     }
