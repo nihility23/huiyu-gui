@@ -11,8 +11,8 @@ Window {
 
         Select{
             width: match_parent
-            height: 0
-            weight: 1
+            height: 80px
+            font-size: 16px
             Option {
                 label: "选项1"
                 value: "1"

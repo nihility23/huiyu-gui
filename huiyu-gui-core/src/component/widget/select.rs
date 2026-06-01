@@ -367,31 +367,19 @@ impl Select {
         }
 
         let display_h = if self.height > 0.0 { self.height } else { self.item_height };
-        let arrow_x = self.x + self.width - 15.0;
-        let arrow_y = self.y + display_h / 2.0;
-        let arrow_color = Color::rgb(200, 200, 200);
+        let arrow_x = self.x + self.width - 20.0;
+        let arrow_y = self.y + display_h / 2.0 + 4.0;
+        let arrow_color = Color::rgb(220, 220, 225);
 
-        if !self.is_expanded {
-            let p1 = Rectangle::new((arrow_x - 5.0) as i32, (arrow_y - 2.0) as i32, 4, 2);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p1, draw_attr)));
-            let p2 = Rectangle::new((arrow_x + 1.0) as i32, (arrow_y - 2.0) as i32, 4, 2);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p2, draw_attr)));
-            let p3 = Rectangle::new((arrow_x - 2.0) as i32, arrow_y as i32, 4, 4);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p3, draw_attr)));
-        } else {
-            let p1 = Rectangle::new((arrow_x - 5.0) as i32, arrow_y as i32, 4, 2);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p1, draw_attr)));
-            let p2 = Rectangle::new((arrow_x + 1.0) as i32, arrow_y as i32, 4, 2);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p2, draw_attr)));
-            let p3 = Rectangle::new((arrow_x - 2.0) as i32, (arrow_y - 4.0) as i32, 4, 4);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(p3, draw_attr)));
-        }
+        // Use Unicode triangle characters for smooth anti-aliased arrows
+        let arrow_char = if !self.is_expanded { "▼" } else { "▲" };
+        let arrow_text = Text::new(
+            arrow_x as i32,
+            arrow_y as i32,
+            arrow_char.to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
 
         if self.is_expanded {
             let item_h = if self.height > 0.0 { self.height } else { self.item_height };
