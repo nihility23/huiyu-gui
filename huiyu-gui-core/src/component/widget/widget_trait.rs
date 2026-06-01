@@ -1136,7 +1136,7 @@ fn get_attr_float_with_dpi(component: &Component, key: &str, dpi: f32) -> Option
     match component.attributes.get(key) {
         Some(AttrValue::Number(v, unit)) => {
             match unit {
-                Some(u) if u == "hx" => Some(*v),
+                Some(u) if u == "hx" => Some(*v * dpi / 96.0),
                 Some(u) if u == "dp" => Some(*v * dpi / 160.0),
                 Some(u) if u == "pt" => Some(*v * dpi / 72.0),
                 Some(u) if u == "px" => Some(*v),

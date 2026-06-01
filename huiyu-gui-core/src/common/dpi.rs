@@ -71,7 +71,7 @@ impl Dpi {
     }
     
     pub fn convert_hx(&self, value: f32) -> f32 {
-        value
+        value * self.effective_dpi / 96.0
     }
     
     pub fn convert_dp(&self, value: f32) -> f32 {

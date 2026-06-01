@@ -3,7 +3,7 @@ use crate::tree::tokenizer::{AttrValue, Component};
 
 fn convert_to_px(value: f32, unit: Option<&str>, dpi: f32) -> f32 {
     match unit {
-        Some("hx") => value,
+        Some("hx") => value * dpi / 96.0,
         Some("dp") => value * dpi / 160.0,
         Some("pt") => value * dpi / 72.0,
         Some("px") => value,
