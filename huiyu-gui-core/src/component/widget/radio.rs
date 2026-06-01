@@ -2,7 +2,7 @@ use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::select::SelectOption;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -169,17 +169,28 @@ impl Widget for RadioGroup {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use crate::component::widget::widget_trait::parse_color;
 
-        let border_width = 2.0f32;
+        let stroke_width = 2u32;
+        let stroke_width_f = stroke_width as f32;
 
         for (i, option) in self.options.iter().enumerate() {
             let (ix, iy, _iw, ih) = self.get_item_rect(i);
             let is_selected = i == self.selected_index;
             let is_item_hovered = self.hovered_index == Some(i);
 
-            let cx = ix + self.radio_size + border_width;
+            let cx = ix + self.radio_size + stroke_width_f;
             let cy = iy + ih / 2.0;
 
-            // Outer circle (border ring)
+            let ring_radius = self.radio_size - stroke_width_f / 2.0;
+
+            let bg_circle = Circle::new(cx, cy, ring_radius);
+            let bg_color = if is_item_hovered {
+                Color::rgb(55, 55, 65)
+            } else {
+                Color::rgb(40, 40, 48)
+            };
+            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
+
             let border_color = if let Some(ref color) = self.border_color {
                 parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
             } else if is_selected {
@@ -190,34 +201,19 @@ impl Widget for RadioGroup {
                 Color::rgb(100, 100, 110)
             };
 
-            let outer_circle = Circle::new(cx, cy, self.radio_size);
-            let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Circle(ShapeAttr(outer_circle, outer_draw_attr)));
+            let ring_circle = Circle::new(cx, cy, ring_radius);
+            let ring_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().color_style(ColorStyle::Color(border_color)).line_width(stroke_width));
+            render.draw_shape(Shape::Circle(ShapeAttr(ring_circle, ring_draw_attr)));
 
-            // Inner circle (background)
-            let inner_radius = self.radio_size - border_width;
-            let bg_color = if is_selected {
-                Color::rgb(64, 158, 255)
-            } else if is_item_hovered {
-                Color::rgb(55, 55, 65)
-            } else {
-                Color::rgb(40, 40, 48)
-            };
-
-            let inner_circle = Circle::new(cx, cy, inner_radius);
-            let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Circle(ShapeAttr(inner_circle, inner_draw_attr)));
-
-            // Inner dot when selected
             if is_selected {
-                let dot_radius = inner_radius * 0.5;
+                let dot_radius = (self.radio_size - stroke_width_f) * 0.5;
                 let dot_circle = Circle::new(cx, cy, dot_radius);
                 let dot_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(64, 158, 255))));
                 render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
             }
 
-            // Label text
             let text_x = cx + self.radio_size + 8.0;
             let text_y = cy + self.font_size * 0.35;
             let text_color = if is_selected {

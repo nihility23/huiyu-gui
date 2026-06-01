@@ -1,13 +1,8 @@
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::text::Text;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 

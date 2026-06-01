@@ -22,21 +22,13 @@ pub struct SelectOptions {
     pub options: Vec<SelectOption>,
 }
 
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::text::Text;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::render::Render;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color::Color;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::font::Font;
 
 pub struct Select {
@@ -234,7 +226,6 @@ impl Hoverable for Select {
 
 impl Widget for Select {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        #[cfg(feature = "tiny-skia")]
         self.render_internal(render);
     }
 
@@ -276,7 +267,6 @@ impl crate::component::widget::widget_trait::Clickable for Select {
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
-#[cfg(feature = "tiny-skia")]
 impl Select {
     fn render_internal(&self, render: &mut dyn Render) {
         use huiyu_gui_ui::style::radius::Radius;
