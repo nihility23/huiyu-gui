@@ -1,0 +1,165 @@
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    I128(i128),
+    ISize(isize),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
+    USize(usize),
+    F32(f32),
+    F64(f64),
+    Char(char),
+    String(String),
+}
+
+impl Value {
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_i32(&self) -> Option<i32> {
+        match self {
+            Value::I32(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::I64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Value::U64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_f32(&self) -> Option<f32> {
+        match self {
+            Value::F32(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::F64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn to_string(&self) -> String {
+        match self {
+            Value::Bool(v) => v.to_string(),
+            Value::I8(v) => v.to_string(),
+            Value::I16(v) => v.to_string(),
+            Value::I32(v) => v.to_string(),
+            Value::I64(v) => v.to_string(),
+            Value::I128(v) => v.to_string(),
+            Value::ISize(v) => v.to_string(),
+            Value::U8(v) => v.to_string(),
+            Value::U16(v) => v.to_string(),
+            Value::U32(v) => v.to_string(),
+            Value::U64(v) => v.to_string(),
+            Value::U128(v) => v.to_string(),
+            Value::USize(v) => v.to_string(),
+            Value::F32(v) => v.to_string(),
+            Value::F64(v) => v.to_string(),
+            Value::Char(v) => v.to_string(),
+            Value::String(v) => v.clone(),
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(v: bool) -> Self { Value::Bool(v) }
+}
+
+impl From<i8> for Value {
+    fn from(v: i8) -> Self { Value::I8(v) }
+}
+
+impl From<i16> for Value {
+    fn from(v: i16) -> Self { Value::I16(v) }
+}
+
+impl From<i32> for Value {
+    fn from(v: i32) -> Self { Value::I32(v) }
+}
+
+impl From<i64> for Value {
+    fn from(v: i64) -> Self { Value::I64(v) }
+}
+
+impl From<i128> for Value {
+    fn from(v: i128) -> Self { Value::I128(v) }
+}
+
+impl From<isize> for Value {
+    fn from(v: isize) -> Self { Value::ISize(v) }
+}
+
+impl From<u8> for Value {
+    fn from(v: u8) -> Self { Value::U8(v) }
+}
+
+impl From<u16> for Value {
+    fn from(v: u16) -> Self { Value::U16(v) }
+}
+
+impl From<u32> for Value {
+    fn from(v: u32) -> Self { Value::U32(v) }
+}
+
+impl From<u64> for Value {
+    fn from(v: u64) -> Self { Value::U64(v) }
+}
+
+impl From<u128> for Value {
+    fn from(v: u128) -> Self { Value::U128(v) }
+}
+
+impl From<usize> for Value {
+    fn from(v: usize) -> Self { Value::USize(v) }
+}
+
+impl From<f32> for Value {
+    fn from(v: f32) -> Self { Value::F32(v) }
+}
+
+impl From<f64> for Value {
+    fn from(v: f64) -> Self { Value::F64(v) }
+}
+
+impl From<char> for Value {
+    fn from(v: char) -> Self { Value::Char(v) }
+}
+
+impl From<String> for Value {
+    fn from(v: String) -> Self { Value::String(v) }
+}
+
+impl From<&str> for Value {
+    fn from(v: &str) -> Self { Value::String(v.to_string()) }
+}
