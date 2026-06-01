@@ -156,6 +156,93 @@ fn has_widget_core_field(data: &Data) -> bool {
     }
 }
 
+#[proc_macro_derive(FieldAccessor)]
+pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let struct_name = &input.ident;
+
+    let fields = match &input.data {
+        Data::Struct(data_struct) => {
+            match &data_struct.fields {
+                Fields::Named(fields_named) => &fields_named.named,
+                _ => {
+                    let expanded = quote! {
+                        compile_error!("FieldAccessor can only be used on structs with named fields");
+                    };
+                    return expanded.into();
+                }
+            }
+        }
+        _ => {
+            let expanded = quote! {
+                compile_error!("FieldAccessor can only be used on structs");
+            };
+            return expanded.into();
+        }
+    };
+
+    let mut set_arms = Vec::new();
+    let mut get_arms = Vec::new();
+
+    for field in fields.iter() {
+        let field_ident = match &field.ident {
+            Some(ident) => ident,
+            None => continue,
+        };
+        let field_name_str = field_ident.to_string();
+        let field_type = &field.ty;
+        let ty_str = quote!(#field_type).to_string().replace(" ", "");
+
+        let (variant, extract_expr, wrap_expr) = match ty_str.as_str() {
+            "bool" => ("Bool", quote! { if let ::huiyu_gui_common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Bool(self.#field_ident) }),
+            "i8" => ("I8", quote! { if let ::huiyu_gui_common::Value::I8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I8(self.#field_ident) }),
+            "i16" => ("I16", quote! { if let ::huiyu_gui_common::Value::I16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I16(self.#field_ident) }),
+            "i32" => ("I32", quote! { if let ::huiyu_gui_common::Value::I32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I32(self.#field_ident) }),
+            "i64" => ("I64", quote! { if let ::huiyu_gui_common::Value::I64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I64(self.#field_ident) }),
+            "i128" => ("I128", quote! { if let ::huiyu_gui_common::Value::I128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I128(self.#field_ident) }),
+            "isize" => ("ISize", quote! { if let ::huiyu_gui_common::Value::ISize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::ISize(self.#field_ident) }),
+            "u8" => ("U8", quote! { if let ::huiyu_gui_common::Value::U8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U8(self.#field_ident) }),
+            "u16" => ("U16", quote! { if let ::huiyu_gui_common::Value::U16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U16(self.#field_ident) }),
+            "u32" => ("U32", quote! { if let ::huiyu_gui_common::Value::U32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U32(self.#field_ident) }),
+            "u64" => ("U64", quote! { if let ::huiyu_gui_common::Value::U64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U64(self.#field_ident) }),
+            "u128" => ("U128", quote! { if let ::huiyu_gui_common::Value::U128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U128(self.#field_ident) }),
+            "usize" => ("USize", quote! { if let ::huiyu_gui_common::Value::USize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::USize(self.#field_ident) }),
+            "f32" => ("F32", quote! { if let ::huiyu_gui_common::Value::F32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F32(self.#field_ident) }),
+            "f64" => ("F64", quote! { if let ::huiyu_gui_common::Value::F64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F64(self.#field_ident) }),
+            "char" => ("Char", quote! { if let ::huiyu_gui_common::Value::Char(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Char(self.#field_ident) }),
+            "String" => ("String", quote! { if let ::huiyu_gui_common::Value::String(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::String(self.#field_ident.clone()) }),
+            _ => continue,
+        };
+
+        set_arms.push(quote! {
+            #field_name_str => { #extract_expr }
+        });
+        get_arms.push(quote! {
+            #field_name_str => Some(#wrap_expr),
+        });
+    }
+
+    let expanded = quote! {
+        impl #struct_name {
+            pub fn set_field(&mut self, name: &str, value: ::huiyu_gui_common::Value) {
+                match name {
+                    #(#set_arms)*
+                    _ => {}
+                }
+            }
+
+            pub fn get_field(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+                match name {
+                    #(#get_arms)*
+                    _ => None,
+                }
+            }
+        }
+    };
+
+    expanded.into()
+}
+
 #[proc_macro_attribute]
 pub fn widget(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);

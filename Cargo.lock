@@ -599,6 +599,7 @@ name = "huiyu-gui-example"
 version = "0.1.0"
 dependencies = [
  "huiyu-gui",
+ "huiyu-gui-common",
  "huiyu-gui-core",
  "huiyu-gui-macros",
  "tokio",

@@ -50,7 +50,7 @@ Window {
             weight: 1
 
         }
-        Label{
+        List{
             text:"标签"
             font-size: 26px
             color: red
@@ -60,6 +60,22 @@ Window {
             width: match_parent
             height: 0
             weight: 1
+            ListItemLayout{
+                HLayout{
+                    height:50px
+                    width:match_parent
+                    Label{
+                        text:$index
+                        height:match_parent
+                        width:100px
+                    }
+                    Botton{
+                        text:"点击"
+                        height:match_parent
+                        width:match_parent
+                    }
+                }
+            }
         }
         BoxLayout{
             width: match_parent

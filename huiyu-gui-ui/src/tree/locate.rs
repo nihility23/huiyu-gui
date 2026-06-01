@@ -398,6 +398,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     if parent.tag == "BoxLayout" {
         return calculate_box_layout(parent, context, depth);
     }
+
+    if parent.tag == "List" {
+        return calculate_list_layout(parent, context, depth);
+    }
     
     let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
     let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
@@ -721,6 +725,27 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     (results, max_child_height)
 }
 
+fn calculate_list_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let mut results = Vec::new();
+
+    for child in &parent.children {
+        if child.tag == "ListItemLayout" {
+            let child_result = LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: context.parent_x,
+                y: context.parent_y,
+                width: context.parent_width,
+                height: context.parent_height,
+                children: Vec::new(),
+            };
+            results.push(child_result);
+        }
+    }
+
+    (results, context.parent_height)
+}
+
 fn get_attr_as_string(component: &Component, key: &str) -> Option<String> {
     match component.attributes.get(key) {
         Some(AttrValue::String(s)) => Some(s.clone()),
@@ -969,6 +994,23 @@ fn calculate_content_size(component: &Component, dimension: &str, dpi: f32) -> f
             } else {
                 let node_count = count_tree_nodes(component);
                 let content_height = node_count as f32 * row_height;
+                content_height.max(100.0) + margins.1 + margins.3
+            }
+        }
+        "List" => {
+            let item_height = get_attr_as_float_with_dpi(component, "item_height", 50.0, dpi);
+            let item_count = component.attributes.get("item-count")
+                .or(component.attributes.get("count"))
+                .and_then(|v| match v {
+                    AttrValue::Number(n, _) => Some(*n as usize),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            if dimension == "width" {
+                200.0 + margins.0 + margins.2
+            } else {
+                let content_height = item_count as f32 * item_height;
                 content_height.max(100.0) + margins.1 + margins.3
             }
         }

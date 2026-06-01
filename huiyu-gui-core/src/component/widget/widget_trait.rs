@@ -1058,6 +1058,56 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, select.options.len());
             Some(Arc::new(Mutex::new(Box::new(select) as Box<dyn Widget>)))
         }
+        "List" => {
+            let mut list = crate::component::widget::list::List::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(item_count) = get_attr_float(component, "item-count") {
+                list.set_item_count(item_count as usize);
+            } else if let Some(item_count) = get_attr_float(component, "count") {
+                list.set_item_count(item_count as usize);
+            }
+
+            if let Some(item_height) = get_attr_float_with_dpi(component, "item-height", dpi) {
+                list.item_height = item_height;
+            }
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                list.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
+                list.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                list.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+                list.border_radius = border_radius;
+            }
+
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    list.hover_bg_color = Some(color.clone());
+                }
+            }
+
+            for child in &component.children {
+                if child.tag == "ListItemLayout" {
+                    if let Some(inner) = child.children.first() {
+                        list.set_item_layout_template(inner.clone());
+                    } else {
+                        list.set_item_layout_template(child.clone());
+                    }
+                    break;
+                }
+            }
+
+            tracing::debug!("Created List at ({}, {}) size ({}, {}) with {} items, item_height={}", 
+                layout.x, layout.y, layout.width, layout.height, list.item_count, list.item_height);
+            Some(Arc::new(Mutex::new(Box::new(list) as Box<dyn Widget>)))
+        }
         "Radio" | "RadioGroup" => {
             let mut radio = crate::component::widget::radio::RadioGroup::new(
                 layout.x, layout.y, layout.width, layout.height

@@ -801,7 +801,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" {
                 continue;
             }
             
@@ -848,7 +848,7 @@ impl WidgetFactory {
         let mut expanded_select_id: Option<u64> = None;
         
         for (component, layout) in components.iter().zip(layout_results.iter()) {
-            if component.tag == "Window" || component.tag == "Option" || component.tag == "Radio" {
+            if component.tag == "Window" || component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" {
                 continue;
             }
             
@@ -872,7 +872,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" {
                 continue;
             }
             

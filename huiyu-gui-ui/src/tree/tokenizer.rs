@@ -167,12 +167,12 @@ impl<'a> Tokenizer<'a> {
                     let num: f32 = num_str.parse().unwrap_or(0.0);
                     return Some(Token::Number(num));
                 }
-                _ if c.is_ascii_alphabetic() || c == '@' => {
+                _ if c.is_ascii_alphabetic() || c == '@' || c == '$' => {
                     let mut ident = String::new();
                     ident.push(c);
                     self.chars.next();
                     while let Some(&ch) = self.chars.peek() {
-                        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '@' || ch == '-' {
+                        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '@' || ch == '-' || ch == '$' {
                             ident.push(ch);
                             self.chars.next();
                         } else {
