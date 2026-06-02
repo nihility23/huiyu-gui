@@ -163,7 +163,7 @@ impl List {
         let text = Self::resolve_index_var(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size")
-            .unwrap_or(14.0);
+            .unwrap_or(14.0 * self.dpi / 96.0);
 
         let color = component.attributes.get("color")
             .and_then(|v| match v {
@@ -210,7 +210,7 @@ impl List {
         let text = Self::resolve_index_var(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size")
-            .unwrap_or(14.0);
+            .unwrap_or(14.0 * self.dpi / 96.0);
 
         let width = self.get_attr_px(component, "width")
             .unwrap_or(80.0);

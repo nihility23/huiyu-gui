@@ -612,11 +612,20 @@ impl ApplicationHandler<UserEvent> for Application {
             };
             debug!("Created view {} for window '{}'", view_id, window_def.config.title);
             
-            let win_width = window_def.config.width;
-            let win_height = window_def.config.height;
+            // 从主显示器获取DPI用于窗口尺寸计算
+            let dpi = if let Some(monitor) = event_loop.primary_monitor() {
+                crate::common::dpi::Dpi::from_monitor(&monitor).effective_dpi
+            } else {
+                96.0 // 默认DPI
+            };
+            let scale_factor = (dpi / 96.0) as f64;
+            
+            let win_width = (window_def.config.width as f64 * scale_factor) as u32;
+            let win_height = (window_def.config.height as f64 * scale_factor) as u32;
             
             tracing::info!("=== Creating window ===");
-            tracing::info!("Config size: {}x{}", win_width, win_height);
+            tracing::info!("Logical size: {}x{}, DPI={}, scale_factor={}, Physical size: {}x{}", 
+                window_def.config.width, window_def.config.height, dpi, scale_factor, win_width, win_height);
 
             let mut window_attrs = WinitWindow::default_attributes()
                 .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
@@ -992,8 +1001,19 @@ impl ApplicationHandler<UserEvent> for Application {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 
                 if let Some(window_config) = locate_result.window_config {
-                    let win_width = window_config.width;
-                    let win_height = window_config.height;
+                    // 获取主显示器的DPI用于窗口尺寸计算
+                    let dpi = if let Some(monitor) = event_loop.primary_monitor() {
+                        crate::common::dpi::Dpi::from_monitor(&monitor).effective_dpi
+                    } else {
+                        96.0 // 默认DPI
+                    };
+                    let scale_factor = (dpi / 96.0) as f64;
+                    
+                    let win_width = (window_config.width as f64 * scale_factor) as u32;
+                    let win_height = (window_config.height as f64 * scale_factor) as u32;
+                    
+                    tracing::info!("Dynamic window creation: Logical size: {}x{}, scale_factor={}, DPI={}, Physical size: {}x{}", 
+                        window_config.width, window_config.height, scale_factor, dpi, win_width, win_height);
                     
                     let mut window_attrs = WinitWindow::default_attributes()
                         .with_title(&window_config.title)
@@ -1067,7 +1087,16 @@ impl ApplicationHandler<UserEvent> for Application {
                         let mut win_guard = win.lock().unwrap();
                         win_guard.resize_surface();
                         if let Some(vid) = win_guard.view_id {
-                            WidgetFactory::update_view_layout_results(vid, locate_result.layouts.clone());
+                            // 使用实际DPI重新计算布局
+                            WidgetFactory::set_view_window_size_and_dpi(vid, win_width, win_height, dpi);
+                            let components = WidgetFactory::get_view_components(vid);
+                            if let Some(components) = components {
+                                tracing::info!("Recalculating layout with actual DPI={}", dpi);
+                                let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
+                                    &components, win_width, win_height, dpi
+                                );
+                                WidgetFactory::build_widgets_for_view_sync(vid, &components, &new_layouts);
+                            }
                             WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
                         }
                         win_guard.present();

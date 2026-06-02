@@ -50,6 +50,7 @@ pub struct Select {
     pub border_radius: f32,
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
+    pub dpi: f32,
 }
 
 impl Select {
@@ -69,6 +70,7 @@ impl Select {
             border_radius: 0.0,
             border_width: None,
             border_color: None,
+            dpi: 96.0,
         }
     }
 
@@ -367,7 +369,7 @@ impl Select {
             arrow_x as i32,
             arrow_y as i32,
             arrow_char.to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0 * self.dpi / 96.0));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
 

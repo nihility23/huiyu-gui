@@ -1,4 +1,5 @@
 use winit::window::Window;
+use winit::monitor::MonitorHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dpi {
@@ -14,6 +15,18 @@ impl Dpi {
     
     pub fn from_window(window: &Window) -> Self {
         let scale_factor = window.scale_factor();
+        let base_dpi = Self::get_base_dpi();
+        let effective_dpi = (scale_factor as f32) * base_dpi;
+        
+        Self {
+            scale_factor,
+            base_dpi,
+            effective_dpi,
+        }
+    }
+    
+    pub fn from_monitor(monitor: &MonitorHandle) -> Self {
+        let scale_factor = monitor.scale_factor();
         let base_dpi = Self::get_base_dpi();
         let effective_dpi = (scale_factor as f32) * base_dpi;
         

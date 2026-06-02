@@ -754,7 +754,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
     match tag {
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0);
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0 * dpi / 96.0);
             let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
             let border_color = get_attr_string(component, "border-color");
             let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
@@ -787,7 +787,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         }
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0);
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0 * dpi / 96.0);
             let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
             let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
             let border_color = get_attr_string(component, "border-color");
@@ -986,7 +986,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(16.0);
+            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(16.0 * dpi / 96.0);
             let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
             let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
             let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
@@ -1033,6 +1033,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             select.set_options(options);
+
+            select.dpi = dpi;
 
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 select.background_color = Some(bg_color);
