@@ -214,12 +214,10 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
         tracing::info!("Processing root component {}: {}", i, component.tag);
         if component.tag == "Window" {
             let mut config = WindowConfig::from_component_with_dpi(component, dpi);
-            if width > 0 && config.width == 800 {
-                config.width = width;
-            }
-            if height > 0 && config.height == 600 {
-                config.height = height;
-            }
+            let final_width = if width > 0 { width } else { config.width };
+            let final_height = if height > 0 { height } else { config.height };
+            config.width = final_width;
+            config.height = final_height;
             window_config = Some(config);
             
             let mut children_layouts = Vec::new();
@@ -227,8 +225,8 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
                 let context = LayoutContext {
                     parent_x: 0.0,
                     parent_y: 0.0,
-                    parent_width: if let Some(ref config) = window_config { config.width as f32 } else { 800.0 },
-                    parent_height: if let Some(ref config) = window_config { config.height as f32 } else { 600.0 },
+                    parent_width: final_width as f32,
+                    parent_height: final_height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                     dpi,
                 };
@@ -242,8 +240,8 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
                 name: component.tag.clone(),
                 x: 0.0,
                 y: 0.0,
-                width: if let Some(ref config) = window_config { config.width as f32 } else { 800.0 },
-                height: if let Some(ref config) = window_config { config.height as f32 } else { 600.0 },
+                width: final_width as f32,
+                height: final_height as f32,
                 children: children_layouts,
             };
             results.push(window_layout);

@@ -834,15 +834,15 @@ impl ApplicationHandler<UserEvent> for Application {
                         let (view_id, new_dpi, old_dpi, current_width, current_height) = {
                             let win = window.lock().unwrap();
                             let old_dpi = win.get_dpi_value();
-                            let dpi = crate::common::dpi::Dpi::from_scale_factor(scale_factor);
                             let (width, height) = win.get_size();
-                            tracing::info!("Old DPI: {}, New DPI: {}, Window size: {}x{}", old_dpi, dpi.effective_dpi, width, height);
+                            let dpi = crate::common::dpi::Dpi::from_window(&win.winit_window);
+                            tracing::info!("Old DPI: {}, New raw DPI: {}, Window size: {}x{}", old_dpi, dpi.effective_dpi, width, height);
                             (win.view_id, dpi.effective_dpi, old_dpi, width, height)
                         };
                         
                         let scale_ratio = new_dpi / old_dpi;
-                        let new_width = (current_width as f32 / scale_ratio) as u32;
-                        let new_height = (current_height as f32 / scale_ratio) as u32;
+                        let new_width = (current_width as f32 * scale_ratio) as u32;
+                        let new_height = (current_height as f32 * scale_ratio) as u32;
                         
                         tracing::info!("Adjusting window size from {}x{} to {}x{}", current_width, current_height, new_width, new_height);
                         
@@ -1087,13 +1087,15 @@ impl ApplicationHandler<UserEvent> for Application {
                         let mut win_guard = win.lock().unwrap();
                         win_guard.resize_surface();
                         if let Some(vid) = win_guard.view_id {
-                            // 使用实际DPI重新计算布局
-                            WidgetFactory::set_view_window_size_and_dpi(vid, win_width, win_height, dpi);
+                            let actual_dpi = crate::common::dpi::Dpi::from_window(&arc_win).effective_dpi;
+                            let actual_size = arc_win.inner_size();
+                            tracing::info!("Dynamic window: using raw DPI={} (from_window) instead of initial DPI={}", actual_dpi, dpi);
+                            WidgetFactory::set_view_window_size_and_dpi(vid, actual_size.width, actual_size.height, actual_dpi);
                             let components = WidgetFactory::get_view_components(vid);
                             if let Some(components) = components {
-                                tracing::info!("Recalculating layout with actual DPI={}", dpi);
+                                tracing::info!("Recalculating layout with raw DPI={}", actual_dpi);
                                 let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                                    &components, win_width, win_height, dpi
+                                    &components, actual_size.width, actual_size.height, actual_dpi
                                 );
                                 WidgetFactory::build_widgets_for_view_sync(vid, &components, &new_layouts);
                             }

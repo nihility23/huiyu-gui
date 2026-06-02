@@ -587,6 +587,7 @@ dependencies = [
  "kurbo",
  "notify",
  "once_cell",
+ "raw-window-handle",
  "softbuffer",
  "tiny-skia 0.12.0",
  "tokio",

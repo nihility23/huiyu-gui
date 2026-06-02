@@ -17,6 +17,7 @@ repository = {workspace = true}
 [dependencies]
 kurbo = { workspace = true }
 winit = { workspace = true }
+raw-window-handle = { workspace = true }
 bytemuck = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
