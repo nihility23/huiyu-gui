@@ -6,7 +6,7 @@ fn convert_to_px(value: f32, unit: Option<&str>, dpi: f32) -> f32 {
         Some("hx") => value * dpi / 96.0,
         Some("dp") => value * dpi / 160.0,
         Some("pt") => value * dpi / 72.0,
-        Some("px") => value,
+        Some("px") => value * dpi / 96.0,
         _ => value * dpi / 96.0,
     }
 }
@@ -779,7 +779,7 @@ fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_widt
                 Some(u) if u == "hx" => val * dpi / 96.0,
                 Some(u) if u == "dp" => val * dpi / 160.0,
                 Some(u) if u == "pt" => val * dpi / 72.0,
-                Some(u) if u == "px" => val,
+                Some(u) if u == "px" => val * dpi / 96.0,
                 _ => val * dpi / 96.0,
             }
         }

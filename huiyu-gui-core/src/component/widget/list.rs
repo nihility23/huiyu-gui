@@ -73,7 +73,7 @@ impl List {
             Some("hx") => value * self.dpi / 96.0,
             Some("dp") => value * self.dpi / 160.0,
             Some("pt") => value * self.dpi / 72.0,
-            Some("px") => value,
+            Some("px") => value * self.dpi / 96.0,
             _ => value * self.dpi / 96.0,
         }
     }

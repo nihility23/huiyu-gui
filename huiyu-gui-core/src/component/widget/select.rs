@@ -353,7 +353,7 @@ impl Select {
                 (self.x + 10.0) as i32,
                 (self.y + display_h / 2.0 + 6.0) as i32,
                 self.options[self.selected_index].label.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0 * self.dpi / 96.0));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
@@ -413,7 +413,7 @@ impl Select {
                     (self.x + 10.0) as i32,
                     (option_y + item_h / 2.0 + 6.0) as i32,
                     option.label.clone(),
-                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0 * self.dpi / 96.0));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
