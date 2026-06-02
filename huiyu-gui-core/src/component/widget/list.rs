@@ -28,6 +28,7 @@ pub struct List {
 
     pub item_count: usize,
     pub item_height: f32,
+    pub dpi: f32,
     item_layout_template: Option<Component>,
 
     pub selection_mode: SelectionMode,
@@ -51,6 +52,7 @@ impl List {
             x, y, width, height,
             item_count: 0,
             item_height: 50.0,
+            dpi: 96.0,
             item_layout_template: None,
             selection_mode: SelectionMode::Single,
             selected_index: None,
@@ -64,6 +66,26 @@ impl List {
             border_radius: 0.0,
             hover_bg_color: None,
         }
+    }
+
+    fn to_physical_px(&self, value: f32, unit: Option<&str>) -> f32 {
+        match unit {
+            Some("hx") => value * self.dpi / 96.0,
+            Some("dp") => value * self.dpi / 160.0,
+            Some("pt") => value * self.dpi / 72.0,
+            Some("px") => value,
+            _ => value * self.dpi / 96.0,
+        }
+    }
+
+    fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, unit) => {
+                let unit_str = unit.as_deref();
+                Some(self.to_physical_px(*n, unit_str))
+            }
+            _ => None,
+        })
     }
 
     pub fn set_item_layout_template(&mut self, template: Component) {
@@ -104,11 +126,7 @@ impl List {
 
     fn render_layout_item(&self, render: &mut dyn Render, component: &Component, item_y: f32, _index: usize) {
         let layout_width = self.width;
-        let layout_height = component.attributes.get("height")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let layout_height = self.get_attr_px(component, "height")
             .unwrap_or(self.item_height);
 
         let bg_color = component.attributes.get("background-color")
@@ -144,11 +162,7 @@ impl List {
             .unwrap_or_default();
         let text = Self::resolve_index_var(&raw_text, index);
 
-        let font_size = component.attributes.get("font-size")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let font_size = self.get_attr_px(component, "font-size")
             .unwrap_or(14.0);
 
         let color = component.attributes.get("color")
@@ -160,18 +174,10 @@ impl List {
             .flatten()
             .unwrap_or(Color::rgb(220, 220, 220));
 
-        let width = component.attributes.get("width")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let width = self.get_attr_px(component, "width")
             .unwrap_or(100.0);
 
-        let height = component.attributes.get("height")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let height = self.get_attr_px(component, "height")
             .unwrap_or(self.item_height);
 
         let h_align = component.attributes.get("h-align")
@@ -203,25 +209,13 @@ impl List {
             .unwrap_or_default();
         let text = Self::resolve_index_var(&raw_text, index);
 
-        let font_size = component.attributes.get("font-size")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let font_size = self.get_attr_px(component, "font-size")
             .unwrap_or(14.0);
 
-        let width = component.attributes.get("width")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let width = self.get_attr_px(component, "width")
             .unwrap_or(80.0);
 
-        let height = component.attributes.get("height")
-            .and_then(|v| match v {
-                huiyu_gui_ui::tree::tokenizer::AttrValue::Number(n, _) => Some(*n),
-                _ => None,
-            })
+        let height = self.get_attr_px(component, "height")
             .unwrap_or(self.item_height);
 
         let bg_color = Color::rgb(60, 60, 70);
@@ -237,7 +231,7 @@ impl List {
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    fn draw_item_background(&self, render: &mut dyn Render, y: f32, is_hovered: bool, is_selected: bool) {
+    fn draw_item_background(&self, render: &mut dyn Render, y: f32, item_h: f32, is_hovered: bool, is_selected: bool) {
         let bg_color = if is_selected {
             Color::rgba(100, 150, 250, 100)
         } else if is_hovered {
@@ -253,14 +247,14 @@ impl List {
             Color::rgb(50, 50, 55)
         };
 
-        let radius = self.border_radius.min(self.width.min(self.item_height) / 2.0);
+        let radius = self.border_radius.min(self.width.min(item_h) / 2.0);
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let rect = Rectangle::new_with_radius(self.x as i32, y as i32, self.width as i32, self.item_height as i32, rounded_radius);
+            let rect = Rectangle::new_with_radius(self.x as i32, y as i32, self.width as i32, item_h as i32, rounded_radius);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         } else {
-            let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, self.item_height as i32);
+            let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, item_h as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
@@ -332,7 +326,7 @@ impl Widget for List {
 
                 let is_hovered = self.hovered_index == Some(i);
                 let is_selected = self.selected_index == Some(i);
-                self.draw_item_background(render, item_y, is_hovered, is_selected);
+                self.draw_item_background(render, item_y, self.item_height, is_hovered, is_selected);
 
                 self.render_template_item(render, template, item_y, i);
             }
@@ -346,7 +340,7 @@ impl Widget for List {
 
                 let is_hovered = self.hovered_index == Some(i);
                 let is_selected = self.selected_index == Some(i);
-                self.draw_item_background(render, item_y, is_hovered, is_selected);
+                self.draw_item_background(render, item_y, self.item_height, is_hovered, is_selected);
 
                 let text = Text::new(
                     (self.x + 10.0) as i32,

@@ -1063,6 +1063,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
+            list.dpi = dpi;
+
             if let Some(item_count) = get_attr_float(component, "item-count") {
                 list.set_item_count(item_count as usize);
             } else if let Some(item_count) = get_attr_float(component, "count") {
@@ -1190,7 +1192,7 @@ fn get_attr_float_with_dpi(component: &Component, key: &str, dpi: f32) -> Option
                 Some(u) if u == "dp" => Some(*v * dpi / 160.0),
                 Some(u) if u == "pt" => Some(*v * dpi / 72.0),
                 Some(u) if u == "px" => Some(*v),
-                _ => Some(*v),
+                _ => Some(*v * dpi / 96.0),
             }
         }
         _ => None,
