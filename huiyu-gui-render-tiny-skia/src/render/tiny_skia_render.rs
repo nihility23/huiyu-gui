@@ -23,6 +23,7 @@ use huiyu_gui_common::util::font_util::load_msyh_font;
 pub struct TinySkiaRender {
     width: u32,
     height: u32,
+    scale_factor: f32,
     pixmap: RwLock<Pixmap>,
     font_system: Mutex<FontSystem>,
     swash_cache: Mutex<SwashCache>,
@@ -46,6 +47,7 @@ impl TinySkiaRender {
         Self {
             width,
             height,
+            scale_factor: 1.0,
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
             font_system: Mutex::new(font_system),
             swash_cache: Mutex::new(swash_cache),
@@ -59,6 +61,10 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+    }
+
+    fn scale_transform(&self) -> Transform {
+        Transform::from_scale(self.scale_factor, self.scale_factor)
     }
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
@@ -283,8 +289,8 @@ impl TinySkiaRender {
     }
 
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
-        tracing::debug!("draw_text_shape called: content='{}', x={}, y={}, font_size={}", 
-                       text.content, text.x, text.y, text.font.size);
+        tracing::debug!("draw_text_shape called: content='{}', x={}, y={}, font_size={}, scale_factor={}", 
+                       text.content, text.x, text.y, text.font.size, self.scale_factor);
 
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
@@ -294,31 +300,35 @@ impl TinySkiaRender {
             None => CosmicColor::rgb(0, 0, 0),
         };
 
+        // 将逻辑像素的clip_rect转为物理像素
         let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
-            (rect.get_x() as i32, rect.get_y() as i32, 
-             (rect.get_x() + rect.get_width()) as i32, 
-             (rect.get_y() + rect.get_height()) as i32)
+            let sf = self.scale_factor;
+            ((rect.get_x() * sf) as i32, (rect.get_y() * sf) as i32, 
+             ((rect.get_x() + rect.get_width()) * sf) as i32, 
+             ((rect.get_y() + rect.get_height()) * sf) as i32)
         });
 
-        let font_size = text.font.size;
-        let line_height = font_size * 1.2;
-        let metrics = Metrics::new(font_size, line_height);
+        // 字体大小乘以scale_factor转为物理像素
+        let physical_font_size = text.font.size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
 
         let mut font_system = self.font_system.lock().unwrap();
         let mut buffer = Buffer::new(&mut font_system, metrics);
 
         let mut buffer = buffer.borrow_with(&mut font_system);
 
-        let max_width = text.max_width.map(|w| w as f32);
+        // max_width也转为物理像素
+        let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
         buffer.set_size(max_width, None);
 
         let attrs = Attrs::new().family(Family::Name(&text.font.family));
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
-        // text.y 是文本区域顶部位置
-        // cosmic-text 的 buffer.draw() 回调中 y 也是字形矩形顶部
-        let top_y = text.y;
+        // 文本位置转为物理像素
+        let physical_x = (text.x as f32 * self.scale_factor) as i32;
+        let physical_y = (text.y as f32 * self.scale_factor) as i32;
 
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
@@ -330,8 +340,8 @@ impl TinySkiaRender {
         // 使用 buffer.draw() 方法进行渲染
         // 回调签名: FnMut(x: i32, y: i32, w: u32, h: u32, color: cosmic_text::Color)
         buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
-            let base_x = text.x + x;
-            let base_y = top_y + y;
+            let base_x = physical_x + x;
+            let base_y = physical_y + y;
             let (cr, cg, cb, ca) = color.as_rgba_tuple();
 
             for row in 0..h as i32 {
@@ -373,14 +383,17 @@ impl TinySkiaRender {
     }
 
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
+        let transform = self.scale_transform();
         let clip = if let Some(rect) = &draw_attr.clip_mask {
             let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+            // clip_rect也是逻辑像素，需要转为物理像素
+            let sf = self.scale_factor;
             let clip_path = PathBuilder::from_rect(
                 tiny_skia::Rect::from_xywh(
-                    rect.get_x(),
-                    rect.get_y(),
-                    rect.get_width(),
-                    rect.get_height()
+                    rect.get_x() * sf,
+                    rect.get_y() * sf,
+                    rect.get_width() * sf,
+                    rect.get_height() * sf
                 ).unwrap()
             );
             mask.fill_path(
@@ -395,14 +408,14 @@ impl TinySkiaRender {
         };
         
         if let Some(fill_attr) = &draw_attr.fill_attr {
-            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref());
+            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform);
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
-            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref());
+            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
         }
     }
 
-    fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>) {
+    fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         self.pixmap.write().unwrap().stroke_path(
             path,
@@ -411,12 +424,12 @@ impl TinySkiaRender {
                 width: stroke_attr.line_width as f32,
                 ..Default::default()
             },
-            Transform::identity(),
+            transform,
             clip,
         );
     }
 
-    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>) {
+    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
         let bounds = path.bounds();
         tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
@@ -426,12 +439,13 @@ impl TinySkiaRender {
             path,
             &paint,
             FillRule::default(),
-            Transform::identity(),
+            transform,
             clip,
         );
     }
 
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
+        let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         self.pixmap.write().unwrap().stroke_path(
             path,
@@ -440,12 +454,13 @@ impl TinySkiaRender {
                 width: stroke_attr.line_width as f32,
                 ..Default::default()
             },
-            Transform::identity(),
+            transform,
             None,
         );
     }
 
     fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
+        let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
         let bounds = path.bounds();
         tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
@@ -455,7 +470,7 @@ impl TinySkiaRender {
             path,
             &paint,
             FillRule::default(),
-            Transform::identity(),
+            transform,
             None,
         );
     }
@@ -543,6 +558,10 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
+    }
+
     fn clear(&mut self) {
         if let Ok(mut layers) = self.layers.write() {
             for layer in layers.iter_mut() {
@@ -555,8 +574,10 @@ impl Render for TinySkiaRender {
     }
 
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
-        let line_height = font_size * 1.2;
-        let metrics = Metrics::new(font_size, line_height);
+        // font_size是逻辑像素，需要转为物理像素给cosmic-text
+        let physical_font_size = font_size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
 
         let mut font_system = self.font_system.lock().unwrap();
         let mut buffer = Buffer::new(&mut font_system, metrics);
@@ -574,7 +595,9 @@ impl Render for TinySkiaRender {
                 max_width = run_width;
             }
         }
-        if max_width > 0.0 { max_width } else { (text.len() as f32) * font_size * 0.6 }
+        // 返回逻辑像素宽度
+        let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
+        logical_width / self.scale_factor
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {

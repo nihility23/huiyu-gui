@@ -93,6 +93,7 @@ pub struct Window{
     pub root : LayoutNode,
     pub window_attr: WindowAttr,
     pub view_id: Option<ViewId>,
+    pub scale_factor: f32,
 }
 
 impl Window {
@@ -101,12 +102,16 @@ impl Window {
     }
     
     pub fn get_dpi_value(&self) -> f32 {
-        self.get_dpi().effective_dpi
+        self.scale_factor
+    }
+    
+    pub fn get_scale_factor(&self) -> f32 {
+        self.scale_factor
     }
     
     pub fn get_size(&self) -> (u32, u32) {
-        let size = self.winit_window.inner_size();
-        (size.width, size.height)
+        let logical_size = self.winit_window.inner_size().to_logical::<f32>(self.winit_window.scale_factor());
+        (logical_size.width as u32, logical_size.height as u32)
     }
 
     pub fn draw(&mut self){
@@ -128,8 +133,9 @@ impl Window {
     }
 
     pub fn resize_surface(&mut self){
-        let width = self.winit_window.inner_size().width;
-        let height = self.winit_window.inner_size().height;
+        let physical_size = self.winit_window.inner_size();
+        let width = physical_size.width;
+        let height = physical_size.height;
         
         self.surface
             .resize(
@@ -138,6 +144,7 @@ impl Window {
             )
             .unwrap();
         self.render.resize(width, height);
+        self.render.set_scale_factor(self.scale_factor);
         self.render.clear();
     }
 

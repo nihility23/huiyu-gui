@@ -7,8 +7,9 @@ use crate::ui::view::View;
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
+use huiyu_gui_graphics::render::Render;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
+use huiyu_gui_ui::tree::locate::WindowDefinition;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
@@ -332,27 +333,27 @@ impl Application {
         None
     }
 
-    async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
+    async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
-            let (view_id, dpi) = {
+            let view_id = {
                 let win = window.lock().unwrap();
-                (win.view_id, win.get_dpi_value())
+                win.view_id
             };
             
             if let Some(view_id) = view_id {
                 let view_registry = WidgetFactory::get_view_registry();
                 let mut view_reg = view_registry.lock().await;
                 if let Some(view_info) = view_reg.get_mut(view_id) {
-                    view_info.window_width = new_width as u32;
-                    view_info.window_height = new_height as u32;
-                    view_info.dpi = dpi;
+                    view_info.window_width = logical_width as u32;
+                    view_info.window_height = logical_height as u32;
+                    view_info.dpi = scale_factor;
                     let components = view_info.components.clone();
                     drop(view_reg);
                     drop(windows_read);
                     
-                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                        &components, new_width as u32, new_height as u32, dpi
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &components, logical_width as u32, logical_height as u32
                     );
                     
                     WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
@@ -612,23 +613,15 @@ impl ApplicationHandler<UserEvent> for Application {
             };
             debug!("Created view {} for window '{}'", view_id, window_def.config.title);
             
-            // 从主显示器获取DPI用于窗口尺寸计算
-            let dpi = if let Some(monitor) = event_loop.primary_monitor() {
-                crate::common::dpi::Dpi::from_monitor(&monitor).effective_dpi
-            } else {
-                96.0 // 默认DPI
-            };
-            let scale_factor = (dpi / 96.0) as f64;
-            
-            let win_width = (window_def.config.width as f64 * scale_factor) as u32;
-            let win_height = (window_def.config.height as f64 * scale_factor) as u32;
+            // 使用逻辑像素创建窗口，winit自动处理DPI缩放
+            let logical_width = window_def.config.width as f64;
+            let logical_height = window_def.config.height as f64;
             
             tracing::info!("=== Creating window ===");
-            tracing::info!("Logical size: {}x{}, DPI={}, scale_factor={}, Physical size: {}x{}", 
-                window_def.config.width, window_def.config.height, dpi, scale_factor, win_width, win_height);
+            tracing::info!("Logical size: {}x{}", logical_width, logical_height);
 
             let mut window_attrs = WinitWindow::default_attributes()
-                .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
 
             if !window_def.config.title.is_empty() {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
@@ -644,11 +637,11 @@ impl ApplicationHandler<UserEvent> for Application {
             if window_def.config.min_width > 0 || window_def.config.min_height > 0 {
                 let min_w = if window_def.config.min_width > 0 { window_def.config.min_width } else { 1 };
                 let min_h = if window_def.config.min_height > 0 { window_def.config.min_height } else { 1 };
-                window_attrs = window_attrs.with_min_inner_size(winit::dpi::PhysicalSize::new(min_w, min_h));
+                window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
             }
             
             if window_def.config.max_width > 0 && window_def.config.max_height > 0 {
-                window_attrs = window_attrs.with_max_inner_size(winit::dpi::PhysicalSize::new(window_def.config.max_width, window_def.config.max_height));
+                window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_def.config.max_width as f64, window_def.config.max_height as f64));
             }
             
             if !window_def.config.resizable {
@@ -701,12 +694,22 @@ impl ApplicationHandler<UserEvent> for Application {
             let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
             
             let window_attr = WindowAttr::from_window_config(&window_def.config);
+            
+            let scale_factor = arc_win.scale_factor() as f32;
+            let physical_size = arc_win.inner_size();
+            let physical_width = physical_size.width;
+            let physical_height = physical_size.height;
 
             let win = Window {
                 winit_window: arc_win.clone(),
                 surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
                 window_attr,
-                render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                scale_factor,
+                render: {
+                    let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                    r.set_scale_factor(scale_factor);
+                    r
+                },
                 root: LayoutNode::None,
                 view_id: Some(view_id),
             };
@@ -714,23 +717,19 @@ impl ApplicationHandler<UserEvent> for Application {
             let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
-            let actual_size = arc_win.inner_size();
+            let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+            let logical_width = logical_size.width;
+            let logical_height = logical_size.height;
             tracing::info!("Window created with ID: {}", window_id);
-            tracing::info!("Requested size: {}x{}", win_width, win_height);
-            tracing::info!("Actual size: {}x{}", actual_size.width, actual_size.height);
-            tracing::info!("Scale factor: {}", arc_win.scale_factor());
+            tracing::info!("Logical size: {}x{}, Physical size: {}x{}, Scale factor: {}", 
+                logical_width, logical_height, physical_width, physical_height, scale_factor);
             
-            let actual_width = actual_size.width;
-            let actual_height = actual_size.height;
-            
-            let dpi = crate::common::dpi::Dpi::from_window(&arc_win).effective_dpi;
-            tracing::info!("Setting view size and DPI: {}x{}, DPI={}", actual_width, actual_height, dpi);
-            WidgetFactory::set_view_window_size_and_dpi(view_id, actual_width, actual_height, dpi);
+            WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
             
             let components = WidgetFactory::get_view_components(view_id);
             if let Some(components) = components {
                 tracing::info!("Calculating layout for {} components", components.len());
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, actual_width, actual_height, dpi);
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, logical_width as u32, logical_height as u32);
                 tracing::info!("Layout result: {} layouts", locate_result.layouts.len());
                 WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
             }
@@ -811,56 +810,65 @@ impl ApplicationHandler<UserEvent> for Application {
                 });
             }
             WindowEvent::Resized(physical_size) => {
-                let new_width = physical_size.width as f32;
-                let new_height = physical_size.height as f32;
-                
-                if new_width == 0.0 || new_height == 0.0 {
+                if physical_size.width == 0 || physical_size.height == 0 {
                     return;
                 }
                 
-                tracing::info!("=== Window Resized ===");
-                tracing::info!("Physical size: {}x{}", new_width, new_height);
-                
                 let wid: u64 = window_id.into();
-                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, new_width, new_height));
+                
+                // 获取逻辑尺寸用于布局计算
+                let (logical_width, logical_height, scale_factor) = {
+                    let windows = self.windows.try_read().unwrap();
+                    if let Some(window) = windows.get(&wid) {
+                        let win = window.lock().unwrap();
+                        let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
+                        (logical.width, logical.height, win.scale_factor)
+                    } else {
+                        return;
+                    }
+                };
+                
+                tracing::info!("=== Window Resized ===");
+                tracing::info!("Physical size: {}x{}, Logical size: {}x{}, Scale factor: {}", 
+                    physical_size.width, physical_size.height, logical_width, logical_height, scale_factor);
+                
+                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, logical_width, logical_height, scale_factor));
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
+            WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer: _ } => {
                 let wid: u64 = window_id.into();
                 tracing::info!("=== Scale factor changed to {} for window {} ===", scale_factor, wid);
+                
+                let new_scale = scale_factor as f32;
                 
                 self.runtime.block_on(async {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&wid) {
-                        let (view_id, new_dpi, old_dpi, current_width, current_height) = {
+                        let (view_id, old_scale) = {
                             let win = window.lock().unwrap();
-                            let old_dpi = win.get_dpi_value();
-                            let (width, height) = win.get_size();
-                            let dpi = crate::common::dpi::Dpi::from_window(&win.winit_window);
-                            tracing::info!("Old DPI: {}, New raw DPI: {}, Window size: {}x{}", old_dpi, dpi.effective_dpi, width, height);
-                            (win.view_id, dpi.effective_dpi, old_dpi, width, height)
+                            (win.view_id, win.scale_factor)
                         };
                         
-                        let scale_ratio = new_dpi / old_dpi;
-                        let new_width = (current_width as f32 * scale_ratio) as u32;
-                        let new_height = (current_height as f32 * scale_ratio) as u32;
-                        
-                        tracing::info!("Adjusting window size from {}x{} to {}x{}", current_width, current_height, new_width, new_height);
-                        
-                        if let Err(e) = inner_size_writer.request_inner_size(winit::dpi::PhysicalSize::new(new_width, new_height)) {
-                            tracing::error!("Failed to request new window size: {:?}", e);
-                        }
+                        // 不再调整窗口物理尺寸，因为 winit 会自动处理
+                        // 只需要重新计算布局（逻辑像素不变）和更新 scale_factor
                         
                         if let Some(view_id) = view_id {
-                            tracing::info!("Processing DPI change for view {}", view_id);
+                            tracing::info!("Processing scale factor change for view {}", view_id);
+                            
+                            // 获取逻辑尺寸（scale factor变化后逻辑尺寸不变）
+                            let (logical_width, logical_height) = {
+                                let win = window.lock().unwrap();
+                                let logical_size = win.winit_window.inner_size().to_logical::<f32>(win.winit_window.scale_factor());
+                                (logical_size.width as u32, logical_size.height as u32)
+                            };
                             
                             let components = {
                                 let view_registry = WidgetFactory::get_view_registry();
                                 let mut view_reg = view_registry.lock().await;
                                 if let Some(view_info) = view_reg.get_mut(view_id) {
-                                    tracing::info!("Updating view DPI from {} to {}", view_info.dpi, new_dpi);
-                                    view_info.dpi = new_dpi;
-                                    view_info.window_width = new_width;
-                                    view_info.window_height = new_height;
+                                    tracing::info!("Updating view scale from {} to {}", old_scale, new_scale);
+                                    view_info.dpi = new_scale;
+                                    view_info.window_width = logical_width;
+                                    view_info.window_height = logical_height;
                                     view_info.components.clone()
                                 } else {
                                     tracing::warn!("View {} not found in registry", view_id);
@@ -868,9 +876,19 @@ impl ApplicationHandler<UserEvent> for Application {
                                 }
                             };
                             
-                            tracing::info!("Recalculating layout with DPI {} for {}x{}", new_dpi, new_width, new_height);
-                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                                &components, new_width, new_height, new_dpi
+                            // 更新窗口的 scale_factor
+                            {
+                                let windows = self.windows.read().await;
+                                if let Some(window) = windows.get(&wid) {
+                                    let mut win = window.lock().unwrap();
+                                    win.scale_factor = new_scale;
+                                    win.render.set_scale_factor(new_scale);
+                                }
+                            }
+                            
+                            tracing::info!("Recalculating layout with scale {} for logical {}x{}", new_scale, logical_width, logical_height);
+                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                                &components, logical_width, logical_height
                             );
                             
                             tracing::info!("Rebuilding widgets with new layout");
@@ -880,7 +898,7 @@ impl ApplicationHandler<UserEvent> for Application {
                             if let Some(window) = windows.get(&wid) {
                                 let mut win = window.lock().unwrap();
                                 win.draw();
-                                tracing::info!("Window redrawn with new DPI");
+                                tracing::info!("Window redrawn with new scale factor");
                             }
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
@@ -1001,23 +1019,16 @@ impl ApplicationHandler<UserEvent> for Application {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 
                 if let Some(window_config) = locate_result.window_config {
-                    // 获取主显示器的DPI用于窗口尺寸计算
-                    let dpi = if let Some(monitor) = event_loop.primary_monitor() {
-                        crate::common::dpi::Dpi::from_monitor(&monitor).effective_dpi
-                    } else {
-                        96.0 // 默认DPI
-                    };
-                    let scale_factor = (dpi / 96.0) as f64;
+                    // 使用逻辑像素创建窗口，winit自动处理DPI缩放
+                    let logical_width = window_config.width as f64;
+                    let logical_height = window_config.height as f64;
                     
-                    let win_width = (window_config.width as f64 * scale_factor) as u32;
-                    let win_height = (window_config.height as f64 * scale_factor) as u32;
-                    
-                    tracing::info!("Dynamic window creation: Logical size: {}x{}, scale_factor={}, DPI={}, Physical size: {}x{}", 
-                        window_config.width, window_config.height, scale_factor, dpi, win_width, win_height);
+                    tracing::info!("Dynamic window creation: Logical size: {}x{}", 
+                        logical_width, logical_height);
                     
                     let mut window_attrs = WinitWindow::default_attributes()
                         .with_title(&window_config.title)
-                        .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                        .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
                     
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
@@ -1066,11 +1077,21 @@ impl ApplicationHandler<UserEvent> for Application {
                     
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
+                    let scale_factor = arc_win.scale_factor() as f32;
+                    let physical_size = arc_win.inner_size();
+                    let physical_width = physical_size.width;
+                    let physical_height = physical_size.height;
+                    
                     let win = Window {
                         winit_window: arc_win.clone(),
                         surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
                         window_attr,
-                        render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                        scale_factor,
+                        render: {
+                            let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                            r.set_scale_factor(scale_factor);
+                            r
+                        },
                         root: LayoutNode::None,
                         view_id: Some(view_id),
                     };
@@ -1087,15 +1108,16 @@ impl ApplicationHandler<UserEvent> for Application {
                         let mut win_guard = win.lock().unwrap();
                         win_guard.resize_surface();
                         if let Some(vid) = win_guard.view_id {
-                            let actual_dpi = crate::common::dpi::Dpi::from_window(&arc_win).effective_dpi;
-                            let actual_size = arc_win.inner_size();
-                            tracing::info!("Dynamic window: using raw DPI={} (from_window) instead of initial DPI={}", actual_dpi, dpi);
-                            WidgetFactory::set_view_window_size_and_dpi(vid, actual_size.width, actual_size.height, actual_dpi);
+                            let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+                            let logical_width = logical_size.width;
+                            let logical_height = logical_size.height;
+                            tracing::info!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
+                            WidgetFactory::set_view_window_size_and_dpi(vid, logical_width as u32, logical_height as u32, scale_factor);
                             let components = WidgetFactory::get_view_components(vid);
                             if let Some(components) = components {
-                                tracing::info!("Recalculating layout with raw DPI={}", actual_dpi);
-                                let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                                    &components, actual_size.width, actual_size.height, actual_dpi
+                                tracing::info!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
+                                let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                                    &components, logical_width as u32, logical_height as u32
                                 );
                                 WidgetFactory::build_widgets_for_view_sync(vid, &components, &new_layouts);
                             }

@@ -70,11 +70,11 @@ impl List {
 
     fn to_physical_px(&self, value: f32, unit: Option<&str>) -> f32 {
         match unit {
-            Some("hx") => value * self.dpi / 96.0,
-            Some("dp") => value * self.dpi / 160.0,
-            Some("pt") => value * self.dpi / 72.0,
-            Some("px") => value * self.dpi / 96.0,
-            _ => value * self.dpi / 96.0,
+            Some("hx") => value,
+            Some("dp") => value * 96.0 / 160.0,
+            Some("pt") => value * 96.0 / 72.0,
+            Some("px") => value,
+            _ => value,
         }
     }
 
@@ -163,7 +163,7 @@ impl List {
         let text = Self::resolve_index_var(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size")
-            .unwrap_or(14.0 * self.dpi / 96.0);
+            .unwrap_or(14.0);
 
         let color = component.attributes.get("color")
             .and_then(|v| match v {
@@ -210,7 +210,7 @@ impl List {
         let text = Self::resolve_index_var(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size")
-            .unwrap_or(14.0 * self.dpi / 96.0);
+            .unwrap_or(14.0);
 
         let width = self.get_attr_px(component, "width")
             .unwrap_or(80.0);

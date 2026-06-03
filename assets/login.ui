@@ -22,7 +22,7 @@ Window {
                 text: "用户名"
                 width: 160hx
                 height: match_parent
-                font-size: 16hx
+                font-size: 16pt
                 font-family: sans-serif
                 font-weight: bold
                 background-color: red
@@ -51,7 +51,7 @@ Window {
                 text: "密码"
                 width: 160hx
                 height: match_parent
-                font-size: 16hx
+                font-size: 16pt
                 background-color: red
                 v-align: center
                 h-align: center
@@ -63,10 +63,10 @@ Window {
                 placeholder: "请输入密码"
                 placeholder-font-family: sans-serif
                 placeholder-font-weight: bold
-                placeholder-font-size: 16hx
+                placeholder-font-size: 16pt
                 placeholder-font-color: #222
                 color: blue
-                font-size: 16hx
+                font-size: 16pt
                 font-family: sans-serif
                 font-weight: bold
                 font-color: blue
@@ -90,7 +90,7 @@ Window {
             Button {
                 text: "登录"
                 color: blue
-                font-size: 16hx
+                font-size: 16pt
                 font-family: sans-serif
                 font-weight: bold
                 height: 50hx
@@ -112,7 +112,7 @@ Window {
                 text: "忘记密码"
                 width: 160hx
                 height: match_parent
-                font-size: 16hx
+                font-size: 16pt
                 font-family: sans-serif
                 font-weight: bold
                 background-color: blue
@@ -127,7 +127,7 @@ Window {
                 width: 160hx
                 height: match_parent
                 border-width: 0hx
-                font-size: 16hx
+                font-size: 16pt
                 font-family: sans-serif
                 font-weight: bold
                 size: medium

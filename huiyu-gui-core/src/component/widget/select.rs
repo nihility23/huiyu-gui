@@ -349,7 +349,7 @@ impl Select {
 
         if !self.options.is_empty() {
             let display_h = if self.height > 0.0 { self.height } else { self.item_height };
-            let font_size = 14.0 * self.dpi / 96.0;
+            let font_size = 14.0;
             let text = Text::new(
                 (self.x + 10.0) as i32,
                 (self.y + (display_h - font_size) / 2.0) as i32,
@@ -370,7 +370,7 @@ impl Select {
             arrow_x as i32,
             arrow_y as i32,
             arrow_char.to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0 * self.dpi / 96.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
 
@@ -410,7 +410,7 @@ impl Select {
                     render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                 }
 
-                let font_size = 14.0 * self.dpi / 96.0;
+                let font_size = 14.0;
                 let text = Text::new(
                     (self.x + 10.0) as i32,
                     (option_y + (item_h - font_size) / 2.0) as i32,

@@ -754,10 +754,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
     match tag {
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0 * dpi / 96.0);
-            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
+            let border_radius = get_attr_float(component, "border-radius");
             
             let mut button = crate::component::widget::button::Button::new(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -787,11 +787,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         }
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(14.0 * dpi / 96.0);
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
             let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
-            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
+            let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
+            let border_radius = get_attr_float(component, "border-radius");
             
             let mut label = crate::component::widget::label::Label::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -851,27 +851,27 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(value) = get_attr_string(component, "value") {
                 input.set_text(&value);
             }
-            if let Some(font_size) = get_attr_float_with_dpi(component, "font-size", dpi) {
+            if let Some(font_size) = get_attr_float(component, "font-size") {
                 input.font_size = font_size;
             }
             
             if let Some(prefix_icon) = get_attr_url(component, "prefix-icon") {
                 input.prefix_icon = Some(prefix_icon);
             }
-            if let Some(width) = get_attr_float_with_dpi(component, "prefix-icon-width", dpi) {
+            if let Some(width) = get_attr_float(component, "prefix-icon-width") {
                 input.prefix_icon_width = width;
             }
-            if let Some(height) = get_attr_float_with_dpi(component, "prefix-icon-height", dpi) {
+            if let Some(height) = get_attr_float(component, "prefix-icon-height") {
                 input.prefix_icon_height = height;
             }
             
             if let Some(suffix_icon) = get_attr_url(component, "suffix-icon") {
                 input.suffix_icon = Some(suffix_icon);
             }
-            if let Some(width) = get_attr_float_with_dpi(component, "suffix-icon-width", dpi) {
+            if let Some(width) = get_attr_float(component, "suffix-icon-width") {
                 input.suffix_icon_width = width;
             }
-            if let Some(height) = get_attr_float_with_dpi(component, "suffix-icon-height", dpi) {
+            if let Some(height) = get_attr_float(component, "suffix-icon-height") {
                 input.suffix_icon_height = height;
             }
             
@@ -882,13 +882,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 input.is_readonly = readonly;
             }
             
-            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
+            if let Some(border_width) = get_attr_float(component, "border-width") {
                 input.border_width = Some(border_width);
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
                 input.border_color = Some(border_color);
             }
-            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 input.border_radius = border_radius;
             }
             
@@ -930,7 +930,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(radius) = get_attr_float(component, "border-radius") {
                 layout.set_border_radius(radius);
             }
             
@@ -953,7 +953,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(radius) = get_attr_float(component, "border-radius") {
                 layout.set_border_radius(radius);
             }
             
@@ -976,7 +976,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.set_border(width, color);
             }
             
-            if let Some(radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(radius) = get_attr_float(component, "border-radius") {
                 layout.set_border_radius(radius);
             }
             
@@ -986,13 +986,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
-            let font_size = get_attr_float_with_dpi(component, "font-size", dpi).unwrap_or(16.0 * dpi / 96.0);
+            let font_size = get_attr_float(component, "font-size").unwrap_or(16.0);
             let font_family = get_attr_string(component, "font-family").unwrap_or_else(|| "微软雅黑".to_string());
             let font_weight = get_attr_string(component, "font-weight").unwrap_or_else(|| "normal".to_string());
             let size_str = get_attr_string(component, "size").unwrap_or_else(|| "medium".to_string());
-            let border_width = get_attr_float_with_dpi(component, "border-width", dpi);
+            let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
-            let border_radius = get_attr_float_with_dpi(component, "border-radius", dpi);
+            let border_radius = get_attr_float(component, "border-radius");
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -1039,13 +1039,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 select.background_color = Some(bg_color);
             }
-            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
+            if let Some(border_width) = get_attr_float(component, "border-width") {
                 select.border_width = Some(border_width);
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
                 select.border_color = Some(border_color);
             }
-            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 select.border_radius = border_radius;
             }
 
@@ -1073,20 +1073,20 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 list.set_item_count(item_count as usize);
             }
 
-            if let Some(item_height) = get_attr_float_with_dpi(component, "item-height", dpi) {
+            if let Some(item_height) = get_attr_float(component, "item-height") {
                 list.item_height = item_height;
             }
 
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 list.background_color = Some(bg_color);
             }
-            if let Some(border_width) = get_attr_float_with_dpi(component, "border-width", dpi) {
+            if let Some(border_width) = get_attr_float(component, "border-width") {
                 list.border_width = Some(border_width);
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
                 list.border_color = Some(border_color);
             }
-            if let Some(border_radius) = get_attr_float_with_dpi(component, "border-radius", dpi) {
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 list.border_radius = border_radius;
             }
 
@@ -1137,7 +1137,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             radio.set_options(options);
 
-            if let Some(font_size) = get_attr_float_with_dpi(component, "font-size", dpi) {
+            if let Some(font_size) = get_attr_float(component, "font-size") {
                 radio.font_size = font_size;
             }
             if let Some(direction) = get_attr_string(component, "direction") {
@@ -1146,13 +1146,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                     _ => crate::component::widget::radio::RadioDirection::Horizontal,
                 };
             }
-            if let Some(item_height) = get_attr_float_with_dpi(component, "item-height", dpi) {
+            if let Some(item_height) = get_attr_float(component, "item-height") {
                 radio.item_height = item_height;
             }
-            if let Some(radio_size) = get_attr_float_with_dpi(component, "radio-size", dpi) {
+            if let Some(radio_size) = get_attr_float(component, "radio-size") {
                 radio.radio_size = radio_size;
             }
-            if let Some(spacing) = get_attr_float_with_dpi(component, "spacing", dpi) {
+            if let Some(spacing) = get_attr_float(component, "spacing") {
                 radio.spacing = spacing;
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
@@ -1181,24 +1181,21 @@ fn get_attr_string(component: &Component, key: &str) -> Option<String> {
 
 fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     match component.attributes.get(key) {
-        Some(AttrValue::Number(v, _)) => Some(*v),
-        _ => None,
-    }
-}
-
-fn get_attr_float_with_dpi(component: &Component, key: &str, dpi: f32) -> Option<f32> {
-    match component.attributes.get(key) {
         Some(AttrValue::Number(v, unit)) => {
             match unit {
-                Some(u) if u == "hx" => Some(*v * dpi / 96.0),
-                Some(u) if u == "dp" => Some(*v * dpi / 160.0),
-                Some(u) if u == "pt" => Some(*v * dpi / 72.0),
-                Some(u) if u == "px" => Some(*v * dpi / 96.0),
-                _ => Some(*v * dpi / 96.0),
+                Some(u) if u == "hx" => Some(*v),
+                Some(u) if u == "dp" => Some(*v * 96.0 / 160.0),
+                Some(u) if u == "pt" => Some(*v * 96.0 / 72.0),
+                Some(u) if u == "px" => Some(*v),
+                _ => Some(*v),
             }
         }
         _ => None,
     }
+}
+
+fn get_attr_float_with_dpi(component: &Component, key: &str, _dpi: f32) -> Option<f32> {
+    get_attr_float(component, key)
 }
 
 fn get_attr_url(component: &Component, key: &str) -> Option<String> {
