@@ -909,7 +909,15 @@ impl ApplicationHandler<UserEvent> for Application {
                 });
             }
             WindowEvent::CursorMoved { device_id: _, position } => {
-                let pos = Pos::new(position.x as f32, position.y as f32);
+                // position是物理像素，需要转为逻辑像素以匹配组件坐标
+                let wid: u64 = window_id.into();
+                let scale_factor = {
+                    let windows = self.windows.try_read().unwrap();
+                    windows.get(&wid).map(|w| w.lock().unwrap().scale_factor).unwrap_or(1.0)
+                };
+                let logical_x = position.x as f32 / scale_factor;
+                let logical_y = position.y as f32 / scale_factor;
+                let pos = Pos::new(logical_x, logical_y);
                 self.last_mouse_pos = Some(pos.clone());
                 if let Some(sender) = &self.ui_sender {
                     let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseMoveEvent(window_id.into(), pos)));
