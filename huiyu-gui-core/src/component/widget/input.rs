@@ -487,7 +487,7 @@ impl Input {
         }
 
         let text_x = self.x + self.padding_left + actual_border_width - self.scroll_offset;
-        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
+        let text_y = self.y + (self.height - self.font_size) / 2.0;
 
         let clip_rect = Rect::new(
             self.x + actual_border_width,
@@ -523,8 +523,9 @@ impl Input {
         }
 
         if self.text.is_empty() && self.ime_preedit.is_none() {
+            let placeholder_y = self.y + (self.height - self.placeholder_font_size) / 2.0;
             let font = Font::new(self.placeholder_font_family.clone(), self.placeholder_font_size);
-            let mut text = Text::new(text_x as i32, text_y as i32, self.placeholder.clone());
+            let mut text = Text::new(text_x as i32, placeholder_y as i32, self.placeholder.clone());
             text.font = font;
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)))

@@ -16,45 +16,39 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
-use std::sync::{Arc, RwLock};
-use ab_glyph::{FontRef, Font, Glyph, ScaleFont};
+use std::sync::{Arc, RwLock, Mutex};
+use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
 pub struct TinySkiaRender {
     width: u32,
     height: u32,
     pixmap: RwLock<Pixmap>,
-    font: RwLock<Option<Arc<FontRef<'static>>>>,
+    font_system: Mutex<FontSystem>,
+    swash_cache: Mutex<SwashCache>,
     layers: RwLock<Vec<Layer>>,
 }
 
 impl TinySkiaRender {
     pub fn new(width: u32, height: u32) -> Self {
-        let font = match load_msyh_font() {
-            Ok(font_data) => {
-                let font_data: &'static [u8] = Box::leak(font_data.into_boxed_slice());
-                match FontRef::try_from_slice(font_data) {
-                    Ok(f) => {
-                        tracing::info!("Font loaded successfully with ab_glyph");
-                        Some(Arc::new(f))
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to parse font with ab_glyph: {:?}", e);
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to load font: {}", e);
-                None
-            }
-        };
+        let mut font_system = FontSystem::new();
+
+        // 加载自定义字体
+        if let Ok(font_data) = load_msyh_font() {
+            font_system.db_mut().load_font_data(font_data);
+            tracing::info!("Font loaded successfully with cosmic-text");
+        } else {
+            tracing::error!("Failed to load font for cosmic-text");
+        }
+
+        let swash_cache = SwashCache::new();
 
         Self {
             width,
             height,
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
-            font: RwLock::new(font),
+            font_system: Mutex::new(font_system),
+            swash_cache: Mutex::new(swash_cache),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
         }
     }
@@ -291,19 +285,13 @@ impl TinySkiaRender {
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         tracing::debug!("draw_text_shape called: content='{}', x={}, y={}, font_size={}", 
                        text.content, text.x, text.y, text.font.size);
-        
-        let font = self.font.read().unwrap();
-        let Some(font) = font.as_ref() else {
-            tracing::error!("Font not loaded, cannot draw text");
-            return;
-        };
 
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
-                ColorStyle::Color(c) => c,
-                _ => &Color::rgb(0, 0, 0),
+                ColorStyle::Color(c) => CosmicColor::rgba(c.red, c.green, c.blue, c.alpha),
+                _ => CosmicColor::rgb(0, 0, 0),
             },
-            None => &Color::rgb(0, 0, 0),
+            None => CosmicColor::rgb(0, 0, 0),
         };
 
         let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
@@ -312,56 +300,76 @@ impl TinySkiaRender {
              (rect.get_y() + rect.get_height()) as i32)
         });
 
+        let font_size = text.font.size;
+        let line_height = font_size * 1.2;
+        let metrics = Metrics::new(font_size, line_height);
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+
+        let mut buffer = buffer.borrow_with(&mut font_system);
+
+        let max_width = text.max_width.map(|w| w as f32);
+        buffer.set_size(max_width, None);
+
+        let attrs = Attrs::new().family(Family::Name(&text.font.family));
+        buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        // text.y 是文本区域顶部位置
+        // cosmic-text 的 buffer.draw() 回调中 y 也是字形矩形顶部
+        let top_y = text.y;
+
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
         let pixmap_height = pixmap.height();
         let pixmap_data = pixmap.data_mut();
 
-        let font_size = text.font.size as f32;
-        let scaled_font = font.as_scaled(font_size);
+        let mut swash_cache = self.swash_cache.lock().unwrap();
 
-        let mut x = text.x as f32;
-        let y = text.y as f32;
+        // 使用 buffer.draw() 方法进行渲染
+        // 回调签名: FnMut(x: i32, y: i32, w: u32, h: u32, color: cosmic_text::Color)
+        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
+            let base_x = text.x + x;
+            let base_y = top_y + y;
+            let (cr, cg, cb, ca) = color.as_rgba_tuple();
 
-        for c in text.content.chars() {
-            let glyph_id = scaled_font.glyph_id(c);
-            let glyph = Glyph {
-                id: glyph_id,
-                scale: ab_glyph::PxScale::from(font_size),
-                position: ab_glyph::Point { x, y },
-            };
-            
-            if let Some(outlined) = scaled_font.outline_glyph(glyph) {
-                let bounds = outlined.px_bounds();
-                
-                outlined.draw(|off_x, off_y, alpha| {
-                    let px = bounds.min.x as i32 + off_x as i32;
-                    let py = bounds.min.y as i32 + off_y as i32;
-
-                    if px >= 0 && (px as u32) < pixmap_width && py >= 0 && (py as u32) < pixmap_height {
-                        if let Some((clip_x1, clip_y1, clip_x2, clip_y2)) = clip_rect {
-                            if px < clip_x1 || px >= clip_x2 || py < clip_y1 || py >= clip_y2 {
-                                return;
-                            }
-                        }
-                        
-                        if alpha > 0.0 {
-                            let dst_idx = (py as usize) * (pixmap_width as usize) + (px as usize);
-                            let dst_idx_bytes = dst_idx * 4;
-
-                            let blend_alpha = alpha;
-
-                            pixmap_data[dst_idx_bytes] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes] as f32 + blend_alpha * color.red as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 1] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 1] as f32 + blend_alpha * color.green as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 2] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 2] as f32 + blend_alpha * color.blue as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 3] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 3] as f32 + blend_alpha * color.alpha as f32) as u8;
+            for row in 0..h as i32 {
+                let draw_y = base_y + row;
+                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+                    continue;
+                }
+                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                    if draw_y < clip_y1 || draw_y >= clip_y2 {
+                        continue;
+                    }
+                }
+                for col in 0..w as i32 {
+                    let draw_x = base_x + col;
+                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
+                        continue;
+                    }
+                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                        if draw_x < clip_x1 || draw_x >= clip_x2 {
+                            continue;
                         }
                     }
-                });
-            }
 
-            x += scaled_font.h_advance(glyph_id);
-        }
+                    if ca == 0 {
+                        continue;
+                    }
+
+                    let dst_idx = (draw_y as usize) * (pixmap_width as usize) + (draw_x as usize);
+                    let dst_idx_bytes = dst_idx * 4;
+
+                    let blend_alpha = ca as f32 / 255.0;
+                    pixmap_data[dst_idx_bytes] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes] as f32 + blend_alpha * cr as f32) as u8;
+                    pixmap_data[dst_idx_bytes + 1] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 1] as f32 + blend_alpha * cg as f32) as u8;
+                    pixmap_data[dst_idx_bytes + 2] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 2] as f32 + blend_alpha * cb as f32) as u8;
+                    pixmap_data[dst_idx_bytes + 3] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 3] as f32 + blend_alpha * ca as f32) as u8;
+                }
+            }
+        });
     }
 
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
@@ -547,17 +555,26 @@ impl Render for TinySkiaRender {
     }
 
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
-        let font = self.font.read().unwrap();
-        if let Some(f) = font.as_ref() {
-            let scaled_font = f.as_scaled(font_size);
-            let mut width = 0.0;
-            for c in text.chars() {
-                let glyph_id = scaled_font.glyph_id(c);
-                width += scaled_font.h_advance(glyph_id);
+        let line_height = font_size * 1.2;
+        let metrics = Metrics::new(font_size, line_height);
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut font_system);
+        buffer.set_size(None, None);
+
+        let attrs = Attrs::new();
+        buffer.set_text(text, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        let mut max_width = 0.0f32;
+        for run in buffer.layout_runs() {
+            let run_width = run.line_w;
+            if run_width > max_width {
+                max_width = run_width;
             }
-            return width;
         }
-        (text.len() as f32) * font_size * 0.6
+        if max_width > 0.0 { max_width } else { (text.len() as f32) * font_size * 0.6 }
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {

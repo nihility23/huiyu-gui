@@ -192,7 +192,7 @@ impl List {
             _ => self.x + 10.0,
         };
 
-        let text_y = item_y + height / 2.0 + font_size * 0.35;
+        let text_y = item_y + (height - font_size) / 2.0;
 
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
@@ -224,7 +224,7 @@ impl List {
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
         let text_x = self.x + (width - text.len() as f32 * font_size * 0.6) / 2.0;
-        let text_y = item_y + height / 2.0 + font_size * 0.35;
+        let text_y = item_y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
@@ -344,7 +344,7 @@ impl Widget for List {
 
                 let text = Text::new(
                     (self.x + 10.0) as i32,
-                    (item_y + self.item_height / 2.0 + 4.0) as i32,
+                    (item_y + (self.item_height - 14.0) / 2.0) as i32,
                     i.to_string(),
                 ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));

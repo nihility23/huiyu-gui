@@ -279,9 +279,9 @@ impl Label {
         };
         
         let text_y = match self.v_align {
-            VAlign::Top => self.y + text_height * 0.85,
-            VAlign::Center => self.y + self.height / 2.0 + text_height * 0.35,
-            VAlign::Bottom => self.y + self.height - text_height * 0.15,
+            VAlign::Top => self.y,
+            VAlign::Center => self.y + (self.height - text_height) / 2.0,
+            VAlign::Bottom => self.y + self.height - text_height,
         };
 
         if matches!(self.font_weight, FontWeight::Bold) {
@@ -311,9 +311,9 @@ impl Label {
         let total_text_height = lines.len() as f32 * line_height;
         
         let start_y = match self.v_align {
-            VAlign::Top => self.y + self.font_size * 0.85,
-            VAlign::Center => self.y + (self.height - total_text_height) / 2.0 + self.font_size * 0.85,
-            VAlign::Bottom => self.y + self.height - total_text_height + self.font_size * 0.85,
+            VAlign::Top => self.y,
+            VAlign::Center => self.y + (self.height - total_text_height) / 2.0,
+            VAlign::Bottom => self.y + self.height - total_text_height,
         };
 
         for (i, line) in lines.iter().enumerate() {

@@ -271,7 +271,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             let text_x = self.x + box_size + 8.0;
             let font_size = self.font_size;
             let box_center_y = box_y + box_size / 2.0;
-            let text_y = box_center_y + font_size / 2.0 - 2.0;
+            let text_y = box_center_y - font_size / 2.0;
             let text_color = Color::rgb(220, 220, 220);
             
             let weight = match self.font_weight.to_lowercase().as_str() {

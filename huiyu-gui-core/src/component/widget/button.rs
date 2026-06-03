@@ -180,7 +180,7 @@ impl Button {
             Color::rgb(255, 255, 255)
         };
         let text_x = self.x + (self.width - render.get_text_width(&self.label, self.font_size)) / 2.0;
-        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
+        let text_y = self.y + (self.height - self.font_size) / 2.0;
         let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
             .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));

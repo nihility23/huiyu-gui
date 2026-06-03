@@ -215,7 +215,7 @@ impl Widget for RadioGroup {
             }
 
             let text_x = cx + self.radio_size + 8.0;
-            let text_y = cy + self.font_size * 0.35;
+            let text_y = cy - self.font_size / 2.0;
             let text_color = if is_selected {
                 Color::rgb(230, 230, 230)
             } else {
