@@ -28,6 +28,8 @@ pub struct TinySkiaRender {
     font_system: Mutex<FontSystem>,
     swash_cache: Mutex<SwashCache>,
     layers: RwLock<Vec<Layer>>,
+    /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)
+    clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
 }
 
 impl TinySkiaRender {
@@ -52,6 +54,7 @@ impl TinySkiaRender {
             font_system: Mutex::new(font_system),
             swash_cache: Mutex::new(swash_cache),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
+            clip_stack: RwLock::new(vec![]),
         }
     }
 
@@ -303,8 +306,8 @@ impl TinySkiaRender {
         // 将逻辑像素的clip_rect转为物理像素
         let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
             let sf = self.scale_factor;
-            ((rect.get_x() * sf) as i32, (rect.get_y() * sf) as i32, 
-             ((rect.get_x() + rect.get_width()) * sf) as i32, 
+            ((rect.get_x() * sf) as i32, (rect.get_y() * sf) as i32,
+             ((rect.get_x() + rect.get_width()) * sf) as i32,
              ((rect.get_y() + rect.get_height()) * sf) as i32)
         });
 
@@ -386,7 +389,6 @@ impl TinySkiaRender {
         let transform = self.scale_transform();
         let clip = if let Some(rect) = &draw_attr.clip_mask {
             let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
-            // clip_rect也是逻辑像素，需要转为物理像素
             let sf = self.scale_factor;
             let clip_path = PathBuilder::from_rect(
                 tiny_skia::Rect::from_xywh(
@@ -538,8 +540,20 @@ impl TinySkiaRender {
 }
 
 impl Render for TinySkiaRender {
-    fn draw_shape(&mut self, shape: Shape) {
+    fn draw_shape(&mut self, mut shape: Shape) {
         tracing::debug!("TinySkiaRender::draw_shape called");
+
+        // 将当前全局裁剪区域烘焙到该 shape 的 DrawAttr.clip_mask 中
+        // 因为渲染是缓冲式的（先收集后批量绘制），运行时 clip 状态在绘制时已失效
+        let clip_rect = self.clip_stack.read().ok().and_then(|s| {
+            s.last().map(|&(cx, cy, cw, ch)| (cx, cy, cw, ch))
+        });
+        if let Some((cx, cy, cw, ch)) = clip_rect {
+            use huiyu_gui_graphics::rect::Rect;
+            let clip = Rect::new(cx as f32, cy as f32, cw as f32, ch as f32);
+            shape = shape.with_clip(clip);
+        }
+
         if let Ok(mut layers) = self.layers.write() {
             if !layers.is_empty() {
                 layers[0].shapes.push(shape);
@@ -646,6 +660,18 @@ impl Render for TinySkiaRender {
             }
         } else {
             tracing::error!("Failed to read pixmap");
+        }
+    }
+
+    fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        if let Ok(mut stack) = self.clip_stack.write() {
+            stack.push((x, y, width, height));
+        }
+    }
+
+    fn pop_clip(&mut self) {
+        if let Ok(mut stack) = self.clip_stack.write() {
+            stack.pop();
         }
     }
 

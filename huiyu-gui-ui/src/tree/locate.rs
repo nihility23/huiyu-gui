@@ -440,6 +440,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             Some(AttrValue::MatchParent) => {
                 match_parent_count_x += 1;
             }
+            Some(AttrValue::WrapContent) => {
+                let content_size = calculate_content_size(child, "width");
+                fixed_width += content_size;
+                debug!("DEBUG [{}] Child {}: width=WrapContent, content_size={}, added to fixed_width", depth, child.tag, content_size);
+            }
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     total_weight_x += w;
@@ -472,6 +477,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             Some(AttrValue::MatchParent) => {
                 match_parent_count_y += 1;
                 debug!("DEBUG [{}] Child {}: height=MatchParent, match_parent_count_y={}", depth, child.tag, match_parent_count_y);
+            }
+            Some(AttrValue::WrapContent) => {
+                let content_size = calculate_content_size(child, "height");
+                fixed_height += content_size;
+                debug!("DEBUG [{}] Child {}: height=WrapContent, content_size={}, added to fixed_height", depth, child.tag, content_size);
             }
             _ => {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
@@ -577,6 +587,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                          depth, child.tag, is_vertical, w);
                 w
             }
+            Some(AttrValue::WrapContent) => {
+                let w = calculate_content_size(child, "width");
+                debug!("DEBUG [{}] Child {}: width=WrapContent, result={}", depth, child.tag, w);
+                w
+            }
             _ => calculate_content_size(child, "width"),
         };
         
@@ -613,6 +628,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                     available_height_without_border.max(0.0)
                 };
                 debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, result={}", depth, child.tag, is_vertical, h);
+                h
+            }
+            Some(AttrValue::WrapContent) => {
+                let h = calculate_content_size(child, "height");
+                debug!("DEBUG [{}] Child {}: height=WrapContent, result={}", depth, child.tag, h);
                 h
             }
             _ => {
@@ -1005,6 +1025,15 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             } else {
                 let content_height = item_count as f32 * item_height;
                 content_height.max(100.0) + margins.1 + margins.3
+            }
+        }
+        "Select" => {
+            // Select wrap_content: font_size + vertical_padding * 2
+            let vertical_padding = 8.0;
+            if dimension == "width" {
+                150.0 + margins.0 + margins.2
+            } else {
+                font_size + vertical_padding * 2.0 + margins.1 + margins.3
             }
         }
         _ => {

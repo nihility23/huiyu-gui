@@ -13,6 +13,6 @@ fn main() {
     tracing::info!("Starting Huiyu GUI Example");
     
     let app = Application::new();
-    app.set_start_view("login");
+    app.set_start_view("labelw");
     app.run();
 }

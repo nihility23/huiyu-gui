@@ -357,9 +357,12 @@ impl WidgetFactory {
             
             for (field_name, widget_id) in &options_bindings {
                 if let Some(options) = v.get_select_options(field_name) {
+                    tracing::debug!("get_select_options('{}') returned {} options for widget id={}", field_name, options.len(), widget_id);
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
                     tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                } else {
+                    tracing::debug!("get_select_options('{}') returned None for widget id={}", field_name, widget_id);
                 }
             }
         }
@@ -822,9 +825,9 @@ impl WidgetFactory {
                 }
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" {
+                    if attr_name == "options" || attr_name == "data" {
                         options_bindings.insert(field_name.clone(), layout.id);
-                        tracing::debug!("Registered options binding: {} -> widget id={}", field_name, layout.id);
+                        tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
                     } else {
                         bindings.insert(field_name.clone(), layout.id);
                         reverse_bindings.insert(layout.id, field_name.clone());
@@ -851,6 +854,9 @@ impl WidgetFactory {
             if component.tag == "Window" || component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" {
                 continue;
             }
+            
+            tracing::debug!("render_widgets_recursive: tag={}, id={}, x={}, y={}, w={}, h={}", 
+                component.tag, layout.id, layout.x, layout.y, layout.width, layout.height);
             
             if let Some(widget_ptr) = registry.get(layout.id) {
                 if let Ok(widget) = widget_ptr.lock() {

@@ -146,7 +146,7 @@ pub enum InnerEvent {
     MouseMoveEvent(WindowId, Pos),
     MouseEnterEvent(WindowId, Pos),
     MouseLeaveEvent(WindowId),
-    MouseWheelEvent(WindowId, f32, f32),
+    MouseWheelEvent(WindowId, f32, f32, f32, f32),
     
     TouchStartEvent(WindowId, Vec<TouchPoint>),
     TouchMoveEvent(WindowId, Vec<TouchPoint>),

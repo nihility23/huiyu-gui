@@ -36,7 +36,6 @@ pub struct Select {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub item_height: f32,
 
     pub options: Vec<SelectOption>,
     pub selected_index: usize,
@@ -50,14 +49,16 @@ pub struct Select {
     pub border_radius: f32,
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
-    pub dpi: f32,
+    pub font_size: f32,
 }
 
 impl Select {
+    const FONT_SIZE: f32 = 14.0;
+    const VERTICAL_PADDING: f32 = 8.0;
+
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
-            item_height: 24.0,
             options: Vec::new(),
             selected_index: 0,
             is_expanded: false,
@@ -70,8 +71,18 @@ impl Select {
             border_radius: 0.0,
             border_width: None,
             border_color: None,
-            dpi: 96.0,
+            font_size: Self::FONT_SIZE,
         }
+    }
+
+    /// wrap_content模式：高度由字体大小+内边距决定
+    pub fn wrap_content_height(&self) -> f32 {
+        self.font_size + Self::VERTICAL_PADDING * 2.0
+    }
+
+    /// 下拉选项高度：主体高度的80%
+    pub fn dropdown_item_height(&self) -> f32 {
+        self.wrap_content_height() * 0.8
     }
 
     pub fn add_option(&mut self, label: &str, value: &str) {
@@ -137,12 +148,12 @@ impl Select {
 
 impl Clickable for Select {
     fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
-        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        let display_h = self.wrap_content_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
 
-        tracing::debug!("Select handle_mouse_click: mx={}, my={}, x={}, y={}, w={}, h={}, display_h={}, in_main={}", 
-            mx, my, self.x, self.y, self.width, self.height, display_h, in_main);
+        tracing::debug!("Select handle_mouse_click: mx={}, my={}, x={}, y={}, w={}, display_h={}, in_main={}", 
+            mx, my, self.x, self.y, self.width, display_h, in_main);
 
         if in_main {
             self.is_focused = true;
@@ -153,7 +164,7 @@ impl Clickable for Select {
         }
 
         if self.is_expanded {
-            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+            let item_h = self.dropdown_item_height();
             let list_y = self.y + display_h;
             let list_height = (self.options.len() as f32) * item_h;
 
@@ -188,15 +199,16 @@ impl Clickable for Select {
 
 impl Hoverable for Select {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
-        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        let display_h = self.wrap_content_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
 
+        let item_h = self.dropdown_item_height();
+        let list_y = self.y + display_h;
+        let list_height = (self.options.len() as f32) * item_h;
+
         // 更新主体 hover 状态
         self.is_hovered = in_main || (self.is_expanded && {
-            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
-            let list_y = self.y + display_h;
-            let list_height = (self.options.len() as f32) * item_h;
             mx >= self.x && mx <= self.x + self.width
                 && my >= list_y && my <= list_y + list_height
         });
@@ -205,10 +217,6 @@ impl Hoverable for Select {
             self.hovered_index = None;
             return;
         }
-
-        let item_h = if self.height > 0.0 { self.height } else { self.item_height };
-        let list_y = self.y + display_h;
-        let list_height = (self.options.len() as f32) * item_h;
 
         if mx >= self.x && mx <= self.x + self.width
             && my >= list_y && my <= list_y + list_height {
@@ -246,8 +254,7 @@ impl Widget for Select {
     }
 
     fn get_size(&self) -> (f32, f32) {
-        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
-        (self.width, display_h)
+        (self.width, self.wrap_content_height())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -275,7 +282,7 @@ impl Select {
         use huiyu_gui_ui::style::unit::Unit;
         use crate::component::widget::widget_trait::parse_color;
 
-        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        let display_h = self.wrap_content_height();
 
         // 主体背景色
         let bg_color = if self.is_hovered {
@@ -347,35 +354,34 @@ impl Select {
             render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
         }
 
+        // 选中项文本
         if !self.options.is_empty() {
-            let display_h = if self.height > 0.0 { self.height } else { self.item_height };
-            let font_size = 14.0;
             let text = Text::new(
                 (self.x + 10.0) as i32,
-                (self.y + (display_h - font_size) / 2.0) as i32,
+                (self.y + (display_h - self.font_size) / 2.0) as i32,
                 self.options[self.selected_index].label.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+            ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        let display_h = if self.height > 0.0 { self.height } else { self.item_height };
+        // 下拉箭头 - 垂直居中
         let arrow_x = self.x + self.width - 20.0;
-        let arrow_y = self.y + display_h / 2.0 + 4.0;
+        let arrow_y = self.y + (display_h - self.font_size) / 2.0;
         let arrow_color = Color::rgb(220, 220, 225);
 
-        // Use Unicode triangle characters for smooth anti-aliased arrows
         let arrow_char = if !self.is_expanded { "▼" } else { "▲" };
         let arrow_text = Text::new(
             arrow_x as i32,
             arrow_y as i32,
             arrow_char.to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
 
+        // 展开的下拉列表
         if self.is_expanded {
-            let item_h = if self.height > 0.0 { self.height } else { self.item_height };
+            let item_h = self.dropdown_item_height();
             let list_y = self.y + display_h;
             let list_height = (self.options.len() as f32) * item_h;
 
@@ -410,12 +416,11 @@ impl Select {
                     render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                 }
 
-                let font_size = 14.0;
                 let text = Text::new(
                     (self.x + 10.0) as i32,
-                    (option_y + (item_h - font_size) / 2.0) as i32,
+                    (option_y + (item_h - self.font_size) / 2.0) as i32,
                     option.label.clone(),
-                ).with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+                ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }

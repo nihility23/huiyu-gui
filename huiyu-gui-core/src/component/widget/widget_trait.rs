@@ -133,8 +133,8 @@ impl WidgetRegistry {
                 if let Some(widget_ptr) = self.widgets.get(&select_id) {
                     if let Ok(widget) = widget_ptr.lock() {
                         let select = widget.as_any().downcast_ref::<crate::component::widget::select::Select>().unwrap();
-                        let display_h = if select.height > 0.0 { select.height } else { select.item_height };
-                        let list_height = (select.options.len() as f32) * select.item_height;
+                        let display_h = select.wrap_content_height();
+                        let list_height = (select.options.len() as f32) * select.dropdown_item_height();
                         let total_height = display_h + list_height;
                         (select.x, select.y, select.width, total_height)
                     } else {
@@ -256,8 +256,9 @@ impl WidgetRegistry {
                             }
                         }
                         
-                        let item_h = if select.height > 0.0 { select.height } else { select.item_height };
-                        let list_y = select.y + if select.height > 0.0 { select.height } else { select.item_height };
+                        let display_h = select.wrap_content_height();
+                        let item_h = select.dropdown_item_height();
+                        let list_y = select.y + display_h;
                         let list_height = (select.options.len() as f32) * item_h;
                         
                         for (other_id, other_widget) in self.widgets.iter() {
@@ -269,7 +270,7 @@ impl WidgetRegistry {
                                 let (ow, oh) = ow.get_size();
                                 if ox < select.x + select.width && ox + ow > select.x
                                     && oy < list_y + list_height && oy + oh > list_y {
-                                    drop(ow);
+                                    let _ = ow;
                                     self.dirty_widgets.insert(*other_id);
                                 }
                             }
@@ -354,6 +355,10 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                            list.handle_mouse_pressed(x, y);
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -380,13 +385,20 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
                         if let Some(selected_text) = input.end_drag_selection() {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Select, *id).with_value(selected_text));
                         }
+                    }
+                }
+
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    if list.is_scrolling() {
+                        list.handle_mouse_released();
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -402,6 +414,13 @@ impl WidgetRegistry {
                         if input.update_drag_selection(x, render) {
                             self.dirty_widgets.insert(*id);
                         }
+                    }
+                }
+
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    if list.is_scrolling() {
+                        list.handle_mouse_drag(y);
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -498,7 +517,7 @@ impl WidgetRegistry {
                 
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     let was_hovered = select.is_hovered;
-                    let display_h = if select.height > 0.0 { select.height } else { select.item_height };
+                    let display_h = select.wrap_content_height();
                     let is_hovered = x >= select.x && x <= select.x + select.width
                         && y >= select.y && y <= select.y + display_h;
                     if was_hovered != is_hovered {
@@ -603,6 +622,21 @@ impl WidgetRegistry {
         }
     }
 
+    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    let (wx, wy) = (list.x, list.y);
+                    let (ww, wh) = (list.width, list.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        list.scroll_by(delta_y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn handle_ime_preedit(&mut self, text: Option<String>) {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -658,6 +692,12 @@ impl WidgetRegistry {
                 }
                 if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
                     radio.set_options(options.clone());
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    tracing::debug!("set_select_options called for List with {} options", options.len());
+                    list.set_item_count(options.len());
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
@@ -1034,8 +1074,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             select.set_options(options);
 
-            select.dpi = dpi;
-
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 select.background_color = Some(bg_color);
             }
@@ -1065,8 +1103,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
-            list.dpi = dpi;
-
             if let Some(item_count) = get_attr_float(component, "item-count") {
                 list.set_item_count(item_count as usize);
             } else if let Some(item_count) = get_attr_float(component, "count") {
@@ -1078,6 +1114,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
 
             if let Some(bg_color) = get_attr_color(component, "background-color") {
+                tracing::debug!("List background_color set to: {:?}", bg_color);
                 list.background_color = Some(bg_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -1098,8 +1135,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
 
             for child in &component.children {
+                tracing::debug!("List child tag: {}", child.tag);
                 if child.tag == "ListItemLayout" {
+                    tracing::debug!("Found ListItemLayout with {} children", child.children.len());
                     if let Some(inner) = child.children.first() {
+                        tracing::debug!("Setting inner template: {}", inner.tag);
                         list.set_item_layout_template(inner.clone());
                     } else {
                         list.set_item_layout_template(child.clone());

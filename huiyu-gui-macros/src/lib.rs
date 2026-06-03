@@ -566,7 +566,13 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => {
+                    // Vec types are not parsed from UI bindings
+                }
+            }
+        } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
             quote! {
                 #field_name_str => {
                     self.#field_name = Some(value.to_string());
@@ -576,12 +582,6 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             quote! {
                 #field_name_str => {
                     self.#field_name = value.to_string();
-                }
-            }
-        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
-            quote! {
-                #field_name_str => {
-                    // Vec types are not parsed from UI bindings
                 }
             }
         } else {
@@ -599,17 +599,17 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => None,
+            }
+        } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
             quote! {
                 #field_name_str => self.#field_name.clone(),
             }
         } else if ty_str.contains("String") {
             quote! {
                 #field_name_str => Some(self.#field_name.clone()),
-            }
-        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
-            quote! {
-                #field_name_str => None,
             }
         } else {
             quote! {
@@ -622,11 +622,23 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+        if (ty_str.contains("Vec <") || ty_str.contains("Vec<"))
+            && !ty_str.contains("Vec < String >") && !ty_str.contains("Vec<String>")
+        {
             quote! {
                 #field_name_str => {
                     let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else if ty_str.contains("Vec < String >") || ty_str.contains("Vec<String>") {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .enumerate()
+                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
                         .collect();
                     Some(opts)
                 }
@@ -776,11 +788,23 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+        if (ty_str.contains("Vec <") || ty_str.contains("Vec<"))
+            && !ty_str.contains("Vec < String >") && !ty_str.contains("Vec<String>")
+        {
             quote! {
                 #field_name_str => {
                     let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else if ty_str.contains("Vec < String >") || ty_str.contains("Vec<String>") {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .enumerate()
+                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
                         .collect();
                     Some(opts)
                 }

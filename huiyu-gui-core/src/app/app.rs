@@ -3,7 +3,6 @@
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::{Event, InnerEvent, Pos, UiMessage};
-use crate::ui::view::View;
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -13,6 +12,7 @@ use huiyu_gui_ui::tree::locate::WindowDefinition;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
+use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, warn};
@@ -527,6 +527,27 @@ impl Application {
                     }
                 }
             }
+            InnerEvent::MouseWheelEvent(_, x, y, delta_x, delta_y) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                        }
+                    }
+
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             _ => {}
         }
     }
@@ -954,6 +975,17 @@ impl ApplicationHandler<UserEvent> for Application {
                     if let Some(sender) = &self.ui_sender {
                         let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key)));
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, phase: _, device_id: _ } => {
+                let wid: u64 = window_id.into();
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 30.0, y * 30.0),
+                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
+                };
+                let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
+                if let Some(sender) = &self.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, delta_x, delta_y)));
                 }
             }
             WindowEvent::Ime(ime_event) => {

@@ -11,13 +11,13 @@ Window {
 
         Select{
             width: match_parent
-            height: 80px
+            height: wrap_content
             font-size: 16px
             options: {{options}}
         }
         Label{
             text:"标签"
-            font-size: 20px
+            font-size: 20pt
             color: red
             h-align: center
             v-align: center
@@ -28,7 +28,7 @@ Window {
         }
         Label{
             text:"标签"
-            font-size: 26px
+            font-size: 26pt
             color: red
             h-align: left
             v-align: top
@@ -40,7 +40,7 @@ Window {
         }
         Label{
             text:"标签"
-            font-size: 26px
+            font-size: 26pt
             color: red
             h-align: right
             v-align: top
@@ -52,14 +52,15 @@ Window {
         }
         List{
             text:"标签"
-            font-size: 26px
+            font-size: 26pt
             color: red
             h-align: left
             v-align: bottom
-            background-color: yellow
+            background-color: #00ffff
             width: match_parent
             height: 0
             weight: 1
+            data:{{data}}
             ListItemLayout{
                 HLayout{
                     height:50px
@@ -69,7 +70,7 @@ Window {
                         height:match_parent
                         width:100px
                     }
-                    Botton{
+                    Button{
                         text:"点击"
                         height:match_parent
                         width:match_parent
