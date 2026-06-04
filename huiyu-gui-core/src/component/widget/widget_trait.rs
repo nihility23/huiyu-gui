@@ -356,7 +356,30 @@ impl WidgetRegistry {
                             }
                         }
                         if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                            list.handle_mouse_pressed(x, y);
+                            if let Some(clicked_index) = list.handle_mouse_pressed(x, y) {
+                                // List item 被点击，发出带索引和数据的 Click 事件
+                                let item_data = list.get_item_display_value(clicked_index);
+                                let data_str = item_data.clone().unwrap_or_default();
+                                let cloned_any = list.get_item_cloned_any(clicked_index);
+                                let mut event = Event::new(EventType::Click, *id)
+                                    .with_item(clicked_index, data_str.clone());
+                                if let Some(any) = cloned_any {
+                                    event = event.with_item_any(any);
+                                }
+                                events.push(event);
+
+                                // 检测是否点击了模板中的子组件（如带 @click 的 Button）
+                                if let Some((handler_name, _, _, _, _)) = list.get_clicked_child(x, y, clicked_index) {
+                                    // 子组件被点击，额外发出一个事件，value 中携带子组件的 handler 名
+                                    let mut child_event = Event::new(EventType::Click, *id)
+                                        .with_item(clicked_index, data_str)
+                                        .with_value(handler_name);
+                                    if let Some(any) = list.get_item_cloned_any(clicked_index) {
+                                        child_event = child_event.with_item_any(any);
+                                    }
+                                    events.push(child_event);
+                                }
+                            }
                             self.dirty_widgets.insert(*id);
                         }
                     }
@@ -693,6 +716,20 @@ impl WidgetRegistry {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     tracing::debug!("set_select_options called for List with {} options", options.len());
                     list.set_item_count(options.len());
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 为 List 组件设置数据，支持 Vec<基础类型/String/impl FieldGettable>
+    pub fn set_list_data<T: crate::component::widget::list::ListItemData + 'static>(&mut self, widget_id: u64, items: Vec<T>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.set_data(items);
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }

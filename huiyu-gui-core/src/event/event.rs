@@ -86,12 +86,33 @@ impl EventType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Event {
     pub event_type: EventType,
     pub widget_id: u64,
     pub value: Option<Value>,
     pub old_value: Option<Value>,
+    /// List/Radio/Select 等组件点击时的项索引
+    pub item_index: Option<usize>,
+    /// List 绑定数据时，被点击项的数据值（display_value）
+    pub item_data: Option<String>,
+    /// List 绑定数据时，被点击项的完整数据（用于回调传参 downcast 为具体结构体）
+    pub item_data_any: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+// 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
+impl Clone for Event {
+    fn clone(&self) -> Self {
+        Self {
+            event_type: self.event_type.clone(),
+            widget_id: self.widget_id,
+            value: self.value.clone(),
+            old_value: self.old_value.clone(),
+            item_index: self.item_index,
+            item_data: self.item_data.clone(),
+            item_data_any: None,
+        }
+    }
 }
 
 impl Event {
@@ -101,6 +122,9 @@ impl Event {
             widget_id,
             value: None,
             old_value: None,
+            item_index: None,
+            item_data: None,
+            item_data_any: None,
         }
     }
 
@@ -124,12 +148,38 @@ impl Event {
         self
     }
 
+    /// 设置 List/Radio/Select 等组件的项索引和数据值
+    pub fn with_item(mut self, index: usize, data: impl Into<String>) -> Self {
+        self.item_index = Some(index);
+        self.item_data = Some(data.into());
+        self
+    }
+
+    pub fn with_item_index(mut self, index: usize) -> Self {
+        self.item_index = Some(index);
+        self
+    }
+
+    pub fn with_item_data(mut self, data: impl Into<String>) -> Self {
+        self.item_data = Some(data.into());
+        self
+    }
+
+    /// 设置 List 绑定数据的完整 Any 值（用于回调 downcast 为具体结构体）
+    pub fn with_item_any(mut self, data: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        self.item_data_any = Some(data);
+        self
+    }
+
     pub fn with_value_cloned(&self) -> Self {
         Self {
             event_type: self.event_type,
             widget_id: self.widget_id,
             value: self.value.clone(),
             old_value: self.old_value.clone(),
+            item_index: self.item_index,
+            item_data: self.item_data.clone(),
+            item_data_any: None,
         }
     }
 }

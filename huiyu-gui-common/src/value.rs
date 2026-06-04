@@ -1,3 +1,5 @@
+use std::fmt::Debug;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Bool(bool),
@@ -17,6 +19,28 @@ pub enum Value {
     F64(f64),
     Char(char),
     String(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemValue<T> where T: Clone +Debug{
+    Value(Value),
+    Struct(T)
+}
+
+impl<T: std::clone::Clone+ Debug> ItemValue<T>{
+    pub fn as_struct(&self)->Option<T>{
+        match self {
+            ItemValue::Struct(v) => Some(v.clone()),
+            _ => None
+        }
+    }
+
+    pub fn as_value(&self)->Option<Value>{
+        match self {
+            ItemValue::Value(v) => Some(v.clone()),
+            _ => None
+        }
+    }
 }
 
 impl Value {

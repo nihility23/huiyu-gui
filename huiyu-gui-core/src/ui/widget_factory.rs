@@ -210,12 +210,24 @@ impl ViewRegistry {
 
     pub async fn trigger_event_with_callback(&self, view_id: ViewId, event: Event) -> bool {
         if let Some(view_info) = self.views.get(&view_id) {
-            if let Some(handler_name) = view_info.get_callback_handler(event.widget_id, event.event_type) {
+            // 优先通过 (widget_id, event_type) 查找注册的回调
+            let mut handler_name: Option<String> = view_info.get_callback_handler(event.widget_id, event.event_type)
+                .map(|s| s.clone());
+            // 兜底：List 子组件点击时，handler 名存储在 event.value 中
+            if handler_name.is_none() {
+                if let Some(ref value) = event.value {
+                    if let Some(s) = value.as_str() {
+                        handler_name = Some(s.to_string());
+                    }
+                }
+            }
+
+            if let Some(handler_name) = handler_name {
                 if let Some(view_ref) = view_info.get_view_ref() {
                     let mut view = view_ref.lock().await;
-                    tracing::info!("Triggering {:?} handler '{}' for widget {} with value {:?}",
-                        event.event_type, handler_name, event.widget_id, event.value);
-                    view.handle_callback(handler_name, &event).await;
+                    tracing::info!("Triggering {:?} handler '{}' for widget {} with item {:?}",
+                        event.event_type, handler_name, event.widget_id, event.item_index);
+                    view.handle_callback(&handler_name, &event).await;
                     return true;
                 }
             }

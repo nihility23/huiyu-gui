@@ -13,6 +13,84 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use crate::component::widget::widget_trait::{Widget, Clickable};
 use crate::operation::hoverable::Hoverable;
 
+/// List 数据项的统一访问接口
+/// 支持基础类型、String、以及实现了 get_field(&self, &str) -> Option<Value> 的结构体
+pub trait ListItemData: Send + Sync + 'static {
+    /// 按字段名获取值，返回字符串表示
+    fn get_value(&self, field_name: &str) -> Option<String>;
+    /// 获取默认显示值（当模板中未指定字段名时使用）
+    fn display_value(&self) -> String;
+    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
+}
+
+// 基础类型的 ListItemData 实现：字段名为空或 "value" 时返回自身字符串值
+macro_rules! impl_list_item_for_primitive {
+    ($($t:ty),*) => {
+        $(
+            impl ListItemData for $t {
+                fn get_value(&self, field_name: &str) -> Option<String> {
+                    if field_name.is_empty() || field_name == "value" {
+                        Some(self.to_string())
+                    } else {
+                        None
+                    }
+                }
+                fn display_value(&self) -> String { self.to_string() }
+                fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+            }
+        )*
+    };
+}
+
+impl_list_item_for_primitive!(bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, char);
+
+impl ListItemData for str {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.to_string())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.to_string() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.to_string()) }
+}
+
+impl ListItemData for String {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.clone())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.clone() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+}
+
+/// 为实现了 get_field(&self, &str) -> Option<Value> 的类型提供 blanket impl
+/// 覆盖 FieldAccessor derive 宏生成的 get_field 方法
+pub trait FieldGettable {
+    fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value>;
+}
+
+impl<T> ListItemData for T
+where
+    T: FieldGettable + Send + Sync + Clone + 'static,
+{
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        self.get_field_value(field_name).map(|v: huiyu_gui_common::Value| v.to_string())
+    }
+    fn display_value(&self) -> String {
+        self.get_field_value("value")
+            .or_else(|| self.get_field_value(""))
+            .map(|v: huiyu_gui_common::Value| v.to_string())
+            .unwrap_or_default()
+    }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SelectionMode {
     None,
@@ -29,6 +107,9 @@ pub struct List {
     pub item_count: usize,
     pub item_height: f32,
     item_layout_template: Option<Component>,
+
+    /// 绑定的数据项，支持基础类型、String、impl FieldGettable
+    data: Vec<Box<dyn ListItemData>>,
 
     pub selection_mode: SelectionMode,
     selected_index: Option<usize>,
@@ -57,6 +138,7 @@ impl List {
             item_count: 0,
             item_height: 50.0,
             item_layout_template: None,
+            data: Vec::new(),
             selection_mode: SelectionMode::Single,
             selected_index: None,
             scroll_offset: 0.0,
@@ -72,6 +154,24 @@ impl List {
             border_radius: 0.0,
             hover_bg_color: None,
         }
+    }
+
+    /// 设置 List 数据，支持 Vec<基础类型/String/impl FieldGettable>
+    /// 基础类型和 String 通过 value 字段访问，FieldGettable 通过字段名访问
+    pub fn set_data<T: ListItemData + 'static>(&mut self, items: Vec<T>) {
+        self.item_count = items.len();
+        self.data = items.into_iter().map(|item| Box::new(item) as Box<dyn ListItemData>).collect();
+    }
+
+    /// 清空数据
+    pub fn clear_data(&mut self) {
+        self.item_count = 0;
+        self.data.clear();
+    }
+
+    /// 获取指定索引的数据项的指定字段值
+    fn get_item_value(&self, index: usize, field_name: &str) -> Option<String> {
+        self.data.get(index).and_then(|item| item.get_value(field_name))
     }
 
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
@@ -110,8 +210,62 @@ impl List {
         self.selected_index
     }
 
-    fn resolve_index_var(text: &str, index: usize) -> String {
-        text.replace("$index", &index.to_string())
+    /// 解析模板文本中的变量插值：
+    /// - $index / {{index}} → 当前项索引
+    /// - {{field_name}}  → 数据项的字段值（需要先调用 set_data 绑定数据）
+    fn resolve_template(&self, text: &str, index: usize) -> String {
+        let mut result = text.to_string();
+        // 替换索引变量
+        result = result.replace("$index", &index.to_string());
+        result = result.replace("{{index}}", &index.to_string());
+        // 替换数据字段 {{field_name}}
+        if !self.data.is_empty() {
+            result = Self::resolve_field_vars(&result, index, &self.data);
+        }
+        result
+    }
+
+    /// 手动解析 {{field_name}} 模式并替换为数据值
+    fn resolve_field_vars(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+
+        while let Some(c) = chars.next() {
+            if c == '{' && chars.peek() == Some(&'{') {
+                // 开始匹配 {{...}}
+                chars.next(); // consume second '{'
+                let mut field_name = String::new();
+                let mut found_end = false;
+                while let Some(c) = chars.next() {
+                    if c == '}' && chars.peek() == Some(&'}') {
+                        chars.next(); // consume second '}'
+                        found_end = true;
+                        break;
+                    }
+                    field_name.push(c);
+                }
+                if found_end && !field_name.is_empty() {
+                    if let Some(item) = data.get(index) {
+                        if let Some(value) = item.get_value(&field_name) {
+                            result.push_str(&value);
+                            continue;
+                        }
+                    }
+                    // 未找到数据，保留原始文本
+                    result.push_str("{{");
+                    result.push_str(&field_name);
+                    result.push('}');
+                    result.push('}');
+                } else {
+                    result.push('{');
+                    result.push('{');
+                    result.push_str(&field_name);
+                }
+            } else {
+                result.push(c);
+            }
+        }
+        result
     }
 
     /// 计算HLayout中每个子组件的水平位置和宽度
@@ -209,7 +363,7 @@ impl List {
                 _ => None,
             })
             .unwrap_or_default();
-        let text = Self::resolve_index_var(&raw_text, index);
+        let text = self.resolve_template(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
@@ -250,7 +404,7 @@ impl List {
                 _ => None,
             })
             .unwrap_or_default();
-        let text = Self::resolve_index_var(&raw_text, index);
+        let text = self.resolve_template(&raw_text, index);
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
@@ -371,8 +525,9 @@ impl List {
         let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
         let total_height = count as f32 * self.item_height;
         if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
-            let scrollbar_y = self.y + (self.scroll_offset / total_height) * (self.height - scrollbar_height);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
             Some((self.x + self.width - 8.0, scrollbar_y, scrollbar_height))
         } else {
             None
@@ -387,12 +542,72 @@ impl List {
         }
     }
 
-    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) {
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<usize> {
         if self.is_point_on_scrollbar(mx, my) {
             self.is_dragging_scrollbar = true;
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset = self.scroll_offset;
+            None
+        } else {
+            // 检测点击了哪个列表项
+            let clicked = self.get_clicked_item_index(mx, my);
+            if let Some(index) = clicked {
+                self.selected_index = Some(index);
+            }
+            clicked
         }
+    }
+
+    /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
+    pub fn get_clicked_item_index(&self, mx: f32, my: f32) -> Option<usize> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        if count == 0 { return None; }
+
+        let relative_y = my - self.y;
+        let index = ((relative_y + self.scroll_offset) / self.item_height).floor() as usize;
+        if index < count { Some(index) } else { None }
+    }
+
+    /// 获取指定索引数据项的 display_value
+    pub fn get_item_display_value(&self, index: usize) -> Option<String> {
+        self.data.get(index).map(|item| item.display_value())
+    }
+
+    /// 获取指定索引数据项的 clone（作为 Box<dyn Any>），用于回调传参
+    pub fn get_item_cloned_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.data.get(index).map(|item| item.clone_any())
+    }
+
+    /// 检测点击了指定 item 内的哪个子组件，返回 (@click handler name, child_x, child_y, child_w, child_h)
+    /// 用于 List 模板中 Button 等子组件的点击事件
+    pub fn get_clicked_child(&self, mx: f32, my: f32, item_index: usize) -> Option<(String, f32, f32, f32, f32)> {
+        let template = self.item_layout_template.as_ref()?;
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
+        let item_y = self.y - self.scroll_offset + item_index as f32 * item_height;
+
+        // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
+        let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height);
+        for (child_x, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            // 检查点击是否落在该子组件区域内
+            if mx >= child_x && mx <= child_x + child_width
+                && my >= item_y && my <= item_y + child_height
+            {
+                // 查找 @click handler
+                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                    return Some((handler.clone(), child_x, item_y, child_width, child_height));
+                }
+            }
+        }
+        None
     }
 
     pub fn handle_mouse_released(&mut self) {
@@ -424,8 +639,9 @@ impl List {
         let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
         let total_height = count as f32 * self.item_height;
         if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
-            let scrollbar_y = self.y + (self.scroll_offset / total_height) * (self.height - scrollbar_height);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
             let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(100, 100, 110, 180))));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
