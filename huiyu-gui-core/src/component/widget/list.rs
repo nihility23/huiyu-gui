@@ -406,6 +406,7 @@ impl List {
     }
 
     fn render_label_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+        let theme = crate::theme::get_theme();
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -423,7 +424,7 @@ impl List {
                 _ => None,
             })
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-            .unwrap_or(Color::rgb(220, 220, 220));
+            .unwrap_or(theme.list_item_text_color);
 
         let h_align = component.attributes.get("h-align")
             .and_then(|v| match v {
@@ -441,12 +442,14 @@ impl List {
         let text_y = y + (height - font_size) / 2.0;
 
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
-            .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+            .with_font(Font::new(theme.font_family.clone(), font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
     fn render_button_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize, is_hovered: bool) {
+        let theme = crate::theme::get_theme();
+
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -467,7 +470,7 @@ impl List {
                     _ => None,
                 })
                 .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(Color::rgb(90, 90, 110))
+                .unwrap_or(theme.list_button_bg_hover)
         } else {
             component.attributes.get("background-color")
                 .or(component.attributes.get("background"))
@@ -476,7 +479,7 @@ impl List {
                     _ => None,
                 })
                 .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(Color::rgb(60, 60, 70))
+                .unwrap_or(theme.list_button_bg_normal)
         };
 
         let text_color = if is_hovered {
@@ -487,7 +490,7 @@ impl List {
                     _ => None,
                 })
                 .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(Color::rgb(255, 255, 255))
+                .unwrap_or(theme.list_button_text_hover)
         } else {
             component.attributes.get("color")
                 .and_then(|v| match v {
@@ -495,7 +498,7 @@ impl List {
                     _ => None,
                 })
                 .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(Color::rgb(220, 220, 220))
+                .unwrap_or(theme.list_button_text_normal)
         };
 
         // 按钮背景
@@ -508,25 +511,27 @@ impl List {
         let text_x = x + (width - text_width) / 2.0;
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
-            .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+            .with_font(Font::new(theme.font_family.clone(), font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
     fn draw_item_background(&self, render: &mut dyn Render, y: f32, item_h: f32, is_hovered: bool, is_selected: bool) {
+        let theme = crate::theme::get_theme();
+
         let bg_color = if is_selected {
-            Color::rgba(100, 150, 250, 100)
+            theme.list_item_bg_selected
         } else if is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 crate::component::widget::widget_trait::parse_color(hover_bg)
-                    .unwrap_or(Color::rgb(70, 70, 80))
+                    .unwrap_or(theme.list_item_bg_hover)
             } else {
-                Color::rgb(70, 70, 80)
+                theme.list_item_bg_hover
             }
         } else if let Some(ref bg) = self.background_color {
             *bg
         } else {
-            Color::rgb(50, 50, 55)
+            theme.list_item_bg_normal
         };
 
         let radius = self.border_radius.min(self.width.min(item_h) / 2.0);
@@ -544,14 +549,15 @@ impl List {
 
     fn draw_border(&self, render: &mut dyn Render) {
         use crate::component::widget::widget_trait::parse_color;
+        let theme = crate::theme::get_theme();
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
         let border_color = if let Some(ref color) = self.border_color {
-            parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+            parse_color(color).unwrap_or(theme.border_color)
         } else if self.is_focused {
-            Color::rgb(100, 150, 250)
+            theme.border_focused_color
         } else {
-            Color::rgb(80, 80, 90)
+            theme.border_color
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -709,6 +715,7 @@ impl List {
     }
 
     fn draw_scrollbar(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
         let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
         let total_height = count as f32 * self.item_height;
         if total_height > self.height && total_height > 0.0 {
@@ -716,7 +723,7 @@ impl List {
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
             let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
             let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(100, 100, 110, 180))));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
     }
@@ -724,6 +731,8 @@ impl List {
 
 impl Widget for List {
     fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
         // 兜底：如果item_count为0但有模板，使用测试数据渲染
         let effective_count = if self.item_count == 0 && self.item_layout_template.is_some() {
             5
@@ -814,8 +823,8 @@ impl Widget for List {
                     (self.x + 10.0) as i32,
                     (item_y + (self.item_height - 14.0) / 2.0) as i32,
                     i.to_string(),
-                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+                ).with_font(Font::new(theme.font_family.clone(), 14.0));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
             }
         }

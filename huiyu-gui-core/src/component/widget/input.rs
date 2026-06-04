@@ -72,6 +72,7 @@ pub enum TextAlign {
 
 impl Default for Input {
     fn default() -> Self {
+        let theme = crate::theme::get_theme();
         Self {
             id: 0,
             x: 0.0,
@@ -100,12 +101,12 @@ impl Default for Input {
             is_clearable: false,
             is_dragging: false,
             drag_start_cursor: 0,
-            background_color: Some(Color::rgb(50, 50, 55)),
-            foreground_color: Color::rgb(220, 220, 220),
-            cursor_color: Color::rgb(100, 150, 250),
-            selection_color: Color::rgba(100, 150, 250, 128),
+            background_color: Some(theme.input_bg_normal),
+            foreground_color: theme.input_fg_color,
+            cursor_color: theme.input_cursor_color,
+            selection_color: theme.input_selection_color,
             placeholder: "Enter text...".to_string(),
-            placeholder_color: Color::rgb(120, 120, 120),
+            placeholder_color: theme.input_placeholder_color,
             placeholder_font_size: 14.0,
             placeholder_font_family: "sans-serif".to_string(),
             placeholder_font_weight: "normal".to_string(),
@@ -409,19 +410,21 @@ impl Input {
             return;
         }
 
+        let theme = crate::theme::get_theme();
+
         let actual_border_width = self.border_width.unwrap_or(1.5);
         let bg_color = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                parse_color(hover_bg).unwrap_or(Color::rgba(60, 60, 65, self.opacity))
+                parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
             } else if let Some(color) = self.background_color {
                 Color::rgba(color.red, color.green, color.blue, self.opacity)
             } else {
-                Color::rgba(60, 60, 65, self.opacity)
+                Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity)
             }
         } else if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
-            Color::rgba(50, 50, 55, self.opacity)
+            Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -434,17 +437,17 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+                    parse_color(color).unwrap_or(theme.input_border_normal)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.input_border_focused
                 } else if self.is_hovered {
                     if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
                     } else {
-                        Color::rgb(100, 100, 110)
+                        theme.input_border_hover
                     }
                 } else {
-                    Color::rgb(80, 80, 90)
+                    theme.input_border_normal
                 };
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let border_draw_attr = DrawAttr::new()
@@ -458,17 +461,17 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+                    parse_color(color).unwrap_or(theme.input_border_normal)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.input_border_focused
                 } else if self.is_hovered {
                     if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
                     } else {
-                        Color::rgb(100, 100, 110)
+                        theme.input_border_hover
                     }
                 } else {
-                    Color::rgb(80, 80, 90)
+                    theme.input_border_normal
                 };
                 let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
@@ -560,12 +563,14 @@ impl Input {
         if !self.is_clearable || !self.is_hovered || self.text.is_empty() {
             return;
         }
-        
+
+        let theme = crate::theme::get_theme();
+
         let clear_btn_size = 16.0f32;
         let clear_btn_x = self.x + self.width - clear_btn_size - 8.0;
         let clear_btn_y = self.y + (self.height - clear_btn_size) / 2.0;
-        
-        let clear_bg_color = Color::rgba(100, 100, 110, 200);
+
+        let clear_bg_color = theme.input_clear_button_bg;
         let bg_rect = Rectangle {
             x: clear_btn_x as i32,
             y: clear_btn_y as i32,
@@ -583,7 +588,7 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
         
-        let x_color = Color::rgb(200, 200, 200);
+        let x_color = theme.input_clear_x_color;
         let x_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
@@ -640,6 +645,8 @@ impl Input {
         if !self.is_focused {
             return;
         }
+
+        let theme = crate::theme::get_theme();
         
         let border_width = 1.5f32;
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
@@ -666,7 +673,7 @@ impl Input {
         let color = if self.cursor_visible.get() {
             self.cursor_color
         } else {
-            self.background_color.unwrap_or(Color::rgb(50, 50, 55))
+            self.background_color.unwrap_or(theme.input_bg_normal)
         };
         
         let clip_rect = Rect::new(

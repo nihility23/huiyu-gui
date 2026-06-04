@@ -61,7 +61,7 @@ impl Label {
             width,
             height,
             text: text.to_string(),
-            color: Color::rgba(220, 220, 220, 255),
+            color: crate::theme::get_theme().label_text_color,
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
@@ -84,7 +84,7 @@ impl Label {
         Self {
             x, y, width, height,
             text: text.to_string(),
-            color: Color::rgba(220, 220, 220, 255),
+            color: crate::theme::get_theme().label_text_color,
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
@@ -174,6 +174,8 @@ impl Label {
         
         tracing::debug!("Label::render called: x={}, y={}, w={}, h={}, text='{}'", 
                        self.x, self.y, self.width, self.height, self.text);
+
+        let theme = crate::theme::get_theme();
 
         let has_background = self.background_color.is_some();
         let actual_border_width = self.border_width.unwrap_or(0.0);
@@ -268,6 +270,7 @@ impl Label {
 
     fn render_singleline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         use huiyu_gui_ui::style::font::Font;
+        let theme = crate::theme::get_theme();
         
         let text_width = render.get_text_width(&self.text, self.font_size);
         let text_height = self.font_size;
@@ -292,19 +295,20 @@ impl Label {
                 self.opacity / 2
             );
             let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, self.text.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
         let text = Text::new(text_x as i32, text_y as i32, self.text.clone())
-            .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+            .with_font(Font::new(theme.font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
 
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         use huiyu_gui_ui::style::font::Font;
+        let theme = crate::theme::get_theme();
         
         let lines: Vec<&str> = self.text.split('\n').collect();
         let line_height = self.font_size + 4.0;
@@ -334,13 +338,13 @@ impl Label {
                     self.opacity / 2
                 );
                 let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.to_string())
-                    .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
 
             let text = Text::new(text_x as i32, line_y as i32, line.to_string())
-                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }

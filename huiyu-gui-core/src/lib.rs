@@ -7,4 +7,5 @@ pub mod app;
 pub mod event;
 pub mod component;
 pub mod ui;
+pub mod theme;
 

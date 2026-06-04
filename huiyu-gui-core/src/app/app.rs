@@ -289,6 +289,16 @@ impl Application {
         self.start_view_name = Some(ui_name.to_string());
     }
 
+    /// 设置全局主题（需在 run() 之前调用）
+    pub fn set_theme(&mut self, theme: crate::theme::Theme) {
+        crate::theme::set_theme(theme);
+    }
+
+    /// 通过预设类型设置主题（需在 run() 之前调用）
+    pub fn set_theme_type(&mut self, theme_type: crate::theme::ThemeType) {
+        crate::theme::set_theme_by_type(theme_type);
+    }
+
     pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }

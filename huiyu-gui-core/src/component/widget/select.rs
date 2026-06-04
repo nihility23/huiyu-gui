@@ -282,12 +282,13 @@ impl Select {
         use huiyu_gui_ui::style::unit::Unit;
         use crate::component::widget::widget_trait::parse_color;
 
+        let theme = crate::theme::get_theme();
         let display_h = self.wrap_content_height();
 
         // 主体背景色
         let bg_color = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                parse_color(hover_bg).unwrap_or(Color::rgb(60, 60, 70))
+                parse_color(hover_bg).unwrap_or(theme.select_option_bg_hover)
             } else if let Some(ref bg) = self.background_color {
                 Color::rgba(
                     (bg.red as f32 * 1.1).min(255.0) as u8,
@@ -296,14 +297,14 @@ impl Select {
                     255,
                 )
             } else {
-                Color::rgb(60, 60, 70)
+                theme.select_option_bg_normal
             }
         } else if let Some(ref bg) = self.background_color {
             *bg
         } else if self.is_focused {
-            Color::rgb(60, 60, 70)
+            theme.select_option_bg_normal
         } else {
-            Color::rgb(50, 50, 55)
+            theme.surface_color
         };
 
         let radius = self.border_radius.min(self.width.min(display_h) / 2.0);
@@ -321,13 +322,13 @@ impl Select {
 
         // 边框
         let border_color = if let Some(ref color) = self.border_color {
-            parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+            parse_color(color).unwrap_or(theme.border_color)
         } else if self.is_focused {
-            Color::rgb(100, 150, 250)
+            theme.border_focused_color
         } else if self.is_hovered {
-            Color::rgb(100, 100, 110)
+            theme.border_color
         } else {
-            Color::rgb(80, 80, 90)
+            theme.border_color
         };
 
         let actual_border_width = self.border_width.unwrap_or(2.0);
@@ -360,22 +361,22 @@ impl Select {
                 (self.x + 10.0) as i32,
                 (self.y + (display_h - self.font_size) / 2.0) as i32,
                 self.options[self.selected_index].label.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            ).with_font(Font::new(theme.font_family.clone(), self.font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
         // 下拉箭头 - 垂直居中
         let arrow_x = self.x + self.width - 20.0;
         let arrow_y = self.y + (display_h - self.font_size) / 2.0;
-        let arrow_color = Color::rgb(220, 220, 225);
+        let arrow_color = theme.select_arrow_color;
 
         let arrow_char = if !self.is_expanded { "▼" } else { "▲" };
         let arrow_text = Text::new(
             arrow_x as i32,
             arrow_y as i32,
             arrow_char.to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+        ).with_font(Font::new(theme.font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
 
@@ -389,10 +390,10 @@ impl Select {
                 list_y, list_height, item_h, self.options.len());
 
             let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(45, 45, 50))));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
 
-            let border_color = Color::rgb(80, 80, 90);
+            let border_color = theme.border_color;
             let border_width = 1.0;
             let top = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, border_width as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
@@ -412,7 +413,7 @@ impl Select {
 
                 if Some(i) == self.hovered_index || i == self.selected_index {
                     let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                 }
 
@@ -420,8 +421,8 @@ impl Select {
                     (self.x + 10.0) as i32,
                     (option_y + (item_h - self.font_size) / 2.0) as i32,
                     option.label.clone(),
-                ).with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+                ).with_font(Font::new(theme.font_family.clone(), self.font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
         }

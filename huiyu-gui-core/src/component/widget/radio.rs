@@ -169,6 +169,8 @@ impl Widget for RadioGroup {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use crate::component::widget::widget_trait::parse_color;
 
+        let theme = crate::theme::get_theme();
+
         let stroke_width = 2u32;
         let stroke_width_f = stroke_width as f32;
 
@@ -184,7 +186,7 @@ impl Widget for RadioGroup {
 
             let bg_circle = Circle::new(cx, cy, ring_radius);
             let bg_color = if is_item_hovered {
-                Color::rgb(55, 55, 65)
+                theme.radio_unselected_bg
             } else {
                 Color::rgb(40, 40, 48)
             };
@@ -192,13 +194,13 @@ impl Widget for RadioGroup {
             render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
 
             let border_color = if let Some(ref color) = self.border_color {
-                parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+                parse_color(color).unwrap_or(theme.radio_border_normal)
             } else if is_selected {
-                Color::rgb(64, 158, 255)
+                theme.radio_selected_dot
             } else if is_item_hovered {
-                Color::rgb(130, 130, 140)
+                theme.radio_border_normal
             } else {
-                Color::rgb(100, 100, 110)
+                theme.radio_border_focused
             };
 
             let ring_circle = Circle::new(cx, cy, ring_radius);
@@ -210,7 +212,7 @@ impl Widget for RadioGroup {
                 let dot_radius = (self.radio_size - stroke_width_f) * 0.5;
                 let dot_circle = Circle::new(cx, cy, dot_radius);
                 let dot_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(64, 158, 255))));
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.radio_selected_dot)));
                 render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
             }
 
@@ -222,7 +224,7 @@ impl Widget for RadioGroup {
                 Color::rgb(200, 200, 200)
             };
             let text = Text::new(text_x as i32, text_y as i32, option.label.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }

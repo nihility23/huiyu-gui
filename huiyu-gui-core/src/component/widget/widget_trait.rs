@@ -882,7 +882,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
-            let color = get_attr_color(component, "color").unwrap_or(huiyu_gui_ui::style::color::Color::rgb(220, 220, 220));
+            let color = get_attr_color(component, "color").unwrap_or(crate::theme::get_theme().label_text_color);
             let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
             let border_radius = get_attr_float(component, "border-radius");

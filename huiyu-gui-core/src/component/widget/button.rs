@@ -91,18 +91,20 @@ impl Button {
         tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}'", 
                        self.x, self.y, self.width, self.height, self.label);
         
+        let theme = crate::theme::get_theme();
+
         let bg_color = if self.is_disabled {
-            Color::rgb(60, 60, 65)
+            theme.button_bg_disabled
         } else if self.is_pressed {
-            Color::rgb(80, 130, 200)
+            theme.button_bg_pressed
         } else if self.is_hovered {
             if let Some(ref color) = self.hover_bg_color {
-                parse_color(color).unwrap_or(Color::rgb(100, 150, 250))
+                parse_color(color).unwrap_or(theme.button_bg_hover)
             } else {
-                Color::rgb(100, 150, 250)
+                theme.button_bg_hover
             }
         } else {
-            Color::rgb(80, 80, 85)
+            theme.button_bg_normal
         };
 
         let actual_border_width = self.border_width.unwrap_or(2.0);
@@ -116,19 +118,19 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+                    parse_color(color).unwrap_or(theme.button_border_normal)
                 } else if self.is_disabled {
-                    Color::rgb(80, 80, 90)
+                    theme.button_border_disabled
                 } else if self.is_pressed {
-                    Color::rgb(60, 110, 180)
+                    theme.button_border_pressed
                 } else if self.is_hovered {
                     if let Some(ref color) = self.hover_border_color {
-                        parse_color(color).unwrap_or(Color::rgb(120, 170, 255))
+                        parse_color(color).unwrap_or(theme.button_border_hover)
                     } else {
-                        Color::rgb(120, 170, 255)
+                        theme.button_border_hover
                     }
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.button_border_normal
                 };
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let border_draw_attr = DrawAttr::new()
@@ -142,15 +144,15 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+                    parse_color(color).unwrap_or(theme.button_border_normal)
                 } else if self.is_disabled {
-                    Color::rgb(80, 80, 90)
+                    theme.button_border_disabled
                 } else if self.is_pressed {
-                    Color::rgb(60, 110, 180)
+                    theme.button_border_pressed
                 } else if self.is_hovered {
-                    Color::rgb(120, 170, 255)
+                    theme.button_border_hover
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.button_border_normal
                 };
                 let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
@@ -182,7 +184,7 @@ impl Button {
         let text_x = self.x + (self.width - render.get_text_width(&self.label, self.font_size)) / 2.0;
         let text_y = self.y + (self.height - self.font_size) / 2.0;
         let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
-            .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
+            .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }
