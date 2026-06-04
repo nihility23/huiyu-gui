@@ -99,12 +99,10 @@ impl List {
     }
 
     pub fn set_item_layout_template(&mut self, template: Component) {
-        tracing::debug!("List::set_item_layout_template called with tag={}, children={}", template.tag, template.children.len());
         self.item_layout_template = Some(template);
     }
 
     pub fn set_item_count(&mut self, count: usize) {
-        tracing::debug!("List::set_item_count called with count={}", count);
         self.item_count = count;
     }
 
@@ -157,24 +155,14 @@ impl List {
                 self.get_attr_px(child, "height").unwrap_or(item_height)
             };
 
-            tracing::debug!("calc_hlayout_child_positions: child tag={}, x_offset={}, w={}, h={}", 
-                child.tag, x_offset, w, h);
-
             positions.push((self.x + x_offset, w, child));
             x_offset += w;
         }
-
-        tracing::debug!("calc_hlayout_child_positions: total positions={}, self.x={}, self.width={}", 
-            positions.len(), self.x, self.width);
-
         positions
     }
 
     fn render_hlayout_item(&self, render: &mut dyn Render, layout: &Component, item_y: f32, index: usize) {
         let item_height = self.get_attr_px(layout, "height").unwrap_or(self.item_height);
-
-        tracing::debug!("render_hlayout_item: item_y={}, item_height={}, index={}, children={}", 
-            item_y, item_height, index, layout.children.len());
 
         // 渲染HLayout背景
         let bg_color = layout.attributes.get("background-color")
@@ -222,9 +210,6 @@ impl List {
             })
             .unwrap_or_default();
         let text = Self::resolve_index_var(&raw_text, index);
-
-        tracing::debug!("render_label_at: raw_text='{}', text='{}', x={}, y={}, width={}, height={}, index={}", 
-            raw_text, text, x, y, width, height, index);
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
@@ -317,8 +302,6 @@ impl List {
             Color::rgb(50, 50, 55)
         };
 
-        tracing::debug!("draw_item_background: y={}, item_h={}, bg_color={:?}", y, item_h, bg_color);
-
         let radius = self.border_radius.min(self.width.min(item_h) / 2.0);
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
@@ -334,8 +317,6 @@ impl List {
 
     fn draw_border(&self, render: &mut dyn Render) {
         use crate::component::widget::widget_trait::parse_color;
-
-        tracing::debug!("List::draw_border: x={}, y={}, width={}, height={}", self.x, self.y, self.width, self.height);
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
         let border_color = if let Some(ref color) = self.border_color {
@@ -456,17 +437,12 @@ impl Widget for List {
     fn render(&self, render: &mut dyn Render) {
         // 兜底：如果item_count为0但有模板，使用测试数据渲染
         let effective_count = if self.item_count == 0 && self.item_layout_template.is_some() {
-            tracing::debug!("List item_count=0 but has template, using fallback count=5");
             5
         } else {
             self.item_count
         };
 
-        tracing::debug!("List::render called: item_count={}, effective_count={}, has_template={}, x={}, y={}, width={}, height={}", 
-            self.item_count, effective_count, self.item_layout_template.is_some(), self.x, self.y, self.width, self.height);
-
         if effective_count == 0 && self.item_layout_template.is_none() {
-            tracing::debug!("List: no items and no template, skipping render");
             return;
         }
 
@@ -476,11 +452,7 @@ impl Widget for List {
         render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
 
         if let Some(ref template) = self.item_layout_template {
-            // 从模板获取item_height
             let template_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
-            
-            tracing::debug!("List rendering with template: tag={}, template_height={}, item_count={}", 
-                template.tag, template_height, self.item_count);
 
             for i in 0..effective_count {
                 let item_y = self.y + (i as f32) * template_height - self.scroll_offset;
@@ -488,8 +460,6 @@ impl Widget for List {
                 if item_y + template_height < self.y || item_y > self.y + self.height {
                     continue;
                 }
-
-                tracing::debug!("List rendering item {}: item_y={}, template_height={}", i, item_y, template_height);
 
                 let is_hovered = self.hovered_index == Some(i);
                 let is_selected = self.selected_index == Some(i);

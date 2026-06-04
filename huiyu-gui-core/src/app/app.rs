@@ -12,6 +12,7 @@ use huiyu_gui_ui::tree::locate::WindowDefinition;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
+use std::time::Instant;
 use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
@@ -40,6 +41,8 @@ pub struct Application {
     main_view_id: Option<ViewId>,
     window_definitions: Vec<WindowDefinition>,
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
+    /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
+    last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
 }
 
 impl Application {
@@ -55,6 +58,7 @@ impl Application {
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
+            last_render_time: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     
@@ -455,28 +459,43 @@ impl Application {
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
-                
+
                 if let Some(window) = window {
                     let view_id = {
                         let win = window.lock().unwrap();
                         win.view_id
                     };
-                    
+
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 合并为单次锁：同时处理 drag 和 move，避免双重锁开销
                             let mut registry = widget_registry.lock().unwrap();
-                            {
+                            let is_dragging = {
                                 let mut win = window.lock().unwrap();
-                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut())
+                            };
+                            // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
+                            if !is_dragging {
+                                registry.handle_mouse_move(pos.x, pos.y);
                             }
                             drop(registry);
-                            
-                            let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_move(pos.x, pos.y);
                         }
                     }
-                    
-                    Self::render_dirty_window(windows, window_id).await;
+
+                    // 渲染节流：限制渲染频率避免卡顿（8ms ≈ 120fps 上限，保证跟手性）
+                    const RENDER_INTERVAL_MS: u64 = 8;
+                    let should_render = {
+                        let lrt = Self::get_instance().last_render_time.lock().unwrap();
+                        lrt.get(&window_id)
+                            .map(|t| t.elapsed().as_millis() >= RENDER_INTERVAL_MS as u128)
+                            .unwrap_or(true)
+                    };
+                    if should_render {
+                        Self::render_dirty_window(windows, window_id).await;
+                        if let Ok(mut lrt) = Self::get_instance().last_render_time.lock() {
+                            lrt.insert(window_id, Instant::now());
+                        }
+                    }
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {

@@ -406,11 +406,13 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> bool {
+        let mut any_dragging = false;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
+                        any_dragging = true;
                         if input.update_drag_selection(x, render) {
                             self.dirty_widgets.insert(*id);
                         }
@@ -419,12 +421,14 @@ impl WidgetRegistry {
 
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
+                        any_dragging = true;
                         list.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
             }
         }
+        any_dragging
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
@@ -452,8 +456,6 @@ impl WidgetRegistry {
                         let is_hovered_index = select.get_hovered_index();
                         if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
                             self.dirty_widgets.insert(select_id);
-                            tracing::debug!("Select {} hover changed: is_hovered {}->{}, hovered_index {:?}->{:?}", 
-                                select_id, was_hovered, is_hovered, was_hovered_index, is_hovered_index);
                         }
                     }
                 }
@@ -472,7 +474,6 @@ impl WidgetRegistry {
                     if was_hovered != is_hovered {
                         input.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("Input {} hover state changed to {}", id, is_hovered);
                     }
                 }
                 
@@ -485,7 +486,6 @@ impl WidgetRegistry {
                     if was_hovered != is_hovered {
                         button.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("Button {} hover state changed to {}", id, is_hovered);
                     }
                 }
                 
@@ -498,7 +498,6 @@ impl WidgetRegistry {
                     if was_hovered != is_hovered {
                         label.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("Label {} hover state changed to {}", id, is_hovered);
                     }
                 }
                 
@@ -511,7 +510,6 @@ impl WidgetRegistry {
                     if was_hovered != is_hovered {
                         checkbox.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("CheckBox {} hover state changed to {}", id, is_hovered);
                     }
                 }
                 
@@ -523,7 +521,6 @@ impl WidgetRegistry {
                     if was_hovered != is_hovered {
                         select.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("Select {} body hover state changed to {}", id, is_hovered);
                     }
                 }
                 
@@ -536,8 +533,6 @@ impl WidgetRegistry {
                     let is_hovered_index = radio.hovered_index;
                     if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
                         self.dirty_widgets.insert(*id);
-                        tracing::debug!("Radio {} hover changed: is_hovered {}->{}, hovered_index {:?}->{:?}", 
-                            id, was_hovered, is_hovered, was_hovered_index, is_hovered_index);
                     }
                 }
             }
