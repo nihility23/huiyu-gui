@@ -397,7 +397,8 @@ impl List {
                     self.render_label_at(render, child, child_x, item_y, child_width, child_height, index);
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index);
+                    let is_hovered = self.hovered_index == Some(index);
+                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, is_hovered);
                 }
                 _ => {}
             }
@@ -445,7 +446,7 @@ impl List {
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    fn render_button_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+    fn render_button_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize, is_hovered: bool) {
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -457,22 +458,45 @@ impl List {
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
-        let bg_color = component.attributes.get("background-color")
-            .or(component.attributes.get("background"))
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-            .unwrap_or(Color::rgb(60, 60, 70));
+        let bg_color = if is_hovered {
+            component.attributes.get("hover-background-color")
+                .or(component.attributes.get("background-color"))
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(Color::rgb(90, 90, 110))
+        } else {
+            component.attributes.get("background-color")
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(Color::rgb(60, 60, 70))
+        };
 
-        let text_color = component.attributes.get("color")
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-            .unwrap_or(Color::rgb(220, 220, 220));
+        let text_color = if is_hovered {
+            component.attributes.get("hover-color")
+                .or(component.attributes.get("color"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(Color::rgb(255, 255, 255))
+        } else {
+            component.attributes.get("color")
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(Color::rgb(220, 220, 220))
+        };
 
         // 按钮背景
         let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
@@ -750,7 +774,8 @@ impl Widget for List {
                                     self.render_label_at(render, child, self.x, child_y, self.width, child_height, i);
                                 }
                                 "Button" => {
-                                    self.render_button_at(render, child, self.x, child_y, self.width, child_height, i);
+                                    let is_hovered = self.hovered_index == Some(i);
+                                    self.render_button_at(render, child, self.x, child_y, self.width, child_height, i, is_hovered);
                                 }
                                 _ => {}
                             }
@@ -764,7 +789,8 @@ impl Widget for List {
                                 self.render_label_at(render, template, self.x, item_y, self.width, template_height, i);
                             }
                             "Button" => {
-                                self.render_button_at(render, template, self.x, item_y, self.width, template_height, i);
+                                let is_hovered = self.hovered_index == Some(i);
+                                self.render_button_at(render, template, self.x, item_y, self.width, template_height, i, is_hovered);
                             }
                             _ => {}
                         }
@@ -856,5 +882,11 @@ impl Hoverable for List {
 
     fn is_hovered(&self) -> bool {
         self.hovered_index.is_some()
+    }
+}
+
+impl List {
+    pub fn get_hovered_index(&self) -> Option<usize> {
+        self.hovered_index
     }
 }

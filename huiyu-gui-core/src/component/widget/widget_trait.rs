@@ -548,13 +548,21 @@ impl WidgetRegistry {
                 }
                 
                 if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                    let was_hovered = radio.is_hovered;
+                    let was_hovered = radio.is_hovered();
                     let was_hovered_index = radio.hovered_index;
                     use crate::operation::hoverable::Hoverable;
                     radio.handle_mouse_move(x, y);
-                    let is_hovered = radio.is_hovered;
-                    let is_hovered_index = radio.hovered_index;
-                    if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
+                    if was_hovered != radio.is_hovered() || was_hovered_index != radio.hovered_index {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    let was_hovered = list.is_hovered();
+                    let was_hovered_index = list.get_hovered_index();
+                    use crate::operation::hoverable::Hoverable;
+                    list.handle_mouse_move(x, y);
+                    if was_hovered != list.is_hovered() || was_hovered_index != list.get_hovered_index() {
                         self.dirty_widgets.insert(*id);
                     }
                 }
