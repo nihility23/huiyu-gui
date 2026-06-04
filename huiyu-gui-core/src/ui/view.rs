@@ -27,4 +27,7 @@ pub trait View: Send + CallbackHandler {
     fn get_field(&self, _name: &str) -> Option<String> { None }
     
     fn get_select_options(&self, _field_name: &str) -> Option<Vec<SelectOption>> { None }
+
+    /// 获取 Vec<T> 字段的值转为 Vec<Box<dyn ListItemData>>，用于 List 数据绑定
+    fn get_field_as_any_vec(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::list::ListItemData>>> { None }
 }

@@ -1,7 +1,7 @@
 use tracing::info;
 use huiyu_gui_common::{value, Value};
 use huiyu_gui_macros::{SelectOption, view};
-#[derive(SelectOption)]
+#[derive(SelectOption,Clone)]
 pub struct OptionSel{
     #[label]
     pub label: String,
@@ -24,7 +24,7 @@ pub struct Label1Model{
     pub data: Vec<Data>,
 }
 
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,huiyu_gui_macros::FieldAccessor)]
 pub struct Data{
     pub id: u64,
     pub name: String,

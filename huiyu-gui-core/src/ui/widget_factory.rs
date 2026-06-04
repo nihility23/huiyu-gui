@@ -25,7 +25,6 @@ pub type ViewId = u64;
 
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
-#[derive(Clone)]
 pub struct ViewInfo {
     pub id: ViewId,
     pub view_name: String,
@@ -37,6 +36,9 @@ pub struct ViewInfo {
     pub callback_handlers: HashMap<(u64, EventType), String>,
     pub bindings: HashMap<String, u64>,
     pub options_bindings: HashMap<String, u64>,
+    /// 保存 List 组件的数据（用于 resize 重建后恢复）
+    /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
+    pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
     pub first_render_done: bool,
     pub window_width: u32,
     pub window_height: u32,
@@ -56,13 +58,14 @@ impl ViewInfo {
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
             options_bindings: HashMap::new(),
+            list_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
             dpi: 96.0,
         }
     }
-    
+
     pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
@@ -75,6 +78,7 @@ impl ViewInfo {
             callback_handlers,
             bindings,
             options_bindings,
+            list_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -94,6 +98,7 @@ impl ViewInfo {
             callback_handlers,
             bindings,
             options_bindings,
+            list_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -113,6 +118,7 @@ impl ViewInfo {
             callback_handlers,
             bindings,
             options_bindings: HashMap::new(),
+            list_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -150,6 +156,32 @@ impl ViewInfo {
 
     pub fn get_callback_handler(&self, widget_id: u64, event_type: EventType) -> Option<&String> {
         self.callback_handlers.get(&(widget_id, event_type))
+    }
+}
+
+impl Clone for ViewInfo {
+    fn clone(&self) -> Self {
+        // Arc 廉价克隆，无需深拷贝
+        let list_data_cache = self.list_data_cache.iter()
+            .map(|(wid, items)| (*wid, items.clone()))
+            .collect();
+        Self {
+            id: self.id,
+            view_name: self.view_name.clone(),
+            ui_name: self.ui_name.clone(),
+            components: self.components.clone(),
+            layout_results: self.layout_results.clone(),
+            widget_registry: self.widget_registry.clone(),
+            view_ref: self.view_ref.clone(),
+            callback_handlers: self.callback_handlers.clone(),
+            bindings: self.bindings.clone(),
+            options_bindings: self.options_bindings.clone(),
+            list_data_cache,
+            first_render_done: self.first_render_done,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            dpi: self.dpi,
+        }
     }
 }
 
@@ -225,8 +257,6 @@ impl ViewRegistry {
             if let Some(handler_name) = handler_name {
                 if let Some(view_ref) = view_info.get_view_ref() {
                     let mut view = view_ref.lock().await;
-                    tracing::info!("Triggering {:?} handler '{}' for widget {} with item {:?}",
-                        event.event_type, handler_name, event.widget_id, event.item_index);
                     view.handle_callback(&handler_name, &event).await;
                     return true;
                 }
@@ -356,7 +386,7 @@ impl WidgetFactory {
         {
             let mut v = view_ref.lock().await;
             v.on_create().await;
-            
+
             // Sync options fields to Select widgets
             let (options_bindings, widget_registry) = {
                 let registry = VIEW_REGISTRY.read().unwrap();
@@ -366,21 +396,78 @@ impl WidgetFactory {
                     (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
                 }
             };
-            
+
             for (field_name, widget_id) in &options_bindings {
                 if let Some(options) = v.get_select_options(field_name) {
                     tracing::debug!("get_select_options('{}') returned {} options for widget id={}", field_name, options.len(), widget_id);
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
                     tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    // List 数据绑定：Vec<T> → set_list_data_any
+                    tracing::debug!("SYNC: field='{}' got {} items for widget={}", field_name, items.len(), widget_id);
+                    // 缓存：将 Box<dyn ListItemData> 转为 Arc<dyn ListItemData>（安全零开销转换）
+                    // 不经过 AnyListItemData 包装，保留原始类型（如 Data）的 vtable 分发能力
+                    let cached: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> = items
+                        .into_iter()
+                        .map(|item| std::sync::Arc::from(item))
+                        .collect();
+                    // 需要重新读取 items 用于 set_list_data_any（因为上面 into_iter 消耗了）
+                    let items2 = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_list_data_any(*widget_id, items2);
+                    // 缓存数据，用于 resize 重建后恢复
+                    {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.list_data_cache.insert(*widget_id, cached);
+                            tracing::debug!("SYNC: cached {} items for widget={}", vi.list_data_cache.get(widget_id).map(|v|v.len()).unwrap_or(0), widget_id);
+                        }
+                    }
                 } else {
-                    tracing::debug!("get_select_options('{}') returned None for widget id={}", field_name, widget_id);
+                    tracing::debug!("get_select_options('{}') / get_field_as_any_vec returned None for widget id={}", field_name, widget_id);
                 }
             }
         }
         tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
         
         view_id
+    }
+
+    /// 从 View 读取 List 数据并同步到 widget + 缓存（供 resize 重建后恢复）
+    pub async fn sync_list_data_to_cache(view_id: ViewId) {
+        let (options_bindings, view_ref) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            if let Some(vi) = registry.get(view_id) {
+                (vi.options_bindings.clone(), vi.view_ref.clone())
+            } else {
+                return;
+            }
+        };
+
+        if let Some(vr) = view_ref {
+            let mut v = vr.lock().await;
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    // 同步到 widget
+                    let registry = VIEW_REGISTRY.read().unwrap();
+                    if let Some(vi) = registry.get(view_id) {
+                        if let Ok(mut reg) = vi.widget_registry.lock() {
+                            reg.set_list_data_any(*widget_id, items);
+                        }
+                    }
+                    // 缓存：直接将 Box<dyn ListItemData> 转为 Arc，保留原始类型 vtable
+                    let cached: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> =
+                        v.get_field_as_any_vec(field_name).into_iter().flatten()
+                        .map(|item| std::sync::Arc::from(item))
+                        .collect();
+                    let mut registry = VIEW_REGISTRY.write().unwrap();
+                    if let Some(vi) = registry.get_mut(view_id) {
+                        vi.list_data_cache.insert(*widget_id, cached);
+                    }
+                }
+            }
+        }
     }
 
     pub async fn register_view_with_components(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
@@ -429,6 +516,10 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
                     tracing::debug!("Synced options for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
+                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_list_data_any(*widget_id, items);
+                    tracing::debug!("Synced list data for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
                 }
             }
         }
@@ -470,7 +561,33 @@ impl WidgetFactory {
                     tracing::debug!("Restored select options for widget id={}", widget_id);
                 }
             }
-            
+
+            // 重建后恢复数据
+            // 1. 从 view_ref 直接重新读取 List 数据（最可靠，不依赖缓存）
+            if let Some(ref vr) = view_info.view_ref {
+                if let Ok(v) = vr.try_lock() {
+                    for (field_name, widget_id) in &view_info.options_bindings {
+                        if let Some(items) = v.get_field_as_any_vec(field_name) {
+                            let count = items.len();
+                            widget_registry.set_list_data_any(*widget_id, items);
+                            tracing::debug!("RE-SYNC: field='{}' got {} items for widget={}", field_name, count, widget_id);
+                        }
+                    }
+                }
+            }
+
+            // 2. 从缓存恢复（备选方案，用于 view_ref 不可用的情况）
+            for (widget_id, items) in &view_info.list_data_cache {
+                let restored: Vec<Box<dyn crate::component::widget::list::ListItemData>> = items.iter()
+                    .map(|item| {
+                        let any = item.clone_any();
+                        Box::new(crate::component::widget::list::AnyListItemData::new(any)) as Box<dyn crate::component::widget::list::ListItemData>
+                    })
+                    .collect();
+                widget_registry.set_list_data_any(*widget_id, restored);
+                tracing::debug!("RESTORE: widget={} restored {} items", widget_id, items.len());
+            }
+
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }

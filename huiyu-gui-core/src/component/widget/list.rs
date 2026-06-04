@@ -75,6 +75,49 @@ pub trait FieldGettable {
     fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value>;
 }
 
+/// 包装 Box<dyn Any + Send + Sync> 实现 ListItemData
+/// 用于从 View 字段（Vec<T>）通过 get_field_as_any_vec 传递数据到 List
+pub(crate) struct AnyListItemData {
+    inner: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl AnyListItemData {
+    pub fn new(inner: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        Self { inner }
+    }
+}
+
+impl ListItemData for AnyListItemData {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        Some(self.display_value())
+    }
+
+    fn display_value(&self) -> String {
+        if let Some(s) = self.inner.downcast_ref::<String>() {
+            return s.clone();
+        }
+        format!("{:?}", &*self.inner as &dyn std::any::Any)
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        macro_rules! clone_if {
+            ($($t:ty),*) => {
+                $(
+                    if let Some(v) = self.inner.downcast_ref::<$t>() {
+                        return Box::new(v.clone());
+                    }
+                )*
+            }
+        }
+        clone_if!(
+            bool, i8, i16, i32, i64, i128, isize,
+            u8, u16, u32, u64, u128, usize,
+            f32, f64, char, String
+        );
+        unimplemented!("AnyListItemData::clone_any for unsupported type")
+    }
+}
+
 impl<T> ListItemData for T
 where
     T: FieldGettable + Send + Sync + Clone + 'static,
@@ -167,6 +210,12 @@ impl List {
     pub fn clear_data(&mut self) {
         self.item_count = 0;
         self.data.clear();
+    }
+
+    /// 直接设置已装箱的数据（用于 set_list_data_any 内部调用）
+    pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
+        self.item_count = items.len();
+        self.data = items;
     }
 
     /// 获取指定索引的数据项的指定字段值

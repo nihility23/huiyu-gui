@@ -738,6 +738,20 @@ impl WidgetRegistry {
         false
     }
 
+    /// 为 List 组件设置数据（从 View 字段同步，已包装为 ListItemData）
+    pub fn set_list_data_any(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.set_data_boxed(items);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn get_select_selected_index(&self, widget_id: u64) -> Option<usize> {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(w) = widget_ptr.lock() {

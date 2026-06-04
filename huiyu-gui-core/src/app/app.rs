@@ -591,7 +591,10 @@ impl Application {
                 self.main_view_id = Some(view_id);
                 debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
                 self.window_definitions = multi_result.windows;
-                
+
+                // sync_list_data_to_cache 暂时禁用（可能导致阻塞），改用 build_widgets_for_view_sync 中的 view_ref 直接读取方案
+                // self.runtime.block_on(WidgetFactory::sync_list_data_to_cache(view_id));
+
                 crate::ui::hot_reload::start_hot_reload();
                 self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(view_id));
             } else {
@@ -611,7 +614,6 @@ pub enum UserEvent {
 
 impl ApplicationHandler<UserEvent> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        tracing::info!("resumed called, main_view_id: {:?}, start_view_name: {:?}", self.main_view_id, self.start_view_name);
         
         if self.main_view_id.is_none() {
             self.load_ui();

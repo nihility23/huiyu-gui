@@ -238,6 +238,12 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
                 }
             }
         }
+
+        impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
+            fn get_field_value(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+                self.get_field(name)
+            }
+        }
     };
 
     expanded.into()
@@ -489,40 +495,8 @@ fn analyze_callback_params(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn:
                 Pat::Ident(ident) => ident.ident.clone(),
                 _ => continue,
             };
-            let ty_str = type_to_string(&*pat_type.ty);
-            let extract_expr = match ty_str.as_str() {
-                "usize" => quote! { __event.item_index.unwrap_or(0) },
-                "u64" => quote! { __event.item_index.unwrap_or(0) as u64 },
-                "i32" => quote! { __event.item_index.unwrap_or(0) as i32 },
-                "i64" => quote! { __event.item_index.unwrap_or(0) as i64 },
-                _ if ty_str.starts_with("value :: ItemValue") || ty_str.starts_with("ItemValue") => {
-                    // ItemValue<T> → 从 event.item_data 构造
-                    quote! {
-                        ::huiyu_gui_common::value::ItemValue::Value(
-                            ::huiyu_gui_common::value::Value::String(
-                                __event.item_data.clone().unwrap_or_default()
-                            )
-                        )
-                    }
-                }
-                "String" | "&str" => {
-                    quote! { __event.item_data.clone().unwrap_or_default() }
-                }
-                "Option<usize>" => quote! { __event.item_index },
-                "Option<String>" => quote! { __event.item_data.clone() },
-                _ => {
-                    // 结构体类型：从 item_data_any downcast 并 clone
-                    let ty: Type = syn::parse_str(&ty_str).unwrap_or_else(|_| {
-                        syn::parse2(quote! { ::std::string::String }).unwrap()
-                    });
-                    quote! {
-                        __event.item_data_any.as_ref()
-                            .and_then(|any| any.downcast_ref::<#ty>())
-                            .cloned()
-                            .expect(&format!("Failed to downcast List data to {}", #ty_str))
-                    }
-                }
-            };
+            // 直接从 AST Type 节点判断参数类型（避免字符串丢失泛型参数）
+            let extract_expr = extract_callback_param_expr(&pat_type.ty);
             extracted.push(ExtractedParam { name: param_name, expr: extract_expr });
         }
     }
@@ -534,15 +508,39 @@ fn analyze_callback_params(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn:
     }
 }
 
-/// 将 Type 转为字符串表示（用于匹配）
+/// 将 Type 转为字符串表示（用于匹配），保留泛型参数
 fn type_to_string(ty: &Type) -> String {
     let mut s = String::new();
     fn push_type(ty: &Type, s: &mut String) {
         match ty {
             Type::Path(p) => {
-                for seg in &p.path.segments {
+                for (i, seg) in p.path.segments.iter().enumerate() {
                     if !s.is_empty() { s.push_str(" :: "); }
                     s.push_str(&seg.ident.to_string());
+                    // 保留泛型参数，如 ItemValue<Data> → ItemValue<Data>
+                    if !seg.arguments.is_empty() {
+                        let args = &seg.arguments;
+                        match args {
+                            syn::PathArguments::AngleBracketed(ab) => {
+                                s.push('<');
+                                for (j, arg) in ab.args.iter().enumerate() {
+                                    if j > 0 { s.push_str(", "); }
+                                    match arg {
+                                        syn::GenericArgument::Type(inner_ty) => {
+                                            push_type(inner_ty, s);
+                                        }
+                                        syn::GenericArgument::Lifetime(lt) => {
+                                            s.push('\'');
+                                            s.push_str(&lt.ident.to_string());
+                                        }
+                                        _ => { s.push('_'); }
+                                    }
+                                }
+                                s.push('>');
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             Type::Reference(r) => {
@@ -555,6 +553,81 @@ fn type_to_string(ty: &Type) -> String {
     }
     push_type(ty, &mut s);
     s
+}
+
+/// 从回调参数的 AST Type 节点生成从 Event 提取参数值的表达式
+/// 直接操作 AST，避免字符串转换丢失泛型参数
+fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
+    let ty_str = type_to_string(ty);
+
+    // 检查基础类型
+    match ty_str.as_str() {
+        "usize" => return quote! { __event.item_index.unwrap_or(0) },
+        "u64" => return quote! { __event.item_index.unwrap_or(0) as u64 },
+        "i32" => return quote! { __event.item_index.unwrap_or(0) as i32 },
+        "i64" => return quote! { __event.item_index.unwrap_or(0) as i64 },
+        "String" | "&str" => return quote! { __event.item_data.clone().unwrap_or_default() },
+        "Option<usize>" => return quote! { __event.item_index },
+        "Option<String>" => return quote! { __event.item_data.clone() },
+        _ => {}
+    }
+
+    // 检查 ItemValue<T> — 直接从 AST 提取泛型 T
+    if let Type::Path(p) = ty {
+        if let Some(seg) = p.path.segments.last() {
+            if seg.ident == "ItemValue" {
+                if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner_ty)) = ab.args.first() {
+                        let inner_str = type_to_string(inner_ty);
+                        let is_primitive = matches!(
+                            inner_str.as_str(),
+                            "" | "()" | "usize" | "u64" | "i32" | "i64" | "u32" | "String"
+                        );
+                        if is_primitive {
+                            return quote! {
+                                ::huiyu_gui_common::value::ItemValue::Value(
+                                    ::huiyu_gui_common::value::Value::String(
+                                        __event.item_data.clone().unwrap_or_default()
+                                    )
+                                )
+                            };
+                        } else {
+                            // 结构体类型：直接使用 AST 中的 inner_ty（保留完整路径信息）
+                            return quote! {
+                                ::huiyu_gui_common::value::ItemValue::Struct(
+                                    __event.item_data_any.as_ref()
+                                        .and_then(|any| any.downcast_ref::<#inner_ty>())
+                                        .map(|v| v.clone())
+                                        .expect(&format!("Failed to downcast List data to {}", #inner_str))
+                                )
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 其他类型（裸结构体）：从 item_data_any downcast
+    quote! {
+        __event.item_data_any.as_ref()
+            .and_then(|any| any.downcast_ref::<#ty>())
+            .map(|v| v.clone())
+            .expect(&format!("Failed to downcast List data to {}", #ty_str))
+    }
+}
+
+/// 从泛型类型字符串中提取内部类型参数，如 "ItemValue<Data>" → "Data"
+fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
+    let prefix = format!("{} <", type_name);
+    let alt_prefix = format!("{}<", type_name);
+    if let Some(start) = ty_str.find(&prefix).or_else(|| ty_str.find(&alt_prefix)) {
+        let inner_start = start + prefix.len();
+        if let Some(end) = ty_str[inner_start..].rfind('>') {
+            return ty_str[inner_start..inner_start + end].trim().to_string();
+        }
+    }
+    String::new()
 }
 
 /// View macro: parses the UI file, generates struct + Default + helpers.
@@ -939,7 +1012,41 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
     }).collect();
-    
+
+    /// 为每个 Vec<T> 字段生成 get_field_as_any_vec 的 match arm
+    /// 跳过 Select 选项类型（OptionSel 等），它们走 get_select_options 路径
+    let get_any_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+
+        // 提取 Vec<T> 中的 T 类型字符串
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        // Select 选项类型跳过，走 get_select_options 路径
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if is_select_option_type {
+            // Select 选项类型，不生成 ListItemData 代码
+            quote! {
+                #field_name_str => None,
+            }
+        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => Some(self.#field_name.iter().cloned().map(|item| Box::new(item) as Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>).collect()),
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
+            }
+        }
+    }).collect();
+
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
         None => struct_name.to_string().to_lowercase(),
@@ -1126,6 +1233,13 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn get_select_options(&self, name: &str) -> Option<Vec<::huiyu_gui_core::component::widget::select::SelectOption>> {
                 match name {
                     #(#get_select_options_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>>> {
+                match name {
+                    #(#get_any_vec_arms)*
                     _ => None,
                 }
             }
