@@ -1,3 +1,15 @@
+//! Huiyu GUI 过程宏库
+//! 
+//! 提供 Huiyu GUI 框架所需的自定义派生宏和属性宏，
+//! 用于简化视图定义、组件创建和事件处理等代码生成工作。
+//! 
+//! # 主要功能
+//! - `#[view]` 属性宏：解析 UI 文件并自动生成视图结构体
+//! - `#[view_impl]` 属性宏：为视图实现生命周期管理和回调处理
+//! - `#[derive(SelectOption)]` 派生宏：将结构体转换为选择器选项
+//! - `#[derive(Widget)]` 派生宏：为组件实现 WidgetBase trait
+//! - `#[derive(FieldAccessor)]` 派生宏：为数据结构体生成字段访问器
+
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
@@ -7,6 +19,10 @@ use std::fs;
 use std::path::Path;
 use regex::Regex;
 
+/// 创建单个选择器选项的过程宏
+/// 
+/// 将输入表达式转换为 SelectOption 实例，
+/// 自动提取 label 和 value 字段。
 #[proc_macro]
 pub fn make_option(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as syn::Expr);
@@ -156,6 +172,12 @@ fn has_widget_core_field(data: &Data) -> bool {
     }
 }
 
+/// FieldAccessor 派生宏实现
+/// 
+/// 为具有命名字段的结构体自动生成字段访问器方法：
+/// - set_field(): 按名称设置字段值
+/// - get_field(): 按名称获取字段值
+/// 支持 bool、数值类型、String 等基本类型的自动转换。
 #[proc_macro_derive(FieldAccessor)]
 pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -351,7 +373,14 @@ fn find_view_attr_in_dir(dir: &Path, target_struct: &str) -> Option<String> {
     None
 }
 
-/// Parse source content to find `#[view("...")]` on a struct with the given name.
+/// 从源代码内容中解析指定结构体的 #[view("...")] 属性值
+/// 
+/// # 参数
+/// * `source` - Rust 源文件的内容
+/// * `target_struct` - 目标结构体名称
+/// 
+/// # 返回值
+/// 如果找到 view 属性则返回 UI 文件名，否则返回 None
 fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<String> {
     let file = syn::parse_file(source).ok()?;
 
@@ -372,7 +401,13 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
     None
 }
 
-/// Parse struct fields from the same source file
+/// 从同一源文件中解析指定结构体的字段定义
+/// 
+/// # 参数
+/// * `struct_name` - 目标结构体的标识符
+/// 
+/// # 返回值
+/// 字段名和类型的元组列表
 fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type)> {
     let manifest_dir = match std::env::var("CARGO_MANIFEST_DIR") {
         Ok(dir) => dir,
@@ -908,20 +943,22 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Attribute macro for impl blocks that contain callback methods.
+/// view_impl 属性宏实现
 /// 
-/// Scans the UI file for @-prefixed attributes to collect handler names,
-/// then matches them against `#[callback]`-annotated methods in the impl block.
+/// 用于包含回调方法的 impl 块的属性宏。
+/// 扫描 UI 文件以收集 @ 前缀属性中的处理函数名称，
+/// 然后与 impl 块中标记了 #[callback] 的方法进行匹配。
 /// 
-/// - Methods marked with `#[callback]` are registered as callbacks
-/// - If the method signature has a `&Event` parameter, the event is passed
-/// - If the method signature has no extra parameters, no event is passed
-/// - Only handlers that exist in the UI file AND are marked with `#[callback]` are dispatched
+/// # 功能说明
+/// - 标记了 #[callback] 的方法会被注册为回调处理器
+/// - 如果方法签名包含 &Event 参数，事件对象会被传递给方法
+/// - 如果方法签名没有额外参数，则不传递事件对象
+/// - 只有同时存在于 UI 文件中和标记了 #[callback] 的方法才会被分发
 /// 
-/// The UI file path is automatically resolved from the `#[view("...")]` attribute
-/// on the struct definition in the same source file. No need to specify it again.
+/// UI 文件路径会自动从同一源文件中结构体的 #[view("...")] 属性解析，
+/// 无需再次指定。
 /// 
-/// Usage:
+/// # 使用示例
 /// ```ignore
 /// #[view("index.ui")]
 /// pub struct MyView { ... }
@@ -929,10 +966,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// #[view_impl]
 /// impl MyView {
 ///     #[callback]
-///     pub async fn on_click(&mut self) { ... }  // no event
+///     pub async fn on_click(&mut self) { ... }  // 不接收事件
 ///     
 ///     #[callback]
-///     pub async fn on_change(&mut self, event: &Event) { ... }  // with event
+///     pub async fn on_change(&mut self, event: &Event) { ... }  // 接收事件
 /// }
 /// ```
 #[proc_macro_attribute]

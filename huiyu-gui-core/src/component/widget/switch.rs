@@ -1,15 +1,30 @@
+//! 开关控件模块
+//! 提供开关/切换按钮组件，支持动画过渡效果和状态切换
+
 use std::time::Instant;
 
+/// 开关控件结构体
+/// 一个带滑动动画的双态切换按钮，用于表示开/关状态
 pub struct Switch {
+    /// 控件的x坐标位置
     pub x: f32,
+    /// 控件的y坐标位置
     pub y: f32,
+    /// 控件的宽度
     pub width: f32,
+    /// 控件的高度
     pub height: f32,
+    /// 是否处于开启状态
     pub checked: bool,
+    /// 是否获得焦点
     pub is_focused: bool,
+    /// 鼠标是否悬停在控件上
     pub is_hovered: bool,
+    /// 切换动画进度（0.0-1.0）
     pub animation_progress: f32,
+    /// 是否正在执行切换动画
     pub is_animating: bool,
+    /// 上次动画更新时间（私有）
     last_animation_time: Instant,
 }
 

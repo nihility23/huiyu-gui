@@ -1,3 +1,6 @@
+//! 图像控件模块
+//! 提供图像显示组件，支持多种适配模式和加载状态管理
+
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -8,23 +11,40 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
 
+/// 图像适配模式枚举
+/// 定义图像在显示区域中的适配方式
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ImageFit {
+    /// 包含模式：保持比例完整显示图像，可能有留白
     Contain,
+    /// 覆盖模式：保持比例填满显示区域，可能裁剪部分图像
     Cover,
+    /// 填充模式：拉伸图像以完全填充显示区域
     Fill,
+    /// 无适配：使用图像原始尺寸
     None,
 }
 
+/// 图像控件结构体
+/// 用于显示图片的UI组件，支持加载状态管理和多种显示模式
 pub struct Image {
+    /// 控件的x坐标位置
     pub x: f32,
+    /// 控件的y坐标位置
     pub y: f32,
+    /// 显示区域的宽度
     pub width: f32,
+    /// 显示区域的高度
     pub height: f32,
+    /// 图像数据（字节向量，可选）
     pub data: Option<Vec<u8>>,
+    /// 图像适配模式
     pub fit: ImageFit,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 是否正在加载图像
     pub is_loading: bool,
+    /// 图像加载是否出错
     pub load_error: bool,
 }
 

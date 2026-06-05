@@ -41,5 +41,6 @@ impl Shape {
     }
 }
 
+/// 形状属性包装器，将具体几何数据与绘制属性组合在一起
 pub struct ShapeAttr<T>(pub T, pub DrawAttr);
 

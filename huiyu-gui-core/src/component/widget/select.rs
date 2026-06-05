@@ -1,14 +1,23 @@
+//! 下拉选择框控件模块
+//! 提供下拉式选择组件，支持单选、悬停效果和自定义样式
+
 use crate::component::widget::widget_trait::Widget;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 
+/// 选择选项结构体
+/// 表示下拉列表中的一个可选项
 #[derive(Clone)]
 pub struct SelectOption {
+    /// 选项显示的标签文本
     pub label: String,
+    /// 选项对应的值
     pub value: String,
 }
 
+/// 选择选项的实现方法
 impl SelectOption {
+    /// 创建一个新的选择选项
     pub fn new(label: &str, value: &str) -> Self {
         Self {
             label: label.to_string(),
@@ -17,8 +26,10 @@ impl SelectOption {
     }
 }
 
+/// 选择选项集合结构体
 #[derive(Clone)]
 pub struct SelectOptions {
+    /// 选项列表
     pub options: Vec<SelectOption>,
 }
 

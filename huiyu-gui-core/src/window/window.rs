@@ -1,3 +1,6 @@
+//! 窗口实现模块
+//! 定义了窗口属性和窗口结构体，提供窗口的创建、渲染和交互功能
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,32 +11,56 @@ use crate::component::layout::layout_base::LayoutNode;
 use crate::ui::{WidgetFactory, ViewId};
 use huiyu_gui_ui::tree::locate::WindowConfig;
 
+/// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
 
+/// 窗口属性结构体
+/// 定义了窗口的各种配置属性
 pub struct WindowAttr{
+    /// 窗口标题
     pub title: String,
+    /// 窗口宽度
     pub width: u32,
+    /// 窗口高度
     pub height: u32,
+    /// 窗口 X 坐标（-1 表示使用系统默认值）
     pub x: i32,
+    /// 窗口 Y 坐标（-1 表示使用系统默认值）
     pub y: i32,
+    /// 最小宽度
     pub min_width: u32,
+    /// 最小高度
     pub min_height: u32,
+    /// 最大宽度（0 表示不限制）
     pub max_width: u32,
+    /// 最大高度（0 表示不限制）
     pub max_height: u32,
+    /// 是否可调整大小
     pub resizable: bool,
+    /// 是否可最小化
     pub minimizable: bool,
+    /// 是否可最大化
     pub maximizable: bool,
+    /// 是否可关闭
     pub closeable: bool,
+    /// 是否显示标题栏和边框
     pub decorations: bool,
+    /// 是否透明背景
     pub transparent: bool,
+    /// 是否始终置顶
     pub always_on_top: bool,
+    /// 是否启动时最大化
     pub maximized: bool,
+    /// 是否可见
     pub visible: bool,
+    /// 是否全屏
     pub fullscreen: bool,
+    /// 是否拥有焦点
     pub focused: bool,
 }
 
 impl WindowAttr{
+    /// 创建默认窗口属性
     pub fn new()->Self{
         Self{
             title:String::new(),
@@ -59,6 +86,10 @@ impl WindowAttr{
         }
     }
     
+    /// 从 WindowConfig 创建窗口属性
+    /// 
+    /// # 参数
+    /// - `config`: 窗口配置对象
     pub fn from_window_config(config: &WindowConfig) -> Self {
         Self {
             title: config.title.clone(),
@@ -86,29 +117,45 @@ impl WindowAttr{
 }
 
 
+/// 窗口结构体
+/// 封装了 winit 窗口、渲染表面和渲染器，提供完整的窗口功能
 pub struct Window{
+    /// winit 窗口实例
     pub winit_window: WindowItem,
+    /// 软件渲染缓冲区
     pub surface: Surface<WindowItem,WindowItem>,
+    /// 渲染器实例
     pub render: Box<dyn Render>,
+    /// 布局根节点
     pub root : LayoutNode,
+    /// 窗口属性配置
     pub window_attr: WindowAttr,
+    /// 关联的视图 ID（可选）
     pub view_id: Option<ViewId>,
+    /// 缩放因子（DPI 缩放）
     pub scale_factor: f32,
 }
 
 impl Window {
+    /// 获取窗口的 DPI 信息
     pub fn get_dpi(&self) -> crate::common::dpi::Dpi {
         crate::common::dpi::Dpi::from_window(&self.winit_window)
     }
     
+    /// 获取 DPI 值
     pub fn get_dpi_value(&self) -> f32 {
         self.scale_factor
     }
     
+    /// 获取缩放因子
     pub fn get_scale_factor(&self) -> f32 {
         self.scale_factor
     }
     
+    /// 获取窗口逻辑尺寸（考虑缩放因子）
+    /// 
+    /// # 返回值
+    /// 返回 (宽度, 高度) 元组
     pub fn get_size(&self) -> (u32, u32) {
         let logical_size = self.winit_window.inner_size().to_logical::<f32>(self.winit_window.scale_factor());
         (logical_size.width as u32, logical_size.height as u32)
@@ -122,6 +169,7 @@ impl Window {
         self.present();
     }
 
+    /// 呈现渲染缓冲区到屏幕
     pub fn present(&mut self){
         let start_time = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
@@ -148,6 +196,10 @@ impl Window {
         self.render.clear();
     }
 
+    /// 绘制指定形状到渲染器
+    /// 
+    /// # 参数
+    /// - `shape`: 要绘制的图形对象
     pub fn draw_shape(&mut self, shape: huiyu_gui_graphics::shape::Shape) {
         self.render.draw_shape(shape);
     }
@@ -156,6 +208,13 @@ impl Window {
         self.winit_window.id().into()
     }
 
+    /// 设置窗口标题（链式调用）
+    /// 
+    /// # 参数
+    /// - `title`: 新的窗口标题
+    /// 
+    /// # 返回值
+    /// 返回 self 以支持链式调用
     pub fn with_title(mut self, title: &str) -> Self{
         self.window_attr.title = title.to_string();
         self

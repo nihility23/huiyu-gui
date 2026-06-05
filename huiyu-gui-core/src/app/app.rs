@@ -1,4 +1,16 @@
 
+//! 应用程序核心模块
+//! 
+//! 实现了 GUI 应用的主入口和事件循环，基于 winit 的事件驱动架构。
+//! 负责窗口创建与管理、事件分发、UI 消息处理、渲染调度等核心功能。
+//! 
+//! 核心结构：
+//! - `Application`：应用单例，管理全局状态（窗口集合、运行时、主题等）
+//! - `UserEvent`：用户自定义事件类型，用于跨线程通信
+//! 
+//! 使用方式：通过 `Application::new()` 获取单例实例，
+//! 调用 `set_start_view()` 设置起始视图后调用 `run()` 启动事件循环。
+
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
@@ -26,26 +38,49 @@ use winit::window::WindowId;
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
+/// 窗口映射表类型：窗口 ID → 窗口实例的线程安全引用
 pub type WindowMap = Arc<RwLock<HashMap<u64, Arc<std::sync::Mutex<Window>>>>>;
+/// UI 消息发送端，用于向事件循环发送 UI 消息
 pub type UiSender = mpsc::UnboundedSender<UiMessage>;
+/// UI 消息接收端，用于从通道接收 UI 消息
 pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
 
+/// 应用程序核心结构体（单例模式）
+/// 
+/// 管理整个 GUI 应用的生命周期，包括：
+/// - Tokio 异步运行时（用于异步任务调度）
+/// - 窗口集合管理（多窗口支持）
+/// - UI 消息通道（跨线程通信）
+/// - 事件循环代理（用户自定义事件注入）
+/// - 鼠标状态追踪（位置、时间戳）
+/// - 渲染节流控制（避免过度渲染）
 pub struct Application {
+    /// Tokio 异步运行时实例
     runtime: Runtime,
+    /// 所有已创建窗口的映射表（窗口 ID → 窗口实例）
     windows: WindowMap,
+    /// UI 消息发送端，用于向事件循环异步任务发送消息
     ui_sender: Option<UiSender>,
+    /// winit 事件循环代理，用于从外部线程向事件循环注入自定义事件
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
+    /// 上次鼠标位置记录，用于鼠标事件处理
     last_mouse_pos: Option<Pos>,
+    /// 上次鼠标事件时间戳（毫秒），用于双击检测
     last_mouse_time: Option<u128>,
+    /// 起始视图名称，在应用启动时加载
     start_view_name: Option<String>,
+    /// 主视图 ID，对应起始窗口的视图标识
     main_view_id: Option<ViewId>,
+    /// 窗口定义列表，从 UI 布局解析得到的多窗口配置
     window_definitions: Vec<WindowDefinition>,
+    /// 待创建窗口的视图 ID 队列，用于动态窗口创建
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
     last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
 }
 
 impl Application {
+    /// 初始化应用实例，创建默认状态
     fn init() -> Self {
         Application {
             runtime: Runtime::new().unwrap(),
@@ -62,6 +97,7 @@ impl Application {
         }
     }
     
+    /// 创建或获取应用单例实例（线程安全，使用 Once 保证只初始化一次）
     pub fn new() -> &'static mut Self {
         unsafe {
             INIT.call_once(|| {
@@ -71,20 +107,24 @@ impl Application {
         }
     }
     
+    /// 获取已初始化的应用单例实例（必须在 new() 之后调用）
     pub fn get_instance() -> &'static mut Self{
         unsafe {
             APP.as_mut().unwrap()
         }
     }
 
+    /// 获取窗口映射表的克隆引用
     pub fn get_windows() -> WindowMap {
         Self::get_instance().windows.clone()
     }
 
+    /// 获取 UI 消息发送端的克隆引用
     pub fn get_ui_sender() -> Option<UiSender> {
         Self::get_instance().ui_sender.clone()
     }
 
+    /// 启动应用事件循环（阻塞调用，直到所有窗口关闭）
     pub fn exec(&'static mut self){
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
         let proxy = Arc::new(event_loop.create_proxy());
@@ -116,6 +156,7 @@ impl Application {
         event_loop.run_app(self).unwrap();
     }
 
+    /// 异步处理 UI 消息，分发到对应的处理逻辑
     async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
         match msg {
             UiMessage::InnerEvent(window_id, event) => {
@@ -228,6 +269,7 @@ impl Application {
         }
     }
 
+    /// 对指定窗口执行脏渲染：仅重新渲染标记为脏的 Widget，优化渲染性能
     async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
@@ -281,10 +323,12 @@ impl Application {
         }
     }
 
+    /// 运行应用（启动事件循环的便捷方法，等同于 exec()）
     pub fn run(&'static mut self) {
         self.exec();
     }
 
+    /// 设置起始视图名称（必须在 run() 之前调用）
     pub fn set_start_view(&mut self, ui_name: &str) {
         self.start_view_name = Some(ui_name.to_string());
     }
@@ -299,10 +343,12 @@ impl Application {
         crate::theme::set_theme_by_type(theme_type);
     }
 
+    /// 向事件循环发送用户自定义事件
     pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
+    /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
@@ -314,11 +360,13 @@ impl Application {
         }
     }
 
+    /// 获取当前第一个窗口的 ID（通常用于单窗口场景）
     pub fn get_current_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         windows.keys().next().copied()
     }
 
+    /// 根据视图 ID 查找对应的窗口 ID
     pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
@@ -329,6 +377,7 @@ impl Application {
         None
     }
 
+    /// 获取所有窗口 ID 的列表
     pub fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
             Ok(windows) => windows.keys().copied().collect(),
@@ -336,6 +385,7 @@ impl Application {
         }
     }
 
+    /// 获取当前拥有键盘焦点的窗口 ID
     pub fn get_focused_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
@@ -347,6 +397,7 @@ impl Application {
         None
     }
 
+    /// 异步处理窗口大小变化事件：重新计算布局并重建 Widget 树
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
@@ -382,6 +433,7 @@ impl Application {
         }
     }
 
+    /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
         match event {
             InnerEvent::MousePressedEvent(_, _mouse, pos) => {
@@ -581,6 +633,7 @@ impl Application {
         }
     }
 
+    /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
     fn load_ui(&mut self) {
         if let Some(ui_name) = self.start_view_name.take() {
             debug!("Attempting to create view '{}'", ui_name);
@@ -616,13 +669,18 @@ impl Application {
     }
 }
 
+/// 用户自定义事件类型，用于从外部线程向 winit 事件循环注入事件
 #[derive(Debug)]
 pub enum UserEvent {
+    /// 用户输入事件（携带输入内容字符串）
     UserInput(String),
+    /// 关闭窗口事件（携带目标窗口 ID）
     CloseWindow(u64),
 }
 
+/// ApplicationHandler trait 实现：处理 winit 事件循环的各类回调
 impl ApplicationHandler<UserEvent> for Application {
+    /// 事件循环恢复回调：加载 UI 并创建初始窗口
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         
         if self.main_view_id.is_none() {
@@ -811,6 +869,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 用户自定义事件回调：处理从外部线程注入的事件
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::UserInput(input) => {
@@ -826,6 +885,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 窗口事件回调：处理窗口关闭、重绘、缩放、鼠标、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
@@ -1078,6 +1138,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let pending_view_ids: Vec<u64> = {
             let mut pending = self.pending_create_windows.lock().unwrap();
@@ -1214,6 +1275,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 应用退出回调：清理所有视图和窗口资源
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting, calling on_destroy for all views");
         self.runtime.block_on(async {

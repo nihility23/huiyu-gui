@@ -1,3 +1,7 @@
+//! 组件工厂模块
+//! 提供视图注册、组件管理、事件处理和渲染的核心功能
+//! 是 UI 系统的中枢模块，负责协调视图、组件和渲染之间的关系
+
 use std::sync::Arc;
 use std::sync::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -19,33 +23,53 @@ use crate::event::{EventType, Event};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info};
 
+/// 视图 ID 计数器（全局原子计数器）
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// 视图 ID 类型别名
 pub type ViewId = u64;
 
+/// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
+/// 视图信息结构体
+/// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
 pub struct ViewInfo {
+    /// 视图唯一标识符
     pub id: ViewId,
+    /// 视图类型名称
     pub view_name: String,
+    /// UI 布局名称
     pub ui_name: String,
+    /// 解析后的组件树
     pub components: Vec<Component>,
+    /// 布局计算结果列表
     pub layout_results: Vec<LayoutResult>,
+    /// 组件注册表
     pub widget_registry: Arc<Mutex<WidgetRegistry>>,
+    /// 视图的运行时引用
     pub view_ref: Option<ViewRef>,
+    /// 事件回调处理器映射表：(widget_id, event_type) -> handler_name
     pub callback_handlers: HashMap<(u64, EventType), String>,
+    /// 数据绑定映射：字段名 -> 组件 ID
     pub bindings: HashMap<String, u64>,
+    /// 选项绑定映射：字段名 -> 组件 ID（用于 Select/List 组件）
     pub options_bindings: HashMap<String, u64>,
     /// 保存 List 组件的数据（用于 resize 重建后恢复）
     /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
+    /// 是否已完成首次渲染
     pub first_render_done: bool,
+    /// 窗口宽度
     pub window_width: u32,
+    /// 窗口高度
     pub window_height: u32,
+    /// DPI 缩放因子
     pub dpi: f32,
 }
 
 impl ViewInfo {
+    /// 创建新的视图信息（基础版本，不包含视图引用）
     pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
         Self {
             id,
@@ -106,6 +130,7 @@ impl ViewInfo {
         }
     }
 
+    /// 创建仅包含绑定信息的视图信息
     pub fn with_bindings(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
@@ -185,13 +210,18 @@ impl Clone for ViewInfo {
     }
 }
 
+/// 视图注册表结构体
+/// 管理所有已注册的视图，提供按 ID 或 UI 名称查找的功能
 #[derive(Clone)]
 pub struct ViewRegistry {
+    /// 视图 ID 到视图信息的映射
     views: HashMap<ViewId, ViewInfo>,
+    /// UI 名称到视图 ID 的映射（用于快速查找）
     ui_name_map: HashMap<String, ViewId>,
 }
 
 impl ViewRegistry {
+    /// 创建新的空视图注册表
     pub fn new() -> Self {
         Self {
             views: HashMap::new(),
@@ -219,6 +249,7 @@ impl ViewRegistry {
         self.views.get(&id)
     }
 
+    /// 根据 ID 获取视图信息的可变引用
     pub fn get_mut(&mut self, id: ViewId) -> Option<&mut ViewInfo> {
         self.views.get_mut(&id)
     }
@@ -306,6 +337,7 @@ impl WidgetFactory {
         Arc::new(AsyncMutex::new(registry))
     }
 
+    /// 获取指定视图的运行时引用
     pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get(view_id).and_then(|v| v.get_view_ref())

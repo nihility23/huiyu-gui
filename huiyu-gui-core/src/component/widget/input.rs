@@ -1,3 +1,6 @@
+//! 文本输入框控件模块
+//! 提供单行/多行文本输入功能，支持光标管理、文本选择、IME输入、滚动和清除按钮
+
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -9,64 +12,121 @@ use huiyu_gui_graphics::rect::Rect;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 use std::cell::Cell;
 
+/// 文本输入框结构体
+/// 一个功能完整的文本输入控件，支持文本编辑、光标移动、选择和IME输入
 #[derive(Debug)]
 pub struct Input {
+    /// 输入框的唯一标识符
     pub id: i64,
+    /// 输入框的x坐标位置
     pub x: f32,
+    /// 输入框的y坐标位置
     pub y: f32,
+    /// 输入框的宽度
     pub width: f32,
+    /// 输入框的高度
     pub height: f32,
+    /// 控件的不透明度（0-255）
     pub opacity: u8,
+    /// 控件是否可见
     pub visible: bool,
+    /// 左内边距
     pub padding_left: f32,
+    /// 右内边距
     pub padding_right: f32,
+    /// 上内边距
     pub padding_top: f32,
+    /// 下内边距
     pub padding_bottom: f32,
+    /// 当前输入的文本内容
     pub text: String,
+    /// 光标位置（字符索引）
     pub cursor: usize,
+    /// 选择起始位置（可选）
     pub selection_start: Option<usize>,
+    /// 选择结束位置（可选）
     pub selection_end: Option<usize>,
+    /// 文本对齐方式
     pub text_align: TextAlign,
+    /// 字体大小
     pub font_size: f32,
+    /// 字体家族名称
     pub font_family: String,
+    /// 字体粗细
     pub font_weight: String,
+    /// 是否获得焦点
     pub is_focused: bool,
+    /// 鼠标是否悬停
     pub is_hovered: bool,
+    /// 是否处于按下状态
     pub is_pressed: bool,
+    /// 是否只读模式
     pub is_readonly: bool,
+    /// 是否多行模式
     pub is_multiline: bool,
+    /// 是否显示清除按钮
     pub is_clearable: bool,
+    /// 是否正在拖拽选择文本
     pub is_dragging: bool,
+    /// 拖拽开始时的光标位置
     pub drag_start_cursor: usize,
+    /// 背景颜色（可选）
     pub background_color: Option<Color>,
+    /// 前景（文本）颜色
     pub foreground_color: Color,
+    /// 光标颜色
     pub cursor_color: Color,
+    /// 选中文本的高亮颜色
     pub selection_color: Color,
+    /// 占位符文本（无输入时显示）
     pub placeholder: String,
+    /// 占位符文本颜色
     pub placeholder_color: Color,
+    /// 占位符字体大小
     pub placeholder_font_size: f32,
+    /// 占位符字体家族
     pub placeholder_font_family: String,
+    /// 占位符字体粗细
     pub placeholder_font_weight: String,
+    /// 前缀图标（可选）
     pub prefix_icon: Option<String>,
+    /// 前缀图标宽度
     pub prefix_icon_width: f32,
+    /// 前缀图标高度
     pub prefix_icon_height: f32,
+    /// 后缀图标（可选）
     pub suffix_icon: Option<String>,
+    /// 后缀图标宽度
     pub suffix_icon_width: f32,
+    /// 后缀图标高度
     pub suffix_icon_height: f32,
+    /// 光标是否可见（用于闪烁效果）
     cursor_visible: Cell<bool>,
+    /// 文本水平滚动偏移量
     pub scroll_offset: f32,
+    /// IME预编辑文本（输入法组合中的文本）
     pub ime_preedit: Option<String>,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
 }
 
+/// 文本对齐方式枚举
+/// 定义文本在输入框中的水平对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
+    /// 左对齐
     Left,
+    /// 居中对齐
     Center,
+    /// 右对齐
     Right,
 }
 

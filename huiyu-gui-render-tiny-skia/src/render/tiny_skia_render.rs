@@ -1,3 +1,9 @@
+//! TinySkia 渲染器实现
+//! 
+//! 实现基于 tiny-skia 库的 2D 矢量图形渲染器，
+//! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
+//! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -20,19 +26,38 @@ use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
+/// TinySkia 渲染器结构体
+/// 
+/// 核心渲染引擎，管理像素缓冲区、字体系统和图层栈，
+/// 支持高 DPI 缩放和裁剪区域管理。
 pub struct TinySkiaRender {
+    /// 渲染区域宽度（逻辑像素）
     width: u32,
+    /// 渲染区域高度（逻辑像素）
     height: u32,
+    /// 缩放因子（用于高 DPI 显示）
     scale_factor: f32,
+    /// 像素图缓冲区（线程安全）
     pixmap: RwLock<Pixmap>,
+    /// 字体系统（用于文本渲染）
     font_system: Mutex<FontSystem>,
+    /// Swash 字体缓存（加速字形光栅化）
     swash_cache: Mutex<SwashCache>,
+    /// 图层栈
     layers: RwLock<Vec<Layer>>,
     /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)
     clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
 }
 
 impl TinySkiaRender {
+    /// 创建新的 TinySkia 渲染器实例
+    /// 
+    /// 初始化字体系统、像素缓冲区和图层栈。
+    /// 自动加载微软雅黑字体以支持中文显示。
+    /// 
+    /// # 参数
+    /// * `width` - 初始渲染宽度
+    /// * `height` - 初始渲染高度
     pub fn new(width: u32, height: u32) -> Self {
         let mut font_system = FontSystem::new();
 
@@ -80,6 +105,7 @@ impl TinySkiaRender {
         self.draw_path(&path, draw_attr);
     }
 
+    /// 生成圆角矩形的矢量路径
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
@@ -228,6 +254,7 @@ impl TinySkiaRender {
         self.draw_path(&path, draw_attr);
     }
 
+    /// 绘制扇形
     fn draw_sector(&self, sector: &Sector, draw_attr: &DrawAttr) {
         let radius_f = sector.radius as f32;
         let center_x_f = sector.center.x as f32;
@@ -265,6 +292,7 @@ impl TinySkiaRender {
         self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
+    /// 绘制圆弧
     fn draw_arc(&self, arc: &GraphicsArc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
         let center_x_f = arc.center.x as f32;
@@ -291,6 +319,7 @@ impl TinySkiaRender {
         self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
     }
 
+    /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
@@ -386,6 +415,7 @@ impl TinySkiaRender {
         });
     }
 
+    /// 绘制通用路径（支持填充和描边）
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
         let transform = self.scale_transform();
         let clip = if let Some(rect) = &draw_attr.clip_mask {
@@ -418,6 +448,7 @@ impl TinySkiaRender {
         }
     }
 
+    /// 带裁剪区域的描边路径绘制
     fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         self.pixmap.write().unwrap().stroke_path(
@@ -432,6 +463,7 @@ impl TinySkiaRender {
         );
     }
 
+    /// 带裁剪区域的填充路径绘制
     fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
         self.pixmap.write().unwrap().fill_path(
@@ -443,6 +475,7 @@ impl TinySkiaRender {
         );
     }
 
+    /// 无裁剪区域的描边路径绘制
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
         let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
@@ -470,6 +503,7 @@ impl TinySkiaRender {
         );
     }
 
+    /// 从颜色样式创建 tiny-skia Paint 对象
     fn create_tiny_skia_paint(color_style: &ColorStyle) -> Paint<'_> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
@@ -487,10 +521,12 @@ impl TinySkiaRender {
         paint
     }
 
+    /// 创建 tiny-skia 渐变着色器（暂未实现）
     fn create_tiny_skia_gradient(_gradient: &Gradient) -> Option<Shader<'_>> {
         None
     }
 
+    /// 向路径添加圆弧段（使用 kurbo 库进行 SVG 弧线到贝塞尔曲线的转换）
     fn arc_to(
         path: &mut PathBuilder,
         x1: f32,
@@ -578,6 +614,7 @@ impl Render for TinySkiaRender {
         }
     }
 
+    /// 计算文本宽度（返回逻辑像素值）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
         // font_size是逻辑像素，需要转为物理像素给cosmic-text
         let physical_font_size = font_size * self.scale_factor;
@@ -656,10 +693,12 @@ impl Render for TinySkiaRender {
         }
     }
 
+    /// 返回 Any trait 引用（用于向下转型）
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
     
+    /// 返回可变 Any trait 引用（用于向下转型）
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }

@@ -1,6 +1,12 @@
+//! 布局定位模块
+//! 
+/// 实现组件的布局定位算法，负责根据组件属性和父容器约束，
+/// 计算每个组件的位置和尺寸。支持多种布局模式和窗口配置。
+
 use tracing::debug;
 use crate::tree::tokenizer::{AttrValue, Component};
 
+/// 将数值转换为像素值（根据单位类型）
 fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     match unit {
         Some("hx") => value,

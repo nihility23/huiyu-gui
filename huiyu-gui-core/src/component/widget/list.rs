@@ -134,43 +134,71 @@ where
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
 }
 
+/// 选择模式枚举
+/// 定义列表的选择行为模式
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SelectionMode {
+    /// 不可选择
     None,
+    /// 单选模式
     Single,
+    /// 多选模式
     Multiple,
 }
 
+/// 列表控件结构体
+/// 支持数据绑定、模板化渲染、滚动和选择的复杂列表组件
 pub struct List {
+    /// 列表的x坐标位置
     pub x: f32,
+    /// 列表的y坐标位置
     pub y: f32,
+    /// 列表的宽度
     pub width: f32,
+    /// 列表的高度
     pub height: f32,
 
+    /// 列表项总数
     pub item_count: usize,
+    /// 每个列表项的高度
     pub item_height: f32,
+    /// 列表项的布局模板（可选）
     item_layout_template: Option<Component>,
 
     /// 绑定的数据项，支持基础类型、String、impl FieldGettable
     data: Vec<Box<dyn ListItemData>>,
 
+    /// 选择模式
     pub selection_mode: SelectionMode,
+    /// 当前选中项的索引（可选）
     selected_index: Option<usize>,
 
+    /// 垂直滚动偏移量
     pub scroll_offset: f32,
+    /// 列表是否获得焦点
     pub is_focused: bool,
+    /// 当前悬停的项索引（可选）
     hovered_index: Option<usize>,
+    /// 是否处于按下状态
     is_pressed: bool,
 
     // 滚动条拖动状态
+    /// 是否正在拖拽滚动条
     is_dragging_scrollbar: bool,
+    /// 拖拽开始时的鼠标y坐标
     scrollbar_drag_start_y: f32,
+    /// 拖拽开始时的滚动偏移量
     scrollbar_drag_start_offset: f32,
 
+    /// 背景颜色（可选）
     pub background_color: Option<Color>,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 悬停状态下列表项的背景颜色（可选）
     pub hover_bg_color: Option<String>,
 }
 

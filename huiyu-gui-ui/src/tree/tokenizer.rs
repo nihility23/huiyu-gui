@@ -1,10 +1,17 @@
+//! UI 文件词法分析器和语法解析器模块
+//! 
+//! 实现 UI 布局文件的解析功能，将文本格式的 UI 描述转换为组件树结构。
+//! 支持组件定义、属性设置、嵌套结构和伪类选择器等语法。
+
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// 全局组件 ID 计数器
 static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// 生成唯一的组件 ID
 fn generate_component_id() -> u64 {
     COMPONENT_ID_COUNTER.fetch_add(1, Ordering::SeqCst)
 }

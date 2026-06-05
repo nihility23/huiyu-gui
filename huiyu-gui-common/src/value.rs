@@ -44,6 +44,9 @@ impl<T: std::clone::Clone+ Debug> ItemValue<T>{
 }
 
 impl Value {
+    /// 尝试将值作为布尔类型获取
+    ///
+    /// 如果当前是 `Bool` 变体则返回 `Some(bool)`，否则返回 `None`
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(v) => Some(*v),
@@ -93,6 +96,9 @@ impl Value {
         }
     }
 
+    /// 将值转换为字符串表示
+    ///
+    /// 根据当前值的类型，返回其对应的字符串形式
     pub fn to_string(&self) -> String {
         match self {
             Value::Bool(v) => v.to_string(),
@@ -120,6 +126,7 @@ impl From<bool> for Value {
     fn from(v: bool) -> Self { Value::Bool(v) }
 }
 
+/// 从 `i8` 类型转换为 `Value::I8`
 impl From<i8> for Value {
     fn from(v: i8) -> Self { Value::I8(v) }
 }
@@ -152,6 +159,7 @@ impl From<u16> for Value {
     fn from(v: u16) -> Self { Value::U16(v) }
 }
 
+/// 从 `u32` 类型转换为 `Value::U32`
 impl From<u32> for Value {
     fn from(v: u32) -> Self { Value::U32(v) }
 }
@@ -172,10 +180,12 @@ impl From<f32> for Value {
     fn from(v: f32) -> Self { Value::F32(v) }
 }
 
+/// 从 `f64` 类型转换为 `Value::F64`
 impl From<f64> for Value {
     fn from(v: f64) -> Self { Value::F64(v) }
 }
 
+/// 从 `char` 类型转换为 `Value::Char`
 impl From<char> for Value {
     fn from(v: char) -> Self { Value::Char(v) }
 }

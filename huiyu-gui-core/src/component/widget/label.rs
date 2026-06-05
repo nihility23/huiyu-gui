@@ -1,3 +1,6 @@
+//! 文本标签控件模块
+//! 提供静态文本显示组件，支持多种字体样式、对齐方式和预设样式变体
+
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -6,48 +9,86 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 
+/// 水平对齐方式枚举
+/// 定义文本的水平对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HAlign {
+    /// 左对齐
     Left,
+    /// 居中对齐
     Center,
+    /// 右对齐
     Right,
 }
 
+/// 垂直对齐方式枚举
+/// 定义文本的垂直对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VAlign {
+    /// 顶部对齐
     Top,
+    /// 垂直居中
     Center,
+    /// 底部对齐
     Bottom,
 }
 
+/// 字体粗细枚举
+/// 定义支持的字体权重
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontWeight {
+    /// 正常粗细
     Normal,
+    /// 粗体
     Bold,
+    /// 细体
     Light,
 }
 
+/// 文本标签结构体
+/// 用于显示静态文本的UI组件，支持背景、边框和多行显示
 pub struct Label {
+    /// 显示的文本内容
     pub text: String,
+    /// 文本颜色
     pub color: Color,
+    /// 背景颜色（可选）
     pub background_color: Option<Color>,
+    /// 字体大小
     pub font_size: f32,
+    /// 字体粗细
     pub font_weight: FontWeight,
+    /// 水平对齐方式
     pub h_align: HAlign,
+    /// 垂直对齐方式
     pub v_align: VAlign,
+    /// 是否支持多行文本
     pub multiline: bool,
+    /// 是否根据文本自动调整尺寸
     pub auto_size: bool,
+    /// 控件是否可见
     pub visible: bool,
+    /// 控件不透明度（0-255）
     pub opacity: u8,
+    /// 标签的x坐标位置
     pub x: f32,
+    /// 标签的y坐标位置
     pub y: f32,
+    /// 标签的宽度
     pub width: f32,
+    /// 标签的高度
     pub height: f32,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 鼠标是否悬停在标签上
     pub is_hovered: bool,
+    /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 悬停状态的文本颜色（可选）
     pub hover_color: Option<String>,
 }
 

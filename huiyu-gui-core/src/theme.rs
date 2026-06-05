@@ -1,3 +1,11 @@
+//! 主题管理模块
+//! 
+//! 定义了 GUI 应用的全局主题系统，包括主题类型枚举、主题结构体、
+//! 三种预设主题（浅色/灰色/深灰色）以及全局主题的获取与设置接口。
+//! 
+//! 主题包含了所有 UI 组件（按钮、输入框、列表、复选框等）的默认颜色、
+//! 字体等视觉属性，通过全局静态变量 + 读写锁的方式实现运行时切换。
+
 use huiyu_gui_ui::style::color::Color;
 use once_cell::sync::Lazy;
 use std::sync::RwLock;
@@ -17,7 +25,9 @@ pub enum ThemeType {
 #[derive(Debug, Clone)]
 pub struct Theme {
     // ====== 全局字体 ======
+    /// 字体族名称（如 "Microsoft YaHei"）
     pub font_family: String,
+    /// 默认字体大小（逻辑像素）
     pub font_size: f32,
 
     // ====== 基础颜色 ======
@@ -39,43 +49,73 @@ pub struct Theme {
     pub border_focused_color: Color,
 
     // ====== Button 按钮 ======
+    /// 按钮正常状态背景色
     pub button_bg_normal: Color,
+    /// 按钮悬停状态背景色
     pub button_bg_hover: Color,
+    /// 按钮按下状态背景色
     pub button_bg_pressed: Color,
+    /// 按钮禁用状态背景色
     pub button_bg_disabled: Color,
+    /// 按钮正常状态边框颜色
     pub button_border_normal: Color,
+    /// 按钮悬停状态边框颜色
     pub button_border_hover: Color,
+    /// 按钮按下状态边框颜色
     pub button_border_pressed: Color,
+    /// 按钮禁用状态边框颜色
     pub button_border_disabled: Color,
+    /// 按钮文字颜色
     pub button_text_color: Color,
 
     // ====== Label 标签 ======
+    /// 标签文字颜色
     pub label_text_color: Color,
 
     // ====== Input 输入框 ======
+    /// 输入框正常状态背景色
     pub input_bg_normal: Color,
+    /// 输入框悬停状态背景色
     pub input_bg_hover: Color,
+    /// 输入框前景（文字）颜色
     pub input_fg_color: Color,
+    /// 输入框占位符颜色
     pub input_placeholder_color: Color,
+    /// 输入框光标颜色
     pub input_cursor_color: Color,
+    /// 输入框选中文字高亮颜色
     pub input_selection_color: Color,
+    /// 输入框正常状态边框颜色
     pub input_border_normal: Color,
+    /// 输入框悬停状态边框颜色
     pub input_border_hover: Color,
+    /// 输入框聚焦状态边框颜色
     pub input_border_focused: Color,
+    /// 输入框清除按钮背景色
     pub input_clear_button_bg: Color,
+    /// 输入框清除按钮图标（×）颜色
     pub input_clear_x_color: Color,
 
     // ====== Select 选择器 ======
+    /// 下拉面板背景色
     pub select_dropdown_bg: Color,
+    /// 选项正常状态背景色
     pub select_option_bg_normal: Color,
+    /// 选项悬停状态背景色
     pub select_option_bg_hover: Color,
+    /// 下拉箭头颜色
     pub select_arrow_color: Color,
+    /// 选项文字颜色
     pub select_option_text_color: Color,
 
     // ====== List 列表 ======
+    /// 列表项正常状态背景色
     pub list_item_bg_normal: Color,
+    /// 列表项悬停状态背景色
     pub list_item_bg_hover: Color,
+    /// 列表项选中状态背景色
     pub list_item_bg_selected: Color,
+    /// 滚动条颜色
     pub list_scrollbar_color: Color,
     /// List 内嵌 Button 正常背景
     pub list_button_bg_normal: Color,
@@ -89,22 +129,35 @@ pub struct Theme {
     pub list_item_text_color: Color,
 
     // ====== CheckBox 复选框 ======
+    /// 选中状态背景色
     pub checkbox_checked_bg: Color,
+    /// 未选中状态背景色
     pub checkbox_unchecked_bg: Color,
+    /// 悬停状态背景色
     pub checkbox_hover_bg: Color,
+    /// 正常状态边框颜色
     pub checkbox_border_normal: Color,
+    /// 悬停状态边框颜色
     pub checkbox_border_hover: Color,
+    /// 勾选标记（✓）颜色
     pub checkbox_check_mark_color: Color,
+    /// 复选框文字颜色
     pub checkbox_text_color: Color,
 
     // ====== Radio 单选框 ======
+    /// 选中圆点颜色
     pub radio_selected_dot: Color,
+    /// 未选中状态背景色
     pub radio_unselected_bg: Color,
+    /// 正常状态边框颜色
     pub radio_border_normal: Color,
+    /// 聚焦状态边框颜色
     pub radio_border_focused: Color,
+    /// 单选框文字颜色
     pub radio_text_color: Color,
 }
 
+/// 默认主题实现，使用深灰色主题作为默认值
 impl Default for Theme {
     fn default() -> Self {
         dark_gray_theme()
@@ -325,6 +378,7 @@ pub fn dark_gray_theme() -> Theme {
 
 // ==================== 全局主题管理 ====================
 
+/// 当前全局主题实例，使用懒初始化 + 读写锁保证线程安全
 static CURRENT_THEME: Lazy<RwLock<Theme>> = Lazy::new(|| RwLock::new(dark_gray_theme()));
 
 /// 获取当前主题的只读引用

@@ -1,3 +1,6 @@
+//! 按钮控件模块
+//! 提供可交互的按钮UI组件，支持多种状态（正常、悬停、按下、禁用）和自定义样式
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -7,26 +10,46 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, parse_color};
 
+/// 按钮控件结构体
+/// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
 pub struct Button {
+    /// 按钮的x坐标位置
     pub x: f32,
+    /// 按钮的y坐标位置
     pub y: f32,
+    /// 按钮的宽度
     pub width: f32,
+    /// 按钮的高度
     pub height: f32,
+    /// 按钮上显示的文本标签
     pub label: String,
+    /// 文本字体大小
     pub font_size: f32,
+    /// 鼠标是否悬停在按钮上
     pub is_hovered: bool,
+    /// 按钮是否处于按下状态
     pub is_pressed: bool,
+    /// 按钮是否被禁用（禁用时不可交互）
     pub is_disabled: bool,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
+    /// 悬停状态的文本颜色（可选）
     pub hover_text_color: Option<String>,
+    /// 点击事件回调函数（私有）
     click_callback: Option<ClickCallback>,
 }
 
+/// 按钮核心功能的实现
 impl Button {
+    /// 创建一个新的按钮实例
     pub fn new(x: f32, y: f32, width: f32, height: f32, label: &str) -> Self {
         Self {
             x, y, width, height,

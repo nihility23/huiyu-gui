@@ -1,3 +1,6 @@
+//! 画布控件模块
+//! 提供2D绘图功能的画布组件，支持绑定图形、图像绘制以及画布状态管理
+
 use huiyu_gui_render_tiny_skia::TinySkiaCanvas;
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::image::Image;
@@ -5,14 +8,20 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_graphics::canvas_trait::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
 
 
+/// 画布结构体
+/// 提供绑定的绘图表面，支持各种2D图形绘制操作和状态管理
 pub struct Canvas {
+    /// 画布的具体实现（使用trait object实现多态）
     canvas_impl: Box<dyn CanvasImplTrait>,
+    /// 画布状态栈，用于保存和恢复绘图状态
     states: Vec<CanvasState>,
 }
 
 
 
+/// 画布核心功能的实现
 impl Canvas {
+    /// 创建指定尺寸的新画布实例
     fn new(width: u32, height: u32)->Self{
         Self{
             canvas_impl: Box::new(TinySkiaCanvas::new(width, height)),

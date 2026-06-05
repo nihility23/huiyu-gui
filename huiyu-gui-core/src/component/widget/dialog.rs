@@ -1,3 +1,6 @@
+//! 通用对话框模块
+//! 提供可拖拽的模态对话框组件，支持确认/取消/关闭操作和自定义内容显示
+
 use super::button::Button;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
@@ -9,36 +12,63 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 对话框结果枚举
+/// 表示用户操作对话框后返回的结果类型
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DialogResult {
+    /// 无结果（对话框刚打开或尚未操作）
     None,
+    /// 用户点击确认按钮
     Confirm,
+    /// 用户点击取消按钮
     Cancel,
+    /// 用户点击关闭按钮
     Close,
 }
 
+/// 通用对话框结构体
+/// 一个可拖拽的模态对话框，包含标题栏、内容区域和操作按钮
 pub struct Dialog {
+    /// 对话框的x坐标位置
     pub x: f32,
+    /// 对话框的y坐标位置
     pub y: f32,
+    /// 对话框的宽度
     pub width: f32,
+    /// 对话框的高度
     pub height: f32,
+    /// 对话框标题文本
     pub title: String,
+    /// 对话框内容文本
     pub content: String,
+    /// 对话框是否可见
     pub is_visible: bool,
+    /// 是否为模态对话框
     pub is_modal: bool,
+    /// 对话框的操作结果
     pub result: DialogResult,
 
+    /// 对话框是否处于按下状态
     pub is_pressed: bool,
+    /// 鼠标是否悬停在对话框上
     pub is_hovered: bool,
 
+    /// 是否正在拖拽对话框
     pub is_dragging: bool,
+    /// 拖拽开始时的鼠标x坐标
     pub drag_start_x: f32,
+    /// 拖拽开始时的鼠标y坐标
     pub drag_start_y: f32,
+    /// 拖拽开始时对话框的x坐标
     pub drag_start_dialog_x: f32,
+    /// 拖拽开始时对话框的y坐标
     pub drag_start_dialog_y: f32,
 
+    /// 确认按钮
     pub confirm_btn: Button,
+    /// 取消按钮
     pub cancel_btn: Button,
+    /// 关闭按钮
     pub close_btn: Button,
 }
 

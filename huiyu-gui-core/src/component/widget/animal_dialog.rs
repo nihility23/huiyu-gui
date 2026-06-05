@@ -1,3 +1,6 @@
+//! 动物选择对话框模块
+//! 提供一个用于选择动物的模态对话框组件，支持动物列表展示和选择功能
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -6,13 +9,20 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 动物选项结构体
+/// 表示对话框中可选的每一个动物选项，包含名称、图标和描述信息
 pub struct AnimalOption {
+    /// 动物的名称
     pub name: String,
+    /// 代表该动物的图标字符
     pub icon: char,
+    /// 动物的描述文本
     pub description: String,
 }
 
+/// 动物选项的实现方法
 impl AnimalOption {
+    /// 创建一个新的动物选项实例
     pub fn new(name: &str, icon: char, description: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -22,26 +32,45 @@ impl AnimalOption {
     }
 }
 
+/// 动物选择对话框结构体
+/// 一个模态对话框，允许用户从预定义的动物列表中选择一个动物
 pub struct AnimalDialog {
+    /// 对话框的x坐标位置
     pub x: f32,
+    /// 对话框的y坐标位置
     pub y: f32,
+    /// 对话框的宽度
     pub width: f32,
+    /// 对话框的高度
     pub height: f32,
+    /// 对话框是否可见
     pub is_visible: bool,
+    /// 是否为模态对话框（模态时会显示半透明遮罩）
     pub is_modal: bool,
+    /// 对话框的标题文本
     pub title: String,
+    /// 可选动物列表
     pub animals: Vec<AnimalOption>,
+    /// 当前选中的动物索引（None表示未选中）
     pub selected_animal: Option<usize>,
+    /// 对话框的结果（用户确认或取消后的返回值）
     pub result: Option<AnimalDialogResult>,
+    /// 对话框是否获得焦点
     pub is_focused: bool,
 }
 
+/// 动物对话框结果枚举
+/// 表示用户操作对话框后返回的结果类型
 pub enum AnimalDialogResult {
+    /// 用户确认选择，包含选中动物的索引
     Ok(usize),
+    /// 用户取消选择
     Cancel,
 }
 
+/// 动物对话框的核心功能实现
 impl AnimalDialog {
+    /// 创建一个新的动物选择对话框实例
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
@@ -55,31 +84,37 @@ impl AnimalDialog {
         }
     }
 
+    /// 设置对话框的标题（链式调用）
     pub fn with_title(mut self, title: &str) -> Self {
         self.title = title.to_string();
         self
     }
 
+    /// 向对话框添加一个可选择的动物选项
     pub fn add_animal(&mut self, name: &str, icon: char, description: &str) {
         self.animals.push(AnimalOption::new(name, icon, description));
     }
 
+    /// 显示对话框并重置选择状态
     pub fn show(&mut self) {
         self.is_visible = true;
         self.selected_animal = None;
         self.result = None;
     }
 
+    /// 隐藏对话框
     pub fn hide(&mut self) {
         self.is_visible = false;
     }
 
+    /// 选择指定索引的动物
     pub fn select_animal(&mut self, index: usize) {
         if index < self.animals.len() {
             self.selected_animal = Some(index);
         }
     }
 
+    /// 确认当前选择并关闭对话框
     pub fn confirm(&mut self) {
         if let Some(selected) = self.selected_animal {
             self.result = Some(AnimalDialogResult::Ok(selected));
@@ -87,13 +122,17 @@ impl AnimalDialog {
         }
     }
 
+    /// 取消选择并关闭对话框
     pub fn cancel(&mut self) {
         self.result = Some(AnimalDialogResult::Cancel);
         self.hide();
     }
 }
 
+/// 动物对话框的渲染实现
 impl AnimalDialog {
+    /// 渲染对话框到指定的渲染器上
+    /// 包括背景遮罩、对话框主体、标题栏、动物列表项以及操作按钮
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.is_visible {
             return;

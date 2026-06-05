@@ -1,3 +1,6 @@
+//! 单选按钮组控件模块
+//! 提供单选按钮组组件，支持垂直/水平排列和互斥选择
+
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::select::SelectOption;
 use crate::operation::clickable::Clickable;
@@ -10,27 +13,46 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 单选按钮组结构体
+/// 一组互斥的单选按钮，同一时间只能选中一个选项
 pub struct RadioGroup {
+    /// 控件组的x坐标位置
     pub x: f32,
+    /// 控件组的y坐标位置
     pub y: f32,
+    /// 控件组的宽度
     pub width: f32,
+    /// 控件组的高度
     pub height: f32,
 
+    /// 可选项列表
     pub options: Vec<SelectOption>,
+    /// 当前选中项的索引
     pub selected_index: usize,
+    /// 鼠标是否悬停在控件组上
     pub is_hovered: bool,
+    /// 当前悬停的项索引（可选）
     pub hovered_index: Option<usize>,
+    /// 每个选项项的高度（垂直模式）
     pub item_height: f32,
+    /// 单选按钮圆圈的尺寸
     pub radio_size: f32,
+    /// 排列方向
     pub direction: RadioDirection,
+    /// 文本字体大小
     pub font_size: f32,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 选项之间的间距
     pub spacing: f32,
 }
 
+/// 单选按钮排列方向枚举
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RadioDirection {
+    /// 垂直排列（从上到下）
     Vertical,
+    /// 水平排列（从左到右）
     Horizontal,
 }
 

@@ -1,3 +1,6 @@
+//! 进度对话框模块
+//! 提供显示操作进度的模态对话框组件，支持进度条、百分比显示和取消功能
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -6,20 +9,36 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 进度对话框结构体
+/// 用于显示长时间运行操作的进度，包含进度条和状态信息
 pub struct ProgressDialog {
+    /// 对话框的x坐标位置
     pub x: f32,
+    /// 对话框的y坐标位置
     pub y: f32,
+    /// 对话框的宽度
     pub width: f32,
+    /// 对话框的高度
     pub height: f32,
+    /// 对话框是否可见
     pub is_visible: bool,
+    /// 是否为模态对话框
     pub is_modal: bool,
+    /// 对话框标题文本
     pub title: String,
+    /// 状态消息文本
     pub message: String,
+    /// 当前进度值
     pub progress: f32,
+    /// 进度最小值
     pub min_value: f32,
+    /// 进度最大值
     pub max_value: f32,
+    /// 是否显示百分比文本
     pub show_percentage: bool,
+    /// 是否显示取消按钮
     pub cancel_button: bool,
+    /// 用户是否点击了取消
     pub is_canceled: bool,
 }
 

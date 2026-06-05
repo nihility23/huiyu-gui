@@ -1,3 +1,6 @@
+//! 文件选择对话框模块
+//! 提供文件打开/保存/目录选择的模态对话框组件
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -7,30 +10,54 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 文件对话框模式枚举
+/// 定义文件对话框的操作模式
 pub enum FileDialogMode {
+    /// 打开文件模式
     Open,
+    /// 保存文件模式
     Save,
+    /// 选择目录模式
     Directory,
 }
 
+/// 文件对话框结构体
+/// 用于文件选择操作的模态对话框，支持路径浏览和文件过滤
 pub struct FileDialog {
+    /// 对话框的x坐标位置
     pub x: f32,
+    /// 对话框的y坐标位置
     pub y: f32,
+    /// 对话框的宽度
     pub width: f32,
+    /// 对话框的高度
     pub height: f32,
+    /// 对话框是否可见
     pub is_visible: bool,
+    /// 是否为模态对话框
     pub is_modal: bool,
+    /// 文件对话框的操作模式
     pub mode: FileDialogMode,
+    /// 对话框标题文本
     pub title: String,
+    /// 当前浏览的文件路径
     pub current_path: String,
+    /// 用户选择的文件路径（可选）
     pub selected_path: Option<String>,
+    /// 文件过滤器列表（如"*.txt","*.png"等）
     pub filters: Vec<String>,
+    /// 当前激活的过滤器索引（可选）
     pub current_filter: Option<usize>,
+    /// 对话框操作结果
     pub result: Option<FileDialogResult>,
 }
 
+/// 文件对话框结果枚举
+/// 表示用户操作文件对话框后返回的结果
 pub enum FileDialogResult {
+    /// 用户确认选择，返回选中的文件路径
     Ok(String),
+    /// 用户取消操作
     Cancel,
 }
 

@@ -1,19 +1,27 @@
 use huiyu_gui_ui::style::radius::Radius;
 use crate::attr::DrawAttr;
 
+/// 矩形，支持可选圆角半径的矩形图形
 pub struct Rectangle{
+    /// 左上角 X 坐标
     pub x: i32,
+    /// 左上角 Y 坐标
     pub y: i32,
+    /// 矩形宽度
     pub width: i32,
+    /// 矩形高度
     pub height: i32,
+    /// 圆角半径（可选）
     pub radius: Option<Radius>,
 }
+/// 矩形形状包装器，将矩形几何数据与绘制属性组合
 pub struct RectangleShape{
     pub rectangle: Rectangle,
     pub draw_attr: DrawAttr
 }
 
 impl RectangleShape{
+    /// 创建新的矩形形状包装器实例
     pub fn new(rectangle: Rectangle, draw_attr: DrawAttr) -> RectangleShape{
         RectangleShape{
             rectangle,
@@ -43,6 +51,7 @@ impl Rectangle {
         }
     }
 
+    /// 创建带圆角的矩形实例
     pub fn new_with_radius(x: i32, y: i32, width: i32, height: i32, radius: Radius) -> Rectangle{
         Rectangle{
             x,

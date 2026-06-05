@@ -1,22 +1,41 @@
+//! 滑块控件模块
+//! 提供滑块/滑动条组件，支持水平/垂直方向、步进值调整和数值显示
+
 use super::common::LayoutDirection;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::basic_shape::text::Text;
 
+/// 滑块控件结构体
+/// 用于在指定范围内选择数值的交互式滑块组件
 pub struct Slider {
+    /// 控件的x坐标位置
     pub x: f32,
+    /// 控件的y坐标位置
     pub y: f32,
+    /// 控件的宽度
     pub width: f32,
+    /// 控件的高度
     pub height: f32,
+    /// 最小值
     pub min_value: f32,
+    /// 最大值
     pub max_value: f32,
+    /// 当前值
     pub value: f32,
+    /// 步进值（每次调整的最小增量）
     pub step: f32,
+    /// 是否正在拖拽滑块手柄
     pub is_dragging: bool,
+    /// 是否获得焦点
     pub is_focused: bool,
+    /// 滑块方向（水平或垂直）
     pub orientation: LayoutDirection,
+    /// 是否显示当前数值
     pub show_value: bool,
+    /// 是否处于按下状态
     pub is_pressed: bool,
+    /// 鼠标是否悬停在控件上
     pub is_hovered: bool,
 }
 
