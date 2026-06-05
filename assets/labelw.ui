@@ -79,6 +79,35 @@ Window {
                 }
             }
         }
+        Tree{
+        text:"标签"
+        font-size: 26pt
+        color: red
+        h-align: left
+        v-align: bottom
+        background-color: #00ffff
+        width: match_parent
+        height: 0
+        weight: 1
+        data:{{tree_data}}
+        TreeItemLayout{
+        HLayout{
+        height:50px
+        width:match_parent
+        Label{
+        text:$index
+        height:match_parent
+        width:100px
+        }
+        Button{
+        text:"点击"
+        height:match_parent
+        width:match_parent
+        @click:"click_tree_item"
+        }
+        }
+        }
+        }
         BoxLayout{
             width: match_parent
             height: 0

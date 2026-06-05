@@ -83,8 +83,10 @@ pub trait View: Send + CallbackHandler {
     /// 
     /// # 参数
     /// - `name`: 字段名
-    /// 
-    /// # 返回值
-    /// 返回列表项数据的向量，用于 List 组件的数据绑定
+    /// 获取字段值作为 Vec<Box<dyn ListItemData>>（用于 List 数据绑定）
     fn get_field_as_any_vec(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::list::ListItemData>>> { None }
+
+    /// 获取单个字段的原始值（用于 Tree 等非 List 组件的数据绑定）
+    /// 返回 Box<dyn Any + Send + Sync>，调用方通过 downcast 获取具体类型
+    fn get_field_any(&self, _name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> { None }
 }

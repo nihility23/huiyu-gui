@@ -382,6 +382,24 @@ impl WidgetRegistry {
                             }
                             self.dirty_widgets.insert(*id);
                         }
+                        if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                            if let Some(click_info) = tree.handle_mouse_pressed(x, y) {
+                                // Tree 节点被点击，发出带 key 和数据的 Click 事件
+                                let mut event = Event::new(EventType::Click, *id)
+                                    .with_value(click_info.key.clone())
+                                    .with_item_any(tree.get_selected_cloned_any().unwrap_or(Box::new(())));
+                                events.push(event);
+
+                                // 如果点击了模板中的子组件（如 @click 的 Button），额外发出事件
+                                if let Some(ref handler) = click_info.child_handler {
+                                    let mut child_event = Event::new(EventType::Click, *id)
+                                        .with_value(handler.clone())
+                                        .with_item_any(tree.get_selected_cloned_any().unwrap_or(Box::new(())));
+                                    events.push(child_event);
+                                }
+                            }
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -424,6 +442,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.is_scrolling() {
+                        tree.handle_mouse_released();
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         events
@@ -446,6 +470,13 @@ impl WidgetRegistry {
                     if list.is_scrolling() {
                         any_dragging = true;
                         list.handle_mouse_drag(y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.is_scrolling() {
+                        any_dragging = true;
+                        tree.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -563,6 +594,14 @@ impl WidgetRegistry {
                     use crate::operation::hoverable::Hoverable;
                     list.handle_mouse_move(x, y);
                     if was_hovered != list.is_hovered() || was_hovered_index != list.get_hovered_index() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    let was_hovered = tree.is_hovered();
+                    use crate::operation::hoverable::Hoverable;
+                    tree.handle_mouse_move(x, y);
+                    if was_hovered != tree.is_hovered() {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -752,6 +791,20 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.set_data_boxed(items);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 为 Tree 组件设置数据（从 View 字段同步，已包装为 TreeItemData）
+    pub fn set_tree_data_any(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.set_data_any(items);
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
@@ -1202,9 +1255,57 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
 
-            tracing::debug!("Created List at ({}, {}) size ({}, {}) with {} items, item_height={}", 
+            tracing::debug!("Created List at ({}, {}) size ({}, {}) with {} items, item_height={}",
                 layout.x, layout.y, layout.width, layout.height, list.item_count, list.item_height);
             Some(Arc::new(Mutex::new(Box::new(list) as Box<dyn Widget>)))
+        }
+        "Tree" => {
+            let mut tree = crate::component::widget::tree::Tree::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(row_height) = get_attr_float(component, "row-height") {
+                tree.row_height = row_height;
+            }
+            if let Some(indent) = get_attr_float(component, "indent-width") {
+                tree.indent_width = indent;
+            }
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                tree.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                tree.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                tree.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                tree.border_radius = border_radius;
+            }
+
+            if !component.hover_attributes.is_empty() {
+                let hover_attrs = &component.hover_attributes;
+                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
+                    tree.hover_bg_color = Some(color.clone());
+                }
+            }
+
+            // 从 TreeItemLayout 子节点提取模板
+            for child in &component.children {
+                if child.tag == "TreeItemLayout" {
+                    if let Some(inner) = child.children.first() {
+                        tree.set_item_layout_template(inner.clone());
+                    } else {
+                        tree.set_item_layout_template(child.clone());
+                    }
+                    break;
+                }
+            }
+
+            tracing::debug!("Created Tree at ({}, {}) size ({}, {}), row_height={}, indent={}",
+                layout.x, layout.y, layout.width, layout.height, tree.row_height, tree.indent_width);
+            Some(Arc::new(Mutex::new(Box::new(tree) as Box<dyn Widget>)))
         }
         "Radio" | "RadioGroup" => {
             let mut radio = crate::component::widget::radio::RadioGroup::new(

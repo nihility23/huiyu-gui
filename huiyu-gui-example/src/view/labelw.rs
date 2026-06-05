@@ -46,6 +46,7 @@ pub struct Label1Model{
     pub options: Vec<OptionSel>,
     /// 数据列表项集合
     pub data: Vec<Data>,
+    pub tree_data: TreeData,
 }
 
 /// 数据项结构体
@@ -58,6 +59,40 @@ pub struct Data{
     pub id: u64,
     /// 数据项的名称
     pub name: String,
+}
+
+#[derive(Clone,Debug,Default, huiyu_gui_macros::FieldAccessor)]
+pub struct TreeData{
+    #[key]
+    pub id: u64,
+
+    pub name: String,
+    pub children: Vec<TreeData>,
+}
+
+impl TreeData {
+    pub fn new(id: u64,name: String) -> TreeData {
+        TreeData{
+            id,name,children: Vec::new()
+        }
+    }
+
+    pub fn set_children(&mut self, children: Vec<TreeData>){
+        self.children = children;
+    }
+}
+
+impl std::fmt::Display for TreeData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TreeData(id={}, name={})", self.id, self.name)
+    }
+}
+
+impl std::str::FromStr for TreeData {
+    type Err = std::convert::Infallible;
+    fn from_str(_s: &str) -> Result<Self, Self::Err> {
+        Ok(TreeData::default())
+    }
 }
 
 impl Data{
@@ -92,6 +127,12 @@ impl Label1Model {
         self.data.push(Data::new(3,"男3".to_string()));
         self.data.push(Data::new(4,"男4".to_string()));
         self.data.push(Data::new(5,"男5".to_string()));
+
+        let mut root = TreeData::new(1,"1".to_string());
+        let sub = TreeData::new(2, "1".to_string());
+        let sub1 = TreeData::new(3, "1".to_string());
+        root.set_children(vec![sub,sub1]);
+        self.tree_data = root;
     }
 
     /// 列表项点击回调方法
@@ -104,6 +145,11 @@ impl Label1Model {
     #[callback]
     async fn click_item(&mut self, index: usize,item_value: value::ItemValue<Data>) {
         info!("Click item {} with value {:?}", index, item_value.as_struct());
+    }
+
+    #[callback]
+    async fn click_tree_item(&mut self, key: Value,item_value: value::ItemValue<TreeData>) {
+        info!("Click tree item {:?} with value {:?}", key, item_value.as_struct());
     }
 }
 

@@ -29,6 +29,7 @@ pub mod table;
 pub mod tool_bar;
 pub mod tooltip;
 pub mod tree_view;
+pub mod tree;
 pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;

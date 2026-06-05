@@ -178,7 +178,7 @@ fn has_widget_core_field(data: &Data) -> bool {
 /// - set_field(): 按名称设置字段值
 /// - get_field(): 按名称获取字段值
 /// 支持 bool、数值类型、String 等基本类型的自动转换。
-#[proc_macro_derive(FieldAccessor)]
+#[proc_macro_derive(FieldAccessor, attributes(key))]
 pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let struct_name = &input.ident;
@@ -206,11 +206,22 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let mut set_arms = Vec::new();
     let mut get_arms = Vec::new();
 
+    // 查找被 #[key] 标记的字段
+    let mut key_field_ident: Option<Ident> = None;
+    let mut key_field_type_str: Option<String> = None;
+
     for field in fields.iter() {
         let field_ident = match &field.ident {
             Some(ident) => ident,
             None => continue,
         };
+
+        // 检查是否有 #[key] 属性
+        if field.attrs.iter().any(|attr| attr.path().is_ident("key")) {
+            key_field_ident = Some(field_ident.clone());
+            let ty = quote!(#field.ty).to_string().replace(" ", "");
+            key_field_type_str = Some(ty);
+        }
         let field_name_str = field_ident.to_string();
         let field_type = &field.ty;
         let ty_str = quote!(#field_type).to_string().replace(" ", "");
@@ -244,6 +255,21 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
         });
     }
 
+    let key_method = match (&key_field_ident, &key_field_type_str) {
+        (Some(ident), Some(ty_str)) => {
+            // 根据字段类型生成对应的 key() 方法
+            quote! {
+                pub fn key(&self) -> String {
+                    ::std::format!("{}", self.#ident)
+                }
+            }
+        }
+        _ => {
+            // 没有 #[key] 标记时不生成 key() 方法
+            quote! {}
+        }
+    };
+
     let expanded = quote! {
         impl #struct_name {
             pub fn set_field(&mut self, name: &str, value: ::huiyu_gui_common::Value) {
@@ -259,6 +285,8 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
                     _ => None,
                 }
             }
+
+            #key_method
         }
 
         impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
@@ -1084,6 +1112,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
+    // 为所有字段生成 get_field_any 的 match arm（用于 Tree 等非 List 组件的数据绑定）
+    let get_field_any_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => Some(Box::new(self.#field_name.clone())),
+        }
+    }).collect();
+
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
         None => struct_name.to_string().to_lowercase(),
@@ -1277,6 +1313,13 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>>> {
                 match name {
                     #(#get_any_vec_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+                match name {
+                    #(#get_field_any_arms)*
                     _ => None,
                 }
             }
