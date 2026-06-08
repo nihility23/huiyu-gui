@@ -470,9 +470,8 @@ impl WidgetRegistry {
                                     events.push(child_event);
                                 }
                             }
-                            // Tree 展开/收起会改变可见行数，需要全量渲染清除旧内容
+                            // Tree 展开/收起会改变可见行数
                             self.dirty_widgets.insert(*id);
-                            self.needs_full_render = true;
                         }
                     }
                 } else {

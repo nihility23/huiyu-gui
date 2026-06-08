@@ -1,0 +1,1826 @@
+//! 树形控件模块
+//!
+//! 仿照 List 组件实现的树形控件，支持：
+//! - 树形数据绑定（泛型 TreeItemData trait）
+//! - 模板布局渲染（TreeItemLayout，支持 HLayout/Label/Button 等子组件）
+//! - 节点展开/折叠（点击父节点自动切换）
+//! - 点击回调返回 (key: String, value: ItemValue)
+//! - 子组件点击事件（如模板中 Button 的 @click 回调）
+//! - 悬停高亮、选中状态、滚动条
+
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+
+use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::list::FieldGettable;
+use crate::operation::hoverable::Hoverable;
+
+use huiyu_gui_common::value::{Value, ItemValue};
+
+// ======================== 1. 数据接口 ========================
+
+/// 树节点数据项的统一访问接口
+///
+/// 类似 List 的 ListItemData，但额外提供 key（唯一标识）和 children（子节点列表）
+pub trait TreeItemData: Send + Sync + 'static {
+    /// 获取节点的唯一标识键（用于点击回调时识别节点）
+    fn key(&self) -> String;
+
+    /// 按字段名获取值，返回字符串表示（用于模板渲染 {{field}}）
+    fn get_value(&self, field_name: &str) -> Option<String>;
+
+    /// 获取默认显示值（当模板中未指定字段名时使用，通常用于显示 label 文本）
+    fn display_value(&self) -> String;
+
+    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
+
+    /// 将自身 clone 为 Box<dyn TreeItemData>，用于缓存和递归构建子树
+    fn clone_box(&self) -> Box<dyn TreeItemData>;
+
+    /// 获取子节点列表
+    fn children(&self) -> Vec<Box<dyn TreeItemData>>;
+
+    /// 是否有子节点
+    fn has_children(&self) -> bool {
+        !self.children().is_empty()
+    }
+}
+
+// MaybeIntoTreeItems 和 MaybeIntoTreeItem 已移除
+// 改用全局类型转换注册表 + FieldAccessor 宏自动注册的方式
+
+use std::sync::RwLock;
+use std::collections::HashMap;
+
+/// 类型转换函数类型：将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
+type AnyToTreeItemFn = fn(Box<dyn std::any::Any + Send + Sync>) -> Option<Box<dyn TreeItemData>>;
+
+/// 从 &dyn Any 读取 key/display_value 的函数类型
+type AnyReadFieldFn = fn(&dyn std::any::Any) -> Option<String>;
+
+/// 从 &dyn Any 按字段名读取值的函数类型（用于 {{field_name}} 模板插值）
+type AnyGetFieldFn = fn(&dyn std::any::Any, &str) -> Option<String>;
+
+/// 从 &dyn Any 克隆为 Box<dyn Any> 的函数类型（用于 AnyTreeItemData::clone_any 返回实际类型）
+type AnyCloneFn = fn(&dyn std::any::Any) -> Option<Box<dyn std::any::Any + Send + Sync>>;
+
+/// 全局类型转换注册表
+static TREE_ITEM_CONVERTERS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyToTreeItemFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 全局字段读取注册表（key 读取）
+static TREE_ITEM_KEY_READERS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyReadFieldFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 全局字段读取注册表（display_value 读取）
+static TREE_ITEM_DISPLAY_READERS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyReadFieldFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 全局字段读取注册表（按字段名读取任意字段值，用于模板 {{field_name}} 插值）
+static TREE_ITEM_FIELD_GETTERS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyGetFieldFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 全局克隆注册表（从 &dyn Any 克隆为 Box<dyn Any>，保留实际类型）
+static TREE_ITEM_CLONE_FNS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyCloneFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 注册类型转换函数（由 FieldAccessor 宏自动调用）
+pub fn register_tree_item_converter<T: 'static>(converter: AnyToTreeItemFn) {
+    let type_id = std::any::TypeId::of::<T>();
+    let mut registry = TREE_ITEM_CONVERTERS.write().unwrap();
+    registry.insert(type_id, converter);
+}
+
+/// 注册字段读取函数（由 FieldAccessor 宏自动调用）
+pub fn register_tree_item_field_readers<T: 'static>(key_reader: AnyReadFieldFn, display_reader: AnyReadFieldFn) {
+    let type_id = std::any::TypeId::of::<T>();
+    {
+        let mut registry = TREE_ITEM_KEY_READERS.write().unwrap();
+        registry.insert(type_id, key_reader);
+    }
+    {
+        let mut registry = TREE_ITEM_DISPLAY_READERS.write().unwrap();
+        registry.insert(type_id, display_reader);
+    }
+}
+
+/// 注册按字段名读取函数（由 FieldAccessor 宏自动调用，用于模板 {{field_name}} 插值）
+pub fn register_tree_item_field_getter<T: 'static>(getter: AnyGetFieldFn) {
+    let type_id = std::any::TypeId::of::<T>();
+    let mut registry = TREE_ITEM_FIELD_GETTERS.write().unwrap();
+    registry.insert(type_id, getter);
+}
+
+/// 注册克隆函数（由 FieldAccessor 宏自动调用，用于 AnyTreeItemData::clone_any 返回实际类型）
+pub fn register_tree_item_clone_fn<T: Clone + Send + Sync + 'static>() {
+    let type_id = std::any::TypeId::of::<T>();
+    let mut registry = TREE_ITEM_CLONE_FNS.write().unwrap();
+    registry.insert(type_id, |any: &dyn std::any::Any| {
+        any.downcast_ref::<T>().map(|v| Box::new(v.clone()) as Box<dyn std::any::Any + Send + Sync>)
+    });
+}
+
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
+/// 使用全局注册表查找对应类型的转换函数
+pub fn try_any_to_tree_item(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Box<dyn TreeItemData>> {
+    let type_id = (*any).type_id();
+    let registry = TREE_ITEM_CONVERTERS.read().unwrap();
+    if let Some(converter) = registry.get(&type_id) {
+        converter(any)
+    } else {
+        None
+    }
+}
+
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box<dyn TreeItemData>>
+/// 对于 Vec<T> 类型，将每个元素转换；对于单个 T 类型，包装为单元素 Vec
+pub fn try_any_to_tree_items(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Vec<Box<dyn TreeItemData>>> {
+    let type_id = (*any).type_id();
+    let registry = TREE_ITEM_CONVERTERS.read().unwrap();
+
+    // 尝试直接转换（单个值）
+    if let Some(converter) = registry.get(&type_id) {
+        if let Some(item) = converter(any) {
+            return Some(vec![item]);
+        }
+    }
+
+    None
+}
+
+/// 从 &dyn Any 读取 key 值
+fn try_read_key_from_any(any: &dyn std::any::Any) -> Option<String> {
+    let type_id = any.type_id();
+    let registry = TREE_ITEM_KEY_READERS.read().unwrap();
+    if let Some(reader) = registry.get(&type_id) {
+        reader(any)
+    } else {
+        None
+    }
+}
+
+/// 从 &dyn Any 读取 display_value
+fn try_read_display_from_any(any: &dyn std::any::Any) -> Option<String> {
+    let type_id = any.type_id();
+    let registry = TREE_ITEM_DISPLAY_READERS.read().unwrap();
+    if let Some(reader) = registry.get(&type_id) {
+        reader(any)
+    } else {
+        None
+    }
+}
+
+/// 从 &dyn Any 按字段名读取值（用于模板 {{field_name}} 插值）
+fn try_get_field_from_any(any: &dyn std::any::Any, field_name: &str) -> Option<String> {
+    let type_id = any.type_id();
+    let registry = TREE_ITEM_FIELD_GETTERS.read().unwrap();
+    if let Some(getter) = registry.get(&type_id) {
+        getter(any, field_name)
+    } else {
+        None
+    }
+}
+
+/// 从 &dyn Any 克隆为 Box<dyn Any>（保留实际类型，用于 AnyTreeItemData::clone_any）
+fn try_clone_from_any(any: &dyn std::any::Any) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+    let type_id = any.type_id();
+    let registry = TREE_ITEM_CLONE_FNS.read().unwrap();
+    if let Some(clone_fn) = registry.get(&type_id) {
+        clone_fn(any)
+    } else {
+        None
+    }
+}
+
+// 基础类型的 TreeItemData 实现：key 为字符串表示，children 为空
+macro_rules! impl_tree_item_for_primitive {
+    ($($t:ty),*) => {
+        $(
+            impl TreeItemData for $t {
+                fn key(&self) -> String { self.to_string() }
+                fn get_value(&self, field_name: &str) -> Option<String> {
+                    if field_name.is_empty() || field_name == "value" {
+                        Some(self.to_string())
+                    } else {
+                        None
+                    }
+                }
+                fn display_value(&self) -> String { self.to_string() }
+                fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+                fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.clone()) }
+                fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+            }
+        )*
+    };
+}
+
+impl_tree_item_for_primitive!(bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, char);
+
+/// 为所有实现了 FieldGettable 的类型提供 TreeItemData 的 blanket 实现
+/// 使得用户自定义结构体（如 TreeData）可以直接作为树节点数据使用
+/// 支持 #[key] 属性标记的字段作为唯一标识
+/// 支持 children 字段自动递归构建子树
+impl<T> TreeItemData for T
+where
+    T: FieldGettable + Send + Sync + Clone + 'static,
+{
+    fn key(&self) -> String {
+        self.get_field_value("key")
+            .or_else(|| self.get_field_value("id"))
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| self.display_value())
+    }
+
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        self.get_field_value(field_name).map(|v| v.to_string())
+    }
+
+    fn display_value(&self) -> String {
+        self.get_field_value("name")
+            .or_else(|| self.get_field_value("label"))
+            .or_else(|| self.get_field_value("title"))
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| format!("{:?}", &*self as &dyn std::any::Any))
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn clone_box(&self) -> Box<dyn TreeItemData> {
+        Box::new(self.clone())
+    }
+
+    fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+        // 通过 get_field_any 访问 children 字段（支持 Vec<T> 类型的子节点列表）
+        if let Some(any_box) = self.get_field_any("children") {
+            // 尝试 downcast 为 Vec<T>（T 与 Self 相同类型）
+            if let Some(children) = any_box.downcast_ref::<Vec<T>>() {
+                return children.iter()
+                    .map(|child| Box::new(child.clone()) as Box<dyn TreeItemData>)
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+}
+
+impl TreeItemData for str {
+    fn key(&self) -> String { self.to_string() }
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.to_string())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.to_string() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.to_string()) }
+    fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.to_string()) }
+    fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+}
+
+impl TreeItemData for String {
+    fn key(&self) -> String { self.clone() }
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.clone())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.clone() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.clone()) }
+    fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+}
+
+/// 包装 Box<dyn Any + Send + Sync> 实现 TreeItemData
+/// 用于从 View 字段（Vec<T>）通过 get_field_as_any_vec 传递数据到 Tree
+pub(crate) struct AnyTreeItemData {
+    /// 使用 Arc 内部存储，使得 clone_any 可以对任意类型都生效（无需枚举具体类型）
+    inner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    /// 预计算的子节点列表（在构造时从原始数据提取，因为运行时无法从 dyn Any 调用 trait 方法）
+    children: Vec<Box<dyn TreeItemData>>,
+}
+
+impl AnyTreeItemData {
+    pub fn new(inner: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        // 使用全局注册表尝试将 Box<dyn Any> 转为 Box<dyn TreeItemData>
+        // 如果成功，可以正确提取 children，然后重新创建 inner
+        let type_id = (&*inner).type_id();
+        let has_converter = {
+            let registry = TREE_ITEM_CONVERTERS.read().unwrap();
+            registry.contains_key(&type_id)
+        };
+
+        if has_converter {
+            // 类型已注册，先转为 TreeItemData 再提取 children
+            // try_any_to_tree_item 会消费 inner，如果成功则提取 children 并重建 inner
+            if let Some(tree_item) = try_any_to_tree_item(inner) {
+                let children = tree_item.children();
+                let new_inner = tree_item.clone_any();
+                return Self {
+                    inner: std::sync::Arc::from(new_inner),
+                    children,
+                };
+            }
+            // 如果转换失败（不应该发生，因为类型已注册），返回空 children
+            // 但 inner 已经被消费了，所以这里无法恢复
+            // 使用默认空值
+            return Self {
+                inner: std::sync::Arc::from(Box::new(()) as Box<dyn std::any::Any + Send + Sync>),
+                children: Vec::new(),
+            };
+        }
+
+        // 类型未注册，使用空 children
+        Self {
+            inner: std::sync::Arc::from(inner),
+            children: Vec::new(),
+        }
+    }
+
+    /// 创建带子节点的 AnyTreeItemData
+    pub fn new_with_children(inner: Box<dyn std::any::Any + Send + Sync>, children: Vec<Box<dyn TreeItemData>>) -> Self {
+        Self {
+            inner: std::sync::Arc::from(inner),
+            children,
+        }
+    }
+
+    /// 从 Box<dyn TreeItemData> 构造，在构造时提取子节点列表
+    /// 这样 InternalTreeNode::from_data 递归调用 children() 时能正确返回子节点
+    pub fn from_tree_item_data(data: Box<dyn TreeItemData>) -> Self {
+        let children = data.children();
+        let inner = data.clone_any();
+        Self {
+            inner: std::sync::Arc::from(inner),
+            children,
+        }
+    }
+}
+
+/// 尝试从 Box<dyn Any> 中提取子节点
+/// 使用递归 downcast 尝试常见类型
+fn extract_children_from_any(any: &dyn std::any::Any) -> Vec<Box<dyn TreeItemData>> {
+    // 由于我们无法在运行时判断类型是否实现了 TreeItemData，
+    // 这里返回空列表。子节点将在 InternalTreeNode::from_data 中通过
+    // TreeItemData::children() 正确提取。
+    // 注意：只有当数据通过 set_data<T> 或 set_data_from_items 设置时，
+    // children 才能正确提取。通过 set_data_any 设置的数据无法提取 children。
+    let _ = any;
+    Vec::new()
+}
+
+impl TreeItemData for AnyTreeItemData {
+    fn key(&self) -> String {
+        // 尝试通过全局注册表读取 key
+        if let Some(key) = try_read_key_from_any(&*self.inner) {
+            return key;
+        }
+        self.display_value()
+    }
+
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        // 优先使用通用字段读取注册表（支持任意字段名）
+        if let Some(value) = try_get_field_from_any(&*self.inner, field_name) {
+            return Some(value);
+        }
+        // 回退：使用 key/display 读取注册表
+        let key_result = try_read_key_from_any(&*self.inner);
+        let display_result = try_read_display_from_any(&*self.inner);
+
+        match field_name {
+            "key" | "id" => key_result.or(display_result),
+            "name" | "label" | "title" | "value" => display_result.or(key_result),
+            _ => {
+                display_result.or(key_result)
+            }
+        }
+    }
+
+    fn display_value(&self) -> String {
+        // 尝试通过全局注册表读取 display_value
+        if let Some(display) = try_read_display_from_any(&*self.inner) {
+            return display;
+        }
+        if let Some(s) = self.inner.downcast_ref::<String>() {
+            return s.clone();
+        }
+        if let Some(v) = self.inner.downcast_ref::<u64>() {
+            return v.to_string();
+        }
+        if let Some(v) = self.inner.downcast_ref::<i64>() {
+            return v.to_string();
+        }
+        if let Some(v) = self.inner.downcast_ref::<usize>() {
+            return v.to_string();
+        }
+        format!("{:?}", &*self.inner as &dyn std::any::Any)
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        // 尝试通过全局克隆注册表将 inner 克隆为实际类型
+        // 这样调用方可以通过 downcast 获取原始类型（如 TreeData）
+        if let Some(cloned) = try_clone_from_any(&*self.inner) {
+            return cloned;
+        }
+        // 未注册类型：使用 ArcAnyWrapper 包装
+        let cloned_arc = self.inner.clone();
+        Box::new(ArcAnyWrapper(cloned_arc))
+    }
+
+    fn clone_box(&self) -> Box<dyn TreeItemData> {
+        // 递归 clone 子节点
+        let cloned_children: Vec<Box<dyn TreeItemData>> = self.children.iter()
+            .map(|child| child.clone_box())
+            .collect();
+        // 克隆 Arc（增加引用计数），然后包装为新的 AnyTreeItemData
+        let cloned_inner = self.inner.clone();
+        Box::new(AnyTreeItemData {
+            inner: cloned_inner,
+            children: cloned_children,
+        })
+    }
+
+    fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+        // 返回预计算的子节点列表
+        self.children.iter()
+            .map(|child| child.clone_any())
+            .map(|any| Box::new(AnyTreeItemData::new(any)) as Box<dyn TreeItemData>)
+            .collect()
+    }
+}
+
+/// Arc 包装器，用于在 clone_any 中传递 Arc 引用
+/// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
+#[derive(Clone)]
+struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+// ======================== 2. 内部树节点 ========================
+
+/// 内部树节点结构体
+///
+/// 包装 TreeItemData trait 对象，附加展开/折叠状态和可见性信息
+struct InternalTreeNode {
+    /// 数据项（trait object）
+    data: Box<dyn TreeItemData>,
+    /// 是否展开
+    expanded: bool,
+    /// 子节点列表
+    children: Vec<InternalTreeNode>,
+}
+
+impl InternalTreeNode {
+    fn new(data: Box<dyn TreeItemData>) -> Self {
+        Self {
+            data,
+            expanded: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// 从数据项递归构建整棵树
+    fn from_data(data: Box<dyn TreeItemData>) -> Self {
+        let mut node = Self::new(data);
+        let child_data_list = node.data.children();
+        for child_data in child_data_list {
+            node.children.push(Self::from_data(child_data));
+        }
+        node
+    }
+
+    /// 计算可见节点总数（含自身），折叠的子树不计入
+    fn visible_count(&self) -> usize {
+        let mut count = 1; // 自身
+        if self.expanded {
+            for child in &self.children {
+                count += child.visible_count();
+            }
+        }
+        count
+    }
+
+    /// 根据扁平索引查找节点路径（不可变遍历）
+    fn find_path_by_flat_index(&self, target: usize, current: &mut usize) -> Option<Vec<usize>> {
+        if *current == target {
+            return Some(Vec::new());
+        }
+        *current += 1;
+
+        if self.expanded {
+            for (i, child) in self.children.iter().enumerate() {
+                if let Some(mut path) = child.find_path_by_flat_index(target, current) {
+                    path.insert(0, i);
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    /// 根据路径获取节点的不可变引用
+    fn find_by_path<'a>(&'a self, path: &[usize]) -> Option<&'a InternalTreeNode> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        let &first = path.first()?;
+        self.children.get(first)?.find_by_path(&path[1..])
+    }
+
+    /// 根据路径获取节点的可变引用
+    fn find_by_path_mut(&mut self, path: &[usize]) -> Option<&mut InternalTreeNode> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        let first = *path.first()?;
+        self.children.get_mut(first)?.find_by_path_mut(&path[1..])
+    }
+}
+
+// ======================== 3. 点击回调类型 ========================
+
+/// 树节点点击回调类型
+///
+/// 回调参数为 (key: String, value: ItemValue<Value>)
+/// - key: 节点的唯一标识（由 TreeItemData::key() 提供）
+/// - value: 节点数据的泛型包装（Value 或具体结构体）
+pub type TreeClickCallback = Box<dyn FnMut(String, ItemValue<Value>) + Send>;
+
+// ======================== 4. 选择模式 ========================
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SelectionMode {
+    None,
+    Single,
+    Multiple,
+}
+
+// ======================== 5. 点击信息结构体 ========================
+
+/// 树节点点击返回信息
+#[derive(Clone, Debug)]
+pub struct TreeClickInfo {
+    /// 被点击节点的扁平行索引（用于 Event::item_index）
+    pub row_index: usize,
+    /// 被点击节点的路径
+    pub path: Vec<usize>,
+    /// 被点击节点的 key
+    pub key: String,
+    /// 如果点击了模板中的子组件（如 @click 的 Button），则为 handler 名
+    pub child_handler: Option<String>,
+}
+
+// ======================== 6. Tree 控件主体 ========================
+
+/// 树形控件结构体
+///
+/// 仿照 List 实现，支持数据绑定、模板布局、展开/折叠、滚动、选择，
+/// 点击回调返回 (key, ItemValue) 而非索引。
+pub struct Tree {
+    /// 树控件的 x 坐标位置
+    pub x: f32,
+    /// 树控件的 y 坐标位置
+    pub y: f32,
+    /// 树控件的宽度
+    pub width: f32,
+    /// 树控件的高度
+    pub height: f32,
+
+    /// 根节点列表
+    roots: Vec<InternalTreeNode>,
+
+    /// 每行高度
+    pub row_height: f32,
+    /// 缩进宽度（每层级的像素偏移）
+    pub indent_width: f32,
+
+    /// 节点布局模板（可选），来自 UI 文件中的 TreeItemLayout 子定义
+    item_layout_template: Option<Component>,
+
+    /// 当前选中节点的路径（Vec<usize> 表示从根到选中节点的每层子索引）
+    selected_path: Option<Vec<usize>>,
+    /// 选择模式
+    pub selection_mode: SelectionMode,
+
+    /// 垂直滚动偏移量
+    pub scroll_offset: f32,
+    /// 树控件是否获得焦点
+    pub is_focused: bool,
+    /// 当前悬停的行索引（扁平化后的可见行号）
+    hovered_row_index: Option<usize>,
+    /// 是否处于按下状态
+    is_pressed: bool,
+
+    // 滚动条拖动状态
+    is_dragging_scrollbar: bool,
+    scrollbar_drag_start_y: f32,
+    scrollbar_drag_start_offset: f32,
+
+    /// 背景颜色（可选）
+    pub background_color: Option<Color>,
+    /// 边框宽度（可选）
+    pub border_width: Option<f32>,
+    /// 边框颜色（可选）
+    pub border_color: Option<String>,
+    /// 边框圆角半径
+    pub border_radius: f32,
+    /// 悬停状态下行背景颜色（可选）
+    pub hover_bg_color: Option<String>,
+
+    /// 节点点击回调
+    click_callback: Option<TreeClickCallback>,
+}
+
+impl Tree {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            roots: Vec::new(),
+            row_height: 50.0,
+            indent_width: 20.0,
+            item_layout_template: None,
+            selected_path: None,
+            selection_mode: SelectionMode::Single,
+            scroll_offset: 0.0,
+            is_focused: false,
+            hovered_row_index: None,
+            is_pressed: false,
+            is_dragging_scrollbar: false,
+            scrollbar_drag_start_y: 0.0,
+            scrollbar_drag_start_offset: 0.0,
+            background_color: None,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
+            hover_bg_color: None,
+            click_callback: None,
+        }
+    }
+
+    /// 设置树的数据，从根节点数据列表构建整棵树
+    pub fn set_data<T: TreeItemData + 'static>(&mut self, items: Vec<T>) {
+        self.roots = items.into_iter()
+            .map(|item| InternalTreeNode::from_data(Box::new(item)))
+            .collect();
+    }
+
+    /// 清空所有数据
+    pub fn clear_data(&mut self) {
+        self.roots.clear();
+        self.selected_path = None;
+    }
+
+    /// 获取根节点数量
+    pub fn root_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// 获取当前悬停的行索引
+    pub fn get_hovered_row_index(&self) -> Option<usize> {
+        self.hovered_row_index
+    }
+
+    /// 从 Box<dyn Any> 列表设置树的数据（用于 set_tree_data_any 内部调用）
+    /// 注意：此方法尝试 downcast 为具体类型以正确提取子节点
+    /// 如果 downcast 失败，则使用 AnyTreeItemData 包装（子节点为空）
+    pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) {
+        // 保存旧的展开状态
+        let old_expanded = self.collect_expanded_states();
+        self.roots = items.into_iter()
+            .map(|item| {
+                let any_tree_item = AnyTreeItemData::new(item);
+                InternalTreeNode::from_data(Box::new(any_tree_item))
+            })
+            .collect();
+        // 恢复展开状态
+        self.restore_expanded_states(&old_expanded);
+    }
+
+    /// 从 Box<dyn TreeItemData> 列表设置树的数据（推荐使用此方法）
+    /// 此方法能正确递归构建子树，因为 TreeItemData::children() 可用
+    pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TreeItemData>>) {
+        // 保存旧的展开状态
+        let old_expanded = self.collect_expanded_states();
+        self.roots = items.into_iter()
+            .map(|item| InternalTreeNode::from_data(item))
+            .collect();
+        // 恢复展开状态
+        self.restore_expanded_states(&old_expanded);
+    }
+
+    /// 收集当前所有节点的展开状态（按 key 索引）
+    fn collect_expanded_states(&self) -> HashMap<String, bool> {
+        let mut states = HashMap::new();
+        Self::collect_expanded_states_from_nodes(&self.roots, &mut states);
+        states
+    }
+
+    fn collect_expanded_states_from_nodes(nodes: &[InternalTreeNode], states: &mut HashMap<String, bool>) {
+        for node in nodes {
+            if node.data.has_children() {
+                states.insert(node.data.key(), node.expanded);
+            }
+            Self::collect_expanded_states_from_nodes(&node.children, states);
+        }
+    }
+
+    /// 恢复展开状态（按 key 匹配）
+    fn restore_expanded_states(&mut self, old_states: &HashMap<String, bool>) {
+        Self::restore_expanded_states_to_nodes(&mut self.roots, old_states);
+    }
+
+    fn restore_expanded_states_to_nodes(nodes: &mut [InternalTreeNode], old_states: &HashMap<String, bool>) {
+        for node in nodes.iter_mut() {
+            if node.data.has_children() {
+                if let Some(&expanded) = old_states.get(&node.data.key()) {
+                    node.expanded = expanded;
+                }
+            }
+            Self::restore_expanded_states_to_nodes(&mut node.children, old_states);
+        }
+    }
+
+    /// 设置节点点击回调
+    ///
+    /// 回调签名为 FnMut(String, ItemValue<Value>)
+    /// - key: 被点击节点的唯一标识
+    /// - value: 节点的数据值（包装为 ItemValue 枚举）
+    pub fn set_click_callback<F>(&mut self, callback: F)
+    where
+        F: FnMut(String, ItemValue<Value>) + Send + 'static,
+    {
+        self.click_callback = Some(Box::new(callback));
+    }
+
+    /// 设置行高度
+    pub fn set_row_height(&mut self, height: f32) {
+        self.row_height = height;
+    }
+
+    /// 设置缩进宽度
+    pub fn set_indent_width(&mut self, width: f32) {
+        self.indent_width = width;
+    }
+
+    /// 设置选择模式
+    pub fn set_selection_mode(&mut self, mode: SelectionMode) {
+        self.selection_mode = mode;
+    }
+
+    /// 设置节点布局模板（从 UI 文件的 TreeItemLayout 解析而来）
+    pub fn set_item_layout_template(&mut self, template: Component) {
+        self.item_layout_template = Some(template);
+    }
+
+    // ========== 节点查询 ==========
+
+    /// 获取当前选中节点的路径
+    pub fn get_selected_path(&self) -> Option<&[usize]> {
+        self.selected_path.as_deref()
+    }
+
+    /// 获取选中节点的 key
+    pub fn get_selected_key(&self) -> Option<String> {
+        self.selected_path.as_ref().and_then(|path| {
+            self.find_node_by_path(path).map(|node| node.data.key())
+        })
+    }
+
+    /// 获取选中节点的 display_value
+    pub fn get_selected_display_value(&self) -> Option<String> {
+        self.selected_path.as_ref().and_then(|path| {
+            self.find_node_by_path(path).map(|node| node.data.display_value())
+        })
+    }
+
+    /// 获取选中节点数据的 clone（作为 Box<dyn Any>）
+    pub fn get_selected_cloned_any(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.selected_path.as_ref().and_then(|path| {
+            self.find_node_by_path(path).map(|node| node.data.clone_any())
+        })
+    }
+
+    /// 根据路径查找内部节点（不可变）
+    fn find_node_by_path(&self, path: &[usize]) -> Option<&InternalTreeNode> {
+        if path.is_empty() {
+            return None;
+        }
+        let root_idx = path[0];
+        self.roots.get(root_idx)?.find_by_path(&path[1..])
+    }
+
+    /// 根据路径查找内部节点（可变）
+    fn find_node_by_path_mut(&mut self, path: &[usize]) -> Option<&mut InternalTreeNode> {
+        if path.is_empty() {
+            return None;
+        }
+        let root_idx = path[0];
+        self.roots.get_mut(root_idx)?.find_by_path_mut(&path[1..])
+    }
+
+    /// 根据扁平行索引获取 (path, node_data_key, node_data_display)
+    fn get_node_at_row_index(&self, target: usize) -> Option<(Vec<usize>, String, String)> {
+        let mut current = 0usize;
+        let mut result_path = None;
+        let mut result_key = None;
+        let mut result_display = None;
+
+        // 需要可变的遍历来收集结果
+        self.collect_node_info_at_row(target, &mut current, &mut |path, node| {
+            result_path = Some(path);
+            result_key = Some(node.data.key());
+            result_display = Some(node.data.display_value());
+        });
+
+        match (result_path, result_key, result_display) {
+            (Some(p), Some(k), Some(d)) => Some((p, k, d)),
+            _ => None,
+        }
+    }
+
+    /// 递归收集指定行索引处的节点信息
+    fn collect_node_info_at_row<F>(&self, target: usize, current: &mut usize, on_found: &mut F)
+    where
+        F: FnMut(Vec<usize>, &InternalTreeNode),
+    {
+        for (i, root) in self.roots.iter().enumerate() {
+            if self.collect_in_node(root, target, current, &mut vec![i], on_found) {
+                return;
+            }
+        }
+    }
+
+    fn collect_in_node<F>(&self, node: &InternalTreeNode, target: usize, current: &mut usize, path_acc: &mut Vec<usize>, on_found: &mut F) -> bool
+    where
+        F: FnMut(Vec<usize>, &InternalTreeNode),
+    {
+        if *current == target {
+            on_found(path_acc.clone(), node);
+            return true;
+        }
+        *current += 1;
+
+        if node.expanded {
+            for (i, child) in node.children.iter().enumerate() {
+                path_acc.push(i);
+                let found = self.collect_in_node(child, target, current, path_acc, on_found);
+                path_acc.pop();
+                if found {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    // ========== 展开/折叠 ==========
+
+    /// 切换指定路径节点的展开/折叠状态
+    pub fn toggle_node(&mut self, path: &[usize]) {
+        if let Some(node) = self.find_node_by_path_mut(path) {
+            node.expanded = !node.expanded;
+        }
+    }
+
+    /// 展开指定路径的节点
+    pub fn expand_node(&mut self, path: &[usize]) {
+        if let Some(node) = self.find_node_by_path_mut(path) {
+            node.expanded = true;
+        }
+    }
+
+    /// 折叠指定路径的节点
+    pub fn collapse_node(&mut self, path: &[usize]) {
+        if let Some(node) = self.find_node_by_path_mut(path) {
+            node.expanded = false;
+        }
+    }
+
+    /// 展开所有节点
+    pub fn expand_all(&mut self) {
+        fn expand_recursive(node: &mut InternalTreeNode) {
+            node.expanded = true;
+            for child in &mut node.children {
+                expand_recursive(child);
+            }
+        }
+        for root in &mut self.roots {
+            expand_recursive(root);
+        }
+    }
+
+    /// 折叠所有节点
+    pub fn collapse_all(&mut self) {
+        fn collapse_recursive(node: &mut InternalTreeNode) {
+            node.expanded = false;
+            for child in &mut node.children {
+                collapse_recursive(child);
+            }
+        }
+        for root in &mut self.roots {
+            collapse_recursive(root);
+        }
+    }
+
+    // ========== 可见行计算 ==========
+
+    /// 获取可见节点总数量
+    fn visible_count(&self) -> usize {
+        self.roots.iter().map(|r| r.visible_count()).sum()
+    }
+
+    /// 最大滚动偏移量
+    fn get_max_scroll_offset(&self) -> f32 {
+        let total_height = self.visible_count() as f32 * self.row_height;
+        if total_height > self.height {
+            total_height - self.height
+        } else {
+            0.0
+        }
+    }
+
+    /// 滚动指定像素量
+    pub fn scroll_by(&mut self, delta: f32) {
+        let max_offset = self.get_max_scroll_offset();
+        self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+    }
+
+    // ========== 模板辅助方法（与 List 一致） ==========
+
+    fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Number(n, unit) => {
+                let unit_str = unit.as_deref();
+                Some(match unit_str {
+                    Some("hx") => *n,
+                    Some("dp") => n * 96.0 / 160.0,
+                    Some("pt") => n * 96.0 / 72.0,
+                    Some("px") => *n,
+                    _ => *n,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn is_match_parent(&self, component: &Component, key: &str) -> bool {
+        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+
+    /// 解析模板文本中的变量插值：
+    /// - $index / {{index}} → 当前项索引
+    /// - $key / {{key}} → 当前节点 key
+    /// - $name / {{name}} → display_value
+    /// - {{field_name}} → 数据项的字段值（通过 TreeItemData::get_value）
+    fn resolve_template(&self, text: &str, index: usize, key: &str, display_value: &str) -> String {
+        let mut result = text.to_string();
+        result = result.replace("$index", &index.to_string());
+        result = result.replace("{{index}}", &index.to_string());
+        result = result.replace("$key", key);
+        result = result.replace("{{key}}", key);
+        result = result.replace("$name", display_value);
+        result = result.replace("{{name}}", display_value);
+        result
+    }
+
+    /// 解析模板文本中的变量插值（支持数据项字段值）
+    /// 在 resolve_template 基础上，额外支持 {{field_name}} 从 TreeItemData::get_value 获取字段值
+    fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, node_data: &dyn TreeItemData) -> String {
+        let mut result = text.to_string();
+        result = result.replace("$index", &index.to_string());
+        result = result.replace("{{index}}", &index.to_string());
+        result = result.replace("$key", key);
+        result = result.replace("{{key}}", key);
+        result = result.replace("$name", display_value);
+        result = result.replace("{{name}}", display_value);
+
+        // 处理 {{field_name}} 形式的字段插值
+        while let Some(start) = result.find("{{") {
+            if let Some(end) = result[start + 2..].find("}}") {
+                let field_name = &result[start + 2..start + 2 + end];
+                // 跳过已处理的内置变量
+                if field_name == "index" || field_name == "key" || field_name == "name" {
+                    // 这些已经被替换过了，但如果还有残留（理论上不会），跳过
+                    break;
+                }
+                let replacement = node_data.get_value(field_name).unwrap_or_default();
+                result = format!("{}{}{}", &result[..start], replacement, &result[start + 2 + end + 2..]);
+            } else {
+                break;
+            }
+        }
+
+        result
+    }
+
+    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    fn calc_hlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+    ) -> Vec<(f32, f32, f32, &'a Component)> {
+        // (x, y, width, component)
+        let mut positions = Vec::new();
+        let mut x_offset = 0.0f32;
+        let mut match_parent_count = 0usize;
+
+        for child in &layout.children {
+            if self.is_match_parent(child, "width") {
+                match_parent_count += 1;
+            } else {
+                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
+                x_offset += w;
+            }
+        }
+
+        let remaining_width = (item_w - x_offset).max(0.0);
+        let match_parent_width = if match_parent_count > 0 {
+            remaining_width / match_parent_count as f32
+        } else {
+            0.0
+        };
+
+        let mut x_offset = 0.0f32;
+        for child in &layout.children {
+            let w = if self.is_match_parent(child, "width") {
+                match_parent_width
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(80.0)
+            };
+            let h = if self.is_match_parent(child, "height") {
+                item_h
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_h)
+            };
+
+            positions.push((item_x + x_offset, item_y, w, child));
+            x_offset += w;
+        }
+        positions
+    }
+
+    // ========== 模板渲染方法 ==========
+
+    /// 使用模板渲染单个树节点行
+    fn render_item_with_template(
+        &self,
+        render: &mut dyn Render,
+        template: &Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+        depth: usize,
+        is_hovered: bool,
+        is_selected: bool,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        has_children: bool,
+        is_expanded: bool,
+        node_data: &dyn TreeItemData,
+    ) {
+        // 行背景
+        self.draw_row_background(render, item_y, item_h, is_hovered, is_selected);
+
+        // 缩进区域
+        let indent_x = item_x + (depth as f32) * self.indent_width;
+        let theme = crate::theme::get_theme();
+
+        // 展开/折叠图标（在缩进区域内绘制）
+        let icon_x = indent_x + 5.0;
+        let icon_text_y = item_y + item_h / 2.0 + 5.0;
+        let icon_color = Color::rgb(180, 180, 180);
+
+        if has_children {
+            let icon_char = if is_expanded { "▼" } else { "▶" };
+            let icon_text = Text::new(icon_x as i32, icon_text_y as i32, icon_char.to_string())
+                .with_font(Font::new(theme.font_family.clone(), 10.0));
+            let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+        }
+
+        // 图标占位宽度（与缩进对齐）
+        let content_start_x = indent_x + 20.0; // 图标后开始内容区
+        let content_w = item_w - (content_start_x - item_x);
+
+        if content_w <= 0.0 {
+            return;
+        }
+
+        let tag = template.tag.as_str();
+        match tag {
+            "HLayout" | "BoxLayout" => {
+                self.render_hlayout_item(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
+            }
+            _ => {
+                // 单个组件作为模板
+                match tag {
+                    "Label" | "Text" => {
+                        self.render_label_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, node_data);
+                    }
+                    "Button" => {
+                        self.render_button_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn render_hlayout_item(
+        &self,
+        render: &mut dyn Render,
+        layout: &Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        is_hovered: bool,
+        node_data: &dyn TreeItemData,
+    ) {
+        // HLayout 背景
+        let bg_color = layout.attributes.get("background-color")
+            .or(layout.attributes.get("background"))
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
+
+        if let Some(color) = bg_color {
+            let rect = Rectangle::new(item_x as i32, item_y as i32, item_w as i32, item_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+
+        let child_positions = self.calc_hlayout_child_positions(layout, item_x, item_y, item_w, item_h);
+        for (child_x, _child_y, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_h
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_h)
+            };
+
+            let tag = child.tag.as_str();
+            match tag {
+                "Label" | "Text" => {
+                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, node_data);
+                }
+                "Button" => {
+                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn render_label_at(
+        &self,
+        render: &mut dyn Render,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        node_data: &dyn TreeItemData,
+    ) {
+        let theme = crate::theme::get_theme();
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "$name".to_string());
+        let text = self.resolve_template_with_data(&raw_text, index, key, display_value, node_data);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let color = component.attributes.get("color")
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+            .unwrap_or(theme.list_item_text_color);
+
+        let h_align = component.attributes.get("h-align")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
+
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = match h_align.as_deref() {
+            Some("center") => x + (width - text_width) / 2.0,
+            Some("right") => x + width - text_width - 5.0,
+            _ => x + 10.0,
+        };
+
+        let text_y = y + (height - font_size) / 2.0;
+
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    fn render_button_at(
+        &self,
+        render: &mut dyn Render,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        is_hovered: bool,
+        node_data: &dyn TreeItemData,
+    ) {
+        let theme = crate::theme::get_theme();
+
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let text = self.resolve_template_with_data(&raw_text, index, key, display_value, node_data);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let bg_color = if is_hovered {
+            component.attributes.get("hover-background-color")
+                .or(component.attributes.get("background-color"))
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_hover)
+        } else {
+            component.attributes.get("background-color")
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_normal)
+        };
+
+        let text_color = if is_hovered {
+            component.attributes.get("hover-color")
+                .or(component.attributes.get("color"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_hover)
+        } else {
+            component.attributes.get("color")
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_normal)
+        };
+
+        // 按钮背景
+        let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        // 按钮文本居中
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = x + (width - text_width) / 2.0;
+        let text_y = y + (height - font_size) / 2.0;
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    // ========== 无模板时的默认渲染 ==========
+
+    /// 使用默认样式渲染单个树节点行（无模板时使用）
+    fn render_item_default(
+        &self,
+        render: &mut dyn Render,
+        item_y: f32,
+        depth: usize,
+        is_hovered: bool,
+        is_selected: bool,
+        key: &str,
+        display_value: &str,
+        has_children: bool,
+        is_expanded: bool,
+    ) {
+        let theme = crate::theme::get_theme();
+
+        // 行背景
+        self.draw_row_background(render, item_y, self.row_height, is_hovered, is_selected);
+
+        let x_indent = self.x + (depth as f32) * self.indent_width;
+
+        // 展开/折叠图标
+        let icon_x = x_indent + 5.0;
+        let icon_text_y = item_y + self.row_height / 2.0 + 5.0;
+        let icon_color = Color::rgb(180, 180, 180);
+
+        if has_children {
+            let icon_char = if is_expanded { "▼" } else { "▶" };
+            let icon_text = Text::new(icon_x as i32, icon_text_y as i32, icon_char.to_string())
+                .with_font(Font::new(theme.font_family.clone(), 10.0));
+            let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+        }
+
+        // 节点文本
+        let text_x = x_indent + 20.0;
+        let text_y = item_y + self.row_height / 2.0 + 5.0;
+        let text_color = if is_selected {
+            theme.on_surface_color
+        } else {
+            Color::rgb(220, 220, 220)
+        };
+        let text_obj = Text::new(text_x as i32, text_y as i32, display_value.to_string())
+            .with_font(Font::new(theme.font_family.clone(), 13.0));
+        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_draw_attr)));
+    }
+
+    // ========== 鼠标交互 ==========
+
+    /// 处理鼠标按下事件
+    ///
+    /// 返回被点击节点的 Some((path, key))，
+    /// 如果使用了模板且点击了子组件（如 Button），额外返回 handler 名
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<TreeClickInfo> {
+        if self.is_point_on_scrollbar(mx, my) {
+            self.is_dragging_scrollbar = true;
+            self.scrollbar_drag_start_y = my;
+            self.scrollbar_drag_start_offset = self.scroll_offset;
+            return None;
+        }
+
+        let clicked = self.get_clicked_node_info(mx, my);
+        if let Some(ref info) = clicked {
+            self.selected_path = Some(info.path.clone());
+
+            // 如果有子节点则切换展开状态
+            if let Some(node) = self.find_node_by_path(&info.path) {
+                if node.data.has_children() {
+                    self.toggle_node(&info.path);
+                }
+            }
+
+            // 触发回调
+            let cb_key = info.key.clone();
+            let cb_value = self.find_node_by_path(&info.path)
+                .map(|node| ItemValue::Value(Value::String(node.data.display_value())));
+
+            if let (Some(ref mut cb), Some(val)) = (self.click_callback.as_mut(), cb_value) {
+                cb(cb_key, val);
+            }
+        }
+        clicked
+    }
+
+    /// 根据鼠标坐标获取被点击的节点信息
+    pub fn get_clicked_node_info(&self, mx: f32, my: f32) -> Option<TreeClickInfo> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+
+        let relative_y = my - self.y + self.scroll_offset;
+        let row_index = (relative_y / self.row_height).floor() as usize;
+        let visible_count = self.visible_count();
+
+        if row_index >= visible_count {
+            return None;
+        }
+
+        let (path, key, _) = self.get_node_at_row_index(row_index)?;
+
+        // 检查是否点击了模板中的子组件
+        let child_handler = self.get_clicked_child(mx, my, row_index);
+
+        Some(TreeClickInfo { row_index, path, key, child_handler })
+    }
+
+    /// 检测是否点击了模板中的子组件（如带 @click 的 Button）
+    /// 返回 (@click handler name)
+    pub fn get_clicked_child(&self, mx: f32, my: f32, row_index: usize) -> Option<String> {
+        let template = self.item_layout_template.as_ref()?;
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+        let item_y = self.y - self.scroll_offset + row_index as f32 * item_height;
+
+        let (_, _, display) = self.get_node_at_row_index(row_index)?;
+
+        // 计算当前行的深度以确定内容起始 X 坐标
+        let (path, key, _) = self.get_node_at_row_index(row_index)?;
+        let depth = path.len();
+        let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0;
+        let content_w = self.width - (content_start_x - self.x);
+
+        if content_w <= 0.0 {
+            return None;
+        }
+
+        let child_positions = self.calc_hlayout_child_positions(template, content_start_x, item_y, content_w, item_height);
+        for (child_x, _child_y, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            if mx >= child_x && mx <= child_x + child_width
+                && my >= item_y && my <= item_y + child_height
+            {
+                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                    return Some(handler.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 处理鼠标释放
+    pub fn handle_mouse_released(&mut self) {
+        self.is_dragging_scrollbar = false;
+    }
+
+    /// 是否正在拖拽滚动条
+    pub fn is_scrolling(&self) -> bool {
+        self.is_dragging_scrollbar
+    }
+
+    /// 处理滚动条拖拽
+    pub fn handle_mouse_drag(&mut self, my: f32) {
+        if self.is_dragging_scrollbar {
+            let total_height = self.visible_count() as f32 * self.row_height;
+            if total_height > self.height && total_height > 0.0 {
+                let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+                let scrollable_range = self.height - scrollbar_height;
+                if scrollable_range > 0.0 {
+                    let max_offset = total_height - self.height;
+                    let delta_pixels = my - self.scrollbar_drag_start_y;
+                    let delta_scroll = (delta_pixels / scrollable_range) * max_offset;
+                    self.scroll_offset = (self.scrollbar_drag_start_offset + delta_scroll).max(0.0).min(max_offset);
+                }
+            }
+        }
+    }
+
+    fn is_point_on_scrollbar(&self, mx: f32, my: f32) -> bool {
+        if let Some((sx, sy, sh)) = self.scrollbar_rect() {
+            mx >= sx && mx <= sx + 6.0 && my >= sy && my <= sy + sh
+        } else {
+            false
+        }
+    }
+
+    fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
+        let total_height = self.visible_count() as f32 * self.row_height;
+        if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
+            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
+            Some((self.x + self.width - 8.0, scrollbar_y, scrollbar_height))
+        } else {
+            None
+        }
+    }
+
+    // ========== 渲染辅助方法 ==========
+
+    /// 绘制边框
+    fn draw_border(&self, render: &mut dyn Render) {
+        use crate::component::widget::widget_trait::parse_color;
+        let theme = crate::theme::get_theme();
+
+        let actual_border_width = self.border_width.unwrap_or(1.0);
+        let border_color = if let Some(ref color) = self.border_color {
+            parse_color(color).unwrap_or(theme.border_color)
+        } else if self.is_focused {
+            theme.border_focused_color
+        } else {
+            theme.border_color
+        };
+
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let border_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        } else {
+            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        }
+    }
+
+    /// 绘制单行背景（悬停/选中/普通）
+    fn draw_row_background(&self, render: &mut dyn Render, y: f32, row_h: f32, is_hovered: bool, is_selected: bool) {
+        let theme = crate::theme::get_theme();
+
+        let bg_color = if is_selected {
+            theme.list_item_bg_selected
+        } else if is_hovered {
+            if let Some(ref hover_bg) = self.hover_bg_color {
+                crate::component::widget::widget_trait::parse_color(hover_bg)
+                    .unwrap_or(theme.list_item_bg_hover)
+            } else {
+                theme.list_item_bg_hover
+            }
+        } else if let Some(ref bg) = self.background_color {
+            *bg
+        } else {
+            Color::rgb(40, 42, 48)
+        };
+
+        let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, row_h as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 绘制滚动条
+    fn draw_scrollbar(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let total_height = self.visible_count() as f32 * self.row_height;
+        if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
+            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+    }
+
+    /// 判断给定路径是否匹配目标节点
+    fn path_matches_current(&self, path: &[usize], target: &InternalTreeNode) -> bool {
+        self.find_node_by_path(path)
+            .map_or(false, |n| n.data.key() == target.data.key())
+    }
+}
+
+// ======================== 6. Widget trait 实现 ========================
+
+impl Widget for Tree {
+    fn render(&self, render: &mut dyn Render) {
+        let has_data = !self.roots.is_empty();
+        let has_template = self.item_layout_template.is_some();
+
+        // 无数据也无模板时，无需渲染
+        if !has_data && !has_template {
+            return;
+        }
+
+        // 先绘制背景，覆盖旧内容（确保收起节点后旧内容被清除）
+        {
+            let theme = crate::theme::get_theme();
+            let bg_color = if let Some(ref color) = self.background_color {
+                *color
+            } else {
+                theme.surface_color
+            };
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+        }
+
+        self.draw_border(render);
+
+        // 裁剪内容区域
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+
+        if has_data {
+            if has_template {
+                self.render_with_template(render);
+            } else {
+                self.render_default(render);
+            }
+        }
+
+        self.draw_scrollbar(render);
+
+        // 恢复裁剪区域
+        render.pop_clip();
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
+}
+
+// Tree 内部渲染方法
+impl Tree {
+    /// 使用模板递归渲染所有树节点
+    fn render_with_template(&self, render: &mut dyn Render) {
+        let template = self.item_layout_template.as_ref().unwrap();
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+        let mut y_offset = self.y - self.scroll_offset;
+        let mut row_counter = 0usize;
+        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height);
+    }
+
+    fn render_nodes_with_template(
+        &self,
+        render: &mut dyn Render,
+        nodes: &[InternalTreeNode],
+        depth: usize,
+        y_offset: &mut f32,
+        row_counter: &mut usize,
+        item_height: f32,
+    ) {
+        let template = self.item_layout_template.as_ref().unwrap();
+
+        for node in nodes {
+            // 视口裁剪跳过
+            if *y_offset + item_height < self.y {
+                *y_offset += item_height;
+                if node.expanded {
+                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height);
+                }
+                *row_counter += 1;
+                continue;
+            }
+            if *y_offset > self.y + self.height {
+                return;
+            }
+
+            let is_hovered = self.hovered_row_index == Some(*row_counter);
+            let is_selected = self.selected_path.as_ref()
+                .map_or(false, |p| self.path_matches_current(p, node));
+
+            let key = node.data.key();
+            let display = node.data.display_value();
+            let has_children = node.data.has_children();
+            let is_expanded = node.expanded;
+
+            self.render_item_with_template(
+                render, template,
+                self.x, *y_offset, self.width, item_height,
+                depth, is_hovered, is_selected,
+                *row_counter, &key, &display,
+                has_children, is_expanded, &*node.data,
+            );
+
+            *y_offset += item_height;
+            *row_counter += 1;
+
+            if node.expanded {
+                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height);
+            }
+        }
+    }
+
+    /// 默认无模板渲染
+    fn render_default(&self, render: &mut dyn Render) {
+        let mut y_offset = self.y - self.scroll_offset;
+        let mut row_counter = 0usize;
+        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter);
+    }
+
+    fn render_nodes_default(
+        &self,
+        render: &mut dyn Render,
+        nodes: &[InternalTreeNode],
+        depth: usize,
+        y_offset: &mut f32,
+        row_counter: &mut usize,
+    ) {
+        for node in nodes {
+            if *y_offset + self.row_height < self.y {
+                *y_offset += self.row_height;
+                if node.expanded {
+                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter);
+                }
+                *row_counter += 1;
+                continue;
+            }
+            if *y_offset > self.y + self.height {
+                return;
+            }
+
+            let is_hovered = self.hovered_row_index == Some(*row_counter);
+            let is_selected = self.selected_path.as_ref()
+                .map_or(false, |p| self.path_matches_current(p, node));
+
+            self.render_item_default(
+                render, *y_offset, depth, is_hovered, is_selected,
+                &node.data.key(), &node.data.display_value(),
+                node.data.has_children(), node.expanded,
+            );
+
+            *y_offset += self.row_height;
+            *row_counter += 1;
+
+            if node.expanded {
+                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter);
+            }
+        }
+    }
+}
+
+// ======================== 7. Clickable trait 实现 ========================
+
+impl Clickable for Tree {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+// ======================== 8. Hoverable trait 实现 ========================
+
+impl Hoverable for Tree {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            self.hovered_row_index = None;
+            return;
+        }
+
+        let relative_y = my - self.y + self.scroll_offset;
+        let row_index = (relative_y / self.row_height).floor() as usize;
+        let visible_count = self.visible_count();
+
+        if row_index < visible_count {
+            self.hovered_row_index = Some(row_index);
+        } else {
+            self.hovered_row_index = None;
+        }
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.hovered_row_index.is_some()
+    }
+}
