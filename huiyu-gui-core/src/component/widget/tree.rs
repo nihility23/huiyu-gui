@@ -648,7 +648,7 @@ impl Tree {
         Self {
             x, y, width, height,
             roots: Vec::new(),
-            row_height: 50.0,
+            row_height: 30.0,
             indent_width: 20.0,
             item_layout_template: None,
             selected_path: None,
@@ -1102,17 +1102,32 @@ impl Tree {
         let indent_x = item_x + (depth as f32) * self.indent_width;
         let theme = crate::theme::get_theme();
 
-        // 展开/折叠图标（在缩进区域内绘制）
-        let icon_x = indent_x + 5.0;
-        let icon_text_y = item_y + item_h / 2.0 + 5.0;
-        let icon_color = Color::rgb(180, 180, 180);
+        // 展开/折叠图标（三角形箭头）
+        let icon_size = 6.0_f32;
+        let icon_cx = indent_x + 8.0;
+        let icon_cy = item_y + item_h / 2.0;
+        let icon_color = theme.on_surface_color;
 
         if has_children {
-            let icon_char = if is_expanded { "▼" } else { "▶" };
-            let icon_text = Text::new(icon_x as i32, icon_text_y as i32, icon_char.to_string())
-                .with_font(Font::new(theme.font_family.clone(), 10.0));
+            use huiyu_gui_graphics::basic_shape::triangle::Triangle;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let triangle = if is_expanded {
+                // ▼ 向下三角形
+                Triangle {
+                    p1: Point::new((icon_cx - icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p2: Point::new((icon_cx + icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p3: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
+                }
+            } else {
+                // ▶ 向右三角形
+                Triangle {
+                    p1: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy - icon_size) as i32),
+                    p2: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy + icon_size) as i32),
+                    p3: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
+                }
+            };
             let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+            render.draw_shape(Shape::Triangle(ShapeAttr(triangle, icon_draw_attr)));
         }
 
         // 图标占位宽度（与缩进对齐）
@@ -1351,26 +1366,42 @@ impl Tree {
 
         let x_indent = self.x + (depth as f32) * self.indent_width;
 
-        // 展开/折叠图标
-        let icon_x = x_indent + 5.0;
-        let icon_text_y = item_y + self.row_height / 2.0 + 5.0;
-        let icon_color = Color::rgb(180, 180, 180);
+        // 展开/折叠图标（三角形箭头）
+        let icon_size = 6.0_f32;
+        let icon_cx = x_indent + 8.0;
+        let icon_cy = item_y + self.row_height / 2.0;
+        let icon_color = theme.on_surface_color;
 
         if has_children {
-            let icon_char = if is_expanded { "▼" } else { "▶" };
-            let icon_text = Text::new(icon_x as i32, icon_text_y as i32, icon_char.to_string())
-                .with_font(Font::new(theme.font_family.clone(), 10.0));
+            use huiyu_gui_graphics::basic_shape::triangle::Triangle;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let triangle = if is_expanded {
+                // ▼ 向下三角形
+                Triangle {
+                    p1: Point::new((icon_cx - icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p2: Point::new((icon_cx + icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p3: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
+                }
+            } else {
+                // ▶ 向右三角形
+                Triangle {
+                    p1: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy - icon_size) as i32),
+                    p2: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy + icon_size) as i32),
+                    p3: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
+                }
+            };
             let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+            render.draw_shape(Shape::Triangle(ShapeAttr(triangle, icon_draw_attr)));
         }
 
         // 节点文本
         let text_x = x_indent + 20.0;
-        let text_y = item_y + self.row_height / 2.0 + 5.0;
+        let font_size = 13.0;
+        let text_y = item_y + (self.row_height - font_size) / 2.0;
         let text_color = if is_selected {
             theme.on_surface_color
         } else {
-            Color::rgb(220, 220, 220)
+            theme.list_item_text_color
         };
         let text_obj = Text::new(text_x as i32, text_y as i32, display_value.to_string())
             .with_font(Font::new(theme.font_family.clone(), 13.0));

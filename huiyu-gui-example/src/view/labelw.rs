@@ -129,8 +129,10 @@ impl Label1Model {
         self.data.push(Data::new(5,"男5".to_string()));
 
         let mut root = TreeData::new(1,"1".to_string());
-        let sub = TreeData::new(2, "1".to_string());
-        let sub1 = TreeData::new(3, "1".to_string());
+        let sub = TreeData::new(2, "2".to_string());
+        let mut sub1 = TreeData::new(3, "3".to_string());
+        let sub11 = TreeData::new(4, "4".to_string());
+        sub1.set_children(vec![sub11]);
         root.set_children(vec![sub,sub1]);
         self.tree_data = root;
     }
