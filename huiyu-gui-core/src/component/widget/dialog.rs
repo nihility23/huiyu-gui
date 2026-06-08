@@ -1,89 +1,63 @@
 //! 通用对话框模块
-//! 提供可拖拽的模态对话框组件，支持确认/取消/关闭操作和自定义内容显示
+//! 支持模态/非模态对话框，通过 Overlay 层渲染，可覆盖兄弟组件
 
-use super::button::Button;
-use crate::operation::clickable::Clickable;
+use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn};
+use crate::component::widget::button::Button;
 use crate::operation::hoverable::Hoverable;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
 /// 对话框结果枚举
-/// 表示用户操作对话框后返回的结果类型
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DialogResult {
-    /// 无结果（对话框刚打开或尚未操作）
     None,
-    /// 用户点击确认按钮
     Confirm,
-    /// 用户点击取消按钮
     Cancel,
-    /// 用户点击关闭按钮
     Close,
 }
 
 /// 通用对话框结构体
-/// 一个可拖拽的模态对话框，包含标题栏、内容区域和操作按钮
 pub struct Dialog {
-    /// 对话框的x坐标位置
     pub x: f32,
-    /// 对话框的y坐标位置
     pub y: f32,
-    /// 对话框的宽度
     pub width: f32,
-    /// 对话框的高度
     pub height: f32,
-    /// 对话框标题文本
     pub title: String,
-    /// 对话框内容文本
     pub content: String,
-    /// 对话框是否可见
     pub is_visible: bool,
-    /// 是否为模态对话框
     pub is_modal: bool,
-    /// 对话框的操作结果
     pub result: DialogResult,
 
-    /// 对话框是否处于按下状态
     pub is_pressed: bool,
-    /// 鼠标是否悬停在对话框上
     pub is_hovered: bool,
 
-    /// 是否正在拖拽对话框
     pub is_dragging: bool,
-    /// 拖拽开始时的鼠标x坐标
     pub drag_start_x: f32,
-    /// 拖拽开始时的鼠标y坐标
     pub drag_start_y: f32,
-    /// 拖拽开始时对话框的x坐标
     pub drag_start_dialog_x: f32,
-    /// 拖拽开始时对话框的y坐标
     pub drag_start_dialog_y: f32,
 
-    /// 确认按钮
-    pub confirm_btn: Button,
-    /// 取消按钮
-    pub cancel_btn: Button,
-    /// 关闭按钮
-    pub close_btn: Button,
+    /// 标题栏高度
+    pub title_bar_height: f32,
+    /// 按钮区域高度
+    pub button_area_height: f32,
+
+    pub background_color: Option<Color>,
+    pub border_color: Option<String>,
+    pub border_width: Option<f32>,
+    pub border_radius: f32,
 }
 
 impl Dialog {
     pub fn new(x: f32, y: f32, width: f32, height: f32, title: &str) -> Self {
-        let confirm_btn = Button::new(
-            x + width - 160.0, y + height - 50.0, 70.0, 30.0, "Confirm"
-        );
-        let cancel_btn = Button::new(
-            x + width - 80.0, y + height - 50.0, 70.0, 30.0, "Cancel"
-        );
-        let close_btn = Button::new(
-            x + width - 30.0, y + 5.0, 25.0, 25.0, "X"
-        );
-
         Self {
             x, y, width, height,
             title: title.to_string(),
@@ -98,9 +72,12 @@ impl Dialog {
             drag_start_y: 0.0,
             drag_start_dialog_x: 0.0,
             drag_start_dialog_y: 0.0,
-            confirm_btn,
-            cancel_btn,
-            close_btn,
+            title_bar_height: 36.0,
+            button_area_height: 50.0,
+            background_color: None,
+            border_color: None,
+            border_width: None,
+            border_radius: 4.0,
         }
     }
 
@@ -117,67 +94,73 @@ impl Dialog {
         self.is_visible = false;
         self.is_dragging = false;
     }
-}
 
-impl Clickable for Dialog {
-    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+    /// 处理鼠标点击，返回点击结果
+    pub fn handle_mouse_click(&mut self, mx: f32, my: f32) -> Option<DialogResult> {
         if !self.is_visible {
-            return false;
+            return None;
         }
 
         self.is_pressed = true;
 
-        if self.confirm_btn.handle_click(mx, my) {
-            self.result = DialogResult::Confirm;
-            self.hide();
-            return true;
-        }
-
-        if self.cancel_btn.handle_click(mx, my) {
-            self.result = DialogResult::Cancel;
-            self.hide();
-            return true;
-        }
-
-        if self.close_btn.handle_click(mx, my) {
+        // 检查关闭按钮区域（右上角 X）
+        let close_x = self.x + self.width - 30.0;
+        let close_y = self.y + 5.0;
+        if mx >= close_x && mx <= close_x + 25.0 && my >= close_y && my <= close_y + 25.0 {
             self.result = DialogResult::Close;
             self.hide();
-            return true;
+            return Some(DialogResult::Close);
         }
 
-        if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + 30.0 {
+        // 检查确认按钮区域
+        let confirm_x = self.x + self.width - 160.0;
+        let confirm_y = self.y + self.height - 45.0;
+        if mx >= confirm_x && mx <= confirm_x + 70.0 && my >= confirm_y && my <= confirm_y + 30.0 {
+            self.result = DialogResult::Confirm;
+            self.hide();
+            return Some(DialogResult::Confirm);
+        }
+
+        // 检查取消按钮区域
+        let cancel_x = self.x + self.width - 80.0;
+        let cancel_y = self.y + self.height - 45.0;
+        if mx >= cancel_x && mx <= cancel_x + 70.0 && my >= cancel_y && my <= cancel_y + 30.0 {
+            self.result = DialogResult::Cancel;
+            self.hide();
+            return Some(DialogResult::Cancel);
+        }
+
+        // 检查标题栏拖拽区域
+        if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.title_bar_height {
             self.is_dragging = true;
             self.drag_start_x = mx;
             self.drag_start_y = my;
             self.drag_start_dialog_x = self.x;
             self.drag_start_dialog_y = self.y;
-            return true;
+            return None; // 拖拽不返回结果
         }
 
+        // 模态对话框点击外部不关闭
         if self.is_modal {
-            return true;
+            return None;
         }
 
+        // 非模态对话框点击外部关闭
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            self.result = DialogResult::Close;
             self.hide();
-            return false;
+            return Some(DialogResult::Close);
         }
 
-        true
+        None
     }
 
-    fn handle_mouse_release(&mut self) {
+    pub fn handle_mouse_release(&mut self) {
         self.is_dragging = false;
         self.is_pressed = false;
     }
 
-    fn is_pressed(&self) -> bool {
-        self.is_pressed
-    }
-}
-
-impl Hoverable for Dialog {
-    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         if !self.is_visible {
             return;
         }
@@ -185,82 +168,175 @@ impl Hoverable for Dialog {
         self.is_hovered = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + self.height;
 
-        self.confirm_btn.handle_hover(mx, my);
-        self.cancel_btn.handle_hover(mx, my);
-        self.close_btn.handle_hover(mx, my);
-
         if self.is_dragging {
             let dx = mx - self.drag_start_x;
             let dy = my - self.drag_start_y;
             self.x = self.drag_start_dialog_x + dx;
             self.y = self.drag_start_dialog_y + dy;
-            self.confirm_btn.x = self.x + self.width - 160.0;
-            self.confirm_btn.y = self.y + self.height - 50.0;
-            self.cancel_btn.x = self.x + self.width - 80.0;
-            self.cancel_btn.y = self.y + self.height - 50.0;
-            self.close_btn.x = self.x + self.width - 30.0;
-            self.close_btn.y = self.y + 5.0;
         }
     }
 
-    fn is_hovered(&self) -> bool {
-        self.is_hovered
+    /// 创建 Overlay 条目（show 时调用）
+    pub fn create_overlay_entry(&self, source_id: u64, window_width: f32, window_height: f32) -> OverlayEntry {
+        let bounds = (self.x, self.y, self.width, self.height);
+
+        // 克隆渲染所需数据
+        let x = self.x;
+        let y = self.y;
+        let width = self.width;
+        let height = self.height;
+        let title = self.title.clone();
+        let content = self.content.clone();
+        let is_modal = self.is_modal;
+        let title_bar_height = self.title_bar_height;
+        let button_area_height = self.button_area_height;
+        let is_hovered = self.is_hovered;
+        let is_dragging = self.is_dragging;
+        let border_radius = self.border_radius;
+
+        let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
+            let theme = crate::theme::get_theme();
+
+            // 模态遮罩
+            if is_modal {
+                let mask_rect = Rectangle::new(0, 0, window_width as i32, window_height as i32);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 150))));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
+            }
+
+            // 对话框主体
+            let dialog_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
+
+            // 边框
+            let border_color = theme.border_color;
+            let bw = 1.0_f32;
+            let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+            let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+            let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+            let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+
+            // 标题栏背景
+            let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(60, 60, 68)))))));
+
+            // 标题文本
+            let title_text = Text::new((x + 12.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())
+                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+
+            // 关闭按钮 (X)
+            let close_x = x + width - 30.0;
+            let close_y = y + (title_bar_height - 16.0) / 2.0;
+            let close_size = 5.0_f32;
+            let close_cx = close_x + 12.0;
+            let close_cy = close_y + 8.0;
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(theme.on_surface_color)));
+            let line1 = Line {
+                p1: Point::new((close_cx - close_size) as i32, (close_cy - close_size) as i32),
+                p2: Point::new((close_cx + close_size) as i32, (close_cy + close_size) as i32),
+                width: 2.0,
+                color: theme.on_surface_color,
+            };
+            let line2 = Line {
+                p1: Point::new((close_cx + close_size) as i32, (close_cy - close_size) as i32),
+                p2: Point::new((close_cx - close_size) as i32, (close_cy + close_size) as i32),
+                width: 2.0,
+                color: theme.on_surface_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(line1, line_draw_attr.clone())));
+            render.draw_shape(Shape::Line(ShapeAttr(line2, line_draw_attr)));
+
+            // 内容文本
+            let content_text = Text::new((x + 20.0) as i32, (y + title_bar_height + 15.0) as i32, content.clone())
+                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(content_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+
+            // 确认按钮
+            let confirm_x = x + width - 160.0;
+            let confirm_y = y + height - 45.0;
+            let confirm_rect = Rectangle::new(confirm_x as i32, confirm_y as i32, 70, 30);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(confirm_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
+            let confirm_text = Text::new((confirm_x + 10.0) as i32, (confirm_y + 7.0) as i32, "确定".to_string())
+                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(confirm_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_primary_color))))));
+
+            // 取消按钮
+            let cancel_x = x + width - 80.0;
+            let cancel_y = y + height - 45.0;
+            let cancel_rect = Rectangle::new(cancel_x as i32, cancel_y as i32, 70, 30);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_bg_normal))))));
+            let cancel_text = Text::new((cancel_x + 10.0) as i32, (cancel_y + 7.0) as i32, "取消".to_string())
+                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(cancel_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_text_color))))));
+        });
+
+        // 点击检测回调
+        let click_x = self.x;
+        let click_y = self.y;
+        let click_width = self.width;
+        let click_height = self.height;
+        let click_is_modal = self.is_modal;
+
+        let click_fn: OverlayClickFn = Box::new(move |mx: f32, my: f32| -> bool {
+            if click_is_modal {
+                // 模态对话框：整个窗口都是点击区域（遮罩+对话框）
+                true
+            } else {
+                // 非模态：只有对话框本身
+                mx >= click_x && mx <= click_x + click_width && my >= click_y && my <= click_y + click_height
+            }
+        });
+
+        OverlayEntry {
+            source_id,
+            render_fn,
+            click_fn,
+            bounds,
+        }
     }
 }
 
-impl Dialog {
-    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        if !self.is_visible {
-            return;
-        }
+impl Widget for Dialog {
+    fn render(&self, _render: &mut dyn Render) {
+        // Dialog 主体不渲染，全部通过 Overlay 层渲染
+    }
 
-        if self.is_modal {
-            let mask_rect = Rectangle::new(0, 0, 800, 600);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 180))));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
-        }
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
 
-        let dialog_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(50, 50, 55))));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
 
-        let border_width = 2.0;
-        let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(80, 80, 90))));
-        
-        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, draw_attr.clone())));
-        
-        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, draw_attr.clone())));
-        
-        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, draw_attr.clone())));
-        
-        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, draw_attr)));
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
 
-        let title_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 30);
-        let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
 
-        let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
-        let title_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
-        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 
-        let content_text = Text::new((self.x + 20.0) as i32, (self.y + 50.0) as i32, self.content.clone())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let content_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
-        render.draw_shape(Shape::Text(ShapeAttr(content_text, content_draw_attr)));
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 
-        self.confirm_btn.render(render);
-        self.cancel_btn.render(render);
-        self.close_btn.render(render);
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        None // Dialog uses custom click handling
     }
 }

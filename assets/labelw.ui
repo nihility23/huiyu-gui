@@ -91,6 +91,40 @@ Window {
             data:{{tree_data}}
             @click:"click_tree_item"
         }
+        Tab{
+            width: match_parent
+            height: 0
+            weight: 1
+            TabPage{
+                title:"用户管理"
+                HLayout{
+                    height: match_parent
+                    width: match_parent
+                    Label{
+                        text:"用户列表"
+                        width: 200px
+                        height: match_parent
+                    }
+                    Button{
+                        text:"新增用户"
+                        width: 120px
+                        height: 36px
+                    }
+                }
+            }
+            TabPage{
+                title:"系统设置"
+                Label{
+                    text:"系统配置页面"
+                }
+            }
+            TabPage{
+                title:"日志查看"
+                Label{
+                    text:"操作日志"
+                }
+            }
+        }
         BoxLayout{
             width: match_parent
             height: 0

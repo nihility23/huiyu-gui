@@ -57,6 +57,10 @@ pub struct WidgetRegistry {
     needs_full_render: bool,
     /// Overlay 层条目列表（弹框/下拉等覆盖层，最后渲染）
     overlay_entries: Vec<OverlayEntry>,
+    /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
+    pub window_width: f32,
+    /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
+    pub window_height: f32,
 }
 
 impl WidgetRegistry {
@@ -68,11 +72,18 @@ impl WidgetRegistry {
             select_just_collapsed: false,
             needs_full_render: false,
             overlay_entries: Vec::new(),
+            window_width: 800.0,
+            window_height: 600.0,
         }
     }
 
     pub fn set_reverse_bindings(&mut self, bindings: HashMap<u64, String>) {
         self.reverse_bindings = bindings;
+    }
+
+    pub fn set_window_size(&mut self, w: f32, h: f32) {
+        self.window_width = w;
+        self.window_height = h;
     }
 
     pub fn get_binding_field(&self, widget_id: u64) -> Option<&str> {
@@ -296,6 +307,42 @@ impl WidgetRegistry {
                             overlay_action = Some(OverlayAction::Register(overlay));
                         }
                     }
+                    // Dialog handling
+                    if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                        if dialog.is_visible {
+                            let result = dialog.handle_mouse_click(x, y);
+                            if let Some(_) = result {
+                                // Dialog closed
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                // Create event for the dialog result
+                                let result_str = match dialog.result {
+                                    crate::component::widget::dialog::DialogResult::Confirm => "confirm",
+                                    crate::component::widget::dialog::DialogResult::Cancel => "cancel",
+                                    crate::component::widget::dialog::DialogResult::Close => "close",
+                                    _ => "close",
+                                };
+                                events.push(Event::new(EventType::Click, hit_source_id).with_value(result_str.to_string()));
+                            } else if dialog.is_dragging || dialog.is_visible {
+                                // Still visible, update overlay (position may have changed due to dragging)
+                                let overlay = dialog.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
+                    // Popup handling
+                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                        if popup.is_visible {
+                            popup.handle_mouse_click(x, y);
+                            if !popup.is_visible {
+                                // Popup closed
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            } else {
+                                // Still visible, update overlay
+                                let overlay = popup.create_overlay_entry(hit_source_id);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
                 }
             }
             // 延迟执行 Overlay 操作
@@ -470,8 +517,9 @@ impl WidgetRegistry {
                                     events.push(child_event);
                                 }
                             }
-                            // Tree 展开/收起会改变可见行数
+                            // Tree 展开/收起会改变可见行数，需要全量渲染避免覆盖兄弟节点
                             self.dirty_widgets.insert(*id);
+                            self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
@@ -496,6 +544,50 @@ impl WidgetRegistry {
                                 }
                             }
                             self.dirty_widgets.insert(*id);
+                        }
+                        // Tab handling
+                        if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                            let old_index = tab.selected_index;
+                            if let Some(clicked_index) = tab.handle_mouse_pressed(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                if tab.selected_index != old_index {
+                                    let title = tab.get_selected_title().unwrap_or("").to_string();
+                                    events.push(Event::new(EventType::Change, *id)
+                                        .with_item(tab.selected_index, title));
+                                }
+                            }
+                        }
+                        // Dialog handling
+                        if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                            if dialog.is_visible {
+                                let result = dialog.handle_mouse_click(x, y);
+                                if let Some(_) = result {
+                                    // Dialog closed
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    let result_str = match dialog.result {
+                                        crate::component::widget::dialog::DialogResult::Confirm => "confirm",
+                                        crate::component::widget::dialog::DialogResult::Cancel => "cancel",
+                                        crate::component::widget::dialog::DialogResult::Close => "close",
+                                        _ => "close",
+                                    };
+                                    events.push(Event::new(EventType::Click, *id).with_value(result_str.to_string()));
+                                } else if dialog.is_dragging || dialog.is_visible {
+                                    let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
+                            }
+                        }
+                        // Popup handling
+                        if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                            if popup.is_visible {
+                                popup.handle_mouse_click(x, y);
+                                if !popup.is_visible {
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                } else {
+                                    let overlay = popup.create_overlay_entry(*id);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
+                            }
                         }
                     }
                 } else {
@@ -554,13 +646,22 @@ impl WidgetRegistry {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.handle_mouse_released();
                 }
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    dialog.handle_mouse_release();
+                }
             }
         }
         events
     }
 
     pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> bool {
+        /// Overlay 操作（延迟执行，避免借用冲突）
+        enum OverlayAction {
+            Register(OverlayEntry),
+            Unregister(u64),
+        }
         let mut any_dragging = false;
+        let mut overlay_actions: Vec<OverlayAction> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -589,6 +690,22 @@ impl WidgetRegistry {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.handle_mouse_drag(x, y);
                 }
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_dragging {
+                        any_dragging = true;
+                        dialog.handle_mouse_move(x, y);
+                        // Update overlay position
+                        let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
+                        overlay_actions.push(OverlayAction::Register(overlay));
+                    }
+                }
+            }
+        }
+        // 延迟执行 Overlay 操作
+        for action in overlay_actions {
+            match action {
+                OverlayAction::Register(entry) => self.register_overlay(entry),
+                OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
         }
         any_dragging
@@ -718,6 +835,20 @@ impl WidgetRegistry {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     use crate::operation::hoverable::Hoverable;
                     table.handle_mouse_move(x, y);
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    let was_hovered = tab.hovered_tab;
+                    use crate::operation::hoverable::Hoverable;
+                    tab.handle_mouse_move(x, y);
+                    if was_hovered != tab.hovered_tab {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    dialog.handle_mouse_move(x, y);
+                }
+                if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                    popup.handle_mouse_move(x, y);
                 }
             }
         }
@@ -1064,6 +1195,74 @@ impl WidgetRegistry {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)
             .map(|(id, _)| *id)
+    }
+
+    /// 显示 Dialog（注册 Overlay）
+    pub fn show_dialog(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    dialog.show();
+                    overlay_entry = Some(dialog.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Dialog（注销 Overlay）
+    pub fn hide_dialog(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    dialog.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+        }
+    }
+
+    /// 显示 Popup（注册 Overlay）
+    pub fn show_popup(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                    popup.show();
+                    overlay_entry = Some(popup.create_overlay_entry(id));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Popup（注销 Overlay）
+    pub fn hide_popup(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                    popup.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+        }
     }
 }
 
@@ -1555,6 +1754,57 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, table.row_height, table.header_height);
             Some(Arc::new(Mutex::new(Box::new(table) as Box<dyn Widget>)))
         }
+        "Dialog" => {
+            let mut dialog = crate::component::widget::dialog::Dialog::new(
+                layout.x, layout.y, layout.width, layout.height, ""
+            );
+
+            // 解析属性
+            if let Some(AttrValue::String(s)) = component.attributes.get("title") {
+                dialog.title = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("content") {
+                dialog.content = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("modal") {
+                dialog.is_modal = s != "false" && s != "0";
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("visible") {
+                dialog.is_visible = s == "true" || s == "1";
+            }
+
+            tracing::debug!("Created Dialog at ({}, {}) size ({}, {}), title='{}', modal={}, visible={}",
+                layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible);
+            Some(Arc::new(Mutex::new(Box::new(dialog) as Box<dyn Widget>)))
+        }
+        "Popup" => {
+            let mut popup = crate::component::widget::popup::Popup::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 解析属性
+            if let Some(AttrValue::String(s)) = component.attributes.get("content") {
+                popup.content = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("close-on-click-outside") {
+                popup.close_on_click_outside = s != "false" && s != "0";
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("shadow") {
+                popup.show_shadow = s != "false" && s != "0";
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("visible") {
+                popup.is_visible = s == "true" || s == "1";
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("padding") {
+                if let Ok(p) = s.parse::<f32>() {
+                    popup.padding = p;
+                }
+            }
+
+            tracing::debug!("Created Popup at ({}, {}) size ({}, {}), content='{}', close_on_click_outside={}, shadow={}, visible={}, padding={}",
+                layout.x, layout.y, layout.width, layout.height, popup.content, popup.close_on_click_outside, popup.show_shadow, popup.is_visible, popup.padding);
+            Some(Arc::new(Mutex::new(Box::new(popup) as Box<dyn Widget>)))
+        }
         "Radio" | "RadioGroup" => {
             let mut radio = crate::component::widget::radio::RadioGroup::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -1605,6 +1855,54 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created RadioGroup at ({}, {}) size ({}, {}) with {} options", 
                 layout.x, layout.y, layout.width, layout.height, radio.options.len());
             Some(Arc::new(Mutex::new(Box::new(radio) as Box<dyn Widget>)))
+        }
+        "Tab" | "TabControl" => {
+            let mut tab = crate::component::widget::tab::TabControl::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(tab_height) = get_attr_float(component, "tab-height") {
+                tab.tab_height = tab_height;
+            }
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                tab.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                tab.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                tab.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                tab.border_radius = border_radius;
+            }
+
+            // 从子节点解析标签页
+            for child in &component.children {
+                match child.tag.as_str() {
+                    "TabPage" | "TabItem" => {
+                        let title = get_attr_string(child, "title")
+                            .or_else(|| get_attr_string(child, "text"))
+                            .or_else(|| get_attr_string(child, "label"))
+                            .unwrap_or_default();
+
+                        if !title.is_empty() {
+                            // 检查是否有内容模板子节点
+                            if let Some(content_child) = child.children.first() {
+                                tab.add_page_with_template(&title, content_child.clone());
+                            } else {
+                                tab.add_page(&title);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
+                layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
+            Some(Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);

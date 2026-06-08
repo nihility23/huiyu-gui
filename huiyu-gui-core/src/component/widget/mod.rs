@@ -22,6 +22,7 @@ pub mod carousel;
 pub mod menu_bar;
 pub mod message_dialog;
 pub mod picker;
+pub mod popup;
 pub mod progress_dialog;
 pub mod status_bar;
 pub mod steps;
