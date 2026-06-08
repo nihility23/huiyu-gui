@@ -89,4 +89,16 @@ pub trait View: Send + CallbackHandler {
     /// 获取单个字段的原始值（用于 Tree 等非 List 组件的数据绑定）
     /// 返回 Box<dyn Any + Send + Sync>，调用方通过 downcast 获取具体类型
     fn get_field_any(&self, _name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> { None }
+
+    /// 获取字段值作为 Vec<Box<dyn TreeItemData>>（用于 Tree 数据绑定）
+    /// 对于非 Vec 字段（如 tree_data: T），返回包含单个元素的 Vec
+    /// 此方法能正确递归构建子树，因为返回的是 Box<dyn TreeItemData>
+    /// 默认实现：通过 get_field_any 获取原始值，然后尝试构造 AnyTreeItemData
+    fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn crate::component::widget::tree::TreeItemData>>> {
+        // 默认实现：尝试通过 get_field_any 获取值，然后包装为 AnyTreeItemData
+        // 注意：这种方式无法提取 children，因为 Box<dyn Any> 无法调用 TreeItemData 方法
+        // 子类应该覆盖此方法以提供正确的实现
+        let _ = name;
+        None
+    }
 }

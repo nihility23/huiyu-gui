@@ -293,13 +293,23 @@ impl Application {
                         let registry = widget_registry.lock().unwrap();
                         registry.has_expanded_select()
                     };
-                    
+
+                    let has_overlay = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.has_overlay()
+                    };
+
                     let select_just_collapsed = {
                         let registry = widget_registry.lock().unwrap();
                         registry.was_select_just_collapsed()
                     };
-                    
-                    if has_expanded_select || select_just_collapsed {
+
+                    let needs_full_render = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.needs_full_render()
+                    };
+
+                    if has_expanded_select || has_overlay || select_just_collapsed || needs_full_render {
                         let mut win = window.lock().unwrap();
                         win.render.clear();
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);

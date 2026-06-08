@@ -288,7 +288,8 @@ impl crate::component::widget::widget_trait::Clickable for Select {
 }
 
 impl Select {
-    fn render_internal(&self, render: &mut dyn Render) {
+    /// 渲染主体部分（不含下拉弹出内容）
+    fn render_body(&self, render: &mut dyn Render) {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
         use crate::component::widget::widget_trait::parse_color;
@@ -377,7 +378,7 @@ impl Select {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        // 下拉箭头 - 垂直居中
+        // 下拉箭头
         let arrow_x = self.x + self.width - 20.0;
         let arrow_y = self.y + (display_h - self.font_size) / 2.0;
         let arrow_color = theme.select_arrow_color;
@@ -390,52 +391,159 @@ impl Select {
         ).with_font(Font::new(theme.font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
+    }
 
-        // 展开的下拉列表
-        if self.is_expanded {
-            let item_h = self.dropdown_item_height();
-            let list_y = self.y + display_h;
-            let list_height = (self.options.len() as f32) * item_h;
+    /// 渲染下拉弹出内容（在 Overlay 层调用）
+    pub fn render_dropdown(&self, render: &mut dyn Render) {
+        if !self.is_expanded {
+            return;
+        }
 
-            tracing::debug!("Select rendering expanded: list_y={}, list_height={}, item_h={}, options={}", 
-                list_y, list_height, item_h, self.options.len());
+        let theme = crate::theme::get_theme();
+        let display_h = self.wrap_content_height();
+        let item_h = self.dropdown_item_height();
+        let list_y = self.y + display_h;
+        let list_height = (self.options.len() as f32) * item_h;
 
-            let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
+        // 下拉列表背景
+        let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
 
-            let border_color = theme.border_color;
-            let border_width = 1.0;
-            let top = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-            let bottom = Rectangle::new(self.x as i32, (list_y + list_height - border_width) as i32, self.width as i32, border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-            let left = Rectangle::new(self.x as i32, list_y as i32, border_width as i32, list_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-            let right = Rectangle::new((self.x + self.width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        // 下拉列表边框
+        let border_color = theme.border_color;
+        let border_width = 1.0;
+        let top = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, border_width as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+        let bottom = Rectangle::new(self.x as i32, (list_y + list_height - border_width) as i32, self.width as i32, border_width as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+        let left = Rectangle::new(self.x as i32, list_y as i32, border_width as i32, list_height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+        let right = Rectangle::new((self.x + self.width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
 
-            for (i, option) in self.options.iter().enumerate() {
-                let option_y = list_y + (i as f32) * item_h;
+        // 选项列表
+        for (i, option) in self.options.iter().enumerate() {
+            let option_y = list_y + (i as f32) * item_h;
 
-                if Some(i) == self.hovered_index || i == self.selected_index {
-                    let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
+            if Some(i) == self.hovered_index || i == self.selected_index {
+                let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
+            }
+
+            let text = Text::new(
+                (self.x + 10.0) as i32,
+                (option_y + (item_h - self.font_size) / 2.0) as i32,
+                option.label.clone(),
+            ).with_font(Font::new(theme.font_family.clone(), self.font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
+    }
+
+    /// 创建 Overlay 条目（展开时调用）
+    ///
+    /// 将下拉弹出内容注册到 Overlay 层，使其能覆盖兄弟节点
+    pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
+        let display_h = self.wrap_content_height();
+        let item_h = self.dropdown_item_height();
+        let list_height = (self.options.len() as f32) * item_h;
+        let bounds = (self.x, self.y + display_h, self.width, list_height);
+
+        // 渲染回调：克隆 Select 的渲染所需数据
+        let x = self.x;
+        let y = self.y;
+        let width = self.width;
+        let options = self.options.clone();
+        let selected_index = self.selected_index;
+        let hovered_index = self.hovered_index;
+        let font_size = self.font_size;
+        let is_expanded = self.is_expanded;
+
+        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
+            Box::new(move |render: &mut dyn Render| {
+                if !is_expanded {
+                    return;
                 }
 
-                let text = Text::new(
-                    (self.x + 10.0) as i32,
-                    (option_y + (item_h - self.font_size) / 2.0) as i32,
-                    option.label.clone(),
-                ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-            }
+                let theme = crate::theme::get_theme();
+                let display_h = font_size + Self::VERTICAL_PADDING * 2.0;
+                let item_h_val = display_h * 0.8;
+                let list_y = y + display_h;
+                let list_height = (options.len() as f32) * item_h_val;
+
+                // 下拉列表背景
+                let list_rect = Rectangle::new(x as i32, list_y as i32, width as i32, list_height as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
+
+                // 下拉列表边框
+                let border_color = theme.border_color;
+                let border_width = 1.0;
+                let top = Rectangle::new(x as i32, list_y as i32, width as i32, border_width as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+                let bottom = Rectangle::new(x as i32, (list_y + list_height - border_width) as i32, width as i32, border_width as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+                let left = Rectangle::new(x as i32, list_y as i32, border_width as i32, list_height as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+                let right = Rectangle::new((x + width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+
+                // 选项列表
+                for (i, option) in options.iter().enumerate() {
+                    let option_y = list_y + (i as f32) * item_h_val;
+
+                    if Some(i) == hovered_index || i == selected_index {
+                        let option_rect = Rectangle::new(x as i32, option_y as i32, width as i32, item_h_val as i32);
+                        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
+                    }
+
+                    let text = Text::new(
+                        (x + 10.0) as i32,
+                        (option_y + (item_h_val - font_size) / 2.0) as i32,
+                        option.label.clone(),
+                    ).with_font(Font::new(theme.font_family.clone(), font_size));
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                    render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+                }
+            });
+
+        // 点击检测回调
+        let click_x = self.x;
+        let click_y = self.y;
+        let click_width = self.width;
+        let click_options_count = self.options.len();
+        let click_display_h = display_h;
+        let click_item_h = item_h;
+
+        let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
+            Box::new(move |mx: f32, my: f32| -> bool {
+                let list_y = click_y + click_display_h;
+                let list_height = (click_options_count as f32) * click_item_h;
+                mx >= click_x && mx <= click_x + click_width
+                    && my >= list_y && my <= list_y + list_height
+            });
+
+        crate::component::widget::widget_trait::OverlayEntry {
+            source_id,
+            render_fn,
+            click_fn,
+            bounds,
         }
+    }
+
+    fn render_internal(&self, render: &mut dyn Render) {
+        // 只渲染主体部分，下拉弹出内容由 Overlay 层渲染
+        self.render_body(render);
     }
 }

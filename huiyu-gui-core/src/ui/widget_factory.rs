@@ -497,26 +497,57 @@ impl WidgetFactory {
                             tracing::debug!("SYNC: field='{}' data could not be set as List or Tree for widget={}", field_name, widget_id);
                         }
                     }
-                } else if let Some(single_item) = v.get_field_any(field_name) {
-                    // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
-                    tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={}", field_name, widget_id);
+                } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                    // 通过 get_field_as_tree_items 获取 TreeItemData 列表（能正确递归构建子树）
+                    tracing::debug!("SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={}", field_name, tree_items.len(), widget_id);
 
-                    // 包装为 AnyTreeItemData 以获得 clone_any 能力（用于缓存和设置）
-                    let wrapped = std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(single_item)) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>;
-                    let tree_cached = vec![wrapped.clone()];
-                    let tree_items_for_set: Vec<Box<dyn std::any::Any + Send + Sync>> =
-                        vec![wrapped.clone_any()];
+                    // 缓存：用 AnyTreeItemData 包装以便 clone_any
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = tree_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
 
                     let mut reg = widget_registry.lock().unwrap();
-                    let tree_ok = reg.set_tree_data_any(*widget_id, tree_items_for_set);
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
                     drop(reg);
 
                     if tree_ok {
                         let mut registry = VIEW_REGISTRY.write().unwrap();
                         if let Some(vi) = registry.get_mut(view_id) {
-                            let count = tree_cached.len();
                             vi.tree_data_cache.insert(*widget_id, tree_cached);
-                            tracing::debug!("SYNC: cached {} Tree items (from get_field_any) for widget={}", count, widget_id);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_as_tree_items) for widget={} in register_view_with_box", widget_id);
+                        }
+                    } else {
+                        tracing::debug!("SYNC: field='{}' get_field_as_tree_items data could not be set as Tree for widget={}", field_name, widget_id);
+                    }
+                } else if let Some(single_item) = v.get_field_any(field_name) {
+                    // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
+                    tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={}", field_name, widget_id);
+
+                    // 使用 from_tree_item_data 构造，这样能正确提取 children
+                    // single_item 是 Box<dyn Any>（内含 TreeData 等实现了 TreeItemData 的类型）
+                    // 先包装为 AnyTreeItemData，再转为 Box<dyn TreeItemData>
+                    let tree_item: Box<dyn crate::component::widget::tree::TreeItemData> =
+                        Box::new(crate::component::widget::tree::AnyTreeItemData::from_tree_item_data(
+                            Box::new(crate::component::widget::tree::AnyTreeItemData::new(single_item))
+                        ));
+
+                    // 缓存
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = vec![
+                        std::sync::Arc::from(tree_item.clone_box())
+                    ];
+
+                    // 构造 items 列表用于 set_data_from_items
+                    let tree_items: Vec<Box<dyn crate::component::widget::tree::TreeItemData>> = vec![tree_item];
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_any) for widget={} in register_view_with_box", widget_id);
                         }
                     } else {
                         tracing::debug!("SYNC: field='{}' get_field_any data could not be set as Tree for widget={}", field_name, widget_id);
@@ -659,7 +690,7 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
                     if !reg.set_list_data_any(*widget_id, items_for_list) {
-                        // List 失败，尝试 Tree
+                        // List 失败，尝试 Tree（从 Vec 数据转换）
                         let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
                         let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
                             .into_iter()
@@ -670,10 +701,49 @@ impl WidgetFactory {
                         reg2.set_tree_data_any(*widget_id, tree_items);
                     }
                     tracing::debug!("Synced data for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
+                } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                    // 通过 get_field_as_tree_items 获取 TreeItemData 列表（能正确递归构建子树）
+                    tracing::debug!("SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={} in register_view_with_components_and_view_ref", field_name, tree_items.len(), widget_id);
+
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = tree_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_as_tree_items) for widget={} in register_view_with_components_and_view_ref", widget_id);
+                        }
+                    }
+                } else if let Some(single_item) = v.get_field_any(field_name) {
+                    // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
+                    tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={} in register_view_with_components_and_view_ref", field_name, widget_id);
+
+                    let wrapped = std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(single_item)) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>;
+                    let tree_cached = vec![wrapped.clone()];
+                    let tree_items_for_set: Vec<Box<dyn std::any::Any + Send + Sync>> =
+                        vec![wrapped.clone_any()];
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_any(*widget_id, tree_items_for_set);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_any) for widget={} in register_view_with_components_and_view_ref", widget_id);
+                        }
+                    }
                 }
             }
         }
-        
+
         view_id
     }
 
@@ -721,7 +791,7 @@ impl WidgetFactory {
                             let count = items.len();
                             // 先尝试 List
                             if !widget_registry.set_list_data_any(*widget_id, items) {
-                                // List 失败，尝试 Tree
+                                // List 失败，尝试 Tree（从 Vec 数据转换）
                                 let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
                                     .unwrap_or_default()
                                     .into_iter()
@@ -731,6 +801,18 @@ impl WidgetFactory {
                                 tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
                             } else {
                                 tracing::debug!("RE-SYNC: field='{}' got {} List items for widget={}", field_name, count, widget_id);
+                            }
+                        } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                            // 通过 get_field_as_tree_items 恢复（能正确递归构建子树）
+                            tracing::debug!("RE-SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={}", field_name, tree_items.len(), widget_id);
+                            widget_registry.set_tree_data_from_items(*widget_id, tree_items);
+                        } else if let Some(single_item) = v.get_field_any(field_name) {
+                            // 非 Vec 字段（如 tree_data: T）：通过 get_field_any 恢复
+                            let wrapped = std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(single_item)) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>;
+                            let tree_items_for_set: Vec<Box<dyn std::any::Any + Send + Sync>> =
+                                vec![wrapped.clone_any()];
+                            if widget_registry.set_tree_data_any(*widget_id, tree_items_for_set) {
+                                tracing::debug!("RE-SYNC: field='{}' restored Tree data via get_field_any for widget={}", field_name, widget_id);
                             }
                         }
                     }
@@ -749,12 +831,12 @@ impl WidgetFactory {
                 tracing::debug!("RESTORE: widget={} restored {} List items", widget_id, items.len());
             }
 
-            // 3. 从缓存恢复 Tree 数据（备选方案）
+            // 3. 从缓存恢复 Tree 数据（使用 set_tree_data_from_items 保留实际类型，避免 AnyTreeItemData 包装导致 clone_any 返回 ArcAnyWrapper）
             for (widget_id, items) in &view_info.tree_data_cache {
-                let restored: Vec<Box<dyn std::any::Any + Send + Sync>> = items.iter()
-                    .map(|item| item.clone_any())
+                let restored: Vec<Box<dyn crate::component::widget::tree::TreeItemData>> = items.iter()
+                    .map(|item| item.clone_box())
                     .collect();
-                widget_registry.set_tree_data_any(*widget_id, restored);
+                widget_registry.set_tree_data_from_items(*widget_id, restored);
                 tracing::debug!("RESTORE: widget={} restored {} Tree items", widget_id, items.len());
             }
 
@@ -1142,33 +1224,12 @@ impl WidgetFactory {
     }
 
     fn render_widgets_recursive(
-        render: &mut dyn Render, 
-        components: &[Component], 
-        layout_results: &[LayoutResult], 
+        render: &mut dyn Render,
+        components: &[Component],
+        layout_results: &[LayoutResult],
         registry: &WidgetRegistry
     ) {
-        let mut expanded_select_id: Option<u64> = None;
-        
-        for (component, layout) in components.iter().zip(layout_results.iter()) {
-            if component.tag == "Window" || component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" {
-                continue;
-            }
-            
-            tracing::debug!("render_widgets_recursive: tag={}, id={}, x={}, y={}, w={}, h={}", 
-                component.tag, layout.id, layout.x, layout.y, layout.width, layout.height);
-            
-            if let Some(widget_ptr) = registry.get(layout.id) {
-                if let Ok(widget) = widget_ptr.lock() {
-                    if let Some(select) = widget.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                        if select.is_expanded {
-                            expanded_select_id = Some(layout.id);
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-        
+        // 渲染所有普通组件（Select 不再需要特殊处理，下拉内容由 Overlay 层渲染）
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
@@ -1176,40 +1237,26 @@ impl WidgetFactory {
                 }
                 continue;
             }
-            
+
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" {
                 continue;
             }
-            
-            if Some(layout.id) == expanded_select_id {
-                continue;
-            }
-            
-            tracing::debug!("Rendering component: {} at ({}, {}) size ({}, {})", 
-                           component.tag, layout.x, layout.y, layout.width, layout.height);
-            
+
             if let Some(widget_ptr) = registry.get(layout.id) {
-                tracing::debug!("Found widget in registry for id={}", layout.id);
                 if let Ok(widget) = widget_ptr.lock() {
                     widget.render(render);
                 }
             } else {
-                tracing::debug!("Widget not in registry, using layout render for id={}", layout.id);
                 Self::render_layout_component(render, component, layout);
             }
-            
+
             if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }
-        
-        if let Some(id) = expanded_select_id {
-            if let Some(widget_ptr) = registry.get(id) {
-                if let Ok(widget) = widget_ptr.lock() {
-                    widget.render(render);
-                }
-            }
-        }
+
+        // 最后渲染 Overlay 层（弹框/下拉等覆盖层，保证在最上层）
+        registry.render_overlays(render);
     }
 
     fn render_layout_component(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {

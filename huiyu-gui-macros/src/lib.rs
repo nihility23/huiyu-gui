@@ -205,6 +205,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
 
     let mut set_arms = Vec::new();
     let mut get_arms = Vec::new();
+    let mut get_field_any_arms = Vec::new();
 
     // 查找被 #[key] 标记的字段
     let mut key_field_ident: Option<Ident> = None;
@@ -225,6 +226,11 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
         let field_name_str = field_ident.to_string();
         let field_type = &field.ty;
         let ty_str = quote!(#field_type).to_string().replace(" ", "");
+
+        // get_field_any 为所有字段生成（包括 Vec<T> 等非基础类型）
+        get_field_any_arms.push(quote! {
+            #field_name_str => Some(Box::new(self.#field_ident.clone()) as Box<dyn ::std::any::Any + Send + Sync>),
+        });
 
         let (variant, extract_expr, wrap_expr) = match ty_str.as_str() {
             "bool" => ("Bool", quote! { if let ::huiyu_gui_common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Bool(self.#field_ident) }),
@@ -270,6 +276,12 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
         }
     };
 
+    // 注册 TreeItemData 类型转换函数（用于运行时 Box<dyn Any> -> Box<dyn TreeItemData> 转换）
+    let converter_fn_name = syn::Ident::new(
+        &format!("__register_tree_item_converter_{}", struct_name.to_string().to_lowercase()),
+        struct_name.span()
+    );
+
     let expanded = quote! {
         impl #struct_name {
             pub fn set_field(&mut self, name: &str, value: ::huiyu_gui_common::Value) {
@@ -287,11 +299,66 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             }
 
             #key_method
+
+            /// 将自身转换为 TreeItemData（如果类型支持）
+            /// 用于 #[view] 宏生成的 get_field_as_tree_items 方法
+            pub fn as_tree_item_data(&self) -> Option<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>> {
+                Some(Box::new(self.clone()) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+            }
+        }
+
+        #[::huiyu_gui_core::ctor::ctor]
+        fn #converter_fn_name() {
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_converter::<#struct_name>(
+                |any: Box<dyn ::std::any::Any + Send + Sync>| {
+                    if let Ok(concrete) = any.downcast::<#struct_name>() {
+                        Some(Box::new(*concrete) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册字段读取函数（用于 AnyTreeItemData 的 key/display_value）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_readers::<#struct_name>(
+                |any: &dyn ::std::any::Any| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::key(concrete))
+                    } else {
+                        None
+                    }
+                },
+                |any: &dyn ::std::any::Any| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::display_value(concrete))
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册通用字段读取函数（用于模板 {{field_name}} 插值）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_getter::<#struct_name>(
+                |any: &dyn ::std::any::Any, field_name: &str| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        ::huiyu_gui_core::component::widget::tree::TreeItemData::get_value(concrete, field_name)
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册克隆函数（用于 AnyTreeItemData::clone_any 返回实际类型，而非 ArcAnyWrapper）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_clone_fn::<#struct_name>();
         }
 
         impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
             fn get_field_value(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
                 self.get_field(name)
+            }
+
+            fn get_field_any(&self, name: &str) -> Option<Box<dyn ::std::any::Any + Send + Sync>> {
+                match name {
+                    #(#get_field_any_arms)*
+                    _ => None,
+                }
             }
         }
     };
@@ -632,6 +699,9 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
         "String" | "&str" => return quote! { __event.item_data.clone().unwrap_or_default() },
         "Option<usize>" => return quote! { __event.item_index },
         "Option<String>" => return quote! { __event.item_data.clone() },
+        "Value" => return quote! {
+            __event.value.clone().unwrap_or_else(|| ::huiyu_gui_common::value::Value::String(__event.item_data.clone().unwrap_or_default()))
+        },
         _ => {}
     }
 
@@ -1120,6 +1190,22 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
+    // get_field_as_tree_items: 使用全局类型转换注册表
+    // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TreeItemData 列表
+    let get_tree_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => {
+                if let Some(any_val) = self.get_field_any(#field_name_str) {
+                    if let Some(items) = ::huiyu_gui_core::component::widget::tree::try_any_to_tree_items(any_val) {
+                        return Some(items);
+                    }
+                }
+                None
+            },
+        }
+    }).collect();
+
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
         None => struct_name.to_string().to_lowercase(),
@@ -1323,7 +1409,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                     _ => None,
                 }
             }
-            
+
+            fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>>> {
+                match name {
+                    #(#get_tree_items_arms)*
+                    _ => None,
+                }
+            }
+
             #on_create_impl
             #on_destroy_impl
             #on_update_impl

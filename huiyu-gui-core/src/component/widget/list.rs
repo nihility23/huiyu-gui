@@ -73,6 +73,12 @@ impl ListItemData for String {
 /// 覆盖 FieldAccessor derive 宏生成的 get_field 方法
 pub trait FieldGettable {
     fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value>;
+
+    /// 按字段名获取字段的类型擦除值（用于 Tree 等组件访问 children 等非基础类型字段）
+    fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        let _ = name;
+        None
+    }
 }
 
 /// 包装 Box<dyn Any + Send + Sync> 实现 ListItemData

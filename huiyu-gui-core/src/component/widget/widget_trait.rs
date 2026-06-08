@@ -7,6 +7,29 @@ use crate::event::{EventType, Event};
 
 pub type ClickCallback = Box<dyn FnMut() + Send>;
 
+/// Overlay 层渲染回调类型
+/// 接收 &mut dyn Render，在所有普通组件渲染完成后调用
+pub type OverlayRenderFn = Box<dyn Fn(&mut dyn Render) + Send>;
+
+/// Overlay 层点击检测回调类型
+/// 接收鼠标坐标 (x, y)，返回 true 表示点击命中了 Overlay 内容
+pub type OverlayClickFn = Box<dyn Fn(f32, f32) -> bool + Send>;
+
+/// Overlay 层条目
+///
+/// 弹框/下拉等需要覆盖兄弟节点的内容注册为 Overlay 条目，
+/// 在所有普通组件渲染完成后统一渲染，保证始终在最上层。
+pub struct OverlayEntry {
+    /// 关联的源组件 ID（用于注销时匹配）
+    pub source_id: u64,
+    /// 渲染回调
+    pub render_fn: OverlayRenderFn,
+    /// 点击检测回调
+    pub click_fn: OverlayClickFn,
+    /// Overlay 区域的边界（用于脏渲染时判断重叠）
+    pub bounds: (f32, f32, f32, f32), // (x, y, width, height)
+}
+
 pub trait Widget: Send {
     fn render(&self, render: &mut dyn Render);
     fn set_position(&mut self, x: f32, y: f32);
@@ -30,6 +53,10 @@ pub struct WidgetRegistry {
     dirty_widgets: HashSet<u64>,
     reverse_bindings: HashMap<u64, String>,
     select_just_collapsed: bool,
+    /// 标记是否需要全量渲染（如 Tree 从无数据变为有数据时）
+    needs_full_render: bool,
+    /// Overlay 层条目列表（弹框/下拉等覆盖层，最后渲染）
+    overlay_entries: Vec<OverlayEntry>,
 }
 
 impl WidgetRegistry {
@@ -39,6 +66,8 @@ impl WidgetRegistry {
             dirty_widgets: HashSet::new(),
             reverse_bindings: HashMap::new(),
             select_just_collapsed: false,
+            needs_full_render: false,
+            overlay_entries: Vec::new(),
         }
     }
 
@@ -66,6 +95,7 @@ impl WidgetRegistry {
         self.widgets.clear();
         self.dirty_widgets.clear();
         self.reverse_bindings.clear();
+        self.overlay_entries.clear();
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -84,13 +114,83 @@ impl WidgetRegistry {
         self.dirty_widgets.insert(id);
     }
 
+    /// 标记脏 widget 并设置需要全量渲染
+    ///
+    /// 适用于展开/收起等会改变组件可见行数的操作，
+    /// 增量渲染无法清除旧内容，必须全量重绘。
+    pub fn mark_dirty_full(&mut self, id: u64) {
+        self.dirty_widgets.insert(id);
+        self.needs_full_render = true;
+    }
+
     pub fn clear_dirty(&mut self) {
         self.dirty_widgets.clear();
         self.select_just_collapsed = false;
+        self.needs_full_render = false;
     }
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
         &self.dirty_widgets
+    }
+
+    pub fn needs_full_render(&self) -> bool {
+        self.needs_full_render
+    }
+
+    pub fn set_needs_full_render(&mut self, value: bool) {
+        self.needs_full_render = value;
+    }
+
+    // ========== Overlay 层管理 ==========
+
+    /// 注册 Overlay 条目
+    ///
+    /// 弹框/下拉等内容展开时调用，将弹出内容注册到 Overlay 层。
+    /// 如果该 source_id 已有 Overlay 条目，先移除旧的再添加新的。
+    pub fn register_overlay(&mut self, entry: OverlayEntry) {
+        // 移除同 source_id 的旧条目
+        self.overlay_entries.retain(|e| e.source_id != entry.source_id);
+        self.overlay_entries.push(entry);
+    }
+
+    /// 注销指定源组件的 Overlay 条目
+    ///
+    /// 弹框/下拉等内容收起时调用。
+    pub fn unregister_overlay(&mut self, source_id: u64) {
+        self.overlay_entries.retain(|e| e.source_id != source_id);
+    }
+
+    /// 是否存在任何 Overlay 条目
+    pub fn has_overlay(&self) -> bool {
+        !self.overlay_entries.is_empty()
+    }
+
+    /// 渲染所有 Overlay 条目（在所有普通组件渲染完成后调用）
+    pub fn render_overlays(&self, render: &mut dyn Render) {
+        for entry in &self.overlay_entries {
+            (entry.render_fn)(render);
+        }
+    }
+
+    /// 检测 Overlay 层是否被点击
+    ///
+    /// 从后往前遍历（后注册的在最上层），返回命中的 source_id
+    pub fn overlay_hit_test(&self, x: f32, y: f32) -> Option<u64> {
+        // 从后往前遍历，后注册的在上层
+        for entry in self.overlay_entries.iter().rev() {
+            let (bx, by, bw, bh) = entry.bounds;
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                if (entry.click_fn)(x, y) {
+                    return Some(entry.source_id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 获取所有 Overlay 条目的边界区域列表（用于脏渲染时判断重叠）
+    pub fn get_overlay_bounds(&self) -> Vec<(f32, f32, f32, f32)> {
+        self.overlay_entries.iter().map(|e| e.bounds).collect()
     }
 
     pub fn has_expanded_select(&self) -> bool {
@@ -115,78 +215,17 @@ impl WidgetRegistry {
     }
 
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
-        let mut expanded_select_id: Option<u64> = None;
-        
-        for (id, widget_ptr) in &self.widgets {
-            if let Ok(widget) = widget_ptr.lock() {
-                if let Some(select) = widget.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    if select.is_expanded {
-                        expanded_select_id = Some(*id);
-                        break;
-                    }
-                }
-            }
-        }
-        
-        if let Some(select_id) = expanded_select_id {
-            let (select_x, select_y, select_width, total_height) = {
-                if let Some(widget_ptr) = self.widgets.get(&select_id) {
-                    if let Ok(widget) = widget_ptr.lock() {
-                        let select = widget.as_any().downcast_ref::<crate::component::widget::select::Select>().unwrap();
-                        let display_h = select.wrap_content_height();
-                        let list_height = (select.options.len() as f32) * select.dropdown_item_height();
-                        let total_height = display_h + list_height;
-                        (select.x, select.y, select.width, total_height)
-                    } else {
-                        return;
-                    }
-                } else {
-                    return;
-                }
-            };
-            
-            for id in &self.dirty_widgets {
-                if *id == select_id {
-                    continue;
-                }
-                if let Some(widget_ptr) = self.widgets.get(id) {
-                    if let Ok(widget) = widget_ptr.lock() {
-                        widget.render(render);
-                    }
-                }
-            }
-            
-            for (id, widget_ptr) in &self.widgets {
-                if *id == select_id {
-                    continue;
-                }
-                if self.dirty_widgets.contains(id) {
-                    continue;
-                }
-                if let Ok(widget) = widget_ptr.lock() {
-                    let (wx, wy) = widget.get_position();
-                    let (ww, wh) = widget.get_size();
-                    if wx < select_x + select_width && wx + ww > select_x
-                        && wy < select_y + total_height && wy + wh > select_y {
-                        widget.render(render);
-                    }
-                }
-            }
-            
-            if let Some(widget_ptr) = self.widgets.get(&select_id) {
+        // 渲染脏 widgets
+        for id in &self.dirty_widgets {
+            if let Some(widget_ptr) = self.widgets.get(id) {
                 if let Ok(widget) = widget_ptr.lock() {
                     widget.render(render);
                 }
             }
-        } else {
-            for id in &self.dirty_widgets {
-                if let Some(widget_ptr) = self.widgets.get(id) {
-                    if let Ok(widget) = widget_ptr.lock() {
-                        widget.render(render);
-                    }
-                }
-            }
         }
+
+        // 最后渲染 Overlay 层（保证弹框/下拉等覆盖层在最上层）
+        self.render_overlays(render);
     }
 
     pub fn has_focused_input(&self) -> bool {
@@ -223,7 +262,52 @@ impl WidgetRegistry {
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         let mut events = Vec::new();
-        
+
+        /// Overlay 操作（延迟执行，避免借用冲突）
+        enum OverlayAction {
+            Register(OverlayEntry),
+            Unregister(u64),
+        }
+
+        // 1. 优先检测 Overlay 层是否被点击（弹框/下拉等覆盖层优先接收事件）
+        let overlay_hit = self.overlay_hit_test(x, y);
+        if let Some(hit_source_id) = overlay_hit {
+            let mut overlay_action: Option<OverlayAction> = None;
+            // Overlay 层被点击，交给对应的源组件处理
+            if let Some(widget) = self.widgets.get(&hit_source_id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        let was_expanded = select.is_expanded;
+                        let old_index = select.selected_index;
+                        use crate::operation::clickable::Clickable;
+                        select.handle_mouse_click(x, y);
+                        self.dirty_widgets.insert(hit_source_id);
+
+                        if was_expanded && !select.is_expanded {
+                            // Select 收起，注销 Overlay
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            self.select_just_collapsed = true;
+                            if select.selected_index != old_index {
+                                events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
+                            }
+                        } else if select.is_expanded {
+                            // 仍在展开状态，更新 Overlay（hover 等状态可能变化）
+                            let overlay = select.create_overlay_entry(hit_source_id);
+                            overlay_action = Some(OverlayAction::Register(overlay));
+                        }
+                    }
+                }
+            }
+            // 延迟执行 Overlay 操作
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
+            return events;
+        }
+
+        // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
         let mut expanded_select_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
@@ -235,78 +319,63 @@ impl WidgetRegistry {
                 }
             }
         }
-        
+
         if let Some(select_id) = expanded_select_id {
+            let mut overlay_action: Option<OverlayAction> = None;
+            let mut select_collapsed = false;
             if let Some(widget) = self.widgets.get(&select_id) {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         let was_expanded = select.is_expanded;
                         let old_index = select.selected_index;
                         use crate::operation::clickable::Clickable;
-                        tracing::debug!("Expanded Select clicked at ({}, {})", x, y);
                         select.handle_mouse_click(x, y);
-                        tracing::debug!("After click: is_expanded={}", select.is_expanded);
                         self.dirty_widgets.insert(select_id);
-                        
+
                         if was_expanded && !select.is_expanded {
+                            overlay_action = Some(OverlayAction::Unregister(select_id));
                             self.select_just_collapsed = true;
+                            select_collapsed = true;
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
-                                tracing::debug!("Select value changed to index {}", select.selected_index);
                             }
                         }
-                        
-                        let display_h = select.wrap_content_height();
-                        let item_h = select.dropdown_item_height();
-                        let list_y = select.y + display_h;
-                        let list_height = (select.options.len() as f32) * item_h;
-                        
-                        for (other_id, other_widget) in self.widgets.iter() {
-                            if *other_id == select_id {
-                                continue;
-                            }
-                            if let Ok(ow) = other_widget.lock() {
-                                let (ox, oy) = ow.get_position();
-                                let (ow, oh) = ow.get_size();
-                                if ox < select.x + select.width && ox + ow > select.x
-                                    && oy < list_y + list_height && oy + oh > list_y {
-                                    let _ = ow;
-                                    self.dirty_widgets.insert(*other_id);
-                                }
-                            }
-                        }
-                        
-                        return events;
                     }
                 }
             }
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
+            // 如果 Select 收起了（点击了外部区域），继续处理其他组件的点击
+            if !select_collapsed {
+                return events;
+            }
         }
-        
+
+        // 3. 普通组件点击处理
+        let mut overlay_actions: Vec<OverlayAction> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
                 let (ww, wh) = w.get_size();
                 let clicked = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
-                
-                tracing::debug!("Widget id={}, pos=({}, {}), size=({}, {}), clicked={}", id, wx, wy, ww, wh, clicked);
-                
+
                 if clicked {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_clear_button_clicked(x, y) {
-                            tracing::debug!("Clear button clicked, clearing text");
                             input.clear_text();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Clear, *id));
                         } else {
-                            tracing::debug!("Input clicked, setting cursor from click position");
                             let was_focused = input.is_focused;
                             input.set_focused(true);
                             input.set_cursor_from_click(x, render);
                             input.start_drag_selection(render);
                             input.clear_selection();
-                            tracing::debug!("Input cursor set to: {}", input.cursor);
                             self.dirty_widgets.insert(*id);
-                            
+
                             if !was_focused {
                                 events.push(Event::new(EventType::Focus, *id));
                             }
@@ -330,18 +399,19 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             let was_expanded = select.is_expanded;
                             let old_index = select.selected_index;
-                            tracing::debug!("Select clicked at ({}, {}), was_expanded={}", x, y, was_expanded);
                             select.handle_mouse_click(x, y);
-                            tracing::debug!("After click: is_expanded={}", select.is_expanded);
                             self.dirty_widgets.insert(*id);
                             if was_expanded && !select.is_expanded {
+                                // Select 收起，注销 Overlay
+                                overlay_actions.push(OverlayAction::Unregister(*id));
                                 self.select_just_collapsed = true;
                                 if select.selected_index != old_index {
                                     events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
-                                    tracing::debug!("Select value changed to index {}", select.selected_index);
                                 }
                             } else if !was_expanded && select.is_expanded {
-                                tracing::debug!("Select expanded");
+                                // Select 展开，注册 Overlay
+                                let overlay = select.create_overlay_entry(*id);
+                                overlay_actions.push(OverlayAction::Register(overlay));
                             }
                         }
                         if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -351,13 +421,11 @@ impl WidgetRegistry {
                                 self.dirty_widgets.insert(*id);
                                 if radio.selected_index != old_index {
                                     events.push(Event::new(EventType::Change, *id).with_value(radio.get_selected_value().unwrap_or("")));
-                                    tracing::debug!("Radio value changed to index {}", radio.selected_index);
                                 }
                             }
                         }
                         if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                             if let Some(clicked_index) = list.handle_mouse_pressed(x, y) {
-                                // List item 被点击，发出带索引和数据的 Click 事件
                                 let item_data = list.get_item_display_value(clicked_index);
                                 let data_str = item_data.clone().unwrap_or_default();
                                 let cloned_any = list.get_item_cloned_any(clicked_index);
@@ -368,9 +436,7 @@ impl WidgetRegistry {
                                 }
                                 events.push(event);
 
-                                // 检测是否点击了模板中的子组件（如带 @click 的 Button）
                                 if let Some((handler_name, _, _, _, _)) = list.get_clicked_child(x, y, clicked_index) {
-                                    // 子组件被点击，额外发出一个事件，value 中携带子组件的 handler 名
                                     let mut child_event = Event::new(EventType::Click, *id)
                                         .with_item(clicked_index, data_str)
                                         .with_value(handler_name);
@@ -384,33 +450,47 @@ impl WidgetRegistry {
                         }
                         if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                             if let Some(click_info) = tree.handle_mouse_pressed(x, y) {
-                                // Tree 节点被点击，发出带 key 和数据的 Click 事件
+                                let data_str = click_info.key.clone();
+                                let cloned_any = tree.get_selected_cloned_any();
                                 let mut event = Event::new(EventType::Click, *id)
-                                    .with_value(click_info.key.clone())
-                                    .with_item_any(tree.get_selected_cloned_any().unwrap_or(Box::new(())));
+                                    .with_item(click_info.row_index, data_str.clone());
+                                if let Some(any) = cloned_any {
+                                    event = event.with_item_any(any);
+                                }
                                 events.push(event);
 
-                                // 如果点击了模板中的子组件（如 @click 的 Button），额外发出事件
                                 if let Some(ref handler) = click_info.child_handler {
+                                    let cloned_any2 = tree.get_selected_cloned_any();
                                     let mut child_event = Event::new(EventType::Click, *id)
-                                        .with_value(handler.clone())
-                                        .with_item_any(tree.get_selected_cloned_any().unwrap_or(Box::new(())));
+                                        .with_item(click_info.row_index, data_str)
+                                        .with_value(handler.clone());
+                                    if let Some(any) = cloned_any2 {
+                                        child_event = child_event.with_item_any(any);
+                                    }
                                     events.push(child_event);
                                 }
                             }
+                            // Tree 展开/收起会改变可见行数，需要全量渲染清除旧内容
                             self.dirty_widgets.insert(*id);
+                            self.needs_full_render = true;
                         }
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_focused {
-                            tracing::debug!("Input lost focus");
                             input.set_focused(false);
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Blur, *id));
                         }
                     }
                 }
+            }
+        }
+        // 延迟执行 Overlay 操作
+        for action in overlay_actions {
+            match action {
+                OverlayAction::Register(entry) => self.register_overlay(entry),
+                OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
         }
         events
@@ -599,9 +679,10 @@ impl WidgetRegistry {
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     let was_hovered = tree.is_hovered();
+                    let was_hovered_row = tree.get_hovered_row_index();
                     use crate::operation::hoverable::Hoverable;
                     tree.handle_mouse_move(x, y);
-                    if was_hovered != tree.is_hovered() {
+                    if was_hovered != tree.is_hovered() || was_hovered_row != tree.get_hovered_row_index() {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -695,6 +776,14 @@ impl WidgetRegistry {
                     let (ww, wh) = (list.width, list.height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
                         list.scroll_by(delta_y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    let (wx, wy) = (tree.x, tree.y);
+                    let (ww, wh) = (tree.width, tree.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        tree.scroll_by(delta_y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -804,8 +893,31 @@ impl WidgetRegistry {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    let was_empty = tree.root_count() == 0;
                     tree.set_data_any(items);
                     self.dirty_widgets.insert(widget_id);
+                    // Tree 从无数据变为有数据时，需要全量渲染以确保正确显示
+                    if was_empty && tree.root_count() > 0 {
+                        self.needs_full_render = true;
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 从 Box<dyn TreeItemData> 列表设置 Tree 数据（推荐，能正确递归构建子树）
+    pub fn set_tree_data_from_items(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::tree::TreeItemData>>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    let was_empty = tree.root_count() == 0;
+                    tree.set_data_from_items(items);
+                    self.dirty_widgets.insert(widget_id);
+                    if was_empty && tree.root_count() > 0 {
+                        self.needs_full_render = true;
+                    }
                     return true;
                 }
             }
