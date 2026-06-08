@@ -1133,18 +1133,12 @@ impl Tree {
         let indent_x = item_x + (depth as f32) * self.indent_width;
         let theme = crate::theme::get_theme();
 
-        // 复选框（如果启用）
-        let mut checkbox_offset = 0.0_f32;
-        if self.checkable {
-            checkbox_offset = self.draw_checkbox(render, indent_x, item_y, item_h, checked);
-        }
-
-        // 展开/折叠图标（箭头），偏移复选框宽度
-        let icon_indent_x = indent_x + checkbox_offset;
+        // 展开/折叠图标（箭头）
         let icon_size = 5.0_f32;
-        let icon_cx = icon_indent_x + 8.0;
+        let icon_cx = indent_x + 8.0;
         let icon_cy = item_y + item_h / 2.0;
         let icon_color = theme.on_surface_color;
+        let mut arrow_offset = 0.0_f32;
 
         if has_children {
             use huiyu_gui_graphics::basic_shape::line::Line;
@@ -1185,10 +1179,18 @@ impl Tree {
                 render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
                 render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
             }
+            arrow_offset = 20.0; // 箭头占据的宽度
         }
 
-        // 图标占位宽度（与缩进对齐），偏移复选框宽度
-        let content_start_x = icon_indent_x + 20.0; // 图标后开始内容区
+        // 复选框（如果启用），在箭头右边
+        let mut checkbox_offset = 0.0_f32;
+        if self.checkable {
+            let checkbox_x = indent_x + arrow_offset;
+            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, item_h, checked);
+        }
+
+        // 内容区起始位置 = 缩进 + 箭头 + 复选框
+        let content_start_x = indent_x + arrow_offset + checkbox_offset;
         let content_w = item_w - (content_start_x - item_x);
 
         if content_w <= 0.0 {
@@ -1424,18 +1426,12 @@ impl Tree {
 
         let x_indent = self.x + (depth as f32) * self.indent_width;
 
-        // 复选框（如果启用）
-        let mut checkbox_offset = 0.0_f32;
-        if self.checkable {
-            checkbox_offset = self.draw_checkbox(render, x_indent, item_y, self.row_height, checked);
-        }
-
-        // 展开/折叠图标（箭头），偏移复选框宽度
-        let icon_x_indent = x_indent + checkbox_offset;
+        // 展开/折叠图标（箭头）
         let icon_size = 5.0_f32;
-        let icon_cx = icon_x_indent + 8.0;
+        let icon_cx = x_indent + 8.0;
         let icon_cy = item_y + self.row_height / 2.0;
         let icon_color = theme.on_surface_color;
+        let mut arrow_offset = 0.0_f32;
 
         if has_children {
             use huiyu_gui_graphics::basic_shape::line::Line;
@@ -1476,10 +1472,18 @@ impl Tree {
                 render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
                 render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
             }
+            arrow_offset = 20.0; // 箭头占据的宽度
         }
 
-        // 节点文本，偏移复选框宽度
-        let text_x = icon_x_indent + 20.0;
+        // 复选框（如果启用），在箭头右边
+        let mut checkbox_offset = 0.0_f32;
+        if self.checkable {
+            let checkbox_x = x_indent + arrow_offset;
+            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, self.row_height, checked);
+        }
+
+        // 节点文本，偏移箭头+复选框宽度
+        let text_x = x_indent + arrow_offset + checkbox_offset;
         let font_size = 13.0;
         let text_y = item_y + (self.row_height - font_size) / 2.0;
         let text_color = if is_selected {
@@ -1510,10 +1514,14 @@ impl Tree {
         let clicked = self.get_clicked_node_info(mx, my);
         if let Some(ref info) = clicked {
             // 如果启用了复选框，判断是否点击了复选框区域
-            let depth = info.path.len();
+            // path.len() 从 1 开始（根节点 path=[0]），渲染 depth 从 0 开始，需要 -1
+            let depth = info.path.len().saturating_sub(1);
             let item_y = self.y - self.scroll_offset + info.row_index as f32 * self.row_height;
+            let has_children = self.find_node_by_path(&info.path)
+                .map(|n| n.data.has_children())
+                .unwrap_or(false);
 
-            if self.checkable && self.is_click_on_checkbox(mx, item_y, self.x, depth) {
+            if self.checkable && self.is_click_on_checkbox(mx, item_y, self.x, depth, has_children) {
                 // 切换复选框状态
                 if let Some(node) = self.find_node_by_path_mut(&info.path) {
                     node.checked = !node.checked;
@@ -1707,12 +1715,14 @@ impl Tree {
     }
 
     /// 判断鼠标点击是否在复选框区域
-    fn is_click_on_checkbox(&self, mx: f32, _my: f32, item_x: f32, depth: usize) -> bool {
+    /// 复选框位于箭头右边，x = indent_x + arrow_offset
+    fn is_click_on_checkbox(&self, mx: f32, _my: f32, item_x: f32, depth: usize, has_children: bool) -> bool {
         if !self.checkable {
             return false;
         }
         let indent_x = item_x + (depth as f32) * self.indent_width;
-        let checkbox_x = indent_x;
+        let arrow_offset = if has_children { 20.0 } else { 0.0 };
+        let checkbox_x = indent_x + arrow_offset;
         let box_size = 14.0;
         mx >= checkbox_x && mx <= checkbox_x + box_size
     }
