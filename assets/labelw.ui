@@ -88,6 +88,7 @@ Window {
             width: match_parent
             height: 0
             weight: 1
+            checkable: true
             data:{{tree_data}}
             @click:"click_tree_item"
         }
@@ -144,6 +145,42 @@ Window {
                     value:1
                 }
             }
+        }
+        HLayout{
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            Button{
+                text:"显示Popup"
+                width: 120px
+                height: 36px
+                @click:"show_popup"
+            }
+            Button{
+                text:"显示Dialog"
+                width: 120px
+                height: 36px
+                @click:"show_dialog"
+            }
+        }
+        Popup{
+            x: 200
+            y: 100
+            width: 250
+            height: 160
+            content: "这是一个弹出面板，点击外部关闭"
+            shadow: true
+            close-on-click-outside: true
+            visible: true
+        }
+        Dialog{
+            x: 250
+            y: 150
+            width: 320
+            height: 220
+            title: "对话框"
+            content: "这是一个模态对话框"
+            modal: true
         }
 
     }

@@ -1650,6 +1650,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 tree.indent_width = indent;
             }
 
+            if let Some(AttrValue::String(v)) = component.attributes.get("checkable") {
+                tree.checkable = v == "true" || v == "1";
+            }
+            if let Some(AttrValue::Number(v, _)) = component.attributes.get("checkable") {
+                tree.checkable = *v != 0.0;
+            }
+
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 tree.background_color = Some(bg_color);
             }

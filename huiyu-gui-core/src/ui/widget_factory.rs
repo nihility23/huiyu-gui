@@ -1230,6 +1230,33 @@ impl WidgetFactory {
             if let Some(widget) = create_widget(component, layout, dpi) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
+
+                // 自动注册可见的浮动组件到 Overlay 层
+                if component.tag == "Popup" || component.tag == "Dialog" {
+                    if let Some(widget_ptr) = registry.get(layout.id) {
+                        if let Ok(w) = widget_ptr.lock() {
+                            let should_register = if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
+                                popup.is_visible
+                            } else if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                                dialog.is_visible
+                            } else {
+                                false
+                            };
+                            drop(w);
+                            if should_register {
+                                if let Ok(mut w) = widget_ptr.lock() {
+                                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                                        let overlay = popup.create_overlay_entry(layout.id);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                                        let overlay = dialog.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             
             for (attr_name, attr_value) in &component.attributes {

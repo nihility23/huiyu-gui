@@ -17,6 +17,11 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     }
 }
 
+/// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
+fn is_floating_component(tag: &str) -> bool {
+    matches!(tag, "Popup" | "Dialog")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowConfig {
     pub title: String,
@@ -356,6 +361,24 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
 }
 
 fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
+    // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与父容器布局计算
+    if is_floating_component(&component.tag) {
+        let fx = get_attr_as_float(component, "x", 0.0);
+        let fy = get_attr_as_float(component, "y", 0.0);
+        let fw = get_attr_as_float(component, "width", 200.0);
+        let fh = get_attr_as_float(component, "height", 150.0);
+
+        return LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x: fx,
+            y: fy,
+            width: fw,
+            height: fh,
+            children: Vec::new(),
+        };
+    }
+
     let (x, y, width, mut height) = calculate_position_and_size(component, context);
     
     let id = component.id;
@@ -416,7 +439,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
-    
+
+    // 统计非浮动子组件数量（用于间距计算）
+    let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+
     let mut fixed_width = 0.0;
     let mut fixed_height = 0.0;
     let mut total_weight_x = 0;
@@ -425,8 +451,13 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let weight_border_height = 0.0;
     let mut match_parent_count_x = 0;
     let mut match_parent_count_y = 0;
-    
+
     for child in &parent.children {
+        // 浮动组件不参与尺寸计算
+        if is_floating_component(&child.tag) {
+            continue;
+        }
+
         match child.attributes.get("width") {
             Some(AttrValue::Weight(w)) => {
                 total_weight_x += w;
@@ -502,9 +533,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
     }
     
-    if parent.children.len() > 1 && space > 0.0 {
-        fixed_width += space * (parent.children.len() - 1) as f32;
-        fixed_height += space * (parent.children.len() - 1) as f32;
+    if non_floating_count > 1 && space > 0.0 {
+        fixed_width += space * (non_floating_count - 1) as f32;
+        fixed_height += space * (non_floating_count - 1) as f32;
     }
     
     let weight_available_width = (available_width - fixed_width - weight_border_width).max(0.0);
@@ -564,6 +595,26 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let available_height_without_border = available_height;
     
     for (i, child) in parent.children.iter().enumerate() {
+        // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与布局偏移
+        if is_floating_component(&child.tag) {
+            let fx = get_attr_as_float(child, "x", 0.0);
+            let fy = get_attr_as_float(child, "y", 0.0);
+            let fw = get_attr_as_float(child, "width", 200.0);
+            let fh = get_attr_as_float(child, "height", 150.0);
+
+            let child_result = LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: fx,
+                y: fy,
+                width: fw,
+                height: fh,
+                children: Vec::new(),
+            };
+            results.push(child_result);
+            continue;
+        }
+
         let child_borders = get_borders(child);
         let child_width = match child.attributes.get("width") {
             Some(AttrValue::Weight(w)) => {
@@ -672,13 +723,16 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             debug!("DEBUG [{}] After child {}: offset_y={}, child_height={}, borders=({},{}), margins=({},{}), space={}",
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
             offset_y += child_height + child_margins.1 + child_margins.3;
-            if i < parent.children.len() - 1 {
+            // 仅当后续还有非浮动子组件时才添加间距
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
+            if has_next_non_floating {
                 offset_y += space;
             }
             debug!("DEBUG [{}] New offset_y={}", depth, offset_y);
         } else {
             offset_x += child_width + child_margins.0 + child_margins.2;
-            if i < parent.children.len() - 1 {
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
+            if has_next_non_floating {
                 offset_x += space;
             }
         }
@@ -703,6 +757,12 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     
     let mut child_sizes: Vec<(f32, f32)> = Vec::new();
     for child in &parent.children {
+        // 浮动组件不参与尺寸计算，占位保持索引对齐
+        if is_floating_component(&child.tag) {
+            child_sizes.push((0.0, 0.0));
+            continue;
+        }
+
         let child_margins = get_margins(child);
         
         let child_width = get_dimension(child, "width", 
@@ -721,6 +781,26 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
     
     for (i, child) in parent.children.iter().enumerate() {
+        // 浮动组件：使用自身 x/y 属性作为绝对坐标
+        if is_floating_component(&child.tag) {
+            let fx = get_attr_as_float(child, "x", 0.0);
+            let fy = get_attr_as_float(child, "y", 0.0);
+            let fw = get_attr_as_float(child, "width", 200.0);
+            let fh = get_attr_as_float(child, "height", 150.0);
+
+            let child_result = LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: fx,
+                y: fy,
+                width: fw,
+                height: fh,
+                children: Vec::new(),
+            };
+            results.push(child_result);
+            continue;
+        }
+
         let (child_width, child_height) = child_sizes[i];
         let child_margins = get_margins(child);
         
