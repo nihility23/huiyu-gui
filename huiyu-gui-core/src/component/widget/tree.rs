@@ -1102,32 +1102,51 @@ impl Tree {
         let indent_x = item_x + (depth as f32) * self.indent_width;
         let theme = crate::theme::get_theme();
 
-        // 展开/折叠图标（三角形箭头）
-        let icon_size = 6.0_f32;
+        // 展开/折叠图标（箭头）
+        let icon_size = 5.0_f32;
         let icon_cx = indent_x + 8.0;
         let icon_cy = item_y + item_h / 2.0;
         let icon_color = theme.on_surface_color;
 
         if has_children {
-            use huiyu_gui_graphics::basic_shape::triangle::Triangle;
+            use huiyu_gui_graphics::basic_shape::line::Line;
             use huiyu_gui_graphics::basic_shape::point::Point;
-            let triangle = if is_expanded {
-                // ▼ 向下三角形
-                Triangle {
+            let line_width = 2.0;
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(icon_color)));
+            if is_expanded {
+                // V 形向下箭头
+                let left_line = Line {
                     p1: Point::new((icon_cx - icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p2: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
+                    width: line_width,
+                    color: icon_color,
+                };
+                let right_line = Line {
+                    p1: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
                     p2: Point::new((icon_cx + icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
-                    p3: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
-                }
+                    width: line_width,
+                    color: icon_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
             } else {
-                // ▶ 向右三角形
-                Triangle {
+                // > 形向右箭头
+                let top_line = Line {
                     p1: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy - icon_size) as i32),
+                    p2: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
+                    width: line_width,
+                    color: icon_color,
+                };
+                let bottom_line = Line {
+                    p1: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
                     p2: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy + icon_size) as i32),
-                    p3: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
-                }
-            };
-            let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-            render.draw_shape(Shape::Triangle(ShapeAttr(triangle, icon_draw_attr)));
+                    width: line_width,
+                    color: icon_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
+            }
         }
 
         // 图标占位宽度（与缩进对齐）
@@ -1366,32 +1385,51 @@ impl Tree {
 
         let x_indent = self.x + (depth as f32) * self.indent_width;
 
-        // 展开/折叠图标（三角形箭头）
-        let icon_size = 6.0_f32;
+        // 展开/折叠图标（箭头）
+        let icon_size = 5.0_f32;
         let icon_cx = x_indent + 8.0;
         let icon_cy = item_y + self.row_height / 2.0;
         let icon_color = theme.on_surface_color;
 
         if has_children {
-            use huiyu_gui_graphics::basic_shape::triangle::Triangle;
+            use huiyu_gui_graphics::basic_shape::line::Line;
             use huiyu_gui_graphics::basic_shape::point::Point;
-            let triangle = if is_expanded {
-                // ▼ 向下三角形
-                Triangle {
+            let line_width = 2.0;
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(icon_color)));
+            if is_expanded {
+                // V 形向下箭头
+                let left_line = Line {
                     p1: Point::new((icon_cx - icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
+                    p2: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
+                    width: line_width,
+                    color: icon_color,
+                };
+                let right_line = Line {
+                    p1: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
                     p2: Point::new((icon_cx + icon_size) as i32, (icon_cy - icon_size / 2.0) as i32),
-                    p3: Point::new(icon_cx as i32, (icon_cy + icon_size / 2.0) as i32),
-                }
+                    width: line_width,
+                    color: icon_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
             } else {
-                // ▶ 向右三角形
-                Triangle {
+                // > 形向右箭头
+                let top_line = Line {
                     p1: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy - icon_size) as i32),
+                    p2: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
+                    width: line_width,
+                    color: icon_color,
+                };
+                let bottom_line = Line {
+                    p1: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
                     p2: Point::new((icon_cx - icon_size / 2.0) as i32, (icon_cy + icon_size) as i32),
-                    p3: Point::new((icon_cx + icon_size / 2.0) as i32, icon_cy as i32),
-                }
-            };
-            let icon_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-            render.draw_shape(Shape::Triangle(ShapeAttr(triangle, icon_draw_attr)));
+                    width: line_width,
+                    color: icon_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
+            }
         }
 
         // 节点文本

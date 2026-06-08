@@ -101,4 +101,7 @@ pub trait View: Send + CallbackHandler {
         let _ = name;
         None
     }
+
+    /// 获取字段值作为 Vec<Box<dyn TableItemData>>（用于 Table 数据绑定）
+    fn get_field_as_table_items(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::table::TableItemData>>> { None }
 }

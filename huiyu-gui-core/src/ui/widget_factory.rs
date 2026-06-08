@@ -60,6 +60,8 @@ pub struct ViewInfo {
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
     /// 保存 Tree 组件的数据（用于 resize 重建后恢复）
     pub tree_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>>>,
+    /// 保存 Table 组件的数据（用于 resize 重建后恢复）
+    pub table_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>>>,
     /// 是否已完成首次渲染
     pub first_render_done: bool,
     /// 窗口宽度
@@ -86,6 +88,7 @@ impl ViewInfo {
             options_bindings: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -107,6 +110,7 @@ impl ViewInfo {
             options_bindings,
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -128,6 +132,7 @@ impl ViewInfo {
             options_bindings,
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -150,6 +155,7 @@ impl ViewInfo {
             options_bindings: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -199,6 +205,9 @@ impl Clone for ViewInfo {
         let tree_data_cache = self.tree_data_cache.iter()
             .map(|(wid, items)| (*wid, items.clone()))
             .collect();
+        let table_data_cache = self.table_data_cache.iter()
+            .map(|(wid, items)| (*wid, items.clone()))
+            .collect();
         Self {
             id: self.id,
             view_name: self.view_name.clone(),
@@ -212,6 +221,7 @@ impl Clone for ViewInfo {
             options_bindings: self.options_bindings.clone(),
             list_data_cache,
             tree_data_cache,
+            table_data_cache,
             first_render_done: self.first_render_done,
             window_width: self.window_width,
             window_height: self.window_height,
@@ -518,6 +528,25 @@ impl WidgetFactory {
                         }
                     } else {
                         tracing::debug!("SYNC: field='{}' get_field_as_tree_items data could not be set as Tree for widget={}", field_name, widget_id);
+                    }
+                } else if let Some(table_items) = v.get_field_as_table_items(field_name) {
+                    // 尝试 Table 数据绑定
+                    tracing::debug!("SYNC: field='{}' got {} table items for widget={}", field_name, table_items.len(), widget_id);
+
+                    let table_cached: Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>> = table_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let table_ok = reg.set_table_data_from_items(*widget_id, table_items);
+                    drop(reg);
+
+                    if table_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.table_data_cache.insert(*widget_id, table_cached);
+                            tracing::debug!("SYNC: cached Table items for widget={}", widget_id);
+                        }
                     }
                 } else if let Some(single_item) = v.get_field_any(field_name) {
                     // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
@@ -838,6 +867,15 @@ impl WidgetFactory {
                     .collect();
                 widget_registry.set_tree_data_from_items(*widget_id, restored);
                 tracing::debug!("RESTORE: widget={} restored {} Tree items", widget_id, items.len());
+            }
+
+            // 4. 从缓存恢复 Table 数据
+            for (widget_id, items) in &view_info.table_data_cache {
+                let restored: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items.iter()
+                    .map(|item| item.clone_box())
+                    .collect();
+                widget_registry.set_table_data_from_items(*widget_id, restored);
+                tracing::debug!("RESTORE: widget={} restored {} Table items", widget_id, items.len());
             }
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
@@ -1185,7 +1223,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
                 continue;
             }
             
@@ -1238,7 +1276,7 @@ impl WidgetFactory {
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
                 continue;
             }
 

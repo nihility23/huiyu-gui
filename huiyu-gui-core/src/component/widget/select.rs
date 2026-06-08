@@ -378,19 +378,51 @@ impl Select {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        // 下拉箭头
-        let arrow_x = self.x + self.width - 20.0;
-        let arrow_y = self.y + (display_h - self.font_size) / 2.0;
+        // 下拉箭头（V/Λ 形）
+        let arrow_cx = self.x + self.width - 14.0;
+        let arrow_cy = self.y + display_h / 2.0;
         let arrow_color = theme.select_arrow_color;
+        let arrow_size = 4.5_f32;
+        let line_width = 2.0;
 
-        let arrow_char = if !self.is_expanded { "▼" } else { "▲" };
-        let arrow_text = Text::new(
-            arrow_x as i32,
-            arrow_y as i32,
-            arrow_char.to_string(),
-        ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(arrow_text, draw_attr)));
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        let line_draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(arrow_color)));
+        if !self.is_expanded {
+            // V 形向下箭头
+            let left_line = Line {
+                p1: Point::new((arrow_cx - arrow_size) as i32, (arrow_cy - arrow_size / 2.0) as i32),
+                p2: Point::new(arrow_cx as i32, (arrow_cy + arrow_size / 2.0) as i32),
+                width: line_width,
+                color: arrow_color,
+            };
+            let right_line = Line {
+                p1: Point::new(arrow_cx as i32, (arrow_cy + arrow_size / 2.0) as i32),
+                p2: Point::new((arrow_cx + arrow_size) as i32, (arrow_cy - arrow_size / 2.0) as i32),
+                width: line_width,
+                color: arrow_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
+            render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
+        } else {
+            // Λ 形向上箭头
+            let left_line = Line {
+                p1: Point::new((arrow_cx - arrow_size) as i32, (arrow_cy + arrow_size / 2.0) as i32),
+                p2: Point::new(arrow_cx as i32, (arrow_cy - arrow_size / 2.0) as i32),
+                width: line_width,
+                color: arrow_color,
+            };
+            let right_line = Line {
+                p1: Point::new(arrow_cx as i32, (arrow_cy - arrow_size / 2.0) as i32),
+                p2: Point::new((arrow_cx + arrow_size) as i32, (arrow_cy + arrow_size / 2.0) as i32),
+                width: line_width,
+                color: arrow_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
+            render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
+        }
     }
 
     /// 渲染下拉弹出内容（在 Overlay 层调用）

@@ -473,6 +473,30 @@ impl WidgetRegistry {
                             // Tree 展开/收起会改变可见行数
                             self.dirty_widgets.insert(*id);
                         }
+                        if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                            if let Some(click_info) = table.handle_mouse_pressed(x, y) {
+                                let data_str = click_info.key.clone();
+                                let cloned_any = table.get_selected_cloned_any();
+                                let mut event = Event::new(EventType::Click, *id)
+                                    .with_item(click_info.row_index, data_str.clone());
+                                if let Some(any) = cloned_any {
+                                    event = event.with_item_any(any);
+                                }
+                                events.push(event);
+
+                                if let Some(ref handler) = click_info.child_handler {
+                                    let cloned_any2 = table.get_selected_cloned_any();
+                                    let mut child_event = Event::new(EventType::Click, *id)
+                                        .with_item(click_info.row_index, data_str)
+                                        .with_value(handler.clone());
+                                    if let Some(any) = cloned_any2 {
+                                        child_event = child_event.with_item_any(any);
+                                    }
+                                    events.push(child_event);
+                                }
+                            }
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 } else {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -527,6 +551,9 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.handle_mouse_released();
+                }
             }
         }
         events
@@ -558,6 +585,9 @@ impl WidgetRegistry {
                         tree.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
                     }
+                }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.handle_mouse_drag(x, y);
                 }
             }
         }
@@ -685,6 +715,10 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    use crate::operation::hoverable::Hoverable;
+                    table.handle_mouse_move(x, y);
+                }
             }
         }
     }
@@ -785,6 +819,9 @@ impl WidgetRegistry {
                         tree.scroll_by(delta_y);
                         self.dirty_widgets.insert(*id);
                     }
+                }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.scroll_by(-delta_y * 30.0);
                 }
             }
         }
@@ -917,6 +954,38 @@ impl WidgetRegistry {
                     if was_empty && tree.root_count() > 0 {
                         self.needs_full_render = true;
                     }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_table_data_any(&mut self, id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::table::Table>().is_some() {
+                    let table_items: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items
+                        .into_iter()
+                        .map(|item| Box::new(crate::component::widget::table::AnyTableItemData::new(item)) as Box<dyn crate::component::widget::table::TableItemData>)
+                        .collect();
+                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                        table.set_data_from_items(table_items);
+                        self.dirty_widgets.insert(id);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_table_data_from_items(&mut self, id: u64, items: Vec<Box<dyn crate::component::widget::table::TableItemData>>) -> bool {
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.set_data_from_items(items);
+                    self.dirty_widgets.insert(id);
                     return true;
                 }
             }
@@ -1417,6 +1486,74 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Tree at ({}, {}) size ({}, {}), row_height={}, indent={}",
                 layout.x, layout.y, layout.width, layout.height, tree.row_height, tree.indent_width);
             Some(Arc::new(Mutex::new(Box::new(tree) as Box<dyn Widget>)))
+        }
+        "Table" => {
+            let mut table = crate::component::widget::table::Table::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 设置行高
+            if let Some(row_height) = get_attr_float(component, "row-height") {
+                table.row_height = row_height;
+            }
+            if let Some(header_height) = get_attr_float(component, "header-height") {
+                table.header_height = header_height;
+            }
+
+            // 设置样式属性（与 Tree 一致的模式）
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                table.background_color = Some(bg_color);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                table.border_color = Some(border_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                table.border_width = Some(border_width);
+            }
+            if let Some(hover_bg) = get_attr_string(component, "hover-bg-color") {
+                table.hover_bg_color = Some(hover_bg);
+            }
+
+            // 解析列定义和行模板
+            for child in &component.children {
+                match child.tag.as_str() {
+                    "TableColumnLayout" | "Column" => {
+                        // 解析列定义
+                        let field = child.attributes.get("field")
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let title = child.attributes.get("title")
+                            .or(child.attributes.get("header"))
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let width = child.attributes.get("width")
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => s.parse::<f32>().ok(),
+                                AttrValue::Number(n, _) => Some(*n),
+                                _ => None,
+                            })
+                            .unwrap_or(100.0);
+                        table.add_column(&field, &title, width);
+                    }
+                    "TableRowLayout" => {
+                        // 行模板（类似 TreeItemLayout）
+                        if let Some(first_child) = child.children.first() {
+                            table.set_row_layout_template(first_child.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            tracing::debug!("Created Table at ({}, {}) size ({}, {}), row_height={}, header_height={}",
+                layout.x, layout.y, layout.width, layout.height, table.row_height, table.header_height);
+            Some(Arc::new(Mutex::new(Box::new(table) as Box<dyn Widget>)))
         }
         "Radio" | "RadioGroup" => {
             let mut radio = crate::component::widget::radio::RadioGroup::new(

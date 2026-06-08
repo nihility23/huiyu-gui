@@ -1,24 +1,323 @@
-use crate::component::widget::common::Alignment;
+//! 表格控件模块
+//!
+//! 仿照 Tree 组件实现的表格控件，支持：
+//! - 表格数据绑定（泛型 TableItemData trait）
+//! - 模板布局渲染（TableRowLayout，支持 HLayout/Label/Button 等子组件）
+//! - 列定义（TableColumn：字段名、标题、宽度、对齐方式）
+//! - 点击回调返回 (key: String, value: ItemValue)
+//! - 子组件点击事件（如模板中 Button 的 @click 回调）
+//! - 悬停高亮、选中状态、垂直/水平滚动条
+//! - 排序功能（点击表头列排序）
+//! - 主题颜色（非硬编码）
+
 use huiyu_gui_graphics::render::Render;
-use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-use huiyu_gui_graphics::shape::ShapeAttr;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::list::FieldGettable;
+use crate::operation::hoverable::Hoverable;
+
+use huiyu_gui_common::value::{Value, ItemValue};
+
+use crate::component::widget::common::Alignment;
+
+// ======================== 1. 数据接口 ========================
+
+/// 表格行数据项的统一访问接口
+///
+/// 类似 Tree 的 TreeItemData，但不包含 children（表格无层级结构）
+pub trait TableItemData: Send + Sync + 'static {
+    /// 获取行的唯一标识键（用于点击回调时识别行）
+    fn key(&self) -> String;
+
+    /// 按字段名获取值，返回字符串表示（用于模板渲染 {{field}} 和列数据绑定）
+    fn get_value(&self, field_name: &str) -> Option<String>;
+
+    /// 获取默认显示值（当模板中未指定字段名时使用）
+    fn display_value(&self) -> String;
+
+    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
+
+    /// 将自身 clone 为 Box<dyn TableItemData>，用于缓存
+    fn clone_box(&self) -> Box<dyn TableItemData>;
+}
+
+use std::sync::RwLock;
+use std::collections::HashMap;
+
+/// 从 &dyn Any 按字段名读取值的函数类型（用于 {{field_name}} 模板插值）
+type AnyGetFieldFn = fn(&dyn std::any::Any, &str) -> Option<String>;
+
+/// 从 &dyn Any 克隆为 Box<dyn Any> 的函数类型（用于 AnyTableItemData::clone_any 返回实际类型）
+type AnyCloneFn = fn(&dyn std::any::Any) -> Option<Box<dyn std::any::Any + Send + Sync>>;
+
+/// 全局字段读取注册表（按字段名读取任意字段值，用于模板 {{field_name}} 插值）
+static TABLE_ITEM_FIELD_GETTERS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyGetFieldFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 全局克隆注册表（从 &dyn Any 克隆为 Box<dyn Any>，保留实际类型）
+static TABLE_ITEM_CLONE_FNS: once_cell::sync::Lazy<RwLock<HashMap<std::any::TypeId, AnyCloneFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 注册按字段名读取函数（由 FieldAccessor 宏自动调用，用于模板 {{field_name}} 插值）
+pub fn register_table_item_field_getter<T: 'static>(getter: AnyGetFieldFn) {
+    let type_id = std::any::TypeId::of::<T>();
+    let mut registry = TABLE_ITEM_FIELD_GETTERS.write().unwrap();
+    registry.insert(type_id, getter);
+}
+
+/// 注册克隆函数（由 FieldAccessor 宏自动调用，用于 AnyTableItemData::clone_any 返回实际类型）
+pub fn register_table_item_clone_fn<T: Clone + Send + Sync + 'static>() {
+    let type_id = std::any::TypeId::of::<T>();
+    let mut registry = TABLE_ITEM_CLONE_FNS.write().unwrap();
+    registry.insert(type_id, |any: &dyn std::any::Any| {
+        any.downcast_ref::<T>().map(|v| Box::new(v.clone()) as Box<dyn std::any::Any + Send + Sync>)
+    });
+}
+
+/// 从 &dyn Any 按字段名读取值（用于模板 {{field_name}} 插值）
+fn try_get_field_from_any(any: &dyn std::any::Any, field_name: &str) -> Option<String> {
+    let type_id = any.type_id();
+    let registry = TABLE_ITEM_FIELD_GETTERS.read().unwrap();
+    if let Some(getter) = registry.get(&type_id) {
+        getter(any, field_name)
+    } else {
+        None
+    }
+}
+
+/// 从 &dyn Any 克隆为 Box<dyn Any>（保留实际类型，用于 AnyTableItemData::clone_any）
+fn try_clone_from_any(any: &dyn std::any::Any) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+    let type_id = any.type_id();
+    let registry = TABLE_ITEM_CLONE_FNS.read().unwrap();
+    if let Some(clone_fn) = registry.get(&type_id) {
+        clone_fn(any)
+    } else {
+        None
+    }
+}
+
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box<dyn TableItemData>>
+/// 对于 Vec<T> 类型，将每个元素包装为 AnyTableItemData；对于单个 T 类型，包装为单元素 Vec
+pub fn try_any_to_table_items(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Vec<Box<dyn TableItemData>>> {
+    // 尝试作为 Vec<Box<dyn Any>> 处理
+    let result = any.downcast::<Vec<Box<dyn std::any::Any + Send + Sync>>>();
+    match result {
+        Ok(vec) => {
+            let items: Vec<Box<dyn TableItemData>> = vec.into_iter()
+                .map(|item| Box::new(AnyTableItemData::new(item)) as Box<dyn TableItemData>)
+                .collect();
+            Some(items)
+        }
+        Err(any) => {
+            // 单个值包装为单元素 Vec
+            let item: Box<dyn TableItemData> = Box::new(AnyTableItemData::new(any));
+            Some(vec![item])
+        }
+    }
+}
+
+// 基础类型的 TableItemData 实现：key 为字符串表示
+macro_rules! impl_table_item_for_primitive {
+    ($($t:ty),*) => {
+        $(
+            impl TableItemData for $t {
+                fn key(&self) -> String { self.to_string() }
+                fn get_value(&self, field_name: &str) -> Option<String> {
+                    if field_name.is_empty() || field_name == "value" {
+                        Some(self.to_string())
+                    } else {
+                        None
+                    }
+                }
+                fn display_value(&self) -> String { self.to_string() }
+                fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+                fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(self.clone()) }
+            }
+        )*
+    };
+}
+
+impl_table_item_for_primitive!(bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, char);
+
+/// 为所有实现了 FieldGettable 的类型提供 TableItemData 的 blanket 实现
+/// 使得用户自定义结构体可以直接作为表格行数据使用
+impl<T> TableItemData for T
+where
+    T: FieldGettable + Send + Sync + Clone + 'static,
+{
+    fn key(&self) -> String {
+        self.get_field_value("key")
+            .or_else(|| self.get_field_value("id"))
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| self.display_value())
+    }
+
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        self.get_field_value(field_name).map(|v| v.to_string())
+    }
+
+    fn display_value(&self) -> String {
+        self.get_field_value("name")
+            .or_else(|| self.get_field_value("label"))
+            .or_else(|| self.get_field_value("title"))
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| format!("{:?}", &*self as &dyn std::any::Any))
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn clone_box(&self) -> Box<dyn TableItemData> {
+        Box::new(self.clone())
+    }
+}
+
+impl TableItemData for str {
+    fn key(&self) -> String { self.to_string() }
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.to_string())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.to_string() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.to_string()) }
+    fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(self.to_string()) }
+}
+
+impl TableItemData for String {
+    fn key(&self) -> String { self.clone() }
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.clone())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.clone() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(self.clone()) }
+}
+
+/// 包装 Arc<dyn Any + Send + Sync> 实现 TableItemData
+/// 用于从 View 字段（Vec<T>）通过 get_field_as_any_vec 传递数据到 Table
+pub(crate) struct AnyTableItemData {
+    /// 使用 Arc 内部存储，使得 clone_any 可以对任意类型都生效
+    inner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl AnyTableItemData {
+    pub fn new(any: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        Self {
+            inner: std::sync::Arc::from(any),
+        }
+    }
+}
+
+impl TableItemData for AnyTableItemData {
+    fn key(&self) -> String {
+        // 尝试通过全局注册表读取 key
+        if let Some(value) = try_get_field_from_any(&*self.inner, "key") {
+            return value;
+        }
+        if let Some(value) = try_get_field_from_any(&*self.inner, "id") {
+            return value;
+        }
+        self.display_value()
+    }
+
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        // 优先使用通用字段读取注册表
+        if let Some(value) = try_get_field_from_any(&*self.inner, field_name) {
+            return Some(value);
+        }
+        // 回退
+        match field_name {
+            "key" | "id" => Some(self.key()),
+            "name" | "label" | "title" | "value" => Some(self.display_value()),
+            _ => None,
+        }
+    }
+
+    fn display_value(&self) -> String {
+        // 尝试通过全局注册表读取 display_value
+        if let Some(display) = try_get_field_from_any(&*self.inner, "name") {
+            return display;
+        }
+        if let Some(display) = try_get_field_from_any(&*self.inner, "label") {
+            return display;
+        }
+        if let Some(s) = self.inner.downcast_ref::<String>() {
+            return s.clone();
+        }
+        if let Some(v) = self.inner.downcast_ref::<u64>() {
+            return v.to_string();
+        }
+        if let Some(v) = self.inner.downcast_ref::<i64>() {
+            return v.to_string();
+        }
+        if let Some(v) = self.inner.downcast_ref::<usize>() {
+            return v.to_string();
+        }
+        format!("{:?}", &*self.inner as &dyn std::any::Any)
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        // 尝试通过全局克隆注册表将 inner 克隆为实际类型
+        if let Some(cloned) = try_clone_from_any(&*self.inner) {
+            return cloned;
+        }
+        // 未注册类型：使用 ArcAnyWrapper 包装
+        let cloned_arc = self.inner.clone();
+        Box::new(ArcAnyWrapper(cloned_arc))
+    }
+
+    fn clone_box(&self) -> Box<dyn TableItemData> {
+        // 克隆 Arc（增加引用计数），然后包装为新的 AnyTableItemData
+        let cloned_inner = self.inner.clone();
+        Box::new(AnyTableItemData {
+            inner: cloned_inner,
+        })
+    }
+}
+
+/// Arc 包装器，用于在 clone_any 中传递 Arc 引用
+/// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
+#[derive(Clone)]
+struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+// ======================== 2. 列定义 ========================
+
+/// 表格列定义
 #[derive(Clone)]
 pub struct TableColumn {
+    /// 字段名（用于数据绑定，对应 TableItemData::get_value(field)）
+    pub field: String,
+    /// 表头显示文本
     pub title: String,
+    /// 列宽度（像素）
     pub width: f32,
+    /// 文本对齐方式
     pub align: Alignment,
 }
 
 impl TableColumn {
-    pub fn new(title: &str, width: f32) -> Self {
+    pub fn new(field: &str, title: &str, width: f32) -> Self {
         Self {
+            field: field.to_string(),
             title: title.to_string(),
             width,
             align: Alignment::Start,
@@ -31,34 +330,107 @@ impl TableColumn {
     }
 }
 
-#[derive(Clone)]
-pub struct TableCell {
-    pub content: String,
+// ======================== 3. 点击回调类型 ========================
+
+/// 表格行点击回调类型
+///
+/// 回调参数为 (key: String, value: ItemValue<Value>)
+/// - key: 行的唯一标识（由 TableItemData::key() 提供）
+/// - value: 行数据的泛型包装
+pub type TableClickCallback = Box<dyn FnMut(String, ItemValue<Value>) + Send>;
+
+// ======================== 4. 点击信息结构体 ========================
+
+/// 表格行点击返回信息
+#[derive(Clone, Debug)]
+pub struct TableClickInfo {
+    /// 被点击行的索引
+    pub row_index: usize,
+    /// 被点击列的索引
+    pub col_index: usize,
+    /// 被点击行的 key
+    pub key: String,
+    /// 如果点击了模板中的子组件（如 @click 的 Button），则为 handler 名
+    pub child_handler: Option<String>,
 }
 
-impl TableCell {
-    pub fn new(content: &str) -> Self {
-        Self {
-            content: content.to_string(),
-        }
-    }
-}
+// ======================== 5. Table 控件主体 ========================
 
+/// 表格控件结构体
+///
+/// 仿照 Tree 实现，支持数据绑定、模板布局、滚动、选择、排序，
+/// 点击回调返回 (key, ItemValue) 而非索引。
 pub struct Table {
+    /// 表格控件的 x 坐标位置
     pub x: f32,
+    /// 表格控件的 y 坐标位置
     pub y: f32,
+    /// 表格控件的宽度
     pub width: f32,
+    /// 表格控件的高度
     pub height: f32,
 
+    /// 列定义
     columns: Vec<TableColumn>,
-    data: Vec<Vec<TableCell>>,
-    pub selected_row: Option<usize>,
-    pub selected_col: Option<usize>,
-    pub scroll_offset: f32,
-    pub row_height: f32,
+
+    /// 行数据
+    data: Vec<Box<dyn TableItemData>>,
+
+    /// 行布局模板（可选），来自 UI 文件中的 TableRowLayout 子定义
+    row_layout_template: Option<Component>,
+
+    /// 表头高度
     pub header_height: f32,
+    /// 每行高度
+    pub row_height: f32,
+
+    /// 垂直滚动偏移量
+    pub scroll_offset_y: f32,
+    /// 水平滚动偏移量
+    pub scroll_offset_x: f32,
+
+    /// 当前选中的行索引
+    pub selected_row: Option<usize>,
+    /// 当前选中的列索引
+    pub selected_col: Option<usize>,
+
+    /// 当前悬停的行索引
+    hovered_row: Option<usize>,
+    /// 当前悬停的列索引
+    hovered_col: Option<usize>,
+
+    /// 表格控件是否获得焦点
     pub is_focused: bool,
+    /// 是否处于按下状态
+    pub is_pressed: bool,
+
+    // 垂直滚动条拖动状态
+    is_dragging_scrollbar_y: bool,
+    scrollbar_drag_start_y: f32,
+    scrollbar_drag_start_offset_y: f32,
+
+    // 水平滚动条拖动状态
+    is_dragging_scrollbar_x: bool,
+    scrollbar_drag_start_x: f32,
+    scrollbar_drag_start_offset_x: f32,
+
+    /// 背景颜色（可选）
+    pub background_color: Option<Color>,
+    /// 边框宽度（可选）
+    pub border_width: Option<f32>,
+    /// 边框颜色（可选）
+    pub border_color: Option<String>,
+    /// 边框圆角半径
+    pub border_radius: f32,
+    /// 悬停状态下行背景颜色（可选）
+    pub hover_bg_color: Option<String>,
+
+    /// 行点击回调
+    click_callback: Option<TableClickCallback>,
+
+    /// 排序列索引
     sort_column: Option<usize>,
+    /// 排序方向（升序/降序）
     sort_ascending: bool,
 }
 
@@ -68,78 +440,208 @@ impl Table {
             x, y, width, height,
             columns: Vec::new(),
             data: Vec::new(),
+            row_layout_template: None,
+            header_height: 30.0,
+            row_height: 30.0,
+            scroll_offset_y: 0.0,
+            scroll_offset_x: 0.0,
             selected_row: None,
             selected_col: None,
-            scroll_offset: 0.0,
-            row_height: 30.0,
-            header_height: 40.0,
+            hovered_row: None,
+            hovered_col: None,
             is_focused: false,
+            is_pressed: false,
+            is_dragging_scrollbar_y: false,
+            scrollbar_drag_start_y: 0.0,
+            scrollbar_drag_start_offset_y: 0.0,
+            is_dragging_scrollbar_x: false,
+            scrollbar_drag_start_x: 0.0,
+            scrollbar_drag_start_offset_x: 0.0,
+            background_color: None,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
+            hover_bg_color: None,
+            click_callback: None,
             sort_column: None,
             sort_ascending: true,
         }
     }
 
-    pub fn add_column(&mut self, title: &str, width: f32) {
+    // ========== 数据设置 ==========
+
+    /// 设置表格数据，从泛型列表构建
+    pub fn set_data<T: TableItemData + 'static>(&mut self, items: Vec<T>) {
+        self.data = items.into_iter()
+            .map(|item| Box::new(item) as Box<dyn TableItemData>)
+            .collect();
+        // 如果有排序列，重新排序
+        if self.sort_column.is_some() {
+            self.apply_sort();
+        }
+    }
+
+    /// 从 Box<dyn TableItemData> 列表设置表格数据
+    pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TableItemData>>) {
+        self.data = items;
+        if self.sort_column.is_some() {
+            self.apply_sort();
+        }
+    }
+
+    /// 从 Box<dyn Any + Send + Sync> 列表设置表格数据
+    /// 返回 true 表示设置成功
+    pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        self.data = items.into_iter()
+            .map(|item| {
+                let any_table_item = AnyTableItemData::new(item);
+                Box::new(any_table_item) as Box<dyn TableItemData>
+            })
+            .collect();
+        if self.sort_column.is_some() {
+            self.apply_sort();
+        }
+        true
+    }
+
+    /// 清空所有数据
+    pub fn clear_data(&mut self) {
+        self.data.clear();
+        self.selected_row = None;
+        self.selected_col = None;
+    }
+
+    /// 获取行数
+    pub fn get_row_count(&self) -> usize {
+        self.data.len()
+    }
+
+    /// 获取列数
+    pub fn get_col_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// 获取列定义
+    pub fn get_columns(&self) -> &[TableColumn] {
+        &self.columns
+    }
+
+    // ========== 列管理 ==========
+
+    /// 添加列定义
+    pub fn add_column(&mut self, field: &str, title: &str, width: f32) {
         self.columns.push(TableColumn {
+            field: field.to_string(),
             title: title.to_string(),
             width,
             align: Alignment::Start,
         });
     }
 
-    pub fn add_column_with_align(&mut self, title: &str, width: f32, align: Alignment) {
+    /// 添加带对齐方式的列定义
+    pub fn add_column_with_align(&mut self, field: &str, title: &str, width: f32, align: Alignment) {
         self.columns.push(TableColumn {
+            field: field.to_string(),
             title: title.to_string(),
             width,
             align,
         });
     }
 
-    pub fn add_row(&mut self, cells: Vec<&str>) {
-        let row = cells.into_iter()
-            .map(|s| TableCell::new(s))
-            .collect();
-        self.data.push(row);
+    /// 设置行布局模板（从 UI 文件的 TableRowLayout 解析而来）
+    pub fn set_row_layout_template(&mut self, template: Component) {
+        self.row_layout_template = Some(template);
     }
 
-    pub fn add_row_with_cells(&mut self, cells: Vec<TableCell>) {
-        self.data.push(cells);
+    // ========== 回调设置 ==========
+
+    /// 设置行点击回调
+    ///
+    /// 回调签名为 FnMut(String, ItemValue<Value>)
+    /// - key: 被点击行的唯一标识
+    /// - value: 行数据的泛型包装（包装为 ItemValue 枚举）
+    pub fn set_click_callback<F>(&mut self, callback: F)
+    where
+        F: FnMut(String, ItemValue<Value>) + Send + 'static,
+    {
+        self.click_callback = Some(Box::new(callback));
     }
 
-    pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<(usize, usize)> {
-        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
-            return None;
-        }
-
-        if my >= self.y && my <= self.y + self.header_height {
-            let mut x_offset = self.x;
-            for (i, col) in self.columns.iter().enumerate() {
-                if mx >= x_offset && mx <= x_offset + col.width {
-                    self.sort_by_column(i);
-                    return Some((0, i));
-                }
-                x_offset += col.width;
-            }
-        }
-
-        let relative_y = my - self.y - self.header_height + self.scroll_offset;
-        let row_index = (relative_y / self.row_height) as usize;
-
-        if row_index < self.data.len() {
-            let mut x_offset = self.x;
-            for (i, col) in self.columns.iter().enumerate() {
-                if mx >= x_offset && mx <= x_offset + col.width {
-                    self.selected_row = Some(row_index);
-                    self.selected_col = Some(i);
-                    return Some((row_index, i));
-                }
-                x_offset += col.width;
-            }
-        }
-
-        None
+    /// 设置行高度
+    pub fn set_row_height(&mut self, height: f32) {
+        self.row_height = height;
     }
 
+    /// 设置表头高度
+    pub fn set_header_height(&mut self, height: f32) {
+        self.header_height = height;
+    }
+
+    // ========== 选中查询 ==========
+
+    /// 获取选中行的 key
+    pub fn get_selected_key(&self) -> Option<String> {
+        self.selected_row.and_then(|row| {
+            self.data.get(row).map(|item| item.key())
+        })
+    }
+
+    /// 获取选中行的 display_value
+    pub fn get_selected_display_value(&self) -> Option<String> {
+        self.selected_row.and_then(|row| {
+            self.data.get(row).map(|item| item.display_value())
+        })
+    }
+
+    /// 获取选中行数据的 clone（作为 Box<dyn Any>）
+    pub fn get_selected_cloned_any(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.selected_row.and_then(|row| {
+            self.data.get(row).map(|item| item.clone_any())
+        })
+    }
+
+    // ========== 可见行计算 ==========
+
+    /// 获取可见行数（不含表头）
+    fn visible_count(&self) -> usize {
+        self.data.len()
+    }
+
+    /// 计算所有列的总宽度
+    fn total_content_width(&self) -> f32 {
+        self.columns.iter().map(|c| c.width).sum()
+    }
+
+    /// 最大垂直滚动偏移量
+    fn get_max_scroll_offset_y(&self) -> f32 {
+        let total_height = self.data.len() as f32 * self.row_height;
+        let available_height = self.height - self.header_height;
+        if total_height > available_height {
+            total_height - available_height
+        } else {
+            0.0
+        }
+    }
+
+    /// 最大水平滚动偏移量
+    fn get_max_scroll_offset_x(&self) -> f32 {
+        let total_width = self.total_content_width();
+        if total_width > self.width {
+            total_width - self.width
+        } else {
+            0.0
+        }
+    }
+
+    /// 滚动指定像素量（垂直）
+    pub fn scroll_by(&mut self, delta_y: f32) {
+        let max_offset = self.get_max_scroll_offset_y();
+        self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
+    }
+
+    // ========== 排序 ==========
+
+    /// 按指定列排序
     fn sort_by_column(&mut self, col_index: usize) {
         if col_index >= self.columns.len() {
             return;
@@ -157,139 +659,911 @@ impl Table {
             self.sort_ascending = true;
         }
 
-        self.data.sort_by(|a, b| {
-            if let Some(col_idx) = self.sort_column {
-                if col_idx < a.len() && col_idx < b.len() {
-                    if self.sort_ascending {
-                        a[col_idx].content.cmp(&b[col_idx].content)
-                    } else {
-                        b[col_idx].content.cmp(&a[col_idx].content)
-                    }
+        self.apply_sort();
+    }
+
+    /// 应用当前排序设置
+    fn apply_sort(&mut self) {
+        if let Some(col_idx) = self.sort_column {
+            if col_idx >= self.columns.len() {
+                return;
+            }
+            let field = self.columns[col_idx].field.clone();
+            let ascending = self.sort_ascending;
+            self.data.sort_by(|a, b| {
+                let va = a.get_value(&field).unwrap_or_default();
+                let vb = b.get_value(&field).unwrap_or_default();
+                if ascending {
+                    va.cmp(&vb)
                 } else {
-                    std::cmp::Ordering::Equal
+                    vb.cmp(&va)
                 }
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
-    }
-
-    pub fn get_columns(&self) -> &[TableColumn] {
-        &self.columns
-    }
-
-    pub fn get_data(&self) -> &[Vec<TableCell>] {
-        &self.data
-    }
-
-    pub fn get_row_count(&self) -> usize {
-        self.data.len()
-    }
-
-    pub fn get_col_count(&self) -> usize {
-        self.columns.len()
-    }
-
-    pub fn clear_data(&mut self) {
-        self.data.clear();
-        self.selected_row = None;
-        self.selected_col = None;
-    }
-}
-
-impl Table {
-    pub fn render(&self, render: &mut dyn Render) {
-        let border_width = 1.0;
-        let border_color = Color::rgb(80, 80, 90);
-        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-
-        self.render_header(render);
-
-        let start_row = (self.scroll_offset / self.row_height) as usize;
-        let visible_rows = ((self.height - self.header_height) / self.row_height) as usize + 2;
-
-        for i in start_row..(start_row + visible_rows).min(self.data.len()) {
-            let row_y = self.y + self.header_height + (i as f32) * self.row_height - self.scroll_offset;
-            if row_y + self.row_height > self.y + self.height {
-                break;
-            }
-            self.render_row(render, i, row_y);
+            });
         }
     }
 
-    fn render_header(&self, render: &mut dyn Render) {
-        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
-        let header_color = Color::rgb(70, 70, 80);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_color))))));
+    // ========== 模板辅助方法 ==========
 
-        let mut x_offset = self.x;
+    fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Number(n, unit) => {
+                let unit_str = unit.as_deref();
+                Some(match unit_str {
+                    Some("hx") => *n,
+                    Some("dp") => n * 96.0 / 160.0,
+                    Some("pt") => n * 96.0 / 72.0,
+                    Some("px") => *n,
+                    _ => *n,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn is_match_parent(&self, component: &Component, key: &str) -> bool {
+        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+
+    /// 解析模板文本中的变量插值（支持数据项字段值）
+    fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, row_data: &dyn TableItemData) -> String {
+        let mut result = text.to_string();
+        result = result.replace("$index", &index.to_string());
+        result = result.replace("{{index}}", &index.to_string());
+        result = result.replace("$key", key);
+        result = result.replace("{{key}}", key);
+        result = result.replace("$name", display_value);
+        result = result.replace("{{name}}", display_value);
+
+        // 处理 {{field_name}} 形式的字段插值
+        while let Some(start) = result.find("{{") {
+            if let Some(end) = result[start + 2..].find("}}") {
+                let field_name = &result[start + 2..start + 2 + end];
+                // 跳过已处理的内置变量
+                if field_name == "index" || field_name == "key" || field_name == "name" {
+                    break;
+                }
+                let replacement = row_data.get_value(field_name).unwrap_or_default();
+                result = format!("{}{}{}", &result[..start], replacement, &result[start + 2 + end + 2..]);
+            } else {
+                break;
+            }
+        }
+
+        result
+    }
+
+    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    fn calc_hlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+    ) -> Vec<(f32, f32, f32, &'a Component)> {
+        let mut positions = Vec::new();
+        let mut x_offset = 0.0f32;
+        let mut match_parent_count = 0usize;
+
+        for child in &layout.children {
+            if self.is_match_parent(child, "width") {
+                match_parent_count += 1;
+            } else {
+                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
+                x_offset += w;
+            }
+        }
+
+        let remaining_width = (item_w - x_offset).max(0.0);
+        let match_parent_width = if match_parent_count > 0 {
+            remaining_width / match_parent_count as f32
+        } else {
+            0.0
+        };
+
+        let mut x_offset = 0.0f32;
+        for child in &layout.children {
+            let w = if self.is_match_parent(child, "width") {
+                match_parent_width
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(80.0)
+            };
+            let h = if self.is_match_parent(child, "height") {
+                item_h
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_h)
+            };
+
+            positions.push((item_x + x_offset, item_y, w, child));
+            x_offset += w;
+        }
+        positions
+    }
+
+    // ========== 模板渲染方法 ==========
+
+    /// 渲染 Label 组件
+    fn render_label_at(
+        &self,
+        render: &mut dyn Render,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        row_data: &dyn TableItemData,
+    ) {
+        let theme = crate::theme::get_theme();
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "$name".to_string());
+        let text = self.resolve_template_with_data(&raw_text, index, key, display_value, row_data);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let color = component.attributes.get("color")
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+            .unwrap_or(theme.list_item_text_color);
+
+        let h_align = component.attributes.get("h-align")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
+
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = match h_align.as_deref() {
+            Some("center") => x + (width - text_width) / 2.0,
+            Some("right") => x + width - text_width - 5.0,
+            _ => x + 10.0,
+        };
+
+        let text_y = y + (height - font_size) / 2.0;
+
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    /// 渲染 Button 组件
+    fn render_button_at(
+        &self,
+        render: &mut dyn Render,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        is_hovered: bool,
+        row_data: &dyn TableItemData,
+    ) {
+        let theme = crate::theme::get_theme();
+
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let text = self.resolve_template_with_data(&raw_text, index, key, display_value, row_data);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let bg_color = if is_hovered {
+            component.attributes.get("hover-background-color")
+                .or(component.attributes.get("background-color"))
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_hover)
+        } else {
+            component.attributes.get("background-color")
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_normal)
+        };
+
+        let text_color = if is_hovered {
+            component.attributes.get("hover-color")
+                .or(component.attributes.get("color"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_hover)
+        } else {
+            component.attributes.get("color")
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_normal)
+        };
+
+        // 按钮背景
+        let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        // 按钮文本居中
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = x + (width - text_width) / 2.0;
+        let text_y = y + (height - font_size) / 2.0;
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    // ========== 鼠标交互 ==========
+
+    /// 处理鼠标按下事件
+    ///
+    /// 返回被点击行的 Some(TableClickInfo)，
+    /// 如果使用了模板且点击了子组件（如 Button），额外返回 handler 名
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<TableClickInfo> {
+        // 检查是否点击了垂直滚动条
+        if self.is_point_on_scrollbar_y(mx, my) {
+            self.is_dragging_scrollbar_y = true;
+            self.scrollbar_drag_start_y = my;
+            self.scrollbar_drag_start_offset_y = self.scroll_offset_y;
+            return None;
+        }
+
+        // 检查是否点击了水平滚动条
+        if self.is_point_on_scrollbar_x(mx, my) {
+            self.is_dragging_scrollbar_x = true;
+            self.scrollbar_drag_start_x = mx;
+            self.scrollbar_drag_start_offset_x = self.scroll_offset_x;
+            return None;
+        }
+
+        // 检查是否在表格范围内
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+
+        // 检查是否点击了表头
+        if my >= self.y && my <= self.y + self.header_height {
+            let mut x_offset = self.x - self.scroll_offset_x;
+            for (i, col) in self.columns.iter().enumerate() {
+                if mx >= x_offset && mx <= x_offset + col.width {
+                    self.sort_by_column(i);
+                    return Some(TableClickInfo {
+                        row_index: 0,
+                        col_index: i,
+                        key: String::new(),
+                        child_handler: None,
+                    });
+                }
+                x_offset += col.width;
+            }
+            return None;
+        }
+
+        // 计算点击的行索引
+        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
+        let row_index = (relative_y / self.row_height).floor() as usize;
+
+        if row_index >= self.data.len() {
+            return None;
+        }
+
+        // 计算点击的列索引
+        let mut col_index = 0usize;
+        let mut x_offset = self.x - self.scroll_offset_x;
         for (i, col) in self.columns.iter().enumerate() {
+            if mx >= x_offset && mx <= x_offset + col.width {
+                col_index = i;
+                break;
+            }
+            x_offset += col.width;
+        }
+
+        self.selected_row = Some(row_index);
+        self.selected_col = Some(col_index);
+
+        let key = self.data[row_index].key();
+
+        // 检查是否点击了模板中的子组件
+        let child_handler = self.get_clicked_child(mx, my, row_index, col_index);
+
+        // 触发回调
+        let cb_key = key.clone();
+        let cb_value = self.data.get(row_index)
+            .map(|item| ItemValue::Value(Value::String(item.display_value())));
+
+        if let (Some(ref mut cb), Some(val)) = (self.click_callback.as_mut(), cb_value) {
+            cb(cb_key, val);
+        }
+
+        Some(TableClickInfo {
+            row_index,
+            col_index,
+            key,
+            child_handler,
+        })
+    }
+
+    /// 检测是否点击了模板中的子组件（如带 @click 的 Button）
+    pub fn get_clicked_child(&self, mx: f32, my: f32, row: usize, _col: usize) -> Option<String> {
+        let template = self.row_layout_template.as_ref()?;
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+        let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * item_height;
+
+        let row_data = self.data.get(row)?;
+        let key = row_data.key();
+        let display = row_data.display_value();
+
+        let child_positions = self.calc_hlayout_child_positions(template, self.x - self.scroll_offset_x, item_y, self.width, item_height);
+        for (child_x, _child_y, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            if mx >= child_x && mx <= child_x + child_width
+                && my >= item_y && my <= item_y + child_height
+            {
+                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                    return Some(handler.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 处理鼠标释放
+    pub fn handle_mouse_released(&mut self) {
+        self.is_dragging_scrollbar_y = false;
+        self.is_dragging_scrollbar_x = false;
+    }
+
+    /// 处理滚动条拖拽
+    pub fn handle_mouse_drag(&mut self, mx: f32, my: f32) {
+        // 垂直滚动条拖拽
+        if self.is_dragging_scrollbar_y {
+            let total_height = self.data.len() as f32 * self.row_height;
+            let available_height = self.height - self.header_height;
+            if total_height > available_height && total_height > 0.0 {
+                let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
+                let scrollable_range = available_height - scrollbar_height;
+                if scrollable_range > 0.0 {
+                    let max_offset = total_height - available_height;
+                    let delta_pixels = my - self.scrollbar_drag_start_y;
+                    let delta_scroll = (delta_pixels / scrollable_range) * max_offset;
+                    self.scroll_offset_y = (self.scrollbar_drag_start_offset_y + delta_scroll).max(0.0).min(max_offset);
+                }
+            }
+        }
+
+        // 水平滚动条拖拽
+        if self.is_dragging_scrollbar_x {
+            let total_width = self.total_content_width();
+            if total_width > self.width && total_width > 0.0 {
+                let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
+                let scrollable_range = self.width - scrollbar_width;
+                if scrollable_range > 0.0 {
+                    let max_offset = total_width - self.width;
+                    let delta_pixels = mx - self.scrollbar_drag_start_x;
+                    let delta_scroll = (delta_pixels / scrollable_range) * max_offset;
+                    self.scroll_offset_x = (self.scrollbar_drag_start_offset_x + delta_scroll).max(0.0).min(max_offset);
+                }
+            }
+        }
+    }
+
+    fn is_point_on_scrollbar_y(&self, mx: f32, my: f32) -> bool {
+        if let Some((sx, sy, sh)) = self.scrollbar_y_rect() {
+            mx >= sx && mx <= sx + 6.0 && my >= sy && my <= sy + sh
+        } else {
+            false
+        }
+    }
+
+    fn is_point_on_scrollbar_x(&self, mx: f32, my: f32) -> bool {
+        if let Some((sx, sy, sw)) = self.scrollbar_x_rect() {
+            mx >= sx && mx <= sx + sw && my >= sy && my <= sy + 6.0
+        } else {
+            false
+        }
+    }
+
+    fn scrollbar_y_rect(&self) -> Option<(f32, f32, f32)> {
+        let total_height = self.data.len() as f32 * self.row_height;
+        let available_height = self.height - self.header_height;
+        if total_height > available_height && total_height > 0.0 {
+            let max_scroll = total_height - available_height;
+            let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
+            let scrollbar_y = self.y + self.header_height + (self.scroll_offset_y / max_scroll) * (available_height - scrollbar_height);
+            Some((self.x + self.width - 8.0, scrollbar_y, scrollbar_height))
+        } else {
+            None
+        }
+    }
+
+    fn scrollbar_x_rect(&self) -> Option<(f32, f32, f32)> {
+        let total_width = self.total_content_width();
+        if total_width > self.width && total_width > 0.0 {
+            let max_scroll = total_width - self.width;
+            let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
+            let scrollbar_x = self.x + (self.scroll_offset_x / max_scroll) * (self.width - scrollbar_width);
+            Some((scrollbar_x, self.y + self.height - 8.0, scrollbar_width))
+        } else {
+            None
+        }
+    }
+
+    // ========== 渲染辅助方法 ==========
+
+    /// 绘制边框
+    fn draw_border(&self, render: &mut dyn Render) {
+        use crate::component::widget::widget_trait::parse_color;
+        let theme = crate::theme::get_theme();
+
+        let actual_border_width = self.border_width.unwrap_or(1.0);
+        let border_color = if let Some(ref color) = self.border_color {
+            parse_color(color).unwrap_or(theme.border_color)
+        } else if self.is_focused {
+            theme.border_focused_color
+        } else {
+            theme.border_color
+        };
+
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let border_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        } else {
+            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        }
+    }
+
+    /// 绘制行背景（悬停/选中/普通）
+    fn draw_row_background(&self, render: &mut dyn Render, y: f32, row_h: f32, is_hovered: bool, is_selected: bool) {
+        let theme = crate::theme::get_theme();
+
+        let bg_color = if is_selected {
+            theme.list_item_bg_selected
+        } else if is_hovered {
+            if let Some(ref hover_bg) = self.hover_bg_color {
+                crate::component::widget::widget_trait::parse_color(hover_bg)
+                    .unwrap_or(theme.list_item_bg_hover)
+            } else {
+                theme.list_item_bg_hover
+            }
+        } else if let Some(ref bg) = self.background_color {
+            *bg
+        } else {
+            theme.surface_color
+        };
+
+        let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, row_h as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 绘制垂直滚动条
+    fn draw_scrollbar_y(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let total_height = self.data.len() as f32 * self.row_height;
+        let available_height = self.height - self.header_height;
+        if total_height > available_height && total_height > 0.0 {
+            let max_scroll = total_height - available_height;
+            let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
+            let scrollbar_y = self.y + self.header_height + (self.scroll_offset_y / max_scroll) * (available_height - scrollbar_height);
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+    }
+
+    /// 绘制水平滚动条
+    fn draw_scrollbar_x(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let total_width = self.total_content_width();
+        if total_width > self.width && total_width > 0.0 {
+            let max_scroll = total_width - self.width;
+            let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
+            let scrollbar_x = self.x + (self.scroll_offset_x / max_scroll) * (self.width - scrollbar_width);
+            let rect = Rectangle::new(scrollbar_x as i32, (self.y + self.height - 8.0) as i32, scrollbar_width as i32, 6);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+    }
+
+    // ========== 表头渲染 ==========
+
+    /// 渲染表头行
+    fn render_header(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
+        // 表头背景
+        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
+        let header_bg = theme.surface_color;
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_bg)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, draw_attr)));
+
+        let mut x_offset = self.x - self.scroll_offset_x;
+        for (i, col) in self.columns.iter().enumerate() {
+            // 排序列高亮
             if Some(i) == self.sort_column {
-                let sort_color = Color::rgba(100, 150, 250, 80);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32), DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color))))));
+                let sort_color = Color::rgba(
+                    theme.primary_color.red,
+                    theme.primary_color.green,
+                    theme.primary_color.blue,
+                    40,
+                );
+                let sort_rect = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
             }
 
-            let line_color = Color::rgb(100, 100, 110);
+            // 列分隔线
+            let line_color = theme.border_color;
             let line_rect = Rectangle::new((x_offset + col.width - 1.0) as i32, self.y as i32, 1, self.header_height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color))))));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, draw_attr)));
 
+            // 标题文本（含排序指示器）
             let title_with_sort = if Some(i) == self.sort_column {
                 format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
             } else {
                 col.title.clone()
             };
-            let text_color = Color::rgb(220, 220, 220);
-            let text = Text::new(
-                (x_offset + 10.0) as i32,
-                (self.y + self.header_height / 2.0 + 5.0) as i32,
-                title_with_sort,
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-            render.draw_shape(Shape::Text(ShapeAttr(text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+            let text_color = theme.on_surface_color;
+            let font_size = 13.0;
+            let text_x = x_offset + 10.0;
+            let text_y = self.y + (self.header_height - font_size) / 2.0;
+            let text = Text::new(text_x as i32, text_y as i32, title_with_sort)
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+            x_offset += col.width;
+        }
+
+        // 表头底线
+        let bottom_line_color = theme.border_color;
+        let bottom_line = Rectangle::new(self.x as i32, (self.y + self.header_height - 1.0) as i32, self.width as i32, 1);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bottom_line_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, draw_attr)));
+    }
+
+    // ========== 数据行渲染 ==========
+
+    /// 使用默认样式渲染数据行（无模板时使用）
+    fn render_row_default(&self, render: &mut dyn Render, row_idx: usize, y: f32) {
+        let theme = crate::theme::get_theme();
+        let is_hovered = self.hovered_row == Some(row_idx);
+        let is_selected = self.selected_row == Some(row_idx);
+
+        // 行背景
+        self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+
+        let row_data = &self.data[row_idx];
+        let mut x_offset = self.x - self.scroll_offset_x;
+
+        for (col_idx, col) in self.columns.iter().enumerate() {
+            // 获取单元格值：优先使用 get_value(field)，回退到 display_value
+            let cell_text = row_data.get_value(&col.field)
+                .unwrap_or_else(|| row_data.display_value());
+
+            let font_size = 13.0;
+
+            // 文本对齐
+            let text_x = match col.align {
+                Alignment::Start => x_offset + 10.0,
+                Alignment::Center => {
+                    let text_width = cell_text.len() as f32 * font_size * 0.6;
+                    x_offset + (col.width - text_width) / 2.0
+                }
+                Alignment::End => {
+                    let text_width = cell_text.len() as f32 * font_size * 0.6;
+                    x_offset + col.width - text_width - 10.0
+                }
+                Alignment::Stretch => x_offset + 10.0,
+            };
+
+            // 文本垂直居中
+            let text_y = y + (self.row_height - font_size) / 2.0;
+
+            let text_color = if is_selected {
+                theme.on_surface_color
+            } else {
+                theme.list_item_text_color
+            };
+
+            let text = Text::new(text_x as i32, text_y as i32, cell_text)
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+            // 列分隔线
+            let line_color = theme.border_color;
+            let line_rect = Rectangle::new((x_offset + col.width - 1.0) as i32, y as i32, 1, self.row_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, draw_attr)));
 
             x_offset += col.width;
         }
     }
 
-    fn render_row(&self, render: &mut dyn Render, row_idx: usize, y: f32) {
-        let row_color = if Some(row_idx) == self.selected_row {
-            Color::rgba(100, 150, 250, 80)
-        } else if row_idx % 2 == 0 {
-            Color::rgb(50, 50, 55)
-        } else {
-            Color::rgb(45, 45, 50)
-        };
+    /// 使用模板渲染数据行
+    fn render_row_with_template(
+        &self,
+        render: &mut dyn Render,
+        template: &Component,
+        row_idx: usize,
+        y: f32,
+    ) {
+        let is_hovered = self.hovered_row == Some(row_idx);
+        let is_selected = self.selected_row == Some(row_idx);
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
 
-        let row_rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, self.row_height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(row_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(row_color))))));
+        // 行背景
+        self.draw_row_background(render, y, item_height, is_hovered, is_selected);
 
-        let mut x_offset = self.x;
-        for (col_idx, col) in self.columns.iter().enumerate() {
-            if col_idx < self.data[row_idx].len() {
-                let cell = &self.data[row_idx][col_idx];
+        let row_data = &self.data[row_idx];
+        let key = row_data.key();
+        let display = row_data.display_value();
 
-                let text_x = match col.align {
-                    Alignment::Start => x_offset + 10.0,
-                    Alignment::Center => x_offset + col.width / 2.0 - render.get_text_width(&cell.content, 14.0) / 2.0,
-                    Alignment::End => x_offset + col.width - 10.0 - render.get_text_width(&cell.content, 14.0),
-                    Alignment::Stretch => x_offset + 10.0,
-                };
-
-                let text_color = Color::rgb(220, 220, 220);
-                let text = Text::new(
-                    text_x as i32,
-                    (y + self.row_height / 2.0 + 5.0) as i32,
-                    cell.content.clone(),
-                ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-                render.draw_shape(Shape::Text(ShapeAttr(text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+        let tag = template.tag.as_str();
+        match tag {
+            "HLayout" | "BoxLayout" => {
+                self.render_hlayout_row(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, is_hovered, &**row_data);
             }
-            x_offset += col.width;
+            _ => {
+                // 单个组件作为模板
+                match tag {
+                    "Label" | "Text" => {
+                        self.render_label_at(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, &**row_data);
+                    }
+                    "Button" => {
+                        self.render_button_at(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, is_hovered, &**row_data);
+                    }
+                    _ => {}
+                }
+            }
         }
+    }
+
+    fn render_hlayout_row(
+        &self,
+        render: &mut dyn Render,
+        layout: &Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        is_hovered: bool,
+        row_data: &dyn TableItemData,
+    ) {
+        // HLayout 背景
+        let bg_color = layout.attributes.get("background-color")
+            .or(layout.attributes.get("background"))
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
+
+        if let Some(color) = bg_color {
+            let rect = Rectangle::new(item_x as i32, item_y as i32, item_w as i32, item_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+
+        let child_positions = self.calc_hlayout_child_positions(layout, item_x, item_y, item_w, item_h);
+        for (child_x, _child_y, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_h
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_h)
+            };
+
+            let tag = child.tag.as_str();
+            match tag {
+                "Label" | "Text" => {
+                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, row_data);
+                }
+                "Button" => {
+                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, is_hovered, row_data);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+// ======================== 6. Widget trait 实现 ========================
+
+impl Widget for Table {
+    fn render(&self, render: &mut dyn Render) {
+        let has_data = !self.data.is_empty();
+        let has_template = self.row_layout_template.is_some();
+
+        // 先绘制背景，覆盖旧内容
+        {
+            let theme = crate::theme::get_theme();
+            let bg_color = if let Some(ref color) = self.background_color {
+                *color
+            } else {
+                theme.surface_color
+            };
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+        }
+
+        self.draw_border(render);
+
+        // 裁剪内容区域
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+
+        // 渲染表头
+        self.render_header(render);
+
+        // 渲染数据行
+        if has_data {
+            let start_row = (self.scroll_offset_y / self.row_height).floor() as usize;
+            let available_height = self.height - self.header_height;
+            let visible_rows = (available_height / self.row_height).ceil() as usize + 1;
+
+            for i in start_row..(start_row + visible_rows).min(self.data.len()) {
+                let row_y = self.y + self.header_height + (i as f32) * self.row_height - self.scroll_offset_y;
+                if row_y + self.row_height < self.y + self.header_height {
+                    continue;
+                }
+                if row_y > self.y + self.height {
+                    break;
+                }
+
+                if has_template {
+                    if let Some(ref template) = self.row_layout_template {
+                        self.render_row_with_template(render, template, i, row_y);
+                    }
+                } else {
+                    self.render_row_default(render, i, row_y);
+                }
+            }
+        }
+
+        self.draw_scrollbar_y(render);
+        self.draw_scrollbar_x(render);
+
+        // 恢复裁剪区域
+        render.pop_clip();
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
+}
+
+// ======================== 7. Clickable trait 实现 ========================
+
+impl Clickable for Table {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+// ======================== 8. Hoverable trait 实现 ========================
+
+impl Hoverable for Table {
+    fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            self.hovered_row = None;
+            self.hovered_col = None;
+            return;
+        }
+
+        // 如果在表头区域
+        if my <= self.y + self.header_height {
+            self.hovered_row = None;
+            self.hovered_col = None;
+            return;
+        }
+
+        // 计算悬停的行索引
+        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
+        let row_index = (relative_y / self.row_height).floor() as usize;
+
+        if row_index < self.data.len() {
+            self.hovered_row = Some(row_index);
+
+            // 计算悬停的列索引
+            let mut x_offset = self.x - self.scroll_offset_x;
+            let mut found_col = false;
+            for (i, col) in self.columns.iter().enumerate() {
+                if mx >= x_offset && mx <= x_offset + col.width {
+                    self.hovered_col = Some(i);
+                    found_col = true;
+                    break;
+                }
+                x_offset += col.width;
+            }
+            if !found_col {
+                self.hovered_col = None;
+            }
+        } else {
+            self.hovered_row = None;
+            self.hovered_col = None;
+        }
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.hovered_row.is_some()
     }
 }

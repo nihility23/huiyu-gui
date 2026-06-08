@@ -347,6 +347,15 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             );
             // 注册克隆函数（用于 AnyTreeItemData::clone_any 返回实际类型，而非 ArcAnyWrapper）
             ::huiyu_gui_core::component::widget::tree::register_tree_item_clone_fn::<#struct_name>();
+            // 注册 Table 组件的字段读取函数和克隆函数
+            ::huiyu_gui_core::component::widget::table::register_table_item_field_getter::<#struct_name>(
+                |any: &dyn ::std::any::Any, field_name: &str| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        ::huiyu_gui_core::component::widget::table::TableItemData::get_value(concrete, field_name)
+                    } else { None }
+                }
+            );
+            ::huiyu_gui_core::component::widget::table::register_table_item_clone_fn::<#struct_name>();
         }
 
         impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
@@ -1206,6 +1215,22 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
+    // get_field_as_table_items: 使用全局类型转换注册表
+    // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TableItemData 列表
+    let get_table_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => {
+                if let Some(any_val) = self.get_field_any(#field_name_str) {
+                    if let Some(items) = ::huiyu_gui_core::component::widget::table::try_any_to_table_items(any_val) {
+                        return Some(items);
+                    }
+                }
+                None
+            },
+        }
+    }).collect();
+
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
         None => struct_name.to_string().to_lowercase(),
@@ -1413,6 +1438,13 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>>> {
                 match name {
                     #(#get_tree_items_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_as_table_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::table::TableItemData>>> {
+                match name {
+                    #(#get_table_items_arms)*
                     _ => None,
                 }
             }
