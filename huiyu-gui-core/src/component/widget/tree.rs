@@ -480,6 +480,8 @@ struct InternalTreeNode {
     expanded: bool,
     /// 是否选中（复选框）
     checked: bool,
+    /// 是否半选（子节点部分选中时显示"—"）
+    indeterminate: bool,
     /// 子节点列表
     children: Vec<InternalTreeNode>,
 }
@@ -490,6 +492,7 @@ impl InternalTreeNode {
             data,
             expanded: false,
             checked: false,
+            indeterminate: false,
             children: Vec::new(),
         }
     }
@@ -549,6 +552,42 @@ impl InternalTreeNode {
         }
         let first = *path.first()?;
         self.children.get_mut(first)?.find_by_path_mut(&path[1..])
+    }
+
+    /// 向下传播复选框状态：将所有子节点设置为与父节点相同的状态
+    fn propagate_down(node: &mut InternalTreeNode, checked: bool) {
+        for child in &mut node.children {
+            child.checked = checked;
+            child.indeterminate = false;
+            Self::propagate_down(child, checked);
+        }
+    }
+
+    /// 根据子节点的选中状态更新当前节点的 checked/indeterminate
+    /// - 所有子节点选中 → checked=true, indeterminate=false
+    /// - 部分子节点选中 → checked=false, indeterminate=true
+    /// - 无子节点选中 → checked=false, indeterminate=false
+    fn update_from_children(node: &mut InternalTreeNode) {
+        if node.children.is_empty() {
+            return;
+        }
+        let total = node.children.len();
+        let checked_count = node.children.iter().filter(|c| c.checked).count();
+        let indeterminate_count = node.children.iter().filter(|c| c.indeterminate).count();
+
+        if checked_count == total {
+            // 全部选中
+            node.checked = true;
+            node.indeterminate = false;
+        } else if checked_count > 0 || indeterminate_count > 0 {
+            // 部分选中（含半选状态）
+            node.checked = false;
+            node.indeterminate = true;
+        } else {
+            // 无选中
+            node.checked = false;
+            node.indeterminate = false;
+        }
     }
 }
 
@@ -832,6 +871,40 @@ impl Tree {
     pub fn set_checked(&mut self, path: &[usize], checked: bool) {
         if let Some(node) = self.find_node_by_path_mut(path) {
             node.checked = checked;
+        }
+    }
+
+    /// 向上传播复选框状态：从被点击节点的父节点开始，逐级更新 checked/indeterminate
+    fn propagate_up(roots: &mut [InternalTreeNode], path: &[usize]) {
+        // path 如 [0, 2, 1] 表示 roots[0].children[2].children[1]
+        // 需要从 roots[0] 开始，逐级更新
+        if path.is_empty() {
+            return;
+        }
+        // 从第一级开始逐级更新
+        // path[0..1] → roots[path[0]]
+        // path[0..2] → roots[path[0]].children[path[1]]
+        // ...
+        // 每一级都需要根据子节点状态更新
+        for len in (1..=path.len()).rev() {
+            let sub_path = &path[..len];
+            if let Some(node) = Self::find_node_by_path_in_slice(roots, sub_path) {
+                InternalTreeNode::update_from_children(node);
+            }
+        }
+    }
+
+    /// 在节点切片中按路径查找可变引用（辅助方法）
+    fn find_node_by_path_in_slice<'a>(nodes: &'a mut [InternalTreeNode], path: &[usize]) -> Option<&'a mut InternalTreeNode> {
+        if path.is_empty() {
+            return None;
+        }
+        let first = path[0];
+        let node = nodes.get_mut(first)?;
+        if path.len() == 1 {
+            Some(node)
+        } else {
+            node.find_by_path_mut(&path[1..])
         }
     }
 
@@ -1124,6 +1197,7 @@ impl Tree {
         has_children: bool,
         is_expanded: bool,
         checked: bool,
+        indeterminate: bool,
         node_data: &dyn TreeItemData,
     ) {
         // 行背景
@@ -1186,7 +1260,7 @@ impl Tree {
         let mut checkbox_offset = 0.0_f32;
         if self.checkable {
             let checkbox_x = indent_x + arrow_offset;
-            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, item_h, checked);
+            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, item_h, checked, indeterminate);
         }
 
         // 内容区起始位置 = 缩进 + 箭头 + 复选框
@@ -1418,6 +1492,7 @@ impl Tree {
         has_children: bool,
         is_expanded: bool,
         checked: bool,
+        indeterminate: bool,
     ) {
         let theme = crate::theme::get_theme();
 
@@ -1479,7 +1554,7 @@ impl Tree {
         let mut checkbox_offset = 0.0_f32;
         if self.checkable {
             let checkbox_x = x_indent + arrow_offset;
-            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, self.row_height, checked);
+            checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, self.row_height, checked, indeterminate);
         }
 
         // 节点文本，偏移箭头+复选框宽度
@@ -1521,20 +1596,21 @@ impl Tree {
                 .map(|n| n.data.has_children())
                 .unwrap_or(false);
 
-            if self.checkable && self.is_click_on_checkbox(mx, item_y, self.x, depth, has_children) {
-                // 切换复选框状态
-                if let Some(node) = self.find_node_by_path_mut(&info.path) {
-                    node.checked = !node.checked;
-                }
-            } else {
-                // 非复选框区域：选中节点
+            if self.checkable && self.is_click_on_checkbox(mx, my, self.x, item_y, depth, has_children) {
+                // 点击复选框：切换复选框状态，同时选中当前节点（不触发展开/折叠）
                 self.selected_path = Some(info.path.clone());
-
-                // 如果有子节点则切换展开状态
-                if let Some(node) = self.find_node_by_path(&info.path) {
-                    if node.data.has_children() {
-                        self.toggle_node(&info.path);
-                    }
+                if let Some(node) = self.find_node_by_path_mut(&info.path) {
+                    let new_checked = !node.checked;
+                    node.checked = new_checked;
+                    node.indeterminate = false;
+                    InternalTreeNode::propagate_down(node, new_checked);
+                }
+                Self::propagate_up(&mut self.roots, &info.path);
+            } else {
+                // 非复选框区域：选中节点 + 展开/折叠
+                self.selected_path = Some(info.path.clone());
+                if has_children {
+                    self.toggle_node(&info.path);
                 }
             }
 
@@ -1661,21 +1737,22 @@ impl Tree {
 
     /// 绘制复选框
     /// 返回复选框占据的宽度（用于后续内容偏移）
-    fn draw_checkbox(&self, render: &mut dyn Render, x: f32, y: f32, row_h: f32, checked: bool) -> f32 {
+    fn draw_checkbox(&self, render: &mut dyn Render, x: f32, y: f32, row_h: f32, checked: bool, indeterminate: bool) -> f32 {
         let theme = crate::theme::get_theme();
         let box_size = 14.0_f32;
         let box_x = x;
         let box_y = y + (row_h - box_size) / 2.0;
 
-        // 复选框边框
-        let border_color = if checked {
+        // 复选框边框和背景
+        let is_active = checked || indeterminate;
+        let border_color = if is_active {
             theme.primary_color
         } else {
             theme.border_color
         };
         let rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
         let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(if checked {
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(if is_active {
                 theme.primary_color
             } else {
                 Color::rgba(0, 0, 0, 0)
@@ -1683,17 +1760,17 @@ impl Tree {
             .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 选中时绘制勾号
+        let cx = box_x + box_size / 2.0;
+        let cy = box_y + box_size / 2.0;
+
         if checked {
+            // 全选：绘制勾号
             use huiyu_gui_graphics::basic_shape::line::Line;
             use huiyu_gui_graphics::basic_shape::point::Point;
             let check_color = Color::rgb(255, 255, 255);
             let line_draw_attr = DrawAttr::new()
                 .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(check_color)));
 
-            // 勾号：短斜线 + 长斜线
-            let cx = box_x + box_size / 2.0;
-            let cy = box_y + box_size / 2.0;
             let left_line = Line {
                 p1: Point::new((cx - 4.0) as i32, cy as i32),
                 p2: Point::new((cx - 1.0) as i32, (cy + 3.0) as i32),
@@ -1708,6 +1785,21 @@ impl Tree {
             };
             render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
             render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
+        } else if indeterminate {
+            // 半选：绘制横线 "—"
+            use huiyu_gui_graphics::basic_shape::line::Line;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let line_color = Color::rgb(255, 255, 255);
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(line_color)));
+
+            let dash_line = Line {
+                p1: Point::new((cx - 4.0) as i32, cy as i32),
+                p2: Point::new((cx + 4.0) as i32, cy as i32),
+                width: 2.0,
+                color: line_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(dash_line, line_draw_attr)));
         }
 
         // 返回复选框+间距占据的宽度
@@ -1716,7 +1808,7 @@ impl Tree {
 
     /// 判断鼠标点击是否在复选框区域
     /// 复选框位于箭头右边，x = indent_x + arrow_offset
-    fn is_click_on_checkbox(&self, mx: f32, _my: f32, item_x: f32, depth: usize, has_children: bool) -> bool {
+    fn is_click_on_checkbox(&self, mx: f32, my: f32, item_x: f32, item_y: f32, depth: usize, has_children: bool) -> bool {
         if !self.checkable {
             return false;
         }
@@ -1724,7 +1816,10 @@ impl Tree {
         let arrow_offset = if has_children { 20.0 } else { 0.0 };
         let checkbox_x = indent_x + arrow_offset;
         let box_size = 14.0;
+        let checkbox_y = item_y + (self.row_height - box_size) / 2.0;
+
         mx >= checkbox_x && mx <= checkbox_x + box_size
+            && my >= checkbox_y && my <= checkbox_y + box_size
     }
 
     /// 绘制边框
@@ -1837,8 +1932,12 @@ impl Widget for Tree {
 
         self.draw_border(render);
 
-        // 裁剪内容区域
-        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+        // 裁剪内容区域（确保宽高有效）
+        let clip_w = self.width.max(0.0) as u32;
+        let clip_h = self.height.max(0.0) as u32;
+        if clip_w > 0 && clip_h > 0 {
+            render.push_clip(self.x as i32, self.y as i32, clip_w, clip_h);
+        }
 
         if has_data {
             if has_template {
@@ -1851,7 +1950,9 @@ impl Widget for Tree {
         self.draw_scrollbar(render);
 
         // 恢复裁剪区域
-        render.pop_clip();
+        if clip_w > 0 && clip_h > 0 {
+            render.pop_clip();
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -1930,13 +2031,14 @@ impl Tree {
             let has_children = node.data.has_children();
             let is_expanded = node.expanded;
             let checked = node.checked;
+            let indeterminate = node.indeterminate;
 
             self.render_item_with_template(
                 render, template,
                 self.x, *y_offset, self.width, item_height,
                 depth, is_hovered, is_selected,
                 *row_counter, &key, &display,
-                has_children, is_expanded, checked, &*node.data,
+                has_children, is_expanded, checked, indeterminate, &*node.data,
             );
 
             *y_offset += item_height;
@@ -1983,7 +2085,7 @@ impl Tree {
             self.render_item_default(
                 render, *y_offset, depth, is_hovered, is_selected,
                 &node.data.key(), &node.data.display_value(),
-                node.data.has_children(), node.expanded, node.checked,
+                node.data.has_children(), node.expanded, node.checked, node.indeterminate,
             );
 
             *y_offset += self.row_height;

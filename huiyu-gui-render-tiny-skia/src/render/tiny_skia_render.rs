@@ -97,8 +97,15 @@ impl TinySkiaRender {
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path;
+        let w = rectangle.width as f32;
+        let h = rectangle.height as f32;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
         if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
-            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, rectangle.width as f32, rectangle.height as f32).unwrap());
+            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
+                tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
+            }));
         } else {
             path = self.round_rectangle_path(rectangle);
         }
@@ -289,7 +296,7 @@ impl TinySkiaRender {
         path_builder.line_to(line.p2.x as f32, line.p2.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_path(&path, draw_attr);
     }
 
     /// 绘制圆弧
@@ -316,7 +323,7 @@ impl TinySkiaRender {
             false,
         );
         let path = path_builder.finish().unwrap();
-        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_path(&path, draw_attr);
     }
 
     /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
@@ -419,23 +426,30 @@ impl TinySkiaRender {
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
         let transform = self.scale_transform();
         let clip = if let Some(rect) = &draw_attr.clip_mask {
-            let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
             let sf = self.scale_factor;
-            let clip_path = PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    rect.get_x() * sf,
-                    rect.get_y() * sf,
-                    rect.get_width() * sf,
-                    rect.get_height() * sf
-                ).unwrap()
-            );
-            mask.fill_path(
-                &clip_path,
-                tiny_skia::FillRule::Winding,
-                true,
-                Transform::identity()
-            );
-            Some(mask)
+            let cw = rect.get_width() * sf;
+            let ch = rect.get_height() * sf;
+            if cw <= 0.0 || ch <= 0.0 {
+                return; // 裁剪区域无效，跳过绘制
+            }
+            if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
+                rect.get_x() * sf,
+                rect.get_y() * sf,
+                cw,
+                ch
+            ) {
+                let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                let clip_path = PathBuilder::from_rect(tiny_rect);
+                mask.fill_path(
+                    &clip_path,
+                    tiny_skia::FillRule::Winding,
+                    true,
+                    Transform::identity()
+                );
+                Some(mask)
+            } else {
+                return; // 裁剪矩形无效，跳过绘制
+            }
         } else {
             None
         };
