@@ -1,127 +1,192 @@
 //! 画布控件模块
-//! 提供2D绘图功能的画布组件，支持绑定图形、图像绘制以及画布状态管理
+//! 提供2D绘图功能的画布组件，支持通过 View 的 on_update 生命周期方法进行绘制更新
 
-use huiyu_gui_render_tiny_skia::TinySkiaCanvas;
-use huiyu_gui_graphics::attr::DrawAttr;
-use huiyu_gui_graphics::image::Image;
+use crate::component::widget::widget_trait::Widget;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::circle::Circle;
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_graphics::canvas_trait::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
-
+use huiyu_gui_ui::style::font::Font;
 
 /// 画布结构体
-/// 提供绑定的绘图表面，支持各种2D图形绘制操作和状态管理
+/// 存储绘制命令列表，render 时通过 Render trait 输出
 pub struct Canvas {
-    /// 画布的具体实现（使用trait object实现多态）
-    canvas_impl: Box<dyn CanvasImplTrait>,
-    /// 画布状态栈，用于保存和恢复绘图状态
-    states: Vec<CanvasState>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub background_color: Option<Color>,
+    pub border_color: Option<Color>,
+    pub border_width: Option<f32>,
+    pub border_radius: f32,
+    /// 存储的绘制命令
+    shapes: Vec<Shape>,
+    /// 是否需要重绘
+    pub dirty: bool,
 }
 
-
-
-/// 画布核心功能的实现
 impl Canvas {
-    /// 创建指定尺寸的新画布实例
-    fn new(width: u32, height: u32)->Self{
-        Self{
-            canvas_impl: Box::new(TinySkiaCanvas::new(width, height)),
-            states: vec![CanvasState::default()],
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            background_color: None,
+            border_color: None,
+            border_width: None,
+            border_radius: 0.0,
+            shapes: Vec::new(),
+            dirty: true,
         }
     }
 
-    fn save(&mut self){
-        let last_state = Clone::clone(self.states.last().unwrap());
-        self.states.push(last_state);
+    /// 清除所有绘制命令
+    pub fn clear_shapes(&mut self) {
+        self.shapes.clear();
+        self.dirty = true;
     }
 
-    fn restore(&mut self){
-        self.states.pop();
-        self.canvas_impl.change_state(self.states.last().unwrap());
+    /// 绘制矩形
+    pub fn draw_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
+        let rect = Rectangle::new(x, y, width, height);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Rectangle(
+            huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制带边框的矩形
+    pub fn draw_rect_with_border(&mut self, x: i32, y: i32, width: i32, height: i32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+        let rect = Rectangle::new(x, y, width, height);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)))
+            .stroke_attr(StrokeAttr::new().line_width(stroke_width as u32).color_style(ColorStyle::Color(stroke_color)));
+        self.shapes.push(Shape::Rectangle(
+            huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制圆形
+    pub fn draw_circle(&mut self, center_x: f32, center_y: f32, radius: f32, color: Color) {
+        let circle = Circle::new(center_x, center_y, radius);
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Circle(
+            huiyu_gui_graphics::shape::ShapeAttr(circle, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制线段
+    pub fn draw_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, color: Color, width: f32) {
+        let line = Line {
+            p1: Point::new(x1, y1),
+            p2: Point::new(x2, y2),
+            width,
+            color,
+        };
+        let draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Line(
+            huiyu_gui_graphics::shape::ShapeAttr(line, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制文本
+    pub fn draw_text(&mut self, x: i32, y: i32, text: String, font_size: f32, color: Color) {
+        let text_shape = Text::new(x, y, text)
+            .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Text(
+            huiyu_gui_graphics::shape::ShapeAttr(text_shape, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 添加任意 Shape
+    pub fn add_shape(&mut self, shape: Shape) {
+        self.shapes.push(shape);
+        self.dirty = true;
     }
 }
-impl CanvasTrait for Canvas {
 
-    fn resize(&mut self, width: u32, height: u32) {
-        self.canvas_impl.resize(width, height);
+impl Widget for Canvas {
+    fn render(&self, render: &mut dyn Render) {
+        // 绘制背景
+        if let Some(bg_color) = self.background_color {
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
+            ));
+        }
+
+        // 绘制边框
+        if let Some(border_color) = self.border_color {
+            let bw = self.border_width.unwrap_or(1.0) as i32;
+            let x = self.x as i32;
+            let y = self.y as i32;
+            let w = self.width as i32;
+            let h = self.height as i32;
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            // 上边
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y, w, bw), draw_attr.clone())
+            ));
+            // 下边
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y + h - bw, w, bw), draw_attr.clone())
+            ));
+            // 左边
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y, bw, h), draw_attr.clone())
+            ));
+            // 右边
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x + w - bw, y, bw, h), draw_attr)
+            ));
+        }
+
+        // 绘制所有存储的形状
+        for shape in &self.shapes {
+            render.draw_shape(shape.clone());
+        }
     }
 
-    fn rotate(&mut self, angle: f32) {
-        self.canvas_impl.rotate(angle);
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
     }
 
-    fn translate(&mut self, x: i32, y: i32) {
-        self.canvas_impl.translate(x, y);
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
     }
 
-    fn scale(&mut self, factor_x: f32, factor_y: f32) {
-        self.canvas_impl.scale(factor_x, factor_y);
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
     }
 
-    fn clear(&mut self, x: i32, y: i32, width: u32, height: u32) {
-        self.canvas_impl.clear(x, y, width, height);
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
     }
 
-    fn clear_all(&mut self) {
-        self.canvas_impl.clear_all();
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 
-    fn draw_attr(&mut self, draw_attr: &DrawAttr) {
-        self.canvas_impl.draw_attr(draw_attr);
-    }
-
-    fn color_style(&mut self, color_style: &ColorStyle) {
-        self.canvas_impl.color_style(color_style);
-    }
-
-    fn draw_path(&mut self, path: &Path) {
-        self.canvas_impl.draw_path(path);
-    }
-
-    fn draw_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
-        self.canvas_impl.draw_rect(x, y, width, height);
-    }
-
-    fn draw_triangle(&mut self, x1: u32, y1: u32, x2: u32, y2: u32, x3: u32, y3: u32) {
-        self.canvas_impl.draw_triangle(x1, y1, x2, y2, x3, y3);
-    }
-
-    fn draw_polygon(&mut self, vec: Vec<(u32, u32)>) {
-        self.canvas_impl.draw_polygon(vec);
-    }
-
-    fn draw_circle(&mut self, center_x: i32, center_y: i32, radius: u32) {
-        self.canvas_impl.draw_circle(center_x, center_y, radius);
-    }
-
-    fn draw_line(&mut self, x1: u32, y1: u32, x2: u32, y2: u32) {
-        self.canvas_impl.draw_line(x1, y1, x2, y2);
-    }
-
-    fn draw_arc(&mut self, center_x: i32, center_y: i32, radius: u32, start_angle: f32, end_angle: f32) {
-        self.canvas_impl.draw_arc(center_x, center_y, radius, start_angle, end_angle);
-    }
-
-    fn draw_ellipse(&mut self, center_x: i32, center_y: i32, radius_a: u32, radius_b: u32) {
-        self.canvas_impl.draw_ellipse(center_x, center_y, radius_a, radius_b);
-    }
-
-    fn draw_ellipse_a(&mut self, x: i32, y: i32, width: u32, height: u32) {
-        self.canvas_impl.draw_ellipse_a(x, y, width, height);
-    }
-
-    fn draw_sector(&mut self, center_x: i32, center_y: i32, radius: u32, start_angle: f32, end_angle: f32) {
-        self.canvas_impl.draw_sector(center_x, center_y, radius, start_angle, end_angle);
-    }
-
-    fn draw_text(&mut self, x: i32, y: i32, text: &str, width: u32, height: u32) {
-        self.canvas_impl.draw_text(x, y, text, width, height);
-    }
-
-    fn draw_image(&mut self, x: i32, y: i32, width: u32, height: u32, image: &Image) {
-        self.canvas_impl.draw_image(x, y, width, height, image);
-    }
-
-    fn flush(&mut self) {
-        self.canvas_impl.flush();
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

@@ -9,6 +9,7 @@ use huiyu_gui_ui::style::color::Color;
 use crate::basic_shape::point::Point;
 
 
+#[derive(Clone)]
 pub struct Line{
     /// 起始点
     pub p1: Point,

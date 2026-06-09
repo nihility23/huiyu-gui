@@ -1,4 +1,5 @@
 /// 圆形，由圆心坐标和半径定义
+#[derive(Clone)]
 pub struct Circle {
     /// 圆心 X 坐标
     pub center_x: f32,

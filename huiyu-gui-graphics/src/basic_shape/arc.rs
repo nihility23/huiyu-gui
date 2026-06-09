@@ -1,6 +1,7 @@
 use crate::basic_shape::point::Point;
 
 /// 弧形，由圆心、半径和起始/结束角度定义的一段圆弧
+#[derive(Clone)]
 pub struct Arc{
     /// 圆心坐标
     pub center: Point,

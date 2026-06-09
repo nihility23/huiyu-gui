@@ -47,6 +47,8 @@ pub struct Label1Model{
     /// 数据列表项集合
     pub data: Vec<Data>,
     pub tree_data: TreeData,
+    /// Canvas 动画帧计数
+    pub canvas_frame: u32,
 }
 
 /// 数据项结构体
@@ -166,6 +168,48 @@ impl Label1Model {
     async fn show_dialog(&mut self) {
         info!("show_dialog called");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
+    }
+
+    /// 视图更新回调，用于更新 Canvas 绘制内容
+    async fn on_update(&mut self) {
+        self.canvas_frame = self.canvas_frame.wrapping_add(1);
+        let frame = self.canvas_frame;
+
+        huiyu_gui_core::ui::widget_factory::WidgetFactory::update_canvas_by_ui_name(
+            &self.ui_name,
+            move |canvas| {
+                canvas.clear_shapes();
+
+                // 绘制动态矩形 - 随帧数移动
+                let offset = (frame % 200) as i32;
+                let rect_x = canvas.x as i32 + 10 + offset;
+                let rect_y = canvas.y as i32 + 10;
+                let max_x = (canvas.x as i32 + canvas.width as i32 - 110).max(canvas.x as i32 + 10);
+                let clamped_x = rect_x.min(max_x);
+                canvas.draw_rect(clamped_x, rect_y, 100, 60, huiyu_gui_core::theme::Color::rgb(70, 130, 180));
+
+                // 绘制静态圆形
+                let cx = canvas.x + canvas.width / 2.0;
+                let cy = canvas.y + canvas.height / 2.0;
+                canvas.draw_circle(cx, cy, 40.0, huiyu_gui_core::theme::Color::rgb(220, 80, 60));
+
+                // 绘制水平线
+                let x1 = canvas.x as i32 + 10;
+                let y1 = canvas.y as i32 + (canvas.height as i32) - 30;
+                let x2 = canvas.x as i32 + (canvas.width as i32) - 10;
+                let y2 = y1;
+                canvas.draw_line(x1, y1, x2, y2, huiyu_gui_core::theme::Color::rgb(100, 200, 100), 2.0);
+
+                // 绘制帧数文本
+                canvas.draw_text(
+                    canvas.x as i32 + 10,
+                    canvas.y as i32 + 80,
+                    format!("Frame: {}", frame),
+                    14.0,
+                    huiyu_gui_core::theme::Color::rgb(200, 200, 200),
+                );
+            }
+        );
     }
 }
 

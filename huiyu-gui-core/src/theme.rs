@@ -6,7 +6,7 @@
 //! 主题包含了所有 UI 组件（按钮、输入框、列表、复选框等）的默认颜色、
 //! 字体等视觉属性，通过全局静态变量 + 读写锁的方式实现运行时切换。
 
-use huiyu_gui_ui::style::color::Color;
+pub use huiyu_gui_ui::style::color::Color;
 use once_cell::sync::Lazy;
 use std::sync::RwLock;
 

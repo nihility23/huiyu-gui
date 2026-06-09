@@ -1,6 +1,7 @@
 use crate::basic_shape::point::Point;
 
 /// 椭圆，通过中心点和两个半轴半径定义
+#[derive(Clone)]
 pub struct Ellipse {
     /// 椭圆中心点
     pub center: Point,
@@ -11,6 +12,7 @@ pub struct Ellipse {
 }
 
 /// 轴对齐椭圆，通过外接矩形的位置和尺寸定义
+#[derive(Clone)]
 pub struct EllipseA {
     /// 外接矩形左上角 X 坐标
     pub x: i32,

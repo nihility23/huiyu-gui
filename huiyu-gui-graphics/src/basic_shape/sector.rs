@@ -1,6 +1,7 @@
 use crate::basic_shape::point::Point;
 
 /// 扇形，由圆心、半径和起始/结束角度定义的饼状区域
+#[derive(Clone)]
 pub struct Sector{
     /// 圆心坐标
     pub center: Point,

@@ -1308,6 +1308,17 @@ impl WidgetRegistry {
         None
     }
 
+    pub fn find_canvas_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -2022,6 +2033,28 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
                 layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
             Some(Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)))
+        }
+        "Canvas" => {
+            let mut canvas = crate::component::widget::canvas::Canvas::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                canvas.background_color = Some(bg_color);
+            }
+            if let Some(border_color) = get_attr_color(component, "border-color") {
+                canvas.border_color = Some(border_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                canvas.border_width = Some(border_width);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                canvas.border_radius = border_radius;
+            }
+
+            tracing::debug!("Created Canvas at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);

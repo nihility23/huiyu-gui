@@ -10,6 +10,7 @@ use crate::basic_shape::triangle::Triangle;
 use crate::basic_shape::text::Text;
 use crate::rect::Rect;
 
+#[derive(Clone)]
 pub enum Shape{
     Arc(ShapeAttr<Arc>),
     Ellipse(ShapeAttr<Ellipse>),
@@ -42,5 +43,6 @@ impl Shape {
 }
 
 /// 形状属性包装器，将具体几何数据与绘制属性组合在一起
+#[derive(Clone)]
 pub struct ShapeAttr<T>(pub T, pub DrawAttr);
 

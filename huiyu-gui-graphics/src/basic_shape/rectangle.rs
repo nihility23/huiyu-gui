@@ -2,6 +2,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use crate::attr::DrawAttr;
 
 /// 矩形，支持可选圆角半径的矩形图形
+#[derive(Clone)]
 pub struct Rectangle{
     /// 左上角 X 坐标
     pub x: i32,

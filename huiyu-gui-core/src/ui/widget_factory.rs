@@ -445,6 +445,29 @@ impl WidgetFactory {
         }
     }
 
+    /// 获取指定 view 中 Canvas 组件的可变引用，执行绘制操作并标记脏
+    pub fn update_canvas_by_ui_name<F>(_ui_name: &str, f: F)
+    where
+        F: FnOnce(&mut crate::component::widget::canvas::Canvas),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(canvas_id) = reg.find_canvas_id() {
+                if let Some(widget_ptr) = reg.get(canvas_id) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                            f(canvas);
+                        }
+                    }
+                }
+                reg.mark_dirty(canvas_id);
+                break; // 只更新第一个找到的 Canvas
+            }
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();

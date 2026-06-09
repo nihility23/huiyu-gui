@@ -163,6 +163,14 @@ Window {
                 @click:"show_dialog"
             }
         }
+        Canvas{
+            width: match_parent
+            height: 0
+            weight: 1
+            background-color: #1e1e23
+            border-color: #555555
+            border-width: 1
+        }
         Popup{
             x: 200
             y: 100
