@@ -294,9 +294,14 @@ impl Application {
                         registry.has_expanded_select()
                     };
 
-                    let has_overlay = {
+                    let overlay_just_changed = {
                         let registry = widget_registry.lock().unwrap();
-                        registry.has_overlay()
+                        registry.overlay_just_changed()
+                    };
+
+                    let overlay_just_removed = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.overlay_just_removed()
                     };
 
                     let select_just_collapsed = {
@@ -309,12 +314,49 @@ impl Application {
                         registry.needs_full_render()
                     };
 
-                    if has_expanded_select || has_overlay || select_just_collapsed || needs_full_render {
+                    let has_overlay = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.has_overlay()
+                    };
+
+                    if has_expanded_select || select_just_collapsed || needs_full_render {
+                        // Select 展开/收起、需要全量渲染 → 全量渲染
                         let mut win = window.lock().unwrap();
+                        win.render.clear_saved_background();
                         win.render.clear();
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                        if has_overlay {
+                            win.render.save_background();
+                        }
+                        win.present();
+                    } else if overlay_just_removed {
+                        // Overlay 移除 → 恢复背景（无需全量渲染）
+                        let mut win = window.lock().unwrap();
+                        if win.render.has_saved_background() {
+                            win.render.restore_background();
+                            win.render.clear_saved_background();
+                            win.present();
+                        } else {
+                            win.render.clear();
+                            WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                            win.present();
+                        }
+                    } else if overlay_just_changed && has_overlay {
+                        // Overlay 新增 → 保存背景 + 渲染 overlay
+                        let mut win = window.lock().unwrap();
+                        win.render.save_background();
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.render_overlays(win.render.as_mut());
+                        win.present();
+                    } else if has_overlay {
+                        // Overlay 存在且有脏组件 → 恢复背景 + 渲染 overlay
+                        let mut win = window.lock().unwrap();
+                        win.render.restore_background();
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.render_overlays(win.render.as_mut());
                         win.present();
                     } else {
+                        // 无 Overlay → 增量渲染
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
@@ -477,13 +519,13 @@ impl Application {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);
-                    
+
                     if let Some(window) = window {
                         let view_id = {
                             let win = window.lock().unwrap();
                             win.view_id
                         };
-                        
+
                         if let Some(view_id) = view_id {
                             let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
@@ -491,6 +533,9 @@ impl Application {
                             }
                         }
                     }
+
+                    // 回调可能修改了组件状态（如 show_popup/show_dialog），需要再次渲染
+                    Self::render_dirty_window(windows, window_id).await;
                 }
             }
             InnerEvent::MouseReleaseEvent(_, _mouse, _pos) => {

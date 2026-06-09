@@ -31,4 +31,16 @@ pub trait Render: Send + Sync {
 
     /// 返回可变自身引用的 Any 类型，用于向下转型
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+
+    /// 保存当前像素缓冲区为背景（用于 Overlay 渲染优化）
+    fn save_background(&mut self);
+
+    /// 恢复之前保存的背景像素缓冲区
+    fn restore_background(&mut self);
+
+    /// 是否已保存背景
+    fn has_saved_background(&self) -> bool;
+
+    /// 清除已保存的背景
+    fn clear_saved_background(&mut self);
 }

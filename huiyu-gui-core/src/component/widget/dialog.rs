@@ -201,7 +201,7 @@ impl Dialog {
             if is_modal {
                 let mask_rect = Rectangle::new(0, 0, window_width as i32, window_height as i32);
                 let draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 150))));
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(128, 128, 128, 80))));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
             }
 

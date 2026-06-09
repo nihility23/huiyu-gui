@@ -47,6 +47,8 @@ pub struct TinySkiaRender {
     layers: RwLock<Vec<Layer>>,
     /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)
     clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
+    /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
+    saved_background: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
@@ -80,6 +82,7 @@ impl TinySkiaRender {
             swash_cache: Mutex::new(swash_cache),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
             clip_stack: RwLock::new(vec![]),
+            saved_background: RwLock::new(None),
         }
     }
 
@@ -687,8 +690,16 @@ impl Render for TinySkiaRender {
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
             let len = buffer.len().min(pixmap_data.len() / 4);
-            for (dst, chunk) in buffer.iter_mut().zip(pixmap_data[..len * 4].chunks_exact(4)) {
-                *dst = (chunk[2] as u32) | ((chunk[1] as u32) << 8) | ((chunk[0] as u32) << 16);
+            let src_ptr = pixmap_data.as_ptr();
+            let dst_ptr = buffer.as_mut_ptr();
+            unsafe {
+                for i in 0..len {
+                    let src_offset = i * 4;
+                    let b = *src_ptr.add(src_offset);
+                    let g = *src_ptr.add(src_offset + 1);
+                    let r = *src_ptr.add(src_offset + 2);
+                    *dst_ptr.add(i) = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
+                }
             }
         } else {
             tracing::error!("Failed to read pixmap");
@@ -715,5 +726,38 @@ impl Render for TinySkiaRender {
     /// 返回可变 Any trait 引用（用于向下转型）
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn save_background(&mut self) {
+        if let Ok(pixmap) = self.pixmap.read() {
+            let clone = pixmap.clone();
+            if let Ok(mut saved) = self.saved_background.write() {
+                *saved = Some(clone);
+            }
+        }
+    }
+
+    fn restore_background(&mut self) {
+        if let Ok(saved) = self.saved_background.read() {
+            if let Some(bg) = saved.as_ref() {
+                if let Ok(mut pixmap) = self.pixmap.write() {
+                    pixmap.data_mut().copy_from_slice(bg.data());
+                }
+            }
+        }
+    }
+
+    fn has_saved_background(&self) -> bool {
+        if let Ok(saved) = self.saved_background.read() {
+            saved.is_some()
+        } else {
+            false
+        }
+    }
+
+    fn clear_saved_background(&mut self) {
+        if let Ok(mut saved) = self.saved_background.write() {
+            *saved = None;
+        }
     }
 }

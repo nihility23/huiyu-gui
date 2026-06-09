@@ -57,6 +57,10 @@ pub struct WidgetRegistry {
     needs_full_render: bool,
     /// Overlay 层条目列表（弹框/下拉等覆盖层，最后渲染）
     overlay_entries: Vec<OverlayEntry>,
+    /// 标记 overlay 是否刚发生变化（新增/移除），需要全量渲染
+    overlay_changed: bool,
+    /// 标记 overlay 是否刚被移除（需要全量渲染来恢复被遮挡的内容）
+    overlay_removed: bool,
     /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
@@ -72,6 +76,8 @@ impl WidgetRegistry {
             select_just_collapsed: false,
             needs_full_render: false,
             overlay_entries: Vec::new(),
+            overlay_changed: false,
+            overlay_removed: false,
             window_width: 800.0,
             window_height: 600.0,
         }
@@ -138,6 +144,8 @@ impl WidgetRegistry {
         self.dirty_widgets.clear();
         self.select_just_collapsed = false;
         self.needs_full_render = false;
+        self.overlay_changed = false;
+        self.overlay_removed = false;
     }
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
@@ -162,18 +170,34 @@ impl WidgetRegistry {
         // 移除同 source_id 的旧条目
         self.overlay_entries.retain(|e| e.source_id != entry.source_id);
         self.overlay_entries.push(entry);
+        self.overlay_changed = true;
     }
 
     /// 注销指定源组件的 Overlay 条目
     ///
     /// 弹框/下拉等内容收起时调用。
     pub fn unregister_overlay(&mut self, source_id: u64) {
+        let before = self.overlay_entries.len();
         self.overlay_entries.retain(|e| e.source_id != source_id);
+        if self.overlay_entries.len() != before {
+            self.overlay_changed = true;
+            self.overlay_removed = true;
+        }
     }
 
     /// 是否存在任何 Overlay 条目
     pub fn has_overlay(&self) -> bool {
         !self.overlay_entries.is_empty()
+    }
+
+    /// Overlay 是否刚发生变化（新增/移除），需要全量渲染
+    pub fn overlay_just_changed(&self) -> bool {
+        self.overlay_changed
+    }
+
+    /// Overlay 是否刚被移除（需要全量渲染来恢复被遮挡的内容）
+    pub fn overlay_just_removed(&self) -> bool {
+        self.overlay_removed
     }
 
     /// 渲染所有 Overlay 条目（在所有普通组件渲染完成后调用）
@@ -354,7 +378,33 @@ impl WidgetRegistry {
             return events;
         }
 
-        // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
+        // 2. 点击非 Overlay 区域时，检查是否有需要关闭的 Popup（close_on_click_outside）
+        let mut popups_to_close: Vec<u64> = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
+                    if popup.is_visible && popup.close_on_click_outside {
+                        popups_to_close.push(*id);
+                    }
+                }
+            }
+        }
+        for id in &popups_to_close {
+            if let Some(widget) = self.widgets.get(id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                        popup.hide();
+                    }
+                }
+            }
+            self.unregister_overlay(*id);
+            self.dirty_widgets.insert(*id);
+        }
+        if !popups_to_close.is_empty() {
+            self.overlay_changed = true;
+        }
+
+        // 3. 检查是否有展开的 Select，点击非 Overlay 区域时收起
         let mut expanded_select_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
@@ -712,6 +762,43 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
+        // 如果有模态 overlay（如 Dialog），只处理 overlay 内的鼠标移动
+        let has_modal_overlay = self.overlay_entries.iter().any(|entry| {
+            // 模态 overlay 的 click_fn 对整个窗口返回 true
+            (entry.click_fn)(0.0, 0.0) && (entry.click_fn)(f32::MAX, f32::MAX)
+        });
+
+        if has_modal_overlay {
+            // 模态 overlay 存在时，只更新 Dialog/Popup 的 hover 状态
+            for (id, widget) in self.widgets.iter() {
+                let mut need_dirty = false;
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                        if dialog.is_visible {
+                            let was_hovered = dialog.is_hovered;
+                            dialog.handle_mouse_move(x, y);
+                            if was_hovered != dialog.is_hovered {
+                                need_dirty = true;
+                            }
+                        }
+                    }
+                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                        if popup.is_visible {
+                            let was_hovered = popup.is_hovered;
+                            popup.handle_mouse_move(x, y);
+                            if was_hovered != popup.is_hovered {
+                                need_dirty = true;
+                            }
+                        }
+                    }
+                }
+                if need_dirty {
+                    self.dirty_widgets.insert(*id);
+                }
+            }
+            return;
+        }
+
         let mut expanded_select_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
@@ -1195,6 +1282,30 @@ impl WidgetRegistry {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)
             .map(|(id, _)| *id)
+    }
+
+    /// 查找第一个 Popup 类型的 widget id
+    pub fn find_popup_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::popup::Popup>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找第一个 Dialog 类型的 widget id
+    pub fn find_dialog_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
     }
 
     /// 显示 Dialog（注册 Overlay）

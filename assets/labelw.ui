@@ -171,7 +171,7 @@ Window {
             content: "这是一个弹出面板，点击外部关闭"
             shadow: true
             close-on-click-outside: true
-            visible: true
+            visible: false
         }
         Dialog{
             x: 250
@@ -181,6 +181,7 @@ Window {
             title: "对话框"
             content: "这是一个模态对话框"
             modal: true
+            visible: false
         }
 
     }

@@ -393,6 +393,58 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 显示 Popup
+    /// 遍历所有 view 查找包含 Popup 的 widget_registry 并显示
+    pub fn show_popup_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(popup_id) = reg.find_popup_id() {
+                reg.show_popup(popup_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Popup
+    /// 遍历所有 view 查找包含 Popup 的 widget_registry 并隐藏
+    pub fn hide_popup_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(popup_id) = reg.find_popup_id() {
+                reg.hide_popup(popup_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 显示 Dialog
+    /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并显示
+    pub fn show_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(dialog_id) = reg.find_dialog_id() {
+                reg.show_dialog(dialog_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Dialog
+    /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并隐藏
+    pub fn hide_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(dialog_id) = reg.find_dialog_id() {
+                reg.hide_dialog(dialog_id);
+            }
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();

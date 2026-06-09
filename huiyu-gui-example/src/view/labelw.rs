@@ -153,5 +153,19 @@ impl Label1Model {
     async fn click_tree_item(&mut self, key: Value,item_value: value::ItemValue<TreeData>) {
         info!("Click tree item {:?} with value {:?}", key, item_value.as_struct());
     }
+
+    /// 显示 Popup 回调
+    #[callback]
+    async fn show_popup(&mut self) {
+        info!("show_popup called");
+        huiyu_gui_core::ui::widget_factory::WidgetFactory::show_popup_by_ui_name(&self.ui_name);
+    }
+
+    /// 显示 Dialog 回调
+    #[callback]
+    async fn show_dialog(&mut self) {
+        info!("show_dialog called");
+        huiyu_gui_core::ui::widget_factory::WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
+    }
 }
 
