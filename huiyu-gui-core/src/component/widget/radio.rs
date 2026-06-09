@@ -64,12 +64,12 @@ impl RadioGroup {
             selected_index: 0,
             is_hovered: false,
             hovered_index: None,
-            item_height: 32.0,
-            radio_size: 12.0,
+            item_height: 24.0,
+            radio_size: 8.0,
             direction: RadioDirection::Horizontal,
-            font_size: 14.0,
+            font_size: 13.0,
             border_color: None,
-            spacing: 24.0,
+            spacing: 16.0,
         }
     }
 
@@ -127,7 +127,7 @@ impl RadioGroup {
         for option in &self.options {
             offsets.push(current_x);
             let text_w = self.estimate_text_width(&option.label);
-            let item_w = self.radio_size * 2.0 + 8.0 + text_w + self.spacing;
+            let item_w = self.radio_size * 2.0 + 6.0 + text_w + self.spacing;
             current_x += item_w;
         }
         offsets
@@ -143,7 +143,7 @@ impl RadioGroup {
                 let offsets = self.get_horizontal_offsets();
                 let ix = self.x + offsets.get(index).copied().unwrap_or(0.0);
                 let text_w = self.estimate_text_width(&self.options[index].label);
-                let item_w = self.radio_size * 2.0 + 8.0 + text_w + self.spacing;
+                let item_w = self.radio_size * 2.0 + 6.0 + text_w + self.spacing;
                 (ix, self.y, item_w, self.height)
             }
         }
@@ -193,57 +193,60 @@ impl Widget for RadioGroup {
 
         let theme = crate::theme::get_theme();
 
-        let stroke_width = 2u32;
-        let stroke_width_f = stroke_width as f32;
-
         for (i, option) in self.options.iter().enumerate() {
             let (ix, iy, _iw, ih) = self.get_item_rect(i);
             let is_selected = i == self.selected_index;
             let is_item_hovered = self.hovered_index == Some(i);
 
-            let cx = ix + self.radio_size + stroke_width_f;
+            // 圆心居中于行高
+            let cx = ix + self.radio_size + 1.0;
             let cy = iy + ih / 2.0;
+            let r = self.radio_size;
 
-            let ring_radius = self.radio_size - stroke_width_f / 2.0;
-
-            let bg_circle = Circle::new(cx, cy, ring_radius);
+            // 1. 绘制外圈背景填充
+            let bg_circle = Circle::new(cx, cy, r);
             let bg_color = if is_item_hovered {
-                theme.radio_unselected_bg
+                Color::rgb(50, 50, 58)
             } else {
-                Color::rgb(40, 40, 48)
+                Color::rgb(38, 38, 44)
             };
             let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
 
+            // 2. 绘制外圈边框（1px 细线）
             let border_color = if let Some(ref color) = self.border_color {
                 parse_color(color).unwrap_or(theme.radio_border_normal)
             } else if is_selected {
                 theme.radio_selected_dot
             } else if is_item_hovered {
-                theme.radio_border_normal
+                Color::rgb(120, 120, 130)
             } else {
-                theme.radio_border_focused
+                Color::rgb(80, 80, 90)
             };
-
-            let ring_circle = Circle::new(cx, cy, ring_radius);
+            let ring_circle = Circle::new(cx, cy, r);
             let ring_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().color_style(ColorStyle::Color(border_color)).line_width(stroke_width));
+                .stroke_attr(StrokeAttr::new().color_style(ColorStyle::Color(border_color)).line_width(1));
             render.draw_shape(Shape::Circle(ShapeAttr(ring_circle, ring_draw_attr)));
 
+            // 3. 选中时绘制内圆点（半径为外圈的 40%，更精致）
             if is_selected {
-                let dot_radius = (self.radio_size - stroke_width_f) * 0.5;
+                let dot_radius = r * 0.4;
                 let dot_circle = Circle::new(cx, cy, dot_radius);
                 let dot_draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.radio_selected_dot)));
                 render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
             }
 
-            let text_x = cx + self.radio_size + 8.0;
+            // 4. 绘制文本（文本视觉中心与圆心对齐）
+            let text_x = cx + r + 6.0;
+            // 与 Label 的 VAlign::Center 一致：text_y = center_y - font_size / 2
             let text_y = cy - self.font_size / 2.0;
             let text_color = if is_selected {
-                Color::rgb(230, 230, 230)
+                Color::rgb(235, 235, 235)
+            } else if is_item_hovered {
+                Color::rgb(210, 210, 215)
             } else {
-                Color::rgb(200, 200, 200)
+                Color::rgb(185, 185, 190)
             };
             let text = Text::new(text_x as i32, text_y as i32, option.label.clone())
                 .with_font(Font::new(theme.font_family.clone(), self.font_size));
