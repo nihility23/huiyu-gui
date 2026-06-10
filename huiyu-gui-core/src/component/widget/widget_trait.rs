@@ -513,6 +513,15 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(new_checked));
                             }
                         }
+                        if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                            let old_checked = switch.checked;
+                            switch.toggle();
+                            let new_checked = switch.checked;
+                            self.dirty_widgets.insert(*id);
+                            if old_checked != new_checked {
+                                events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            }
+                        }
                         if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                             use crate::operation::clickable::Clickable;
                             let was_expanded = select.is_expanded;
@@ -936,13 +945,25 @@ impl WidgetRegistry {
                     let (wx, wy) = (checkbox.x, checkbox.y);
                     let (ww, wh) = (checkbox.width, checkbox.height);
                     let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
-                    
+
                     if was_hovered != is_hovered {
                         checkbox.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                
+
+                if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                    let was_hovered = switch.is_hovered;
+                    let (wx, wy) = (switch.x, switch.y);
+                    let (ww, wh) = (switch.width, switch.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+
+                    if was_hovered != is_hovered {
+                        switch.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     let was_hovered = select.is_hovered;
                     let display_h = select.wrap_content_height();
@@ -2049,9 +2070,20 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             checkbox.border_color = border_color;
             checkbox.border_radius = border_radius.unwrap_or(0.0);
             
-            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}",
                 text, checked, font_size, size_str, border_width, checkbox.border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
+        }
+        "Switch" => {
+            let checked = get_attr_bool(component, "checked").unwrap_or(false);
+
+            let mut switch = crate::component::widget::switch::Switch::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            switch.checked = checked;
+
+            tracing::debug!("Created Switch: checked={}", checked);
+            Some(Arc::new(Mutex::new(Box::new(switch) as Box<dyn Widget>)))
         }
         "Select" => {
             let mut select = crate::component::widget::select::Select::new(

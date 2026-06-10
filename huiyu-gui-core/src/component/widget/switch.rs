@@ -1,161 +1,139 @@
 //! 开关控件模块
-//! 提供开关/切换按钮组件，支持动画过渡效果和状态切换
+//! 提供胶囊形开关组件，选中变绿、未选中置灰，带圆形滑块
 
-use std::time::Instant;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 
-/// 开关控件结构体
-/// 一个带滑动动画的双态切换按钮，用于表示开/关状态
 pub struct Switch {
-    /// 控件的x坐标位置
+    pub id: i64,
     pub x: f32,
-    /// 控件的y坐标位置
     pub y: f32,
-    /// 控件的宽度
     pub width: f32,
-    /// 控件的高度
     pub height: f32,
-    /// 是否处于开启状态
     pub checked: bool,
-    /// 是否获得焦点
     pub is_focused: bool,
-    /// 鼠标是否悬停在控件上
     pub is_hovered: bool,
-    /// 切换动画进度（0.0-1.0）
-    pub animation_progress: f32,
-    /// 是否正在执行切换动画
-    pub is_animating: bool,
-    /// 上次动画更新时间（私有）
-    last_animation_time: Instant,
 }
 
 impl Switch {
-    pub fn new(x: f32, y: f32) -> Self {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
+            id: 0,
             x, y,
-            width: 50.0,
-            height: 26.0,
+            width, height,
             checked: false,
             is_focused: false,
             is_hovered: false,
-            animation_progress: 0.0,
-            is_animating: false,
-            last_animation_time: Instant::now(),
         }
     }
 
     pub fn set_checked(&mut self, checked: bool) {
-        if self.checked != checked {
-            self.checked = checked;
-            self.start_animation();
-        }
+        self.checked = checked;
     }
 
     pub fn toggle(&mut self) {
         self.set_checked(!self.checked);
     }
-
-    fn start_animation(&mut self) {
-        self.is_animating = true;
-        self.animation_progress = 0.0;
-        self.last_animation_time = Instant::now();
-    }
-
-    pub fn update_animation(&mut self) {
-        if !self.is_animating {
-            return;
-        }
-        let elapsed = self.last_animation_time.elapsed().as_secs_f32();
-        self.animation_progress = (elapsed * 8.0).min(1.0);
-        if self.animation_progress >= 1.0 {
-            self.is_animating = false;
-        }
-    }
-
-    pub fn handle_click(&mut self, mx: f32, my: f32) -> bool {
-        if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
-            self.toggle();
-            return true;
-        }
-        false
-    }
-
-    pub fn handle_hover(&mut self, mx: f32, my: f32) {
-        self.is_hovered = mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height;
-    }
 }
 
-impl Switch {
-    pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-        use huiyu_gui_ui::style::color::Color;
-        use huiyu_gui_ui::style::color_style::ColorStyle;
+impl crate::component::widget::widget_trait::Widget for Switch {
+    fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        // 先填充整个 widget 区域的背景色，清除旧内容（增量渲染时避免残影）
+        let bg_clear_color = Color::rgba(30, 30, 35, 255);
+        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let clear_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
 
-        let mut anim_value = if self.checked { 1.0 } else { 0.0 };
-        if self.is_animating {
-            anim_value = if self.checked {
-                self.animation_progress
+        // 胶囊背景色：选中绿色，未选中灰色
+        let track_color = if self.checked {
+            if self.is_hovered {
+                Color::rgb(76, 175, 100) // 选中 hover 稍亮绿
             } else {
-                1.0 - self.animation_progress
-            };
-        }
-
-        let bg_color = if self.checked {
-            Color::rgb(100, 150, 250)
+                Color::rgb(56, 142, 60)  // 选中绿色
+            }
         } else {
-            Color::rgb(80, 80, 85)
+            if self.is_hovered {
+                Color::rgb(120, 120, 128) // 未选中 hover 稍亮灰
+            } else {
+                Color::rgb(90, 90, 96)    // 未选中灰色
+            }
         };
 
-        let switch_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(switch_rect, draw_attr)));
+        // 绘制胶囊轨道（圆角矩形，半径为高度的一半）
+        let radius = (self.height / 2.0) as i32;
+        let track_radius = Radius::new_with_same(Unit::Px(radius));
+        let track_rect = Rectangle::new_with_radius(
+            self.x as i32, self.y as i32,
+            self.width as i32, self.height as i32,
+            track_radius,
+        );
+        let track_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
 
-        let border_color = if self.is_focused {
-            Color::rgb(100, 150, 250)
+        // 绘制圆形滑块
+        let knob_padding = 3.0;
+        let knob_diameter = self.height - knob_padding * 2.0;
+        let knob_x = if self.checked {
+            self.x + self.width - knob_diameter - knob_padding
         } else {
-            Color::rgb(100, 100, 110)
+            self.x + knob_padding
         };
-        let border_width = 1.0;
-        let border_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
-        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
-        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
-        let left_rect = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
-        let right_rect = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
-
-        let knob_size = self.height - 4.0;
-        let interpolated_x = if self.is_animating {
-            self.x + 2.0 + (self.width - knob_size - 4.0) * anim_value
-        } else if self.checked {
-            self.x + self.width - knob_size - 2.0
-        } else {
-            self.x + 2.0
-        };
-
-        let knob_rect = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, knob_size as i32, knob_size as i32);
+        let knob_y = self.y + knob_padding;
+        let knob_radius = Radius::new_with_same(Unit::Px((knob_diameter / 2.0) as i32));
+        let knob_rect = Rectangle::new_with_radius(
+            knob_x as i32, knob_y as i32,
+            knob_diameter as i32, knob_diameter as i32,
+            knob_radius,
+        );
         let knob_color = Color::rgb(255, 255, 255);
         let knob_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(knob_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(knob_rect, knob_draw_attr)));
+    }
 
-        let knob_border_color = Color::rgb(200, 200, 200);
-        let knob_border_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(knob_border_color)));
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
 
-        let knob_top = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, knob_size as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_top, knob_border_draw_attr.clone())));
-        let knob_bottom = Rectangle::new(interpolated_x as i32, (self.y + 2.0 + knob_size - border_width) as i32, knob_size as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_bottom, knob_border_draw_attr.clone())));
-        let knob_left = Rectangle::new(interpolated_x as i32, (self.y + 2.0) as i32, border_width as i32, knob_size as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_left, knob_border_draw_attr.clone())));
-        let knob_right = Rectangle::new((interpolated_x + knob_size - border_width) as i32, (self.y + 2.0) as i32, border_width as i32, knob_size as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(knob_right, knob_border_draw_attr)));
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
+        Some(self)
+    }
+}
+
+impl crate::component::widget::widget_trait::Clickable for Switch {
+    fn on_click(&mut self) {
+        self.toggle();
+    }
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {
     }
 }
