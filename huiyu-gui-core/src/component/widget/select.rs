@@ -485,7 +485,8 @@ impl Select {
         let display_h = self.wrap_content_height();
         let item_h = self.dropdown_item_height();
         let list_height = (self.options.len() as f32) * item_h;
-        let bounds = (self.x, self.y + display_h, self.width, list_height);
+        // bounds 包含主体区域和下拉列表区域，确保点击主体时也能被 overlay 检测到
+        let bounds = (self.x, self.y, self.width, display_h + list_height);
 
         // 渲染回调：克隆 Select 的渲染所需数据
         let x = self.x;
@@ -560,10 +561,11 @@ impl Select {
 
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
+                // 检测主体区域和下拉列表区域
                 let list_y = click_y + click_display_h;
                 let list_height = (click_options_count as f32) * click_item_h;
                 mx >= click_x && mx <= click_x + click_width
-                    && my >= list_y && my <= list_y + list_height
+                    && my >= click_y && my <= list_y + list_height
             });
 
         crate::component::widget::widget_trait::OverlayEntry {

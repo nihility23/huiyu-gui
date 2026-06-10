@@ -491,10 +491,8 @@ impl Input {
 
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let bg_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
 
+            // 双层 fill 绘制边框：先画边框色大矩形，再画填充色内缩矩形，避免 stroke 角落毛边
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
                     parse_color(color).unwrap_or(theme.input_border_normal)
@@ -510,9 +508,21 @@ impl Input {
                     theme.input_border_normal
                 };
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-                let border_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
                 render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(border_rect, border_draw_attr)));
+
+                let inner_x = self.x + actual_border_width;
+                let inner_y = self.y + actual_border_width;
+                let inner_w = self.width - actual_border_width * 2.0;
+                let inner_h = self.height - actual_border_width * 2.0;
+                let inner_radius = Radius::new_with_same(Unit::Px((radius - actual_border_width).max(0.0) as i32));
+                let inner_rect = Rectangle::new_with_radius(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32, inner_radius);
+                let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(inner_rect, inner_draw_attr)));
+            } else {
+                let bg_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
             }
         } else {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);

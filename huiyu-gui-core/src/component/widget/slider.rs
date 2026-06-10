@@ -155,10 +155,10 @@ impl Slider {
 
         let track_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 2.0) as i32, self.width as i32, 4)
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 1.5) as i32, self.width as i32, 3)
             }
             LayoutDirection::Vertical => {
-                Rectangle::new((self.x + self.width/2.0 - 2.0) as i32, self.y as i32, 4, self.height as i32)
+                Rectangle::new((self.x + self.width/2.0 - 1.5) as i32, self.y as i32, 3, self.height as i32)
             }
         };
 
@@ -170,11 +170,11 @@ impl Slider {
         let percent = (self.value - self.min_value) / (self.max_value - self.min_value);
         let filled_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 2.0) as i32, (self.width * percent) as i32, 4)
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 1.5) as i32, (self.width * percent) as i32, 3)
             }
             LayoutDirection::Vertical => {
                 let filled_height = self.height * percent;
-                Rectangle::new((self.x + self.width/2.0 - 2.0) as i32, (self.y + self.height - filled_height) as i32, 4, filled_height as i32)
+                Rectangle::new((self.x + self.width/2.0 - 1.5) as i32, (self.y + self.height - filled_height) as i32, 3, filled_height as i32)
             }
         };
 
@@ -190,10 +190,14 @@ impl Slider {
 
         let handle_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new((handle_pos - 6.0) as i32, self.y as i32, 12, self.height as i32)
+                let handle_h = (self.height * 0.5).max(8.0);
+                let handle_y = self.y + (self.height - handle_h) / 2.0;
+                Rectangle::new((handle_pos - 5.0) as i32, handle_y as i32, 10, handle_h as i32)
             }
             LayoutDirection::Vertical => {
-                Rectangle::new(self.x as i32, (handle_pos - 6.0) as i32, self.width as i32, 12)
+                let handle_w = (self.width * 0.5).max(8.0);
+                let handle_x = self.x + (self.width - handle_w) / 2.0;
+                Rectangle::new(handle_x as i32, (handle_pos - 5.0) as i32, handle_w as i32, 10)
             }
         };
 

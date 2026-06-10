@@ -60,7 +60,7 @@ impl Button {
             is_disabled: false,
             border_width: None,
             border_color: None,
-            border_radius: 0.0,
+            border_radius: 4.0,
             hover_bg_color: None,
             hover_border_color: None,
             hover_text_color: None,
@@ -136,8 +136,10 @@ impl Button {
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let button_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
+
+            // 合并 fill 和 stroke 到一次绘制，避免分开绘制产生间隙和角落"十"字
+            let mut draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
@@ -155,11 +157,11 @@ impl Button {
                 } else {
                     theme.button_border_normal
                 };
-                let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-                let border_draw_attr = DrawAttr::new()
+                draw_attr = draw_attr
                     .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
             }
+
+            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
         } else {
             let button_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));

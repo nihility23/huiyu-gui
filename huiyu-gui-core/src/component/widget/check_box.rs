@@ -117,7 +117,7 @@ impl CheckBox {
             size: CheckBoxSize::Medium,
             border_width: None,
             border_color: None,
-            border_radius: 0.0,
+            border_radius: 3.0,
         }
     }
     
@@ -137,7 +137,7 @@ impl CheckBox {
             size: CheckBoxSize::Medium,
             border_width: None,
             border_color: None,
-            border_radius: 0.0,
+            border_radius: 3.0,
         }
     }
 
@@ -177,7 +177,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
 
         let bg_color = if self.checked {
-            theme.checkbox_checked_bg
+            theme.primary_color
         } else if self.is_hovered {
             theme.checkbox_hover_bg
         } else {
@@ -191,28 +191,38 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         let box_y = self.y + (self.height - box_size) / 2.0;
         let radius = self.border_radius.min(box_size / 2.0);
 
+        // 边框颜色：选中时与填充色一致，hover 时用主题色，否则用普通边框色
+        let border_color = if self.checked {
+            theme.primary_color
+        } else if self.is_hovered {
+            theme.checkbox_border_hover
+        } else {
+            theme.checkbox_border_normal
+        };
+
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let rounded_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
 
+            // 双层 fill 绘制：先画边框色大矩形，再画填充色内缩矩形，避免 stroke 产生角落"十"字
             if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_border_color(color)
-                } else if self.is_focused {
-                    theme.border_focused_color
-                } else if self.is_hovered {
-                    theme.checkbox_border_hover
-                } else {
-                    theme.checkbox_border_normal
-                };
-                
-                let border_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
                 let border_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
+                let border_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+
+                let inner_x = box_x + actual_border_width;
+                let inner_y = box_y + actual_border_width;
+                let inner_size = box_size - actual_border_width * 2.0;
+                let inner_radius = Radius::new_with_same(Unit::Px((radius - actual_border_width).max(0.0) as i32));
+                let inner_rect = Rectangle::new_with_radius(inner_x as i32, inner_y as i32, inner_size as i32, inner_size as i32, inner_radius);
+                let inner_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+            } else {
+                let rounded_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
             }
         } else {
             let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
@@ -221,15 +231,6 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
 
             if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_border_color(color)
-                } else if self.is_focused {
-                    theme.border_focused_color
-                } else if self.is_hovered {
-                    theme.checkbox_border_hover
-                } else {
-                    theme.checkbox_border_normal
-                };
                 let border_draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 

@@ -489,6 +489,13 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Change, *id).with_value(slider.value));
                         }
+                        if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                            use crate::operation::clickable::Clickable;
+                            if splitter.handle_mouse_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                            }
+                        }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                             if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
                                 self.dirty_widgets.insert(*id);
@@ -710,6 +717,14 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        use crate::operation::clickable::Clickable;
+                        splitter.handle_mouse_release();
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
                         if let Some(selected_text) = input.end_drag_selection() {
@@ -903,7 +918,16 @@ impl WidgetRegistry {
                     let was_hovered = slider.is_hovered;
                     use crate::operation::hoverable::Hoverable;
                     slider.handle_mouse_move(x, y);
-                    if was_hovered != slider.is_hovered {
+                    if was_hovered != slider.is_hovered || slider.is_dragging {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let was_hovered = splitter.is_hovered;
+                    use crate::operation::hoverable::Hoverable;
+                    splitter.handle_mouse_move(x, y);
+                    if was_hovered != splitter.is_hovered || splitter.is_dragging {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -1723,6 +1747,33 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, slider.value, slider.min_value, slider.max_value);
             Some(Arc::new(Mutex::new(Box::new(slider) as Box<dyn Widget>)))
         }
+        "Splitter" => {
+            let mut splitter = crate::component::widget::splitter::Splitter::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(direction) = get_attr_string(component, "direction") {
+                match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => splitter.set_direction(crate::component::widget::splitter::SplitDirection::Vertical),
+                    _ => splitter.set_direction(crate::component::widget::splitter::SplitDirection::Horizontal),
+                }
+            }
+            if let Some(ratio) = get_attr_float(component, "ratio") {
+                splitter.set_split_ratio(ratio);
+            }
+            if let Some(thickness) = get_attr_float(component, "bar-thickness") {
+                splitter.bar_thickness = thickness;
+            }
+            if let Some(min_ratio) = get_attr_float(component, "min-ratio") {
+                splitter.min_ratio = min_ratio;
+            }
+            if let Some(max_ratio) = get_attr_float(component, "max-ratio") {
+                splitter.max_ratio = max_ratio;
+            }
+
+            tracing::debug!("Created Splitter: direction={:?}, ratio={}", splitter.direction, splitter.split_ratio);
+            Some(Arc::new(Mutex::new(Box::new(splitter) as Box<dyn Widget>)))
+        }
         "Loading" => {
             let mut loading = crate::component::widget::loading::Loading::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -2090,7 +2141,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             );
             switch.checked = checked;
 
-            tracing::debug!("Created Switch: checked={}", checked);
+            if let Some(color_str) = get_attr_string(component, "color") {
+                if let Some(color) = parse_color(&color_str) {
+                    switch.active_color = Some(color);
+                }
+            }
+
+            tracing::debug!("Created Switch: checked={}, color={:?}", checked, switch.active_color);
             Some(Arc::new(Mutex::new(Box::new(switch) as Box<dyn Widget>)))
         }
         "Select" => {

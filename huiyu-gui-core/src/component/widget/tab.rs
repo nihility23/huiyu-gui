@@ -284,50 +284,60 @@ impl TabControl {
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             let child_positions = self.calc_hlayout_child_positions(template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
             for (child_x, child_w, child_h, child) in child_positions {
-                let child_y = content_y + 8.0;
-
-                match child.tag.as_str() {
-                    "Label" | "Text" => {
-                        self.render_label_at(render, child, child_x, child_y, child_w, child_h);
-                    }
-                    "Button" => {
-                        self.render_button_at(render, child, child_x, child_y, child_w, child_h);
-                    }
-                    _ => {}
-                }
+                self.render_child_component(render, child, child_x, content_y + 8.0, child_w, child_h);
             }
         } else if template.tag == "VLayout" {
             let mut child_y = content_y + 8.0;
-            for child in &template.children {
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            for (i, child) in template.children.iter().enumerate() {
                 let child_h = if self.is_match_parent(child, "height") {
                     content_h - 16.0
                 } else {
                     self.get_attr_px(child, "height").unwrap_or(content_h - 16.0)
                 };
-                let child_w = self.width - 16.0;
+                let child_w = if self.is_match_parent(child, "width") {
+                    self.width - 16.0
+                } else {
+                    self.get_attr_px(child, "width").unwrap_or(self.width - 16.0)
+                };
                 let child_x = self.x + 8.0;
-
-                match child.tag.as_str() {
-                    "Label" | "Text" => {
-                        self.render_label_at(render, child, child_x, child_y, child_w, child_h);
-                    }
-                    "Button" => {
-                        self.render_button_at(render, child, child_x, child_y, child_w, child_h);
-                    }
-                    _ => {}
-                }
-                child_y += child_h;
+                self.render_child_component(render, child, child_x, child_y, child_w, child_h);
+                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else {
             // 单个组件作为模板
-            match template.tag.as_str() {
-                "Label" | "Text" => {
-                    self.render_label_at(render, template, self.x + 16.0, content_y + 16.0, self.width - 32.0, content_h - 32.0);
-                }
-                "Button" => {
-                    self.render_button_at(render, template, self.x + 16.0, content_y + 16.0, self.width - 32.0, content_h - 32.0);
-                }
-                _ => {}
+            self.render_child_component(render, template, self.x + 16.0, content_y + 16.0, self.width - 32.0, content_h - 32.0);
+        }
+    }
+
+    /// 渲染子组件：先尝试手动渲染已知组件，否则用 create_widget 创建临时实例
+    fn render_child_component(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32) {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        // 先尝试用已知组件类型手动渲染
+        match component.tag.as_str() {
+            "Label" | "Text" => {
+                self.render_label_at(render, component, x, y, width, height);
+                return;
+            }
+            "Button" => {
+                self.render_button_at(render, component, x, y, width, height);
+                return;
+            }
+            _ => {}
+        }
+
+        // 其他组件使用 create_widget 创建临时实例并渲染
+        let layout = LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x, y, width, height,
+            children: Vec::new(),
+        };
+        if let Some(widget_ptr) = create_widget(component, &layout, 1.0) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                w.render(render);
             }
         }
     }
