@@ -12,7 +12,20 @@ pub fn load_font_from_path<P: AsRef<Path>>(path: P) -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
+/// 加载微软雅黑/黑体字体（自动搜索多个可能的路径）
+///
+/// 按优先级依次尝试以下路径查找字体文件：
+/// 1. 项目资源目录下的 simhei_subset.ttf（精简黑体）
+/// 2. 项目资源目录下的 simhei.ttf（完整黑体）
+/// 3. Windows 系统字体目录下的 simhei.ttf
+/// 4. 项目资源目录下的 msyh.ttc（微软雅黑字体集合）
+/// 5. Windows 系统字体目录下的 msyh.ttc
+///
+/// # 返回值
+/// - 找到字体时返回字体数据的字节数组
+/// - 所有路径均未找到时返回错误信息字符串
 pub fn load_msyh_font() -> Result<Vec<u8>, String> {
+    // 候选字体文件路径列表，按优先级排序
     let possible_paths = [
         "assets/simhei_subset.ttf",
         "assets/simhei.ttf",

@@ -19,6 +19,7 @@ name = "huiyu-gui-example"
 path = "src/main.rs"
 
 [dependencies]
+huiyu-gui-common = { workspace = true }
 huiyu-gui-core = { workspace = true }
 huiyu-gui = { workspace = true }
 huiyu-gui-macros = { workspace = true }

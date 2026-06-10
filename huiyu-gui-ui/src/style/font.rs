@@ -1,11 +1,23 @@
+//! 字体模块
+//! 
+/// 定义字体相关的数据结构，包括字体族、大小、粗细和样式等属性。
+
 use std::sync::Arc;
 
+/// 字体结构体
+/// 
+/// 定义文本渲染所需的字体属性。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Font {
+    /// 字体族名称（如 "Microsoft YaHei"）
     pub family: String,
+    /// 字体大小（像素）
     pub size: f32,
+    /// 字体粗细
     pub weight: FontWeight,
+    /// 字体样式
     pub style: FontStyle,
+    /// 自定义字体数据（可选）
     pub data: Option<Arc<Vec<u8>>>,
 }
 

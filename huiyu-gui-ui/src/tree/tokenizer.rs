@@ -1,10 +1,17 @@
+//! UI 文件词法分析器和语法解析器模块
+//! 
+//! 实现 UI 布局文件的解析功能，将文本格式的 UI 描述转换为组件树结构。
+//! 支持组件定义、属性设置、嵌套结构和伪类选择器等语法。
+
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// 全局组件 ID 计数器
 static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// 生成唯一的组件 ID
 fn generate_component_id() -> u64 {
     COMPONENT_ID_COUNTER.fetch_add(1, Ordering::SeqCst)
 }
@@ -118,6 +125,7 @@ impl<'a> Tokenizer<'a> {
                 }
                 '#' => {
                     self.chars.next();
+                    // 尝试解析颜色值：# 后跟3位或6位十六进制数字
                     let mut color = String::from("#");
                     for _ in 0..6 {
                         if let Some(&c) = self.chars.peek() {
@@ -139,7 +147,14 @@ impl<'a> Tokenizer<'a> {
                         }
                         return Some(Token::Color(expanded));
                     } else {
-                        panic!("Invalid color format: {}", color);
+                        // 不是有效的颜色值，视为注释：跳过到行尾
+                        while let Some(&c) = self.chars.peek() {
+                            if c == '\n' {
+                                break;
+                            }
+                            self.chars.next();
+                        }
+                        continue;
                     }
                 }
                 '0'..='9' => {
@@ -167,12 +182,28 @@ impl<'a> Tokenizer<'a> {
                     let num: f32 = num_str.parse().unwrap_or(0.0);
                     return Some(Token::Number(num));
                 }
-                _ if c.is_ascii_alphabetic() || c == '@' => {
+                '/' => {
+                    self.chars.next();
+                    if let Some(&'/') = self.chars.peek() {
+                        // // 注释：跳过到行尾
+                        self.chars.next();
+                        while let Some(&c) = self.chars.peek() {
+                            if c == '\n' {
+                                break;
+                            }
+                            self.chars.next();
+                        }
+                        continue;
+                    } else {
+                        panic!("Unexpected character: /");
+                    }
+                }
+                _ if c.is_ascii_alphabetic() || c == '@' || c == '$' => {
                     let mut ident = String::new();
                     ident.push(c);
                     self.chars.next();
                     while let Some(&ch) = self.chars.peek() {
-                        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '@' || ch == '-' {
+                        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '@' || ch == '-' || ch == '$' {
                             ident.push(ch);
                             self.chars.next();
                         } else {

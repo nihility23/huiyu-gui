@@ -1,83 +1,138 @@
+//! 文本输入框控件模块
+//! 提供单行/多行文本输入功能，支持光标管理、文本选择、IME输入、滚动和清除按钮
+
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::font::Font;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::basic_shape::text::Text;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
-#[cfg(feature = "tiny-skia")]
 use huiyu_gui_graphics::rect::Rect;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 use std::cell::Cell;
 
+/// 文本输入框结构体
+/// 一个功能完整的文本输入控件，支持文本编辑、光标移动、选择和IME输入
 #[derive(Debug)]
 pub struct Input {
+    /// 输入框的唯一标识符
     pub id: i64,
+    /// 输入框的x坐标位置
     pub x: f32,
+    /// 输入框的y坐标位置
     pub y: f32,
+    /// 输入框的宽度
     pub width: f32,
+    /// 输入框的高度
     pub height: f32,
+    /// 控件的不透明度（0-255）
     pub opacity: u8,
+    /// 控件是否可见
     pub visible: bool,
+    /// 左内边距
     pub padding_left: f32,
+    /// 右内边距
     pub padding_right: f32,
+    /// 上内边距
     pub padding_top: f32,
+    /// 下内边距
     pub padding_bottom: f32,
+    /// 当前输入的文本内容
     pub text: String,
+    /// 光标位置（字符索引）
     pub cursor: usize,
+    /// 选择起始位置（可选）
     pub selection_start: Option<usize>,
+    /// 选择结束位置（可选）
     pub selection_end: Option<usize>,
+    /// 文本对齐方式
     pub text_align: TextAlign,
+    /// 字体大小
     pub font_size: f32,
+    /// 字体家族名称
     pub font_family: String,
+    /// 字体粗细
     pub font_weight: String,
+    /// 是否获得焦点
     pub is_focused: bool,
+    /// 鼠标是否悬停
     pub is_hovered: bool,
+    /// 是否处于按下状态
     pub is_pressed: bool,
+    /// 是否只读模式
     pub is_readonly: bool,
+    /// 是否多行模式
     pub is_multiline: bool,
+    /// 是否显示清除按钮
     pub is_clearable: bool,
+    /// 是否正在拖拽选择文本
     pub is_dragging: bool,
+    /// 拖拽开始时的光标位置
     pub drag_start_cursor: usize,
+    /// 背景颜色（可选）
     pub background_color: Option<Color>,
+    /// 前景（文本）颜色
     pub foreground_color: Color,
+    /// 光标颜色
     pub cursor_color: Color,
+    /// 选中文本的高亮颜色
     pub selection_color: Color,
+    /// 占位符文本（无输入时显示）
     pub placeholder: String,
+    /// 占位符文本颜色
     pub placeholder_color: Color,
+    /// 占位符字体大小
     pub placeholder_font_size: f32,
+    /// 占位符字体家族
     pub placeholder_font_family: String,
+    /// 占位符字体粗细
     pub placeholder_font_weight: String,
+    /// 前缀图标（可选）
     pub prefix_icon: Option<String>,
+    /// 前缀图标宽度
     pub prefix_icon_width: f32,
+    /// 前缀图标高度
     pub prefix_icon_height: f32,
+    /// 后缀图标（可选）
     pub suffix_icon: Option<String>,
+    /// 后缀图标宽度
     pub suffix_icon_width: f32,
+    /// 后缀图标高度
     pub suffix_icon_height: f32,
+    /// 光标是否可见（用于闪烁效果）
     cursor_visible: Cell<bool>,
+    /// 文本水平滚动偏移量
     pub scroll_offset: f32,
+    /// IME预编辑文本（输入法组合中的文本）
     pub ime_preedit: Option<String>,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
 }
 
+/// 文本对齐方式枚举
+/// 定义文本在输入框中的水平对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
+    /// 左对齐
     Left,
+    /// 居中对齐
     Center,
+    /// 右对齐
     Right,
 }
 
 impl Default for Input {
     fn default() -> Self {
+        let theme = crate::theme::get_theme();
         Self {
             id: 0,
             x: 0.0,
@@ -106,12 +161,12 @@ impl Default for Input {
             is_clearable: false,
             is_dragging: false,
             drag_start_cursor: 0,
-            background_color: Some(Color::rgb(50, 50, 55)),
-            foreground_color: Color::rgb(220, 220, 220),
-            cursor_color: Color::rgb(100, 150, 250),
-            selection_color: Color::rgba(100, 150, 250, 128),
+            background_color: Some(theme.input_bg_normal),
+            foreground_color: theme.input_fg_color,
+            cursor_color: theme.input_cursor_color,
+            selection_color: theme.input_selection_color,
             placeholder: "Enter text...".to_string(),
-            placeholder_color: Color::rgb(120, 120, 120),
+            placeholder_color: theme.input_placeholder_color,
             placeholder_font_size: 14.0,
             placeholder_font_family: "sans-serif".to_string(),
             placeholder_font_weight: "normal".to_string(),
@@ -415,19 +470,21 @@ impl Input {
             return;
         }
 
+        let theme = crate::theme::get_theme();
+
         let actual_border_width = self.border_width.unwrap_or(1.5);
         let bg_color = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                parse_color(hover_bg).unwrap_or(Color::rgba(60, 60, 65, self.opacity))
+                parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
             } else if let Some(color) = self.background_color {
                 Color::rgba(color.red, color.green, color.blue, self.opacity)
             } else {
-                Color::rgba(60, 60, 65, self.opacity)
+                Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity)
             }
         } else if let Some(color) = self.background_color {
             Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
-            Color::rgba(50, 50, 55, self.opacity)
+            Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -440,17 +497,17 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+                    parse_color(color).unwrap_or(theme.input_border_normal)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.input_border_focused
                 } else if self.is_hovered {
                     if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
                     } else {
-                        Color::rgb(100, 100, 110)
+                        theme.input_border_hover
                     }
                 } else {
-                    Color::rgb(80, 80, 90)
+                    theme.input_border_normal
                 };
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let border_draw_attr = DrawAttr::new()
@@ -464,17 +521,17 @@ impl Input {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(80, 80, 90))
+                    parse_color(color).unwrap_or(theme.input_border_normal)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.input_border_focused
                 } else if self.is_hovered {
                     if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(Color::rgb(100, 100, 110))
+                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
                     } else {
-                        Color::rgb(100, 100, 110)
+                        theme.input_border_hover
                     }
                 } else {
-                    Color::rgb(80, 80, 90)
+                    theme.input_border_normal
                 };
                 let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
@@ -493,7 +550,7 @@ impl Input {
         }
 
         let text_x = self.x + self.padding_left + actual_border_width - self.scroll_offset;
-        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
+        let text_y = self.y + (self.height - self.font_size) / 2.0;
 
         let clip_rect = Rect::new(
             self.x + actual_border_width,
@@ -529,8 +586,9 @@ impl Input {
         }
 
         if self.text.is_empty() && self.ime_preedit.is_none() {
+            let placeholder_y = self.y + (self.height - self.placeholder_font_size) / 2.0;
             let font = Font::new(self.placeholder_font_family.clone(), self.placeholder_font_size);
-            let mut text = Text::new(text_x as i32, text_y as i32, self.placeholder.clone());
+            let mut text = Text::new(text_x as i32, placeholder_y as i32, self.placeholder.clone());
             text.font = font;
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)))
@@ -565,12 +623,14 @@ impl Input {
         if !self.is_clearable || !self.is_hovered || self.text.is_empty() {
             return;
         }
-        
+
+        let theme = crate::theme::get_theme();
+
         let clear_btn_size = 16.0f32;
         let clear_btn_x = self.x + self.width - clear_btn_size - 8.0;
         let clear_btn_y = self.y + (self.height - clear_btn_size) / 2.0;
-        
-        let clear_bg_color = Color::rgba(100, 100, 110, 200);
+
+        let clear_bg_color = theme.input_clear_button_bg;
         let bg_rect = Rectangle {
             x: clear_btn_x as i32,
             y: clear_btn_y as i32,
@@ -588,7 +648,7 @@ impl Input {
         };
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
         
-        let x_color = Color::rgb(200, 200, 200);
+        let x_color = theme.input_clear_x_color;
         let x_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
@@ -645,6 +705,8 @@ impl Input {
         if !self.is_focused {
             return;
         }
+
+        let theme = crate::theme::get_theme();
         
         let border_width = 1.5f32;
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
@@ -671,7 +733,7 @@ impl Input {
         let color = if self.cursor_visible.get() {
             self.cursor_color
         } else {
-            self.background_color.unwrap_or(Color::rgb(50, 50, 55))
+            self.background_color.unwrap_or(theme.input_bg_normal)
         };
         
         let clip_rect = Rect::new(

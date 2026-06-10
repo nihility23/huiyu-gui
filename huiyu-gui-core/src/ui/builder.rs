@@ -1,39 +1,95 @@
+//! UI 构建器模块
+//! 提供 UI 布局文件的解析、定位和构建功能，支持从文件或字符串内容创建 UI 组件树
+
 use huiyu_gui_ui::tree::tokenizer::{parse_layout, Component, AttrValue};
 use huiyu_gui_ui::tree::locate::{locate, locate_with_window_config, locate_with_window_config_and_size, LayoutResult, LocateResult};
 use huiyu_gui_ui::style::color::Color;
 use std::path::Path;
 use std::fs;
 
+/// UI 构建器结构体
+/// 提供解析 UI 布局文件和执行布局计算的功能
 pub struct UiBuilder;
 
 impl UiBuilder {
+    /// 从文件路径解析 UI 布局
+    /// 
+    /// # 参数
+    /// - `path`: UI 布局文件路径
+    /// 
+    /// # 返回值
+    /// 返回解析后的组件列表，如果文件读取失败则返回错误信息
     pub fn parse_file(path: &Path) -> Result<Vec<Component>, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read file: {}", e))?;
         Self::parse(&content)
     }
 
+    /// 从字符串内容解析 UI 布局
+    /// 
+    /// # 参数
+    /// - `content`: UI 布局的字符串内容
+    /// 
+    /// # 返回值
+    /// 返回解析后的组件列表
     pub fn parse(content: &str) -> Result<Vec<Component>, String> {
         Ok(parse_layout(content))
     }
 
+    /// 对组件树执行布局计算（使用默认窗口配置）
+    /// 
+    /// # 参数
+    /// - `tree`: 解析后的组件树
+    /// 
+    /// # 返回值
+    /// 返回每个组件的布局结果列表
     pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
         locate(tree)
     }
 
+    /// 对组件树执行布局计算（使用窗口配置）
+    /// 
+    /// # 参数
+    /// - `tree`: 解析后的组件树
+    /// 
+    /// # 返回值
+    /// 返回包含窗口配置的定位结果
     pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
         locate_with_window_config(tree)
     }
 
+    /// 对组件树执行布局计算（使用指定的窗口配置和尺寸）
+    /// 
+    /// # 参数
+    /// - `tree`: 解析后的组件树
+    /// - `width`: 窗口宽度
+    /// - `height`: 窗口高度
+    /// 
+    /// # 返回值
+    /// 返回包含窗口配置的定位结果
     pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
         locate_with_window_config_and_size(tree, width, height)
     }
 
+    /// 从文件构建完整的 UI（解析 + 定位）
+    /// 
+    /// # 参数
+    /// - `path`: UI 布局文件路径
+    /// 
+    /// # 返回值
+    /// 返回布局结果列表，如果处理失败则返回错误信息
     pub fn build_from_file(path: &Path) -> Result<Vec<LayoutResult>, String> {
         let components = Self::parse_file(path)?;
         Ok(Self::locate(&components))
     }
 
+    /// 从字符串内容构建完整的 UI（解析 + 定位）
+    /// 
+    /// # 参数
+    /// - `content`: UI 布局的字符串内容
+    /// 
+    /// # 返回值
+    /// 返回布局结果列表
     pub fn build_from_content(content: &str) -> Vec<LayoutResult> {
         let components = Self::parse(content).unwrap_or_default();
         Self::locate(&components)
@@ -89,6 +145,14 @@ pub fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     }
 }
 
+/// 获取组件属性的颜色值
+/// 
+/// # 参数
+/// - `component`: 目标组件
+/// - `key`: 属性名
+/// 
+/// # 返回值
+/// 返回解析后的 Color 对象
 pub fn get_attr_color(component: &Component, key: &str) -> Option<Color> {
     match component.attributes.get(key) {
         Some(AttrValue::Color(c)) => parse_color(c),

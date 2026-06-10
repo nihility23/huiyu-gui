@@ -1,90 +1,33 @@
+//! 单位模块
+//! 
+/// 定义 UI 框架使用的各种长度单位类型，
+/// 支持像素、点、设备独立像素等多种单位，
+/// 并提供单位转换和解析功能。
+
 use crate::style::unit::Unit::{Dp, Hx, Pt, Px, Xh};
 use huiyu_gui_common::util::str_util;
 
-// #[derive(Debug, PartialEq, Clone, Copy)]
-// pub enum IntType{
-//     U32(u32),
-//     I32(i32),
-// }
-// 
-// impl Default for IntType {
-//     fn default() -> Self {
-//         IntType::I32(0)
-//     }
-// }
-// 
-// impl From<i32> for IntType {
-//     fn from(value: i32) -> Self {
-//         IntType::I32(value)
-//     }
-// }
-// 
-// impl From<u32> for IntType {
-//     fn from(value: u32) -> Self {
-//         IntType::U32(value)
-//     }
-// }
-// 
-// impl IntType {
-//     pub fn to_float(&self) -> f32 {
-//         match self {
-//             IntType::U32(x) => *x as f32,
-//             IntType::I32(x) => *x as f32,
-//         }
-//     }
-// 
-//     pub fn is_zero(&self) -> bool {
-//         match self {
-//             IntType::U32(x) => *x == 0,
-//             IntType::I32(x) => *x == 0,
-//         }
-//     }
-// }
-// 
-// pub trait IntTypeTrait{
-//     fn to_float(&self) -> f32;
-//     fn parse(s: &str) -> IntType;
-//     fn default()->IntType;
-// }
-// impl IntTypeTrait for u32{
-//     fn to_float(&self) -> f32{
-//         *self as f32
-//     }
-// 
-//     fn parse(s: &str) -> IntType {
-//         IntType::U32(s.parse::<u32>().unwrap())
-//     }
-// 
-//     fn default() -> IntType {
-//         IntType::U32(0)
-//     }
-// }
-// impl IntTypeTrait for i32{
-//     fn to_float(&self) -> f32 {
-//         *self as f32
-//     }
-// 
-//     fn parse(s: &str) -> IntType {
-//         IntType::I32(s.parse::<i32>().unwrap())
-//     }
-// 
-//     fn default() -> IntType {
-//         IntType::I32(0)
-//     }
-// }
-
+/// 单位枚举
+/// 
+/// 定义框架支持的所有长度单位类型，
+/// 不同单位会根据 DPI 进行自动转换。
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Unit{
     // 像素
+    /// 像素单位（绝对值）
     Px(i32),
     // 绝对长度单位，1pt = 1/72 of 1in印刷页; 浏览器上满足公式： px = pt * DPI / 72; DPI是96情况下，那么实际上 9pt = 9 * 1/72 * 96 = 12px （pt中的inch和dpi中的i相乘约掉了） 1pt = 1.333333px
+    /// 点单位（印刷行业标准）
     Pt(i32),
     // android上的单位
+    /// 设备独立像素（Android 平台）
     Dp(i32),
     // 框架特有单位,(字体时候代表Pt,桌面应用代表Px,android代表Dp)
+    /// 框架自适应单位（根据上下文自动选择）
     Xh(i32),
     // DPI相关单位，根据DPI缩放，保证不同分辨率下大小一致
     // 公式: px = hx * dpi / 96 (96是标准DPI)
+    /// 高 DPI 缩放单位
     Hx(i32),
 }
 

@@ -70,15 +70,26 @@ impl MenuItem {
     }
 }
 
+/// 菜单栏结构体
+/// 顶部菜单栏组件，包含多个下拉菜单，支持展开/收起和交互操作
 pub struct MenuBar {
+    /// 菜单栏的x坐标位置
     pub x: f32,
+    /// 菜单栏的y坐标位置
     pub y: f32,
+    /// 菜单栏的宽度
     pub width: f32,
+    /// 菜单栏的高度
     pub height: f32,
+    /// 包含的顶级菜单项列表
     menus: Vec<MenuItem>,
+    /// 当前打开的菜单索引（可选）
     open_menu_index: Option<usize>,
+    /// 当前悬停的菜单索引（可选）
     hovered_menu_index: Option<usize>,
+    /// 当前悬停的子菜单项索引 (menu_index, item_index)
     hovered_item_index: Option<(usize, usize)>,
+    /// 菜单栏是否获得焦点
     pub is_focused: bool,
 }
 

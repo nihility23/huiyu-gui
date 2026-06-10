@@ -2,208 +2,908 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::operation::clickable::Clickable;
+use crate::component::widget::widget_trait::{Widget, Clickable};
 use crate::operation::hoverable::Hoverable;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ListStyle {
-    Plain,
-    Card,
-    Compact,
-    Large,
+/// List 数据项的统一访问接口
+/// 支持基础类型、String、以及实现了 get_field(&self, &str) -> Option<Value> 的结构体
+pub trait ListItemData: Send + Sync + 'static {
+    /// 按字段名获取值，返回字符串表示
+    fn get_value(&self, field_name: &str) -> Option<String>;
+    /// 获取默认显示值（当模板中未指定字段名时使用）
+    fn display_value(&self) -> String;
+    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
 }
 
+// 基础类型的 ListItemData 实现：字段名为空或 "value" 时返回自身字符串值
+macro_rules! impl_list_item_for_primitive {
+    ($($t:ty),*) => {
+        $(
+            impl ListItemData for $t {
+                fn get_value(&self, field_name: &str) -> Option<String> {
+                    if field_name.is_empty() || field_name == "value" {
+                        Some(self.to_string())
+                    } else {
+                        None
+                    }
+                }
+                fn display_value(&self) -> String { self.to_string() }
+                fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+            }
+        )*
+    };
+}
+
+impl_list_item_for_primitive!(bool, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64, char);
+
+impl ListItemData for str {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.to_string())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.to_string() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.to_string()) }
+}
+
+impl ListItemData for String {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        if field_name.is_empty() || field_name == "value" {
+            Some(self.clone())
+        } else {
+            None
+        }
+    }
+    fn display_value(&self) -> String { self.clone() }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+}
+
+/// 为实现了 get_field(&self, &str) -> Option<Value> 的类型提供 blanket impl
+/// 覆盖 FieldAccessor derive 宏生成的 get_field 方法
+pub trait FieldGettable {
+    fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value>;
+
+    /// 按字段名获取字段的类型擦除值（用于 Tree 等组件访问 children 等非基础类型字段）
+    fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        let _ = name;
+        None
+    }
+}
+
+/// 包装 Box<dyn Any + Send + Sync> 实现 ListItemData
+/// 用于从 View 字段（Vec<T>）通过 get_field_as_any_vec 传递数据到 List
+pub(crate) struct AnyListItemData {
+    inner: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl AnyListItemData {
+    pub fn new(inner: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        Self { inner }
+    }
+}
+
+impl ListItemData for AnyListItemData {
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        Some(self.display_value())
+    }
+
+    fn display_value(&self) -> String {
+        if let Some(s) = self.inner.downcast_ref::<String>() {
+            return s.clone();
+        }
+        format!("{:?}", &*self.inner as &dyn std::any::Any)
+    }
+
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+        macro_rules! clone_if {
+            ($($t:ty),*) => {
+                $(
+                    if let Some(v) = self.inner.downcast_ref::<$t>() {
+                        return Box::new(v.clone());
+                    }
+                )*
+            }
+        }
+        clone_if!(
+            bool, i8, i16, i32, i64, i128, isize,
+            u8, u16, u32, u64, u128, usize,
+            f32, f64, char, String
+        );
+        unimplemented!("AnyListItemData::clone_any for unsupported type")
+    }
+}
+
+impl<T> ListItemData for T
+where
+    T: FieldGettable + Send + Sync + Clone + 'static,
+{
+    fn get_value(&self, field_name: &str) -> Option<String> {
+        self.get_field_value(field_name).map(|v: huiyu_gui_common::Value| v.to_string())
+    }
+    fn display_value(&self) -> String {
+        self.get_field_value("value")
+            .or_else(|| self.get_field_value(""))
+            .map(|v: huiyu_gui_common::Value| v.to_string())
+            .unwrap_or_default()
+    }
+    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+}
+
+/// 选择模式枚举
+/// 定义列表的选择行为模式
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SelectionMode {
+    /// 不可选择
     None,
+    /// 单选模式
     Single,
+    /// 多选模式
     Multiple,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ListOrientation {
-    Vertical,
-    Horizontal,
-}
-
-#[derive(Clone)]
-pub struct ListItem {
-    pub id: String,
-    pub title: String,
-    pub subtitle: String,
-    pub enabled: bool,
-    pub selected: bool,
-}
-
-impl ListItem {
-    pub fn new(id: &str, title: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            title: title.to_string(),
-            subtitle: String::new(),
-            enabled: true,
-            selected: false,
-        }
-    }
-
-    pub fn with_subtitle(mut self, subtitle: &str) -> Self {
-        self.subtitle = subtitle.to_string();
-        self
-    }
-}
-
-#[derive(Clone)]
-pub struct ListGroup {
-    pub title: String,
-    pub items: Vec<ListItem>,
-    pub collapsed: bool,
-}
-
-impl ListGroup {
-    pub fn new(title: &str) -> Self {
-        Self {
-            title: title.to_string(),
-            items: Vec::new(),
-            collapsed: false,
-        }
-    }
-
-    pub fn add_item(&mut self, item: ListItem) {
-        self.items.push(item);
-    }
-}
-
+/// 列表控件结构体
+/// 支持数据绑定、模板化渲染、滚动和选择的复杂列表组件
 pub struct List {
+    /// 列表的x坐标位置
     pub x: f32,
+    /// 列表的y坐标位置
     pub y: f32,
+    /// 列表的宽度
     pub width: f32,
+    /// 列表的高度
     pub height: f32,
 
-    groups: Vec<ListGroup>,
-    flat_items: Vec<(usize, usize)>,
-
-    pub style: ListStyle,
-    pub selection_mode: SelectionMode,
-    pub orientation: ListOrientation,
-
-    selected_indices: Vec<(usize, usize)>,
-
-    pub scroll_offset: f32,
+    /// 列表项总数
+    pub item_count: usize,
+    /// 每个列表项的高度
     pub item_height: f32,
+    /// 列表项的布局模板（可选）
+    item_layout_template: Option<Component>,
 
+    /// 绑定的数据项，支持基础类型、String、impl FieldGettable
+    data: Vec<Box<dyn ListItemData>>,
+
+    /// 选择模式
+    pub selection_mode: SelectionMode,
+    /// 当前选中项的索引（可选）
+    selected_index: Option<usize>,
+
+    /// 垂直滚动偏移量
+    pub scroll_offset: f32,
+    /// 列表是否获得焦点
     pub is_focused: bool,
-    hovered_index: Option<(usize, usize)>,
+    /// 当前悬停的项索引（可选）
+    hovered_index: Option<usize>,
+    /// 是否处于按下状态
     is_pressed: bool,
+
+    // 滚动条拖动状态
+    /// 是否正在拖拽滚动条
+    is_dragging_scrollbar: bool,
+    /// 拖拽开始时的鼠标y坐标
+    scrollbar_drag_start_y: f32,
+    /// 拖拽开始时的滚动偏移量
+    scrollbar_drag_start_offset: f32,
+
+    /// 背景颜色（可选）
+    pub background_color: Option<Color>,
+    /// 边框宽度（可选）
+    pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
+    pub border_color: Option<String>,
+    /// 边框圆角半径
+    pub border_radius: f32,
+    /// 悬停状态下列表项的背景颜色（可选）
+    pub hover_bg_color: Option<String>,
 }
 
 impl List {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
-            groups: Vec::new(),
-            flat_items: Vec::new(),
-            style: ListStyle::Plain,
+            item_count: 0,
+            item_height: 50.0,
+            item_layout_template: None,
+            data: Vec::new(),
             selection_mode: SelectionMode::Single,
-            orientation: ListOrientation::Vertical,
-            selected_indices: Vec::new(),
+            selected_index: None,
             scroll_offset: 0.0,
-            item_height: 40.0,
             is_focused: false,
             hovered_index: None,
             is_pressed: false,
+            is_dragging_scrollbar: false,
+            scrollbar_drag_start_y: 0.0,
+            scrollbar_drag_start_offset: 0.0,
+            background_color: None,
+            border_width: None,
+            border_color: None,
+            border_radius: 0.0,
+            hover_bg_color: None,
         }
     }
 
-    pub fn add_group(&mut self, group: ListGroup) {
-        self.groups.push(group);
-        self.rebuild_flat_list();
+    /// 设置 List 数据，支持 Vec<基础类型/String/impl FieldGettable>
+    /// 基础类型和 String 通过 value 字段访问，FieldGettable 通过字段名访问
+    pub fn set_data<T: ListItemData + 'static>(&mut self, items: Vec<T>) {
+        self.item_count = items.len();
+        self.data = items.into_iter().map(|item| Box::new(item) as Box<dyn ListItemData>).collect();
     }
 
-    pub fn add_item(&mut self, group_index: usize, item: ListItem) {
-        if group_index < self.groups.len() {
-            self.groups[group_index].add_item(item);
-            self.rebuild_flat_list();
+    /// 清空数据
+    pub fn clear_data(&mut self) {
+        self.item_count = 0;
+        self.data.clear();
+    }
+
+    /// 直接设置已装箱的数据（用于 set_list_data_any 内部调用）
+    pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
+        self.item_count = items.len();
+        self.data = items;
+    }
+
+    /// 获取指定索引的数据项的指定字段值
+    fn get_item_value(&self, index: usize, field_name: &str) -> Option<String> {
+        self.data.get(index).and_then(|item| item.get_value(field_name))
+    }
+
+    fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Number(n, unit) => {
+                let unit_str = unit.as_deref();
+                Some(match unit_str {
+                    Some("hx") => *n,
+                    Some("dp") => n * 96.0 / 160.0,
+                    Some("pt") => n * 96.0 / 72.0,
+                    Some("px") => *n,
+                    _ => *n,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn is_match_parent(&self, component: &Component, key: &str) -> bool {
+        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+
+    fn is_wrap_content(&self, component: &Component, key: &str) -> bool {
+        matches!(component.attributes.get(key), Some(AttrValue::WrapContent))
+    }
+
+    pub fn set_item_layout_template(&mut self, template: Component) {
+        self.item_layout_template = Some(template);
+    }
+
+    pub fn set_item_count(&mut self, count: usize) {
+        self.item_count = count;
+    }
+
+    pub fn get_selected_index(&self) -> Option<usize> {
+        self.selected_index
+    }
+
+    /// 解析模板文本中的变量插值：
+    /// - $index / {{index}} → 当前项索引
+    /// - {{field_name}}  → 数据项的字段值（需要先调用 set_data 绑定数据）
+    fn resolve_template(&self, text: &str, index: usize) -> String {
+        let mut result = text.to_string();
+        // 替换索引变量
+        result = result.replace("$index", &index.to_string());
+        result = result.replace("{{index}}", &index.to_string());
+        // 替换数据字段 {{field_name}}
+        if !self.data.is_empty() {
+            result = Self::resolve_field_vars(&result, index, &self.data);
+        }
+        result
+    }
+
+    /// 手动解析 {{field_name}} 模式并替换为数据值
+    fn resolve_field_vars(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+
+        while let Some(c) = chars.next() {
+            if c == '{' && chars.peek() == Some(&'{') {
+                // 开始匹配 {{...}}
+                chars.next(); // consume second '{'
+                let mut field_name = String::new();
+                let mut found_end = false;
+                while let Some(c) = chars.next() {
+                    if c == '}' && chars.peek() == Some(&'}') {
+                        chars.next(); // consume second '}'
+                        found_end = true;
+                        break;
+                    }
+                    field_name.push(c);
+                }
+                if found_end && !field_name.is_empty() {
+                    if let Some(item) = data.get(index) {
+                        if let Some(value) = item.get_value(&field_name) {
+                            result.push_str(&value);
+                            continue;
+                        }
+                    }
+                    // 未找到数据，保留原始文本
+                    result.push_str("{{");
+                    result.push_str(&field_name);
+                    result.push('}');
+                    result.push('}');
+                } else {
+                    result.push('{');
+                    result.push('{');
+                    result.push_str(&field_name);
+                }
+            } else {
+                result.push(c);
+            }
+        }
+        result
+    }
+
+    /// 计算HLayout中每个子组件的水平位置和宽度
+    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, item_y: f32, item_height: f32) -> Vec<(f32, f32, &'a Component)> {
+        // (x, width, component)
+        let mut positions = Vec::new();
+        let total_width = self.width;
+        let mut x_offset = 0.0f32;
+        let mut match_parent_count = 0usize;
+
+        // 第一遍：统计固定宽度和match_parent数量
+        for child in &layout.children {
+            if self.is_match_parent(child, "width") {
+                match_parent_count += 1;
+            } else {
+                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
+                x_offset += w;
+            }
+        }
+
+        // match_parent的子组件平分剩余宽度
+        let remaining_width = (total_width - x_offset).max(0.0);
+        let match_parent_width = if match_parent_count > 0 {
+            remaining_width / match_parent_count as f32
+        } else {
+            0.0
+        };
+
+        // 第二遍：计算每个子组件的位置
+        let mut x_offset = 0.0f32;
+        for child in &layout.children {
+            let (w, h) = if self.is_match_parent(child, "width") {
+                (match_parent_width, item_height)
+            } else {
+                (self.get_attr_px(child, "width").unwrap_or(80.0), item_height)
+            };
+
+            let h = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            positions.push((self.x + x_offset, w, child));
+            x_offset += w;
+        }
+        positions
+    }
+
+    fn render_hlayout_item(&self, render: &mut dyn Render, layout: &Component, item_y: f32, index: usize) {
+        let item_height = self.get_attr_px(layout, "height").unwrap_or(self.item_height);
+
+        // 渲染HLayout背景
+        let bg_color = layout.attributes.get("background-color")
+            .or(layout.attributes.get("background"))
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
+
+        if let Some(color) = bg_color {
+            let rect = Rectangle::new(self.x as i32, item_y as i32, self.width as i32, item_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+
+        // 计算子组件位置并渲染
+        let child_positions = self.calc_hlayout_child_positions(layout, item_y, item_height);
+        for (child_x, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            let tag = child.tag.as_str();
+            match tag {
+                "Label" | "Text" => {
+                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index);
+                }
+                "Button" => {
+                    let is_hovered = self.hovered_index == Some(index);
+                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, is_hovered);
+                }
+                _ => {}
+            }
         }
     }
 
-    pub fn clear(&mut self) {
-        self.groups.clear();
-        self.flat_items.clear();
-        self.selected_indices.clear();
-        self.rebuild_flat_list();
+    fn render_label_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+        let theme = crate::theme::get_theme();
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let text = self.resolve_template(&raw_text, index);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let color = component.attributes.get("color")
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+            .unwrap_or(theme.list_item_text_color);
+
+        let h_align = component.attributes.get("h-align")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
+
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = match h_align.as_deref() {
+            Some("center") => x + (width - text_width) / 2.0,
+            Some("right") => x + width - text_width - 5.0,
+            _ => x + 10.0,
+        };
+
+        let text_y = y + (height - font_size) / 2.0;
+
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    fn rebuild_flat_list(&mut self) {
-        self.flat_items.clear();
-        for (gi, group) in self.groups.iter().enumerate() {
-            if !group.collapsed {
-                for ii in 0..group.items.len() {
-                    self.flat_items.push((gi, ii));
+    fn render_button_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize, is_hovered: bool) {
+        let theme = crate::theme::get_theme();
+
+        let raw_text = component.attributes.get("text")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let text = self.resolve_template(&raw_text, index);
+
+        let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
+
+        let bg_color = if is_hovered {
+            component.attributes.get("hover-background-color")
+                .or(component.attributes.get("background-color"))
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_hover)
+        } else {
+            component.attributes.get("background-color")
+                .or(component.attributes.get("background"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_bg_normal)
+        };
+
+        let text_color = if is_hovered {
+            component.attributes.get("hover-color")
+                .or(component.attributes.get("color"))
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_hover)
+        } else {
+            component.attributes.get("color")
+                .and_then(|v| match v {
+                    AttrValue::Color(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                .unwrap_or(theme.list_button_text_normal)
+        };
+
+        // 按钮背景
+        let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+
+        // 按钮文本居中
+        let text_width = text.len() as f32 * font_size * 0.6;
+        let text_x = x + (width - text_width) / 2.0;
+        let text_y = y + (height - font_size) / 2.0;
+        let text_obj = Text::new(text_x as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    fn draw_item_background(&self, render: &mut dyn Render, y: f32, item_h: f32, is_hovered: bool, is_selected: bool) {
+        let theme = crate::theme::get_theme();
+
+        let bg_color = if is_selected {
+            theme.list_item_bg_selected
+        } else if is_hovered {
+            if let Some(ref hover_bg) = self.hover_bg_color {
+                crate::component::widget::widget_trait::parse_color(hover_bg)
+                    .unwrap_or(theme.list_item_bg_hover)
+            } else {
+                theme.list_item_bg_hover
+            }
+        } else if let Some(ref bg) = self.background_color {
+            *bg
+        } else {
+            theme.list_item_bg_normal
+        };
+
+        let radius = self.border_radius.min(self.width.min(item_h) / 2.0);
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let rect = Rectangle::new_with_radius(self.x as i32, y as i32, self.width as i32, item_h as i32, rounded_radius);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        } else {
+            let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, item_h as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+    }
+
+    fn draw_border(&self, render: &mut dyn Render) {
+        use crate::component::widget::widget_trait::parse_color;
+        let theme = crate::theme::get_theme();
+
+        let actual_border_width = self.border_width.unwrap_or(1.0);
+        let border_color = if let Some(ref color) = self.border_color {
+            parse_color(color).unwrap_or(theme.border_color)
+        } else if self.is_focused {
+            theme.border_focused_color
+        } else {
+            theme.border_color
+        };
+
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let border_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        } else {
+            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        }
+    }
+
+    fn get_max_scroll_offset(&self) -> f32 {
+        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        let total_height = count as f32 * self.item_height;
+        if total_height > self.height {
+            total_height - self.height
+        } else {
+            0.0
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: f32) {
+        let max_offset = self.get_max_scroll_offset();
+        self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+    }
+
+    fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
+        // 返回 (scrollbar_x, scrollbar_y, scrollbar_height)
+        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        let total_height = count as f32 * self.item_height;
+        if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
+            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
+            Some((self.x + self.width - 8.0, scrollbar_y, scrollbar_height))
+        } else {
+            None
+        }
+    }
+
+    fn is_point_on_scrollbar(&self, mx: f32, my: f32) -> bool {
+        if let Some((sx, sy, sh)) = self.scrollbar_rect() {
+            mx >= sx && mx <= sx + 6.0 && my >= sy && my <= sy + sh
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<usize> {
+        if self.is_point_on_scrollbar(mx, my) {
+            self.is_dragging_scrollbar = true;
+            self.scrollbar_drag_start_y = my;
+            self.scrollbar_drag_start_offset = self.scroll_offset;
+            None
+        } else {
+            // 检测点击了哪个列表项
+            let clicked = self.get_clicked_item_index(mx, my);
+            if let Some(index) = clicked {
+                self.selected_index = Some(index);
+            }
+            clicked
+        }
+    }
+
+    /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
+    pub fn get_clicked_item_index(&self, mx: f32, my: f32) -> Option<usize> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        if count == 0 { return None; }
+
+        let relative_y = my - self.y;
+        let index = ((relative_y + self.scroll_offset) / self.item_height).floor() as usize;
+        if index < count { Some(index) } else { None }
+    }
+
+    /// 获取指定索引数据项的 display_value
+    pub fn get_item_display_value(&self, index: usize) -> Option<String> {
+        self.data.get(index).map(|item| item.display_value())
+    }
+
+    /// 获取指定索引数据项的 clone（作为 Box<dyn Any>），用于回调传参
+    pub fn get_item_cloned_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.data.get(index).map(|item| item.clone_any())
+    }
+
+    /// 检测点击了指定 item 内的哪个子组件，返回 (@click handler name, child_x, child_y, child_w, child_h)
+    /// 用于 List 模板中 Button 等子组件的点击事件
+    pub fn get_clicked_child(&self, mx: f32, my: f32, item_index: usize) -> Option<(String, f32, f32, f32, f32)> {
+        let template = self.item_layout_template.as_ref()?;
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
+        let item_y = self.y - self.scroll_offset + item_index as f32 * item_height;
+
+        // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
+        let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height);
+        for (child_x, child_width, child) in child_positions {
+            let child_height = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_height)
+            };
+
+            // 检查点击是否落在该子组件区域内
+            if mx >= child_x && mx <= child_x + child_width
+                && my >= item_y && my <= item_y + child_height
+            {
+                // 查找 @click handler
+                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                    return Some((handler.clone(), child_x, item_y, child_width, child_height));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn handle_mouse_released(&mut self) {
+        self.is_dragging_scrollbar = false;
+    }
+
+    pub fn is_scrolling(&self) -> bool {
+        self.is_dragging_scrollbar
+    }
+
+    pub fn handle_mouse_drag(&mut self, my: f32) {
+        if self.is_dragging_scrollbar {
+            let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+            let total_height = count as f32 * self.item_height;
+            if total_height > self.height && total_height > 0.0 {
+                let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+                let scrollable_range = self.height - scrollbar_height;
+                if scrollable_range > 0.0 {
+                    let max_offset = total_height - self.height;
+                    let delta_pixels = my - self.scrollbar_drag_start_y;
+                    let delta_scroll = (delta_pixels / scrollable_range) * max_offset;
+                    self.scroll_offset = (self.scrollbar_drag_start_offset + delta_scroll).max(0.0).min(max_offset);
                 }
             }
         }
     }
 
-    pub fn get_selected_ids(&self) -> Vec<String> {
-        self.selected_indices
-            .iter()
-            .filter(|(gi, ii)| *gi < self.groups.len() && *ii < self.groups[*gi].items.len())
-            .map(|(gi, ii)| self.groups[*gi].items[*ii].id.clone())
-            .collect()
+    fn draw_scrollbar(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        let total_height = count as f32 * self.item_height;
+        if total_height > self.height && total_height > 0.0 {
+            let max_scroll = total_height - self.height;
+            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
+            let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+    }
+}
+
+impl Widget for List {
+    fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
+        // 兜底：如果item_count为0但有模板，使用测试数据渲染
+        let effective_count = if self.item_count == 0 && self.item_layout_template.is_some() {
+            5
+        } else {
+            self.item_count
+        };
+
+        if effective_count == 0 && self.item_layout_template.is_none() {
+            return;
+        }
+
+        self.draw_border(render);
+
+        // 裁剪内容区域，防止滚动时渲染超出 List 边界覆盖兄弟节点
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+
+        if let Some(ref template) = self.item_layout_template {
+            let template_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
+
+            for i in 0..effective_count {
+                let item_y = self.y + (i as f32) * template_height - self.scroll_offset;
+
+                if item_y + template_height < self.y || item_y > self.y + self.height {
+                    continue;
+                }
+
+                let is_hovered = self.hovered_index == Some(i);
+                let is_selected = self.selected_index == Some(i);
+                self.draw_item_background(render, item_y, template_height, is_hovered, is_selected);
+
+                let tag = template.tag.as_str();
+                match tag {
+                    "HLayout" | "BoxLayout" => {
+                        self.render_hlayout_item(render, template, item_y, i);
+                    }
+                    "VLayout" => {
+                        // VLayout: 子组件垂直排列
+                        let mut child_y = item_y;
+                        for child in &template.children {
+                            let child_height = if self.is_match_parent(child, "height") {
+                                template_height
+                            } else {
+                                self.get_attr_px(child, "height").unwrap_or(template_height)
+                            };
+                            let tag = child.tag.as_str();
+                            match tag {
+                                "Label" | "Text" => {
+                                    self.render_label_at(render, child, self.x, child_y, self.width, child_height, i);
+                                }
+                                "Button" => {
+                                    let is_hovered = self.hovered_index == Some(i);
+                                    self.render_button_at(render, child, self.x, child_y, self.width, child_height, i, is_hovered);
+                                }
+                                _ => {}
+                            }
+                            child_y += child_height;
+                        }
+                    }
+                    _ => {
+                        // 单个组件作为模板
+                        match tag {
+                            "Label" | "Text" => {
+                                self.render_label_at(render, template, self.x, item_y, self.width, template_height, i);
+                            }
+                            "Button" => {
+                                let is_hovered = self.hovered_index == Some(i);
+                                self.render_button_at(render, template, self.x, item_y, self.width, template_height, i, is_hovered);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        } else {
+            // 无模板时的默认渲染
+            for i in 0..effective_count {
+                let item_y = self.y + (i as f32) * self.item_height - self.scroll_offset;
+
+                if item_y + self.item_height < self.y || item_y > self.y + self.height {
+                    continue;
+                }
+
+                let is_hovered = self.hovered_index == Some(i);
+                let is_selected = self.selected_index == Some(i);
+                self.draw_item_background(render, item_y, self.item_height, is_hovered, is_selected);
+
+                let text_obj = Text::new(
+                    (self.x + 10.0) as i32,
+                    (item_y + (self.item_height - 14.0) / 2.0) as i32,
+                    i.to_string(),
+                ).with_font(Font::new(theme.font_family.clone(), 14.0));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+            }
+        }
+
+        self.draw_scrollbar(render);
+
+        // 恢复裁剪区域
+        render.pop_clip();
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
     }
 }
 
 impl Clickable for List {
-    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
-        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
-            return false;
-        }
+    fn on_click(&mut self) {}
 
-        let relative_y = my - self.y + self.scroll_offset;
-        let item_index = (relative_y / self.item_height) as usize;
-
-        if item_index < self.flat_items.len() {
-            let (gi, ii) = self.flat_items[item_index];
-            if gi < self.groups.len() && ii < self.groups[gi].items.len() && self.groups[gi].items[ii].enabled {
-                self.is_pressed = true;
-                match self.selection_mode {
-                    SelectionMode::None => {}
-                    SelectionMode::Single => {
-                        for (old_gi, old_ii) in std::mem::take(&mut self.selected_indices) {
-                            if old_gi < self.groups.len() && old_ii < self.groups[old_gi].items.len() {
-                                self.groups[old_gi].items[old_ii].selected = false;
-                            }
-                        }
-                        self.groups[gi].items[ii].selected = true;
-                        self.selected_indices.push((gi, ii));
-                    }
-                    SelectionMode::Multiple => {
-                        if self.groups[gi].items[ii].selected {
-                            self.groups[gi].items[ii].selected = false;
-                            self.selected_indices.retain(|(old_gi, old_ii)| old_gi != &gi || old_ii != &ii);
-                        } else {
-                            self.groups[gi].items[ii].selected = true;
-                            self.selected_indices.push((gi, ii));
-                        }
-                    }
-                }
-                return true;
-            }
-        }
-        false
-    }
-
-    fn handle_mouse_release(&mut self) {
-        self.is_pressed = false;
-    }
-
-    fn is_pressed(&self) -> bool {
-        self.is_pressed
-    }
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
 impl Hoverable for List {
@@ -216,8 +916,8 @@ impl Hoverable for List {
         let relative_y = my - self.y + self.scroll_offset;
         let item_index = (relative_y / self.item_height) as usize;
 
-        if item_index < self.flat_items.len() {
-            self.hovered_index = Some(self.flat_items[item_index]);
+        if item_index < self.item_count {
+            self.hovered_index = Some(item_index);
         } else {
             self.hovered_index = None;
         }
@@ -229,82 +929,7 @@ impl Hoverable for List {
 }
 
 impl List {
-    pub fn render(&self, render: &mut dyn Render) {
-        let border_width = 1.0;
-        let border_color = Color::rgb(80, 80, 90);
-
-        let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {
-            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
-        };
-
-        draw_rect(render, self.x, self.y, self.width, border_width, border_color);
-        draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, border_color);
-        draw_rect(render, self.x, self.y, border_width, self.height, border_color);
-        draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, border_color);
-
-        if self.groups.is_empty() {
-            return;
-        }
-
-        let mut y_offset = self.y - self.scroll_offset;
-
-        for (gi, group) in self.groups.iter().enumerate() {
-            if y_offset + 30.0 >= self.y && y_offset <= self.y + self.height {
-                draw_rect(render, self.x, y_offset, self.width, 30.0, Color::rgb(60, 60, 65));
-                let text = Text::new((self.x + 10.0) as i32, (y_offset + 20.0) as i32, group.title.clone());
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-                draw_rect(render, self.x, y_offset + 30.0, self.width, border_width, border_color);
-            }
-            y_offset += 30.0;
-
-            if !group.collapsed {
-                for (ii, item) in group.items.iter().enumerate() {
-                    if y_offset + self.item_height >= self.y && y_offset <= self.y + self.height {
-                        let is_selected = self.selected_indices.contains(&(gi, ii));
-                        let is_hovered = self.hovered_index == Some((gi, ii));
-
-                        let bg_color = if is_selected {
-                            Color::rgba(100, 150, 250, 100)
-                        } else if is_hovered {
-                            Color::rgb(70, 70, 80)
-                        } else {
-                            Color::rgb(50, 50, 55)
-                        };
-
-                        draw_rect(render, self.x, y_offset, self.width, self.item_height, bg_color);
-
-                        let title_color = if item.enabled {
-                            Color::rgb(220, 220, 220)
-                        } else {
-                            Color::rgb(120, 120, 130)
-                        };
-                        let text = Text::new((self.x + 10.0) as i32, (y_offset + self.item_height / 2.0 + 4.0) as i32, item.title.clone());
-                        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
-                        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-                    }
-                    y_offset += self.item_height;
-                }
-            }
-        }
-
-        if self.is_focused {
-            let border_width = 2.0;
-            let focus_border_color = Color::rgb(100, 150, 250);
-            draw_rect(render, self.x, self.y, self.width, border_width, focus_border_color);
-            draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, focus_border_color);
-            draw_rect(render, self.x, self.y, border_width, self.height, focus_border_color);
-            draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, focus_border_color);
-        }
-
-        let total_height = self.flat_items.len() as f32 * self.item_height;
-        if total_height > self.height && total_height > 0.0 {
-            let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
-            let scrollbar_y = self.y + (self.scroll_offset / total_height) * (self.height - scrollbar_height);
-            draw_rect(render, self.x + self.width - 8.0, scrollbar_y, 6.0, scrollbar_height, Color::rgba(100, 100, 110, 180));
-        }
+    pub fn get_hovered_index(&self) -> Option<usize> {
+        self.hovered_index
     }
 }

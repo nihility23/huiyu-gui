@@ -1,3 +1,7 @@
+//! 控件模块
+//! 提供GUI系统的各种UI控件实现，包括基础控件（按钮、标签、输入框等）
+//! 和复合控件（对话框、列表、表格等），以及控件的基础trait定义
+
 pub mod widget_trait;
 pub mod button;
 pub mod canvas;
@@ -18,17 +22,27 @@ pub mod carousel;
 pub mod menu_bar;
 pub mod message_dialog;
 pub mod picker;
+pub mod popup;
 pub mod progress_dialog;
+pub mod progress;
+pub mod loading;
+pub mod notification;
+pub mod divider;
+pub mod calendar;
+pub mod collapse;
 pub mod status_bar;
 pub mod steps;
 pub mod table;
 pub mod tool_bar;
 pub mod tooltip;
 pub mod tree_view;
+pub mod tree;
 pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;
 pub mod layout;
 
+/// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
+/// 重新导出布局容器类型
 pub use layout::{Layout, LayoutType};

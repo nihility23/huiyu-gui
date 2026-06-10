@@ -1,18 +1,37 @@
+//! 颜色模块
+//! 
+//! 提供颜色定义和解析功能，支持 RGB、RGBA、HSL、HSLA 和 HEX 格式。
+//! 包含颜色空间转换函数。
 
+/// RGBA 颜色结构体
+/// 
+/// 使用 8 位无符号整数表示每个颜色通道，
+/// 范围为 0-255。
 #[derive(Debug,Clone, Copy, PartialEq, Eq)]
 pub struct Color{
+    /// 红色通道 (0-255)
     pub red: u8,
+    /// 绿色通道 (0-255)
     pub green: u8,
+    /// 蓝色通道 (0-255)
     pub blue: u8,
+    /// 透明度通道 (0-255, 0 完全透明, 255 完全不透明)
     pub alpha: u8
 }
 
+/// 颜色类型枚举
 pub enum ColorType{
+    /// RGB 模式
     RGB,
+    /// RGBA 模式
     RGBA,
+    /// HSL 模式
     HSL,
+    /// HSLA 模式
     HSLA,
+    /// 十六进制格式（6位）
     HEX,
+    /// 十六进制格式带透明度（8位）
     HEXA,
 }
 

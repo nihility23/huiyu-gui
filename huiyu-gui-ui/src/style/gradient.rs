@@ -1,9 +1,15 @@
+//! 渐变模块
+//! 
+/// 定义渐变效果的相关类型，包括渐变曲线、渐变类型和渐变配置。
 
 /***
     渐变曲线（目前不在背景色提供，只在动画插值使用）
  */
 use crate::style::color::Color;
 
+/// 渐变曲线枚举
+/// 
+/// 定义颜色过渡时的缓动函数类型。
 #[derive(Copy, Clone,Eq,PartialEq,Debug)]
 pub enum  GradientCurve{
     // 线性
@@ -25,8 +31,9 @@ pub enum  GradientCurve{
 
 }
 
+/// 渐变类型枚举
 pub enum GradientType{
-    // 线性
+    // 线性渐变
     Linear,
     // 角度渐变
     Conical,
@@ -37,17 +44,27 @@ pub enum GradientType{
 /***
     渐变
  */
+/// 渐变结构体
+/// 
+/// 定义线性渐变的参数配置。
 #[derive(Clone,Debug,PartialEq)]
 pub struct Gradient{
+    /// 起点 X 坐标
     pub x1: i32,
+    /// 终点 X 坐标
     pub x2: i32,
+    /// 起点 Y 坐标
     pub y1: i32,
+    /// 终点 Y 坐标
     pub y2: i32,
 
+    /// 渐变曲线类型
     pub gradient_curve: GradientCurve,
     // 颜色
+    /// 渐变色列表
     pub colors: Vec<Color>,
     // 每种颜色覆盖到的比例最大1.0最小0.0
+    /// 各颜色的位置比例
     pub rates: Vec<f32>,
 }
 impl From<&str> for Gradient {

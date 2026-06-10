@@ -1,3 +1,6 @@
+//! 按钮控件模块
+//! 提供可交互的按钮UI组件，支持多种状态（正常、悬停、按下、禁用）和自定义样式
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -7,26 +10,46 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, parse_color};
 
+/// 按钮控件结构体
+/// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
 pub struct Button {
+    /// 按钮的x坐标位置
     pub x: f32,
+    /// 按钮的y坐标位置
     pub y: f32,
+    /// 按钮的宽度
     pub width: f32,
+    /// 按钮的高度
     pub height: f32,
+    /// 按钮上显示的文本标签
     pub label: String,
+    /// 文本字体大小
     pub font_size: f32,
+    /// 鼠标是否悬停在按钮上
     pub is_hovered: bool,
+    /// 按钮是否处于按下状态
     pub is_pressed: bool,
+    /// 按钮是否被禁用（禁用时不可交互）
     pub is_disabled: bool,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选，支持颜色字符串解析）
     pub border_color: Option<String>,
+    /// 边框圆角半径
     pub border_radius: f32,
+    /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
+    /// 悬停状态的文本颜色（可选）
     pub hover_text_color: Option<String>,
+    /// 点击事件回调函数（私有）
     click_callback: Option<ClickCallback>,
 }
 
+/// 按钮核心功能的实现
 impl Button {
+    /// 创建一个新的按钮实例
     pub fn new(x: f32, y: f32, width: f32, height: f32, label: &str) -> Self {
         Self {
             x, y, width, height,
@@ -91,18 +114,20 @@ impl Button {
         tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}'", 
                        self.x, self.y, self.width, self.height, self.label);
         
+        let theme = crate::theme::get_theme();
+
         let bg_color = if self.is_disabled {
-            Color::rgb(60, 60, 65)
+            theme.button_bg_disabled
         } else if self.is_pressed {
-            Color::rgb(80, 130, 200)
+            theme.button_bg_pressed
         } else if self.is_hovered {
             if let Some(ref color) = self.hover_bg_color {
-                parse_color(color).unwrap_or(Color::rgb(100, 150, 250))
+                parse_color(color).unwrap_or(theme.button_bg_hover)
             } else {
-                Color::rgb(100, 150, 250)
+                theme.button_bg_hover
             }
         } else {
-            Color::rgb(80, 80, 85)
+            theme.button_bg_normal
         };
 
         let actual_border_width = self.border_width.unwrap_or(2.0);
@@ -116,19 +141,19 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+                    parse_color(color).unwrap_or(theme.button_border_normal)
                 } else if self.is_disabled {
-                    Color::rgb(80, 80, 90)
+                    theme.button_border_disabled
                 } else if self.is_pressed {
-                    Color::rgb(60, 110, 180)
+                    theme.button_border_pressed
                 } else if self.is_hovered {
                     if let Some(ref color) = self.hover_border_color {
-                        parse_color(color).unwrap_or(Color::rgb(120, 170, 255))
+                        parse_color(color).unwrap_or(theme.button_border_hover)
                     } else {
-                        Color::rgb(120, 170, 255)
+                        theme.button_border_hover
                     }
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.button_border_normal
                 };
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let border_draw_attr = DrawAttr::new()
@@ -142,15 +167,15 @@ impl Button {
 
             if actual_border_width > 0.0 {
                 let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgb(100, 100, 110))
+                    parse_color(color).unwrap_or(theme.button_border_normal)
                 } else if self.is_disabled {
-                    Color::rgb(80, 80, 90)
+                    theme.button_border_disabled
                 } else if self.is_pressed {
-                    Color::rgb(60, 110, 180)
+                    theme.button_border_pressed
                 } else if self.is_hovered {
-                    Color::rgb(120, 170, 255)
+                    theme.button_border_hover
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.button_border_normal
                 };
                 let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
@@ -180,9 +205,9 @@ impl Button {
             Color::rgb(255, 255, 255)
         };
         let text_x = self.x + (self.width - render.get_text_width(&self.label, self.font_size)) / 2.0;
-        let text_y = self.y + (self.height - self.font_size * 0.3) / 2.0 + self.font_size * 0.8;
+        let text_y = self.y + (self.height - self.font_size) / 2.0;
         let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
-            .with_font(huiyu_gui_ui::style::font::Font::new("Microsoft YaHei".to_string(), self.font_size));
+            .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
     }

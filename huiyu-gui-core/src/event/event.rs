@@ -1,46 +1,78 @@
+//! 事件类型定义模块
+//! 定义了 GUI 系统中使用的核心事件数据结构，包括：
+//! - 基础位置和尺寸类型（Pos, Size）
+//! - 触摸点和拖拽数据结构
+//! - 事件类型枚举
+//! - 事件对象和内部事件枚举
+//! - UI 消息类型和窗口句柄
+
 use winit::keyboard::Key;
 use crate::common::global::Mouse;
+use huiyu_gui_common::Value;
 
+/// 窗口标识符类型
 pub type WindowId = u64;
 
+/// 二维坐标点结构体
 #[derive(Clone, Debug)]
 pub struct Pos {
+    /// X 轴坐标
     pub x: f32,
+    /// Y 轴坐标
     pub y: f32,
 }
 
+/// 二维尺寸结构体
 #[derive(Clone, Debug)]
 pub struct Size {
+    /// 宽度
     pub width: u32,
+    /// 高度
     pub height: u32,
 }
 
+/// 触摸点结构体，用于表示触摸屏上的单个触摸点
 #[derive(Clone, Debug)]
 pub struct TouchPoint {
+    /// 触摸点唯一标识符
     pub id: u64,
+    /// 触摸点位置坐标
     pub pos: Pos,
+    /// 触摸压力值（0.0 - 1.0）
     pub pressure: f32,
 }
 
+/// 拖拽数据结构体，用于存储拖拽操作时的数据信息
 #[derive(Clone, Debug)]
 pub struct DragData {
+    /// 拖拽当前位置
     pub pos: Pos,
+    /// 拖拽携带的数据字符串
     pub data: String,
 }
 
 impl Pos {
+    /// 创建新的坐标点
     pub fn new(x: f32, y: f32) -> Self {
         Pos { x, y }
     }
 }
 
 impl Size {
+    /// 创建新的尺寸对象
     pub fn new(width: u32, height: u32) -> Self {
         Size { width, height }
     }
 }
 
 impl TouchPoint {
+    /// 创建新的触摸点
+    /// 
+    /// # 参数
+    /// - `id`: 触摸点标识符
+    /// - `x`: X 坐标
+    /// - `y`: Y 坐标
+    /// - `pressure`: 压力值
     pub fn new(id: u64, x: f32, y: f32, pressure: f32) -> Self {
         TouchPoint {
             id,
@@ -51,6 +83,12 @@ impl TouchPoint {
 }
 
 impl DragData {
+    /// 创建新的拖拽数据
+    /// 
+    /// # 参数
+    /// - `x`: X 坐标
+    /// - `y`: Y 坐标
+    /// - `data`: 拖拽数据字符串
     pub fn new(x: f32, y: f32, data: String) -> Self {
         DragData {
             pos: Pos::new(x, y),
@@ -59,18 +97,34 @@ impl DragData {
     }
 }
 
+/// 事件类型枚举
+/// 定义了 GUI 系统中支持的所有事件类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventType {
+    /// 点击事件
     Click,
+    /// 获得焦点事件
     Focus,
+    /// 失去焦点事件
     Blur,
+    /// 值改变事件
     Change,
+    /// 输入事件
     Input,
+    /// 清除事件
     Clear,
+    /// 选择事件
     Select,
 }
 
 impl EventType {
+    /// 从字符串解析事件类型
+    /// 
+    /// # 参数
+    /// - `s`: 事件类型字符串（如 "click", "focus" 等）
+    /// 
+    /// # 返回值
+    /// 返回对应的 EventType 枚举值，如果字符串不匹配则返回 None
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "click" => Some(EventType::Click),
@@ -85,279 +139,232 @@ impl EventType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum EventValue {
-    Bool(bool),
-    I8(i8),
-    I16(i16),
-    I32(i32),
-    I64(i64),
-    I128(i128),
-    ISize(isize),
-    U8(u8),
-    U16(u16),
-    U32(u32),
-    U64(u64),
-    U128(u128),
-    USize(usize),
-    F32(f32),
-    F64(f64),
-    Char(char),
-    String(String),
-}
-
-impl EventValue {
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            EventValue::Bool(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_i32(&self) -> Option<i32> {
-        match self {
-            EventValue::I32(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_i64(&self) -> Option<i64> {
-        match self {
-            EventValue::I64(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_u64(&self) -> Option<u64> {
-        match self {
-            EventValue::U64(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_f32(&self) -> Option<f32> {
-        match self {
-            EventValue::F32(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            EventValue::F64(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            EventValue::String(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn to_string(&self) -> String {
-        match self {
-            EventValue::Bool(v) => v.to_string(),
-            EventValue::I8(v) => v.to_string(),
-            EventValue::I16(v) => v.to_string(),
-            EventValue::I32(v) => v.to_string(),
-            EventValue::I64(v) => v.to_string(),
-            EventValue::I128(v) => v.to_string(),
-            EventValue::ISize(v) => v.to_string(),
-            EventValue::U8(v) => v.to_string(),
-            EventValue::U16(v) => v.to_string(),
-            EventValue::U32(v) => v.to_string(),
-            EventValue::U64(v) => v.to_string(),
-            EventValue::U128(v) => v.to_string(),
-            EventValue::USize(v) => v.to_string(),
-            EventValue::F32(v) => v.to_string(),
-            EventValue::F64(v) => v.to_string(),
-            EventValue::Char(v) => v.to_string(),
-            EventValue::String(v) => v.clone(),
-        }
-    }
-}
-
-impl From<bool> for EventValue {
-    fn from(v: bool) -> Self { EventValue::Bool(v) }
-}
-
-impl From<i8> for EventValue {
-    fn from(v: i8) -> Self { EventValue::I8(v) }
-}
-
-impl From<i16> for EventValue {
-    fn from(v: i16) -> Self { EventValue::I16(v) }
-}
-
-impl From<i32> for EventValue {
-    fn from(v: i32) -> Self { EventValue::I32(v) }
-}
-
-impl From<i64> for EventValue {
-    fn from(v: i64) -> Self { EventValue::I64(v) }
-}
-
-impl From<i128> for EventValue {
-    fn from(v: i128) -> Self { EventValue::I128(v) }
-}
-
-impl From<isize> for EventValue {
-    fn from(v: isize) -> Self { EventValue::ISize(v) }
-}
-
-impl From<u8> for EventValue {
-    fn from(v: u8) -> Self { EventValue::U8(v) }
-}
-
-impl From<u16> for EventValue {
-    fn from(v: u16) -> Self { EventValue::U16(v) }
-}
-
-impl From<u32> for EventValue {
-    fn from(v: u32) -> Self { EventValue::U32(v) }
-}
-
-impl From<u64> for EventValue {
-    fn from(v: u64) -> Self { EventValue::U64(v) }
-}
-
-impl From<u128> for EventValue {
-    fn from(v: u128) -> Self { EventValue::U128(v) }
-}
-
-impl From<usize> for EventValue {
-    fn from(v: usize) -> Self { EventValue::USize(v) }
-}
-
-impl From<f32> for EventValue {
-    fn from(v: f32) -> Self { EventValue::F32(v) }
-}
-
-impl From<f64> for EventValue {
-    fn from(v: f64) -> Self { EventValue::F64(v) }
-}
-
-impl From<char> for EventValue {
-    fn from(v: char) -> Self { EventValue::Char(v) }
-}
-
-impl From<String> for EventValue {
-    fn from(v: String) -> Self { EventValue::String(v) }
-}
-
-impl From<&str> for EventValue {
-    fn from(v: &str) -> Self { EventValue::String(v.to_string()) }
-}
-
-#[derive(Debug, Clone)]
+/// 事件结构体
+/// 表示 GUI 组件触发的事件，包含事件类型、组件 ID、值变化等信息
+#[derive(Debug)]
 pub struct Event {
+    /// 事件类型
     pub event_type: EventType,
+    /// 触发事件的组件 ID
     pub widget_id: u64,
-    pub value: Option<EventValue>,
-    pub old_value: Option<EventValue>,
+    /// 事件携带的新值
+    pub value: Option<Value>,
+    /// 事件前的旧值
+    pub old_value: Option<Value>,
+    /// List/Radio/Select 等组件点击时的项索引
+    pub item_index: Option<usize>,
+    /// List 绑定数据时，被点击项的数据值（display_value）
+    pub item_data: Option<String>,
+    /// List 绑定数据时，被点击项的完整数据（用于回调传参 downcast 为具体结构体）
+    pub item_data_any: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+// 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
+impl Clone for Event {
+    fn clone(&self) -> Self {
+        Self {
+            event_type: self.event_type.clone(),
+            widget_id: self.widget_id,
+            value: self.value.clone(),
+            old_value: self.old_value.clone(),
+            item_index: self.item_index,
+            item_data: self.item_data.clone(),
+            item_data_any: None,
+        }
+    }
 }
 
 impl Event {
+    /// 创建新的事件实例
+    /// 
+    /// # 参数
+    /// - `event_type`: 事件类型
+    /// - `widget_id`: 触发事件的组件 ID
     pub fn new(event_type: EventType, widget_id: u64) -> Self {
         Self {
             event_type,
             widget_id,
             value: None,
             old_value: None,
+            item_index: None,
+            item_data: None,
+            item_data_any: None,
         }
     }
 
-    pub fn with_value(mut self, value: impl Into<EventValue>) -> Self {
+    /// 设置事件的新值（链式调用）
+    pub fn with_value(mut self, value: impl Into<Value>) -> Self {
         self.value = Some(value.into());
         self
     }
 
-    pub fn with_old_value(mut self, old_value: impl Into<EventValue>) -> Self {
+    /// 设置事件的旧值（链式调用）
+    pub fn with_old_value(mut self, old_value: impl Into<Value>) -> Self {
         self.old_value = Some(old_value.into());
         self
     }
 
-    pub fn with_value_opt(mut self, value: Option<EventValue>) -> Self {
+    /// 设置可选的新值（链式调用）
+    pub fn with_value_opt(mut self, value: Option<Value>) -> Self {
         self.value = value;
         self
     }
 
-    pub fn with_old_value_opt(mut self, old_value: Option<EventValue>) -> Self {
+    /// 设置可选的旧值（链式调用）
+    pub fn with_old_value_opt(mut self, old_value: Option<Value>) -> Self {
         self.old_value = old_value;
         self
     }
 
+    /// 设置 List/Radio/Select 等组件的项索引和数据值
+    pub fn with_item(mut self, index: usize, data: impl Into<String>) -> Self {
+        self.item_index = Some(index);
+        self.item_data = Some(data.into());
+        self
+    }
+
+    /// 设置项索引（链式调用）
+    pub fn with_item_index(mut self, index: usize) -> Self {
+        self.item_index = Some(index);
+        self
+    }
+
+    /// 设置项数据值（链式调用）
+    pub fn with_item_data(mut self, data: impl Into<String>) -> Self {
+        self.item_data = Some(data.into());
+        self
+    }
+
+    /// 设置 List 绑定数据的完整 Any 值（用于回调 downcast 为具体结构体）
+    pub fn with_item_any(mut self, data: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        self.item_data_any = Some(data);
+        self
+    }
+
+    /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
             event_type: self.event_type,
             widget_id: self.widget_id,
             value: self.value.clone(),
             old_value: self.old_value.clone(),
+            item_index: self.item_index,
+            item_data: self.item_data.clone(),
+            item_data_any: None,
         }
     }
 }
 
+/// 内部事件枚举
+/// 定义了系统底层的各种输入和窗口事件
 #[derive(Clone, Debug)]
 pub enum InnerEvent {
+    /// 按键按下事件（窗口ID，按键）
     KeyPressEvent(WindowId, Key),
+    /// 按键释放事件（窗口ID，按键）
     KeyReleaseEvent(WindowId, Key),
     
+    /// 鼠标单击事件（窗口ID，鼠标按钮，位置）
     MouseClickEvent(WindowId, Mouse, Pos),
+    /// 鼠标双击事件（窗口ID，鼠标按钮，位置）
     MouseDbClickEvent(WindowId, Mouse, Pos),
+    /// 鼠标按下事件（窗口ID，鼠标按钮，位置）
     MousePressedEvent(WindowId, Mouse, Pos),
+    /// 鼠标释放事件（窗口ID，鼠标按钮，位置）
     MouseReleaseEvent(WindowId, Mouse, Pos),
+    /// 鼠标移动事件（窗口ID，位置）
     MouseMoveEvent(WindowId, Pos),
+    /// 鼠标进入事件（窗口ID，位置）
     MouseEnterEvent(WindowId, Pos),
+    /// 鼠标离开事件（窗口ID）
     MouseLeaveEvent(WindowId),
-    MouseWheelEvent(WindowId, f32, f32),
+    /// 鼠标滚轮事件（窗口ID，水平滚动量，垂直滚动量，x位置，y位置）
+    MouseWheelEvent(WindowId, f32, f32, f32, f32),
     
+    /// 触摸开始事件（窗口ID，触摸点列表）
     TouchStartEvent(WindowId, Vec<TouchPoint>),
+    /// 触摸移动事件（窗口ID，触摸点列表）
     TouchMoveEvent(WindowId, Vec<TouchPoint>),
+    /// 触摸结束事件（窗口ID，触摸点列表）
     TouchEndEvent(WindowId, Vec<TouchPoint>),
+    /// 触摸取消事件（窗口ID）
     TouchCancelEvent(WindowId),
     
+    /// 窗口大小改变事件（窗口ID，新尺寸）
     WindowResizeEvent(WindowId, Size),
+    /// 窗口移动事件（窗口ID，新位置）
     WindowMoveEvent(WindowId, Pos),
+    /// 窗口关闭事件（窗口ID）
     WindowCloseEvent(WindowId),
+    /// 窗口获得焦点事件（窗口ID）
     WindowFocusEvent(WindowId),
+    /// 窗口失去焦点事件（窗口ID）
     WindowBlurEvent(WindowId),
+    /// 窗口最小化事件（窗口ID）
     WindowMinimizeEvent(WindowId),
+    /// 窗口最大化事件（窗口ID）
     WindowMaximizeEvent(WindowId),
+    /// 窗口恢复事件（窗口ID）
     WindowRestoreEvent(WindowId),
     
+    /// 拖拽开始事件（窗口ID，起始位置）
     DragStartEvent(WindowId, Pos),
+    /// 拖拽移动事件（窗口ID，当前位置）
     DragMoveEvent(WindowId, Pos),
+    /// 拖拽结束事件（窗口ID，结束位置）
     DragEndEvent(WindowId, Pos),
+    /// 放置事件（窗口ID，位置，拖拽数据）
     DropEvent(WindowId, Pos, DragData),
     
+    /// 组件获得焦点事件（窗口ID）
     FocusInEvent(WindowId),
+    /// 组件失去焦点事件（窗口ID）
     FocusOutEvent(WindowId),
 }
 
+/// UI 消息枚举
+/// 定义了在 UI 系统中传递的各种消息类型
 #[derive(Clone, Debug)]
 pub enum UiMessage {
+    /// 内部事件消息（窗口ID，内部事件）
     InnerEvent(WindowId, InnerEvent),
+    /// 渲染请求（窗口ID）
     RenderRequest(WindowId),
+    /// 脏区域渲染请求（窗口ID）
     RenderDirtyRequest(WindowId),
+    /// 光标闪烁定时器信号
     CursorBlinkTick,
+    /// 关闭窗口请求（窗口ID）
     CloseWindow(WindowId),
+    /// 用户输入文本
     UserInput(String),
-    NavigateToView { window_id: WindowId, ui_name: String, new_window: bool },
+    /// 导航到视图消息
+    NavigateToView { 
+        /// 目标窗口 ID
+        window_id: WindowId, 
+        /// UI 名称
+        ui_name: String, 
+        /// 是否创建新窗口
+        new_window: bool 
+    },
+    /// 为视图创建窗口消息（视图 ID）
     CreateWindowForView { view_id: u64 },
 }
 
+/// 窗口句柄结构体
+/// 用于唯一标识一个窗口实例
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WindowHandle(pub u64);
 
 impl From<u64> for WindowHandle {
+    /// 从 u64 创建窗口句柄
     fn from(id: u64) -> Self {
         WindowHandle(id)
     }
 }
 
 impl From<WindowHandle> for u64 {
+    /// 从窗口句柄获取 u64 标识符
     fn from(handle: WindowHandle) -> Self {
         handle.0
     }

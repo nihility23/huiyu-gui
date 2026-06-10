@@ -1,17 +1,31 @@
 
+//! 应用程序核心模块
+//! 
+//! 实现了 GUI 应用的主入口和事件循环，基于 winit 的事件驱动架构。
+//! 负责窗口创建与管理、事件分发、UI 消息处理、渲染调度等核心功能。
+//! 
+//! 核心结构：
+//! - `Application`：应用单例，管理全局状态（窗口集合、运行时、主题等）
+//! - `UserEvent`：用户自定义事件类型，用于跨线程通信
+//! 
+//! 使用方式：通过 `Application::new()` 获取单例实例，
+//! 调用 `set_start_view()` 设置起始视图后调用 `run()` 启动事件循环。
+
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
 use crate::component::layout::layout_base::LayoutNode;
 use crate::event::{Event, InnerEvent, Pos, UiMessage};
-use crate::ui::view::View;
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
+use huiyu_gui_graphics::render::Render;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use huiyu_gui_ui::tree::locate::{WindowConfig, WindowDefinition};
+use huiyu_gui_ui::tree::locate::WindowDefinition;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
+use std::time::Instant;
+use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
 use tracing::{debug, warn};
@@ -24,24 +38,49 @@ use winit::window::WindowId;
 static mut APP: Option<Application> = None;
 static INIT: Once = Once::new();
 
+/// 窗口映射表类型：窗口 ID → 窗口实例的线程安全引用
 pub type WindowMap = Arc<RwLock<HashMap<u64, Arc<std::sync::Mutex<Window>>>>>;
+/// UI 消息发送端，用于向事件循环发送 UI 消息
 pub type UiSender = mpsc::UnboundedSender<UiMessage>;
+/// UI 消息接收端，用于从通道接收 UI 消息
 pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
 
+/// 应用程序核心结构体（单例模式）
+/// 
+/// 管理整个 GUI 应用的生命周期，包括：
+/// - Tokio 异步运行时（用于异步任务调度）
+/// - 窗口集合管理（多窗口支持）
+/// - UI 消息通道（跨线程通信）
+/// - 事件循环代理（用户自定义事件注入）
+/// - 鼠标状态追踪（位置、时间戳）
+/// - 渲染节流控制（避免过度渲染）
 pub struct Application {
+    /// Tokio 异步运行时实例
     runtime: Runtime,
+    /// 所有已创建窗口的映射表（窗口 ID → 窗口实例）
     windows: WindowMap,
+    /// UI 消息发送端，用于向事件循环异步任务发送消息
     ui_sender: Option<UiSender>,
+    /// winit 事件循环代理，用于从外部线程向事件循环注入自定义事件
     event_loop_proxy: Option<Arc<EventLoopProxy<UserEvent>>>,
+    /// 上次鼠标位置记录，用于鼠标事件处理
     last_mouse_pos: Option<Pos>,
+    /// 上次鼠标事件时间戳（毫秒），用于双击检测
     last_mouse_time: Option<u128>,
+    /// 起始视图名称，在应用启动时加载
     start_view_name: Option<String>,
+    /// 主视图 ID，对应起始窗口的视图标识
     main_view_id: Option<ViewId>,
+    /// 窗口定义列表，从 UI 布局解析得到的多窗口配置
     window_definitions: Vec<WindowDefinition>,
+    /// 待创建窗口的视图 ID 队列，用于动态窗口创建
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
+    /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
+    last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
 }
 
 impl Application {
+    /// 初始化应用实例，创建默认状态
     fn init() -> Self {
         Application {
             runtime: Runtime::new().unwrap(),
@@ -54,9 +93,11 @@ impl Application {
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
+            last_render_time: Arc::new(Mutex::new(HashMap::new())),
         }
     }
     
+    /// 创建或获取应用单例实例（线程安全，使用 Once 保证只初始化一次）
     pub fn new() -> &'static mut Self {
         unsafe {
             INIT.call_once(|| {
@@ -66,20 +107,24 @@ impl Application {
         }
     }
     
+    /// 获取已初始化的应用单例实例（必须在 new() 之后调用）
     pub fn get_instance() -> &'static mut Self{
         unsafe {
             APP.as_mut().unwrap()
         }
     }
 
+    /// 获取窗口映射表的克隆引用
     pub fn get_windows() -> WindowMap {
         Self::get_instance().windows.clone()
     }
 
+    /// 获取 UI 消息发送端的克隆引用
     pub fn get_ui_sender() -> Option<UiSender> {
         Self::get_instance().ui_sender.clone()
     }
 
+    /// 启动应用事件循环（阻塞调用，直到所有窗口关闭）
     pub fn exec(&'static mut self){
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
         let proxy = Arc::new(event_loop.create_proxy());
@@ -111,6 +156,7 @@ impl Application {
         event_loop.run_app(self).unwrap();
     }
 
+    /// 异步处理 UI 消息，分发到对应的处理逻辑
     async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
         match msg {
             UiMessage::InnerEvent(window_id, event) => {
@@ -223,6 +269,7 @@ impl Application {
         }
     }
 
+    /// 对指定窗口执行脏渲染：仅重新渲染标记为脏的 Widget，优化渲染性能
     async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
@@ -242,7 +289,74 @@ impl Application {
                         tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
                     }
                     
-                    {
+                    let has_expanded_select = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.has_expanded_select()
+                    };
+
+                    let overlay_just_changed = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.overlay_just_changed()
+                    };
+
+                    let overlay_just_removed = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.overlay_just_removed()
+                    };
+
+                    let select_just_collapsed = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.was_select_just_collapsed()
+                    };
+
+                    let needs_full_render = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.needs_full_render()
+                    };
+
+                    let has_overlay = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.has_overlay()
+                    };
+
+                    if has_expanded_select || select_just_collapsed || needs_full_render {
+                        // Select 展开/收起、需要全量渲染 → 全量渲染
+                        let mut win = window.lock().unwrap();
+                        win.render.clear_saved_background();
+                        win.render.clear();
+                        WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                        if has_overlay {
+                            win.render.save_background();
+                        }
+                        win.present();
+                    } else if overlay_just_removed {
+                        // Overlay 移除 → 恢复背景（无需全量渲染）
+                        let mut win = window.lock().unwrap();
+                        if win.render.has_saved_background() {
+                            win.render.restore_background();
+                            win.render.clear_saved_background();
+                            win.present();
+                        } else {
+                            win.render.clear();
+                            WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                            win.present();
+                        }
+                    } else if overlay_just_changed && has_overlay {
+                        // Overlay 新增 → 保存背景 + 渲染 overlay
+                        let mut win = window.lock().unwrap();
+                        win.render.save_background();
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.render_overlays(win.render.as_mut());
+                        win.present();
+                    } else if has_overlay {
+                        // Overlay 存在且有脏组件 → 恢复背景 + 渲染 overlay
+                        let mut win = window.lock().unwrap();
+                        win.render.restore_background();
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.render_overlays(win.render.as_mut());
+                        win.present();
+                    } else {
+                        // 无 Overlay → 增量渲染
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
@@ -261,18 +375,32 @@ impl Application {
         }
     }
 
+    /// 运行应用（启动事件循环的便捷方法，等同于 exec()）
     pub fn run(&'static mut self) {
         self.exec();
     }
 
+    /// 设置起始视图名称（必须在 run() 之前调用）
     pub fn set_start_view(&mut self, ui_name: &str) {
         self.start_view_name = Some(ui_name.to_string());
     }
 
+    /// 设置全局主题（需在 run() 之前调用）
+    pub fn set_theme(&mut self, theme: crate::theme::Theme) {
+        crate::theme::set_theme(theme);
+    }
+
+    /// 通过预设类型设置主题（需在 run() 之前调用）
+    pub fn set_theme_type(&mut self, theme_type: crate::theme::ThemeType) {
+        crate::theme::set_theme_by_type(theme_type);
+    }
+
+    /// 向事件循环发送用户自定义事件
     pub fn send_user_event(&self, user_event: UserEvent) {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
+    /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
@@ -284,11 +412,13 @@ impl Application {
         }
     }
 
+    /// 获取当前第一个窗口的 ID（通常用于单窗口场景）
     pub fn get_current_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         windows.keys().next().copied()
     }
 
+    /// 根据视图 ID 查找对应的窗口 ID
     pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
@@ -299,6 +429,7 @@ impl Application {
         None
     }
 
+    /// 获取所有窗口 ID 的列表
     pub fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
             Ok(windows) => windows.keys().copied().collect(),
@@ -306,6 +437,7 @@ impl Application {
         }
     }
 
+    /// 获取当前拥有键盘焦点的窗口 ID
     pub fn get_focused_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         for (window_id, window) in windows.iter() {
@@ -317,27 +449,28 @@ impl Application {
         None
     }
 
-    async fn handle_window_resize(windows: &WindowMap, window_id: u64, new_width: f32, new_height: f32) {
+    /// 异步处理窗口大小变化事件：重新计算布局并重建 Widget 树
+    async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
-            let (view_id, dpi) = {
+            let view_id = {
                 let win = window.lock().unwrap();
-                (win.view_id, win.get_dpi_value())
+                win.view_id
             };
             
             if let Some(view_id) = view_id {
                 let view_registry = WidgetFactory::get_view_registry();
                 let mut view_reg = view_registry.lock().await;
                 if let Some(view_info) = view_reg.get_mut(view_id) {
-                    view_info.window_width = new_width as u32;
-                    view_info.window_height = new_height as u32;
-                    view_info.dpi = dpi;
+                    view_info.window_width = logical_width as u32;
+                    view_info.window_height = logical_height as u32;
+                    view_info.dpi = scale_factor;
                     let components = view_info.components.clone();
                     drop(view_reg);
                     drop(windows_read);
                     
-                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                        &components, new_width as u32, new_height as u32, dpi
+                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &components, logical_width as u32, logical_height as u32
                     );
                     
                     WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
@@ -352,6 +485,7 @@ impl Application {
         }
     }
 
+    /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
         match event {
             InnerEvent::MousePressedEvent(_, _mouse, pos) => {
@@ -385,13 +519,13 @@ impl Application {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);
-                    
+
                     if let Some(window) = window {
                         let view_id = {
                             let win = window.lock().unwrap();
                             win.view_id
                         };
-                        
+
                         if let Some(view_id) = view_id {
                             let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
@@ -399,6 +533,9 @@ impl Application {
                             }
                         }
                     }
+
+                    // 回调可能修改了组件状态（如 show_popup/show_dialog），需要再次渲染
+                    Self::render_dirty_window(windows, window_id).await;
                 }
             }
             InnerEvent::MouseReleaseEvent(_, _mouse, _pos) => {
@@ -439,28 +576,43 @@ impl Application {
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
-                
+
                 if let Some(window) = window {
                     let view_id = {
                         let win = window.lock().unwrap();
                         win.view_id
                     };
-                    
+
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 合并为单次锁：同时处理 drag 和 move，避免双重锁开销
                             let mut registry = widget_registry.lock().unwrap();
-                            {
+                            let is_dragging = {
                                 let mut win = window.lock().unwrap();
-                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut())
+                            };
+                            // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
+                            if !is_dragging {
+                                registry.handle_mouse_move(pos.x, pos.y);
                             }
                             drop(registry);
-                            
-                            let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_move(pos.x, pos.y);
                         }
                     }
-                    
-                    Self::render_dirty_window(windows, window_id).await;
+
+                    // 渲染节流：限制渲染频率避免卡顿（8ms ≈ 120fps 上限，保证跟手性）
+                    const RENDER_INTERVAL_MS: u64 = 8;
+                    let should_render = {
+                        let lrt = Self::get_instance().last_render_time.lock().unwrap();
+                        lrt.get(&window_id)
+                            .map(|t| t.elapsed().as_millis() >= RENDER_INTERVAL_MS as u128)
+                            .unwrap_or(true)
+                    };
+                    if should_render {
+                        Self::render_dirty_window(windows, window_id).await;
+                        if let Ok(mut lrt) = Self::get_instance().last_render_time.lock() {
+                            lrt.insert(window_id, Instant::now());
+                        }
+                    }
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {
@@ -511,10 +663,32 @@ impl Application {
                     }
                 }
             }
+            InnerEvent::MouseWheelEvent(_, x, y, delta_x, delta_y) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                        }
+                    }
+
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             _ => {}
         }
     }
 
+    /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
     fn load_ui(&mut self) {
         if let Some(ui_name) = self.start_view_name.take() {
             debug!("Attempting to create view '{}'", ui_name);
@@ -535,7 +709,10 @@ impl Application {
                 self.main_view_id = Some(view_id);
                 debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
                 self.window_definitions = multi_result.windows;
-                
+
+                // sync_list_data_to_cache 暂时禁用（可能导致阻塞），改用 build_widgets_for_view_sync 中的 view_ref 直接读取方案
+                // self.runtime.block_on(WidgetFactory::sync_list_data_to_cache(view_id));
+
                 crate::ui::hot_reload::start_hot_reload();
                 self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(view_id));
             } else {
@@ -547,15 +724,19 @@ impl Application {
     }
 }
 
+/// 用户自定义事件类型，用于从外部线程向 winit 事件循环注入事件
 #[derive(Debug)]
 pub enum UserEvent {
+    /// 用户输入事件（携带输入内容字符串）
     UserInput(String),
+    /// 关闭窗口事件（携带目标窗口 ID）
     CloseWindow(u64),
 }
 
+/// ApplicationHandler trait 实现：处理 winit 事件循环的各类回调
 impl ApplicationHandler<UserEvent> for Application {
+    /// 事件循环恢复回调：加载 UI 并创建初始窗口
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        tracing::info!("resumed called, main_view_id: {:?}, start_view_name: {:?}", self.main_view_id, self.start_view_name);
         
         if self.main_view_id.is_none() {
             self.load_ui();
@@ -597,14 +778,15 @@ impl ApplicationHandler<UserEvent> for Application {
             };
             debug!("Created view {} for window '{}'", view_id, window_def.config.title);
             
-            let win_width = window_def.config.width;
-            let win_height = window_def.config.height;
+            // 使用逻辑像素创建窗口，winit自动处理DPI缩放
+            let logical_width = window_def.config.width as f64;
+            let logical_height = window_def.config.height as f64;
             
             tracing::info!("=== Creating window ===");
-            tracing::info!("Config size: {}x{}", win_width, win_height);
+            tracing::info!("Logical size: {}x{}", logical_width, logical_height);
 
             let mut window_attrs = WinitWindow::default_attributes()
-                .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
 
             if !window_def.config.title.is_empty() {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
@@ -620,11 +802,11 @@ impl ApplicationHandler<UserEvent> for Application {
             if window_def.config.min_width > 0 || window_def.config.min_height > 0 {
                 let min_w = if window_def.config.min_width > 0 { window_def.config.min_width } else { 1 };
                 let min_h = if window_def.config.min_height > 0 { window_def.config.min_height } else { 1 };
-                window_attrs = window_attrs.with_min_inner_size(winit::dpi::PhysicalSize::new(min_w, min_h));
+                window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
             }
             
             if window_def.config.max_width > 0 && window_def.config.max_height > 0 {
-                window_attrs = window_attrs.with_max_inner_size(winit::dpi::PhysicalSize::new(window_def.config.max_width, window_def.config.max_height));
+                window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_def.config.max_width as f64, window_def.config.max_height as f64));
             }
             
             if !window_def.config.resizable {
@@ -677,12 +859,22 @@ impl ApplicationHandler<UserEvent> for Application {
             let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
             
             let window_attr = WindowAttr::from_window_config(&window_def.config);
+            
+            let scale_factor = arc_win.scale_factor() as f32;
+            let physical_size = arc_win.inner_size();
+            let physical_width = physical_size.width;
+            let physical_height = physical_size.height;
 
             let win = Window {
                 winit_window: arc_win.clone(),
                 surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
                 window_attr,
-                render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                scale_factor,
+                render: {
+                    let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                    r.set_scale_factor(scale_factor);
+                    r
+                },
                 root: LayoutNode::None,
                 view_id: Some(view_id),
             };
@@ -690,23 +882,19 @@ impl ApplicationHandler<UserEvent> for Application {
             let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
-            let actual_size = arc_win.inner_size();
+            let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+            let logical_width = logical_size.width;
+            let logical_height = logical_size.height;
             tracing::info!("Window created with ID: {}", window_id);
-            tracing::info!("Requested size: {}x{}", win_width, win_height);
-            tracing::info!("Actual size: {}x{}", actual_size.width, actual_size.height);
-            tracing::info!("Scale factor: {}", arc_win.scale_factor());
+            tracing::info!("Logical size: {}x{}, Physical size: {}x{}, Scale factor: {}", 
+                logical_width, logical_height, physical_width, physical_height, scale_factor);
             
-            let actual_width = actual_size.width;
-            let actual_height = actual_size.height;
-            
-            let dpi = crate::common::dpi::Dpi::from_window(&arc_win).effective_dpi;
-            tracing::info!("Setting view size and DPI: {}x{}, DPI={}", actual_width, actual_height, dpi);
-            WidgetFactory::set_view_window_size_and_dpi(view_id, actual_width, actual_height, dpi);
+            WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
             
             let components = WidgetFactory::get_view_components(view_id);
             if let Some(components) = components {
                 tracing::info!("Calculating layout for {} components", components.len());
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, actual_width, actual_height, dpi);
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, logical_width as u32, logical_height as u32);
                 tracing::info!("Layout result: {} layouts", locate_result.layouts.len());
                 WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
             }
@@ -736,6 +924,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 用户自定义事件回调：处理从外部线程注入的事件
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::UserInput(input) => {
@@ -751,6 +940,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 窗口事件回调：处理窗口关闭、重绘、缩放、鼠标、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
@@ -787,56 +977,65 @@ impl ApplicationHandler<UserEvent> for Application {
                 });
             }
             WindowEvent::Resized(physical_size) => {
-                let new_width = physical_size.width as f32;
-                let new_height = physical_size.height as f32;
-                
-                if new_width == 0.0 || new_height == 0.0 {
+                if physical_size.width == 0 || physical_size.height == 0 {
                     return;
                 }
                 
-                tracing::info!("=== Window Resized ===");
-                tracing::info!("Physical size: {}x{}", new_width, new_height);
-                
                 let wid: u64 = window_id.into();
-                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, new_width, new_height));
+                
+                // 获取逻辑尺寸用于布局计算
+                let (logical_width, logical_height, scale_factor) = {
+                    let windows = self.windows.try_read().unwrap();
+                    if let Some(window) = windows.get(&wid) {
+                        let win = window.lock().unwrap();
+                        let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
+                        (logical.width, logical.height, win.scale_factor)
+                    } else {
+                        return;
+                    }
+                };
+                
+                tracing::info!("=== Window Resized ===");
+                tracing::info!("Physical size: {}x{}, Logical size: {}x{}, Scale factor: {}", 
+                    physical_size.width, physical_size.height, logical_width, logical_height, scale_factor);
+                
+                self.runtime.block_on(Self::handle_window_resize(&self.windows, wid, logical_width, logical_height, scale_factor));
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
+            WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer: _ } => {
                 let wid: u64 = window_id.into();
                 tracing::info!("=== Scale factor changed to {} for window {} ===", scale_factor, wid);
+                
+                let new_scale = scale_factor as f32;
                 
                 self.runtime.block_on(async {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&wid) {
-                        let (view_id, new_dpi, old_dpi, current_width, current_height) = {
+                        let (view_id, old_scale) = {
                             let win = window.lock().unwrap();
-                            let old_dpi = win.get_dpi_value();
-                            let dpi = crate::common::dpi::Dpi::from_scale_factor(scale_factor);
-                            let (width, height) = win.get_size();
-                            tracing::info!("Old DPI: {}, New DPI: {}, Window size: {}x{}", old_dpi, dpi.effective_dpi, width, height);
-                            (win.view_id, dpi.effective_dpi, old_dpi, width, height)
+                            (win.view_id, win.scale_factor)
                         };
                         
-                        let scale_ratio = new_dpi / old_dpi;
-                        let new_width = (current_width as f32 / scale_ratio) as u32;
-                        let new_height = (current_height as f32 / scale_ratio) as u32;
-                        
-                        tracing::info!("Adjusting window size from {}x{} to {}x{}", current_width, current_height, new_width, new_height);
-                        
-                        if let Err(e) = inner_size_writer.request_inner_size(winit::dpi::PhysicalSize::new(new_width, new_height)) {
-                            tracing::error!("Failed to request new window size: {:?}", e);
-                        }
+                        // 不再调整窗口物理尺寸，因为 winit 会自动处理
+                        // 只需要重新计算布局（逻辑像素不变）和更新 scale_factor
                         
                         if let Some(view_id) = view_id {
-                            tracing::info!("Processing DPI change for view {}", view_id);
+                            tracing::info!("Processing scale factor change for view {}", view_id);
+                            
+                            // 获取逻辑尺寸（scale factor变化后逻辑尺寸不变）
+                            let (logical_width, logical_height) = {
+                                let win = window.lock().unwrap();
+                                let logical_size = win.winit_window.inner_size().to_logical::<f32>(win.winit_window.scale_factor());
+                                (logical_size.width as u32, logical_size.height as u32)
+                            };
                             
                             let components = {
                                 let view_registry = WidgetFactory::get_view_registry();
                                 let mut view_reg = view_registry.lock().await;
                                 if let Some(view_info) = view_reg.get_mut(view_id) {
-                                    tracing::info!("Updating view DPI from {} to {}", view_info.dpi, new_dpi);
-                                    view_info.dpi = new_dpi;
-                                    view_info.window_width = new_width;
-                                    view_info.window_height = new_height;
+                                    tracing::info!("Updating view scale from {} to {}", old_scale, new_scale);
+                                    view_info.dpi = new_scale;
+                                    view_info.window_width = logical_width;
+                                    view_info.window_height = logical_height;
                                     view_info.components.clone()
                                 } else {
                                     tracing::warn!("View {} not found in registry", view_id);
@@ -844,9 +1043,19 @@ impl ApplicationHandler<UserEvent> for Application {
                                 }
                             };
                             
-                            tracing::info!("Recalculating layout with DPI {} for {}x{}", new_dpi, new_width, new_height);
-                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size_and_dpi(
-                                &components, new_width, new_height, new_dpi
+                            // 更新窗口的 scale_factor
+                            {
+                                let windows = self.windows.read().await;
+                                if let Some(window) = windows.get(&wid) {
+                                    let mut win = window.lock().unwrap();
+                                    win.scale_factor = new_scale;
+                                    win.render.set_scale_factor(new_scale);
+                                }
+                            }
+                            
+                            tracing::info!("Recalculating layout with scale {} for logical {}x{}", new_scale, logical_width, logical_height);
+                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                                &components, logical_width, logical_height
                             );
                             
                             tracing::info!("Rebuilding widgets with new layout");
@@ -856,7 +1065,7 @@ impl ApplicationHandler<UserEvent> for Application {
                             if let Some(window) = windows.get(&wid) {
                                 let mut win = window.lock().unwrap();
                                 win.draw();
-                                tracing::info!("Window redrawn with new DPI");
+                                tracing::info!("Window redrawn with new scale factor");
                             }
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
@@ -867,7 +1076,15 @@ impl ApplicationHandler<UserEvent> for Application {
                 });
             }
             WindowEvent::CursorMoved { device_id: _, position } => {
-                let pos = Pos::new(position.x as f32, position.y as f32);
+                // position是物理像素，需要转为逻辑像素以匹配组件坐标
+                let wid: u64 = window_id.into();
+                let scale_factor = {
+                    let windows = self.windows.try_read().unwrap();
+                    windows.get(&wid).map(|w| w.lock().unwrap().scale_factor).unwrap_or(1.0)
+                };
+                let logical_x = position.x as f32 / scale_factor;
+                let logical_y = position.y as f32 / scale_factor;
+                let pos = Pos::new(logical_x, logical_y);
                 self.last_mouse_pos = Some(pos.clone());
                 if let Some(sender) = &self.ui_sender {
                     let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseMoveEvent(window_id.into(), pos)));
@@ -904,6 +1121,17 @@ impl ApplicationHandler<UserEvent> for Application {
                     if let Some(sender) = &self.ui_sender {
                         let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key)));
                     }
+                }
+            }
+            WindowEvent::MouseWheel { delta, phase: _, device_id: _ } => {
+                let wid: u64 = window_id.into();
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 30.0, y * 30.0),
+                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
+                };
+                let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
+                if let Some(sender) = &self.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, delta_x, delta_y)));
                 }
             }
             WindowEvent::Ime(ime_event) => {
@@ -965,6 +1193,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let pending_view_ids: Vec<u64> = {
             let mut pending = self.pending_create_windows.lock().unwrap();
@@ -977,12 +1206,16 @@ impl ApplicationHandler<UserEvent> for Application {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 
                 if let Some(window_config) = locate_result.window_config {
-                    let win_width = window_config.width;
-                    let win_height = window_config.height;
+                    // 使用逻辑像素创建窗口，winit自动处理DPI缩放
+                    let logical_width = window_config.width as f64;
+                    let logical_height = window_config.height as f64;
+                    
+                    tracing::info!("Dynamic window creation: Logical size: {}x{}", 
+                        logical_width, logical_height);
                     
                     let mut window_attrs = WinitWindow::default_attributes()
                         .with_title(&window_config.title)
-                        .with_inner_size(winit::dpi::PhysicalSize::new(win_width, win_height));
+                        .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
                     
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
@@ -1031,11 +1264,21 @@ impl ApplicationHandler<UserEvent> for Application {
                     
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
+                    let scale_factor = arc_win.scale_factor() as f32;
+                    let physical_size = arc_win.inner_size();
+                    let physical_width = physical_size.width;
+                    let physical_height = physical_size.height;
+                    
                     let win = Window {
                         winit_window: arc_win.clone(),
                         surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
                         window_attr,
-                        render: Box::new(TinySkiaRender::new(win_width, win_height)),
+                        scale_factor,
+                        render: {
+                            let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                            r.set_scale_factor(scale_factor);
+                            r
+                        },
                         root: LayoutNode::None,
                         view_id: Some(view_id),
                     };
@@ -1052,7 +1295,19 @@ impl ApplicationHandler<UserEvent> for Application {
                         let mut win_guard = win.lock().unwrap();
                         win_guard.resize_surface();
                         if let Some(vid) = win_guard.view_id {
-                            WidgetFactory::update_view_layout_results(vid, locate_result.layouts.clone());
+                            let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+                            let logical_width = logical_size.width;
+                            let logical_height = logical_size.height;
+                            tracing::info!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
+                            WidgetFactory::set_view_window_size_and_dpi(vid, logical_width as u32, logical_height as u32, scale_factor);
+                            let components = WidgetFactory::get_view_components(vid);
+                            if let Some(components) = components {
+                                tracing::info!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
+                                let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                                    &components, logical_width as u32, logical_height as u32
+                                );
+                                WidgetFactory::build_widgets_for_view_sync(vid, &components, &new_layouts);
+                            }
                             WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
                         }
                         win_guard.present();
@@ -1075,6 +1330,7 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
+    /// 应用退出回调：清理所有视图和窗口资源
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting, calling on_destroy for all views");
         self.runtime.block_on(async {

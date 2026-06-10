@@ -1,11 +1,131 @@
+//! Huiyu GUI 过程宏库
+//! 
+//! 提供 Huiyu GUI 框架所需的自定义派生宏和属性宏，
+//! 用于简化视图定义、组件创建和事件处理等代码生成工作。
+//! 
+//! # 主要功能
+//! - `#[view]` 属性宏：解析 UI 文件并自动生成视图结构体
+//! - `#[view_impl]` 属性宏：为视图实现生命周期管理和回调处理
+//! - `#[derive(SelectOption)]` 派生宏：将结构体转换为选择器选项
+//! - `#[derive(Widget)]` 派生宏：为组件实现 WidgetBase trait
+//! - `#[derive(FieldAccessor)]` 派生宏：为数据结构体生成字段访问器
+
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
-    parse_macro_input, DeriveInput, Data, Fields, Ident, LitStr, Type,
+    parse_macro_input, DeriveInput, Data, Fields, Ident, LitStr, Type, Pat,
 };
 use std::fs;
 use std::path::Path;
 use regex::Regex;
+
+/// 创建单个选择器选项的过程宏
+/// 
+/// 将输入表达式转换为 SelectOption 实例，
+/// 自动提取 label 和 value 字段。
+#[proc_macro]
+pub fn make_option(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::Expr);
+    
+    let expanded = quote! {
+        {
+            let __opt = #input;
+            ::huiyu_gui_core::component::widget::select::SelectOption::new(
+                &::std::format!("{}", __opt.label),
+                &::std::format!("{}", __opt.value)
+            )
+        }
+    };
+    
+    expanded.into()
+}
+
+#[proc_macro]
+pub fn make_options(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::Expr);
+    
+    let expanded = quote! {
+        {
+            let __items = #input;
+            let mut opts = Vec::new();
+            for __opt in __items {
+                opts.push(::huiyu_gui_core::component::widget::select::SelectOption::new(
+                    &::std::format!("{}", __opt.label),
+                    &::std::format!("{}", __opt.value)
+                ));
+            }
+            opts
+        }
+    };
+    
+    expanded.into()
+}
+
+#[proc_macro_derive(SelectOption, attributes(label, value))]
+pub fn select_option(item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as DeriveInput);
+    let struct_name = &input.ident;
+    
+    let mut label_field: Option<Ident> = None;
+    let mut key_field: Option<Ident> = None;
+    
+    if let Data::Struct(data_struct) = &input.data {
+        if let Fields::Named(fields_named) = &data_struct.fields {
+            for field in &fields_named.named {
+                for attr in &field.attrs {
+                    if attr.path().is_ident("label") {
+                        if let Some(ident) = &field.ident {
+                            label_field = Some(ident.clone());
+                        }
+                    } else if attr.path().is_ident("value") {
+                        if let Some(ident) = &field.ident {
+                            key_field = Some(ident.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    let label_field = match label_field {
+        Some(f) => f,
+        None => {
+            let expanded = quote! {
+                compile_error!("SelectOption requires a field marked with #[label]");
+            };
+            return expanded.into();
+        }
+    };
+    
+    let key_field = match key_field {
+        Some(f) => f,
+        None => {
+            let expanded = quote! {
+                compile_error!("SelectOption requires a field marked with #[value]");
+            };
+            return expanded.into();
+        }
+    };
+    
+    let expanded = quote! {
+        impl #struct_name {
+            pub fn to_select_option(&self) -> ::huiyu_gui_core::component::widget::select::SelectOption {
+                ::huiyu_gui_core::component::widget::select::SelectOption::new(
+                    &::std::format!("{}", self.#label_field),
+                    &::std::format!("{}", self.#key_field)
+                )
+            }
+            
+            pub fn to_select_options(items: &[Self]) -> Vec<::huiyu_gui_core::component::widget::select::SelectOption> {
+                items.iter()
+                    .map(|item| item.to_select_option())
+                    .collect()
+            }
+        }
+    };
+    
+    expanded.into()
+}
 
 #[proc_macro_derive(Widget)]
 pub fn widget_derive(input: TokenStream) -> TokenStream {
@@ -50,6 +170,209 @@ fn has_widget_core_field(data: &Data) -> bool {
         }
         _ => false,
     }
+}
+
+/// FieldAccessor 派生宏实现
+/// 
+/// 为具有命名字段的结构体自动生成字段访问器方法：
+/// - set_field(): 按名称设置字段值
+/// - get_field(): 按名称获取字段值
+/// 支持 bool、数值类型、String 等基本类型的自动转换。
+#[proc_macro_derive(FieldAccessor, attributes(key))]
+pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let struct_name = &input.ident;
+
+    let fields = match &input.data {
+        Data::Struct(data_struct) => {
+            match &data_struct.fields {
+                Fields::Named(fields_named) => &fields_named.named,
+                _ => {
+                    let expanded = quote! {
+                        compile_error!("FieldAccessor can only be used on structs with named fields");
+                    };
+                    return expanded.into();
+                }
+            }
+        }
+        _ => {
+            let expanded = quote! {
+                compile_error!("FieldAccessor can only be used on structs");
+            };
+            return expanded.into();
+        }
+    };
+
+    let mut set_arms = Vec::new();
+    let mut get_arms = Vec::new();
+    let mut get_field_any_arms = Vec::new();
+
+    // 查找被 #[key] 标记的字段
+    let mut key_field_ident: Option<Ident> = None;
+    let mut key_field_type_str: Option<String> = None;
+
+    for field in fields.iter() {
+        let field_ident = match &field.ident {
+            Some(ident) => ident,
+            None => continue,
+        };
+
+        // 检查是否有 #[key] 属性
+        if field.attrs.iter().any(|attr| attr.path().is_ident("key")) {
+            key_field_ident = Some(field_ident.clone());
+            let ty = quote!(#field.ty).to_string().replace(" ", "");
+            key_field_type_str = Some(ty);
+        }
+        let field_name_str = field_ident.to_string();
+        let field_type = &field.ty;
+        let ty_str = quote!(#field_type).to_string().replace(" ", "");
+
+        // get_field_any 为所有字段生成（包括 Vec<T> 等非基础类型）
+        get_field_any_arms.push(quote! {
+            #field_name_str => Some(Box::new(self.#field_ident.clone()) as Box<dyn ::std::any::Any + Send + Sync>),
+        });
+
+        let (variant, extract_expr, wrap_expr) = match ty_str.as_str() {
+            "bool" => ("Bool", quote! { if let ::huiyu_gui_common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Bool(self.#field_ident) }),
+            "i8" => ("I8", quote! { if let ::huiyu_gui_common::Value::I8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I8(self.#field_ident) }),
+            "i16" => ("I16", quote! { if let ::huiyu_gui_common::Value::I16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I16(self.#field_ident) }),
+            "i32" => ("I32", quote! { if let ::huiyu_gui_common::Value::I32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I32(self.#field_ident) }),
+            "i64" => ("I64", quote! { if let ::huiyu_gui_common::Value::I64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I64(self.#field_ident) }),
+            "i128" => ("I128", quote! { if let ::huiyu_gui_common::Value::I128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I128(self.#field_ident) }),
+            "isize" => ("ISize", quote! { if let ::huiyu_gui_common::Value::ISize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::ISize(self.#field_ident) }),
+            "u8" => ("U8", quote! { if let ::huiyu_gui_common::Value::U8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U8(self.#field_ident) }),
+            "u16" => ("U16", quote! { if let ::huiyu_gui_common::Value::U16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U16(self.#field_ident) }),
+            "u32" => ("U32", quote! { if let ::huiyu_gui_common::Value::U32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U32(self.#field_ident) }),
+            "u64" => ("U64", quote! { if let ::huiyu_gui_common::Value::U64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U64(self.#field_ident) }),
+            "u128" => ("U128", quote! { if let ::huiyu_gui_common::Value::U128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U128(self.#field_ident) }),
+            "usize" => ("USize", quote! { if let ::huiyu_gui_common::Value::USize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::USize(self.#field_ident) }),
+            "f32" => ("F32", quote! { if let ::huiyu_gui_common::Value::F32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F32(self.#field_ident) }),
+            "f64" => ("F64", quote! { if let ::huiyu_gui_common::Value::F64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F64(self.#field_ident) }),
+            "char" => ("Char", quote! { if let ::huiyu_gui_common::Value::Char(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Char(self.#field_ident) }),
+            "String" => ("String", quote! { if let ::huiyu_gui_common::Value::String(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::String(self.#field_ident.clone()) }),
+            _ => continue,
+        };
+
+        set_arms.push(quote! {
+            #field_name_str => { #extract_expr }
+        });
+        get_arms.push(quote! {
+            #field_name_str => Some(#wrap_expr),
+        });
+    }
+
+    let key_method = match (&key_field_ident, &key_field_type_str) {
+        (Some(ident), Some(ty_str)) => {
+            // 根据字段类型生成对应的 key() 方法
+            quote! {
+                pub fn key(&self) -> String {
+                    ::std::format!("{}", self.#ident)
+                }
+            }
+        }
+        _ => {
+            // 没有 #[key] 标记时不生成 key() 方法
+            quote! {}
+        }
+    };
+
+    // 注册 TreeItemData 类型转换函数（用于运行时 Box<dyn Any> -> Box<dyn TreeItemData> 转换）
+    let converter_fn_name = syn::Ident::new(
+        &format!("__register_tree_item_converter_{}", struct_name.to_string().to_lowercase()),
+        struct_name.span()
+    );
+
+    let expanded = quote! {
+        impl #struct_name {
+            pub fn set_field(&mut self, name: &str, value: ::huiyu_gui_common::Value) {
+                match name {
+                    #(#set_arms)*
+                    _ => {}
+                }
+            }
+
+            pub fn get_field(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+                match name {
+                    #(#get_arms)*
+                    _ => None,
+                }
+            }
+
+            #key_method
+
+            /// 将自身转换为 TreeItemData（如果类型支持）
+            /// 用于 #[view] 宏生成的 get_field_as_tree_items 方法
+            pub fn as_tree_item_data(&self) -> Option<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>> {
+                Some(Box::new(self.clone()) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+            }
+        }
+
+        #[::huiyu_gui_core::ctor::ctor]
+        fn #converter_fn_name() {
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_converter::<#struct_name>(
+                |any: Box<dyn ::std::any::Any + Send + Sync>| {
+                    if let Ok(concrete) = any.downcast::<#struct_name>() {
+                        Some(Box::new(*concrete) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册字段读取函数（用于 AnyTreeItemData 的 key/display_value）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_readers::<#struct_name>(
+                |any: &dyn ::std::any::Any| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::key(concrete))
+                    } else {
+                        None
+                    }
+                },
+                |any: &dyn ::std::any::Any| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::display_value(concrete))
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册通用字段读取函数（用于模板 {{field_name}} 插值）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_getter::<#struct_name>(
+                |any: &dyn ::std::any::Any, field_name: &str| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        ::huiyu_gui_core::component::widget::tree::TreeItemData::get_value(concrete, field_name)
+                    } else {
+                        None
+                    }
+                }
+            );
+            // 注册克隆函数（用于 AnyTreeItemData::clone_any 返回实际类型，而非 ArcAnyWrapper）
+            ::huiyu_gui_core::component::widget::tree::register_tree_item_clone_fn::<#struct_name>();
+            // 注册 Table 组件的字段读取函数和克隆函数
+            ::huiyu_gui_core::component::widget::table::register_table_item_field_getter::<#struct_name>(
+                |any: &dyn ::std::any::Any, field_name: &str| {
+                    if let Some(concrete) = any.downcast_ref::<#struct_name>() {
+                        ::huiyu_gui_core::component::widget::table::TableItemData::get_value(concrete, field_name)
+                    } else { None }
+                }
+            );
+            ::huiyu_gui_core::component::widget::table::register_table_item_clone_fn::<#struct_name>();
+        }
+
+        impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
+            fn get_field_value(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+                self.get_field(name)
+            }
+
+            fn get_field_any(&self, name: &str) -> Option<Box<dyn ::std::any::Any + Send + Sync>> {
+                match name {
+                    #(#get_field_any_arms)*
+                    _ => None,
+                }
+            }
+        }
+    };
+
+    expanded.into()
 }
 
 #[proc_macro_attribute]
@@ -154,7 +477,14 @@ fn find_view_attr_in_dir(dir: &Path, target_struct: &str) -> Option<String> {
     None
 }
 
-/// Parse source content to find `#[view("...")]` on a struct with the given name.
+/// 从源代码内容中解析指定结构体的 #[view("...")] 属性值
+/// 
+/// # 参数
+/// * `source` - Rust 源文件的内容
+/// * `target_struct` - 目标结构体名称
+/// 
+/// # 返回值
+/// 如果找到 view 属性则返回 UI 文件名，否则返回 None
 fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<String> {
     let file = syn::parse_file(source).ok()?;
 
@@ -172,8 +502,75 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
             }
         }
     }
-
     None
+}
+
+/// 从同一源文件中解析指定结构体的字段定义
+/// 
+/// # 参数
+/// * `struct_name` - 目标结构体的标识符
+/// 
+/// # 返回值
+/// 字段名和类型的元组列表
+fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type)> {
+    let manifest_dir = match std::env::var("CARGO_MANIFEST_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return Vec::new(),
+    };
+    let src_dir = Path::new(&manifest_dir).join("src");
+    
+    find_struct_fields_in_dir(&src_dir, &struct_name.to_string())
+}
+
+fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Type)> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let result = find_struct_fields_in_dir(&path, target_struct);
+            if !result.is_empty() {
+                return result;
+            }
+        } else if path.extension().map_or(false, |ext| ext == "rs") {
+            if let Ok(content) = fs::read_to_string(&path) {
+                let result = parse_struct_fields_from_source(&content, target_struct);
+                if !result.is_empty() {
+                    return result;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Ident, Type)> {
+    let file = match syn::parse_file(source) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+
+    for item in &file.items {
+        if let syn::Item::Struct(item_struct) = item {
+            if item_struct.ident != target_struct {
+                continue;
+            }
+            
+            let mut fields = Vec::new();
+            if let syn::Fields::Named(fields_named) = &item_struct.fields {
+                for field in &fields_named.named {
+                    if let Some(ident) = &field.ident {
+                        fields.push((ident.clone(), field.ty.clone()));
+                    }
+                }
+            }
+            return fields;
+        }
+    }
+    Vec::new()
 }
 
 /// Read and parse UI file, returning the content.
@@ -188,23 +585,191 @@ fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
     fs::read_to_string(&ui_path).map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))
 }
 
-/// Check if a method's parameters include an `&Event` argument.
-fn method_takes_event(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::Token![,]>) -> bool {
-    for arg in inputs.iter().skip(1) {
-        if let syn::FnArg::Typed(pat_type) = arg {
+/// 回调方法的参数模式
+enum CallbackParamMode {
+    /// 无额外参数: async fn handler(&mut self)
+    None,
+    /// 接收完整 Event: async fn handler(&mut self, &Event)
+    Event,
+    /// 自动提取参数: async fn handler(&mut self, index: usize, item_value: ItemValue<()>, ...)
+    Extracted(Vec<ExtractedParam>),
+}
+
+/// 从 Event 中提取的单个参数描述
+struct ExtractedParam {
+    name: Ident,
+    expr: proc_macro2::TokenStream,  // 从 __event 提取该参数的表达式
+}
+
+/// 分析回调方法签名，确定参数提取模式
+fn analyze_callback_params(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::Token![,]>) -> CallbackParamMode {
+    // 跳过 &self 参数
+    let args: Vec<_> = inputs.iter().skip(1).collect();
+
+    if args.is_empty() {
+        return CallbackParamMode::None;
+    }
+
+    // 检查是否是 (&Event) 模式
+    if args.len() == 1 {
+        if let syn::FnArg::Typed(pat_type) = &args[0] {
             let ty = &*pat_type.ty;
             if let Type::Reference(type_ref) = ty {
                 if let Type::Path(type_path) = &*type_ref.elem {
                     if let Some(seg) = type_path.path.segments.last() {
                         if seg.ident == "Event" {
-                            return true;
+                            return CallbackParamMode::Event;
                         }
                     }
                 }
             }
         }
     }
-    false
+
+    // 解析每个参数，生成从 Event 提取的表达式
+    let mut extracted = Vec::new();
+    for arg in &args {
+        if let syn::FnArg::Typed(pat_type) = arg {
+            let param_name = match &*pat_type.pat {
+                Pat::Ident(ident) => ident.ident.clone(),
+                _ => continue,
+            };
+            // 直接从 AST Type 节点判断参数类型（避免字符串丢失泛型参数）
+            let extract_expr = extract_callback_param_expr(&pat_type.ty);
+            extracted.push(ExtractedParam { name: param_name, expr: extract_expr });
+        }
+    }
+
+    if extracted.is_empty() {
+        CallbackParamMode::None
+    } else {
+        CallbackParamMode::Extracted(extracted)
+    }
+}
+
+/// 将 Type 转为字符串表示（用于匹配），保留泛型参数
+fn type_to_string(ty: &Type) -> String {
+    let mut s = String::new();
+    fn push_type(ty: &Type, s: &mut String) {
+        match ty {
+            Type::Path(p) => {
+                for (i, seg) in p.path.segments.iter().enumerate() {
+                    if !s.is_empty() { s.push_str(" :: "); }
+                    s.push_str(&seg.ident.to_string());
+                    // 保留泛型参数，如 ItemValue<Data> → ItemValue<Data>
+                    if !seg.arguments.is_empty() {
+                        let args = &seg.arguments;
+                        match args {
+                            syn::PathArguments::AngleBracketed(ab) => {
+                                s.push('<');
+                                for (j, arg) in ab.args.iter().enumerate() {
+                                    if j > 0 { s.push_str(", "); }
+                                    match arg {
+                                        syn::GenericArgument::Type(inner_ty) => {
+                                            push_type(inner_ty, s);
+                                        }
+                                        syn::GenericArgument::Lifetime(lt) => {
+                                            s.push('\'');
+                                            s.push_str(&lt.ident.to_string());
+                                        }
+                                        _ => { s.push('_'); }
+                                    }
+                                }
+                                s.push('>');
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Type::Reference(r) => {
+                s.push('&');
+                if r.lifetime.is_some() { s.push('\''); }
+                push_type(&r.elem, s);
+            }
+            _ => { s.push_str("_"); }
+        }
+    }
+    push_type(ty, &mut s);
+    s
+}
+
+/// 从回调参数的 AST Type 节点生成从 Event 提取参数值的表达式
+/// 直接操作 AST，避免字符串转换丢失泛型参数
+fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
+    let ty_str = type_to_string(ty);
+
+    // 检查基础类型
+    match ty_str.as_str() {
+        "usize" => return quote! { __event.item_index.unwrap_or(0) },
+        "u64" => return quote! { __event.item_index.unwrap_or(0) as u64 },
+        "i32" => return quote! { __event.item_index.unwrap_or(0) as i32 },
+        "i64" => return quote! { __event.item_index.unwrap_or(0) as i64 },
+        "String" | "&str" => return quote! { __event.item_data.clone().unwrap_or_default() },
+        "Option<usize>" => return quote! { __event.item_index },
+        "Option<String>" => return quote! { __event.item_data.clone() },
+        "Value" => return quote! {
+            __event.value.clone().unwrap_or_else(|| ::huiyu_gui_common::value::Value::String(__event.item_data.clone().unwrap_or_default()))
+        },
+        _ => {}
+    }
+
+    // 检查 ItemValue<T> — 直接从 AST 提取泛型 T
+    if let Type::Path(p) = ty {
+        if let Some(seg) = p.path.segments.last() {
+            if seg.ident == "ItemValue" {
+                if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner_ty)) = ab.args.first() {
+                        let inner_str = type_to_string(inner_ty);
+                        let is_primitive = matches!(
+                            inner_str.as_str(),
+                            "" | "()" | "usize" | "u64" | "i32" | "i64" | "u32" | "String"
+                        );
+                        if is_primitive {
+                            return quote! {
+                                ::huiyu_gui_common::value::ItemValue::Value(
+                                    ::huiyu_gui_common::value::Value::String(
+                                        __event.item_data.clone().unwrap_or_default()
+                                    )
+                                )
+                            };
+                        } else {
+                            // 结构体类型：直接使用 AST 中的 inner_ty（保留完整路径信息）
+                            return quote! {
+                                ::huiyu_gui_common::value::ItemValue::Struct(
+                                    __event.item_data_any.as_ref()
+                                        .and_then(|any| any.downcast_ref::<#inner_ty>())
+                                        .map(|v| v.clone())
+                                        .expect(&format!("Failed to downcast List data to {}", #inner_str))
+                                )
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 其他类型（裸结构体）：从 item_data_any downcast
+    quote! {
+        __event.item_data_any.as_ref()
+            .and_then(|any| any.downcast_ref::<#ty>())
+            .map(|v| v.clone())
+            .expect(&format!("Failed to downcast List data to {}", #ty_str))
+    }
+}
+
+/// 从泛型类型字符串中提取内部类型参数，如 "ItemValue<Data>" → "Data"
+fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
+    let prefix = format!("{} <", type_name);
+    let alt_prefix = format!("{}<", type_name);
+    if let Some(start) = ty_str.find(&prefix).or_else(|| ty_str.find(&alt_prefix)) {
+        let inner_start = start + prefix.len();
+        if let Some(end) = ty_str[inner_start..].rfind('>') {
+            return ty_str[inner_start..inner_start + end].trim().to_string();
+        }
+    }
+    String::new()
 }
 
 /// View macro: parses the UI file, generates struct + Default + helpers.
@@ -314,7 +879,13 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => {
+                    // Vec types are not parsed from UI bindings
+                }
+            }
+        } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
             quote! {
                 #field_name_str => {
                     self.#field_name = Some(value.to_string());
@@ -341,7 +912,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
-        if ty_str.contains("Option <") || ty_str.contains("Option<") {
+        if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => None,
+            }
+        } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
             quote! {
                 #field_name_str => self.#field_name.clone(),
             }
@@ -352,6 +927,51 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         } else {
             quote! {
                 #field_name_str => Some(self.#field_name.to_string()),
+            }
+        }
+    }).collect();
+
+    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+
+        // 提取 Vec<T> 中的 T 类型字符串
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        // 只有明确是 Option/Sel/Select 相关的 Vec 才调用 to_select_option()（Select 组件选项）
+        // 其他 Vec（如 List 数据结构体 Data/User 等）返回 None，避免编译错误
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if (ty_str.contains("Vec <") || ty_str.contains("Vec<"))
+            && (ty_str.contains("Vec < String >") || ty_str.contains("Vec<String>"))
+        {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .enumerate()
+                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else if is_select_option_type {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
             }
         }
     }).collect();
@@ -430,20 +1050,22 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Attribute macro for impl blocks that contain callback methods.
+/// view_impl 属性宏实现
 /// 
-/// Scans the UI file for @-prefixed attributes to collect handler names,
-/// then matches them against `#[callback]`-annotated methods in the impl block.
+/// 用于包含回调方法的 impl 块的属性宏。
+/// 扫描 UI 文件以收集 @ 前缀属性中的处理函数名称，
+/// 然后与 impl 块中标记了 #[callback] 的方法进行匹配。
 /// 
-/// - Methods marked with `#[callback]` are registered as callbacks
-/// - If the method signature has a `&Event` parameter, the event is passed
-/// - If the method signature has no extra parameters, no event is passed
-/// - Only handlers that exist in the UI file AND are marked with `#[callback]` are dispatched
+/// # 功能说明
+/// - 标记了 #[callback] 的方法会被注册为回调处理器
+/// - 如果方法签名包含 &Event 参数，事件对象会被传递给方法
+/// - 如果方法签名没有额外参数，则不传递事件对象
+/// - 只有同时存在于 UI 文件中和标记了 #[callback] 的方法才会被分发
 /// 
-/// The UI file path is automatically resolved from the `#[view("...")]` attribute
-/// on the struct definition in the same source file. No need to specify it again.
+/// UI 文件路径会自动从同一源文件中结构体的 #[view("...")] 属性解析，
+/// 无需再次指定。
 /// 
-/// Usage:
+/// # 使用示例
 /// ```ignore
 /// #[view("index.ui")]
 /// pub struct MyView { ... }
@@ -451,10 +1073,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// #[view_impl]
 /// impl MyView {
 ///     #[callback]
-///     pub async fn on_click(&mut self) { ... }  // no event
+///     pub async fn on_click(&mut self) { ... }  // 不接收事件
 ///     
 ///     #[callback]
-///     pub async fn on_change(&mut self, event: &Event) { ... }  // with event
+///     pub async fn on_change(&mut self, event: &Event) { ... }  // 接收事件
 /// }
 /// ```
 #[proc_macro_attribute]
@@ -487,6 +1109,128 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Resolve UI file path from the #[view("...")] attribute on the struct in the same source file
     let ui_file_name = resolve_view_ui_file(&struct_name);
     
+    // Parse struct fields from the same source file
+    let user_fields = parse_struct_fields(&struct_name);
+    
+    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+
+        // 提取 Vec<T> 中的 T 类型字符串
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        // 只有明确是 Option/Sel/Select 相关的 Vec 才调用 to_select_option()（Select 组件选项）
+        // 其他 Vec（如 List 数据结构体 Data/User 等）返回 None，避免编译错误
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if (ty_str.contains("Vec <") || ty_str.contains("Vec<"))
+            && (ty_str.contains("Vec < String >") || ty_str.contains("Vec<String>"))
+        {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .enumerate()
+                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else if is_select_option_type {
+            quote! {
+                #field_name_str => {
+                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                        .map(|item| item.to_select_option())
+                        .collect();
+                    Some(opts)
+                }
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
+            }
+        }
+    }).collect();
+
+    /// 为每个 Vec<T> 字段生成 get_field_as_any_vec 的 match arm
+    /// 跳过 Select 选项类型（OptionSel 等），它们走 get_select_options 路径
+    let get_any_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+
+        // 提取 Vec<T> 中的 T 类型字符串
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        // Select 选项类型跳过，走 get_select_options 路径
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if is_select_option_type {
+            // Select 选项类型，不生成 ListItemData 代码
+            quote! {
+                #field_name_str => None,
+            }
+        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => Some(self.#field_name.iter().cloned().map(|item| Box::new(item) as Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>).collect()),
+            }
+        } else {
+            quote! {
+                #field_name_str => None,
+            }
+        }
+    }).collect();
+
+    // 为所有字段生成 get_field_any 的 match arm（用于 Tree 等非 List 组件的数据绑定）
+    let get_field_any_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => Some(Box::new(self.#field_name.clone())),
+        }
+    }).collect();
+
+    // get_field_as_tree_items: 使用全局类型转换注册表
+    // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TreeItemData 列表
+    let get_tree_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => {
+                if let Some(any_val) = self.get_field_any(#field_name_str) {
+                    if let Some(items) = ::huiyu_gui_core::component::widget::tree::try_any_to_tree_items(any_val) {
+                        return Some(items);
+                    }
+                }
+                None
+            },
+        }
+    }).collect();
+
+    // get_field_as_table_items: 使用全局类型转换注册表
+    // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TableItemData 列表
+    let get_table_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+        let field_name_str = field_name.to_string();
+        quote! {
+            #field_name_str => {
+                if let Some(any_val) = self.get_field_any(#field_name_str) {
+                    if let Some(items) = ::huiyu_gui_core::component::widget::table::try_any_to_table_items(any_val) {
+                        return Some(items);
+                    }
+                }
+                None
+            },
+        }
+    }).collect();
+
     let ui_name_value = match ui_file_name {
         Some(ref ui_file) => ui_file.strip_suffix(".ui").unwrap_or(ui_file).to_string(),
         None => struct_name.to_string().to_lowercase(),
@@ -511,7 +1255,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Only include methods that are:
     // 1. Marked with #[callback]
     // 2. AND their name exists in the UI file's @-attributes (if UI file was readable)
-    let mut callback_methods: Vec<(Ident, bool)> = Vec::new();
+    let mut callback_methods: Vec<(Ident, CallbackParamMode)> = Vec::new();
     let mut lifecycle_methods: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for item in &mut impl_block.items {
@@ -546,25 +1290,44 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 let in_ui = ui_handlers.is_empty() || ui_handlers.contains(&method_name_str);
                 
                 if in_ui {
-                    let takes_event = method_takes_event(&method.sig.inputs);
-                    callback_methods.push((method.sig.ident.clone(), takes_event));
+                    let param_mode = analyze_callback_params(&method.sig.inputs);
+                    callback_methods.push((method.sig.ident.clone(), param_mode));
                 }
             }
         }
     }
 
-    let match_arms: Vec<_> = callback_methods.iter().map(|(method_name, takes_event)| {
+    let match_arms: Vec<_> = callback_methods.iter().map(|(method_name, param_mode)| {
         let handler_str = method_name.to_string();
-        if *takes_event {
-            quote! {
-                #handler_str => {
-                    self.#method_name(&__event).await;
+        match param_mode {
+            CallbackParamMode::None => {
+                quote! {
+                    #handler_str => {
+                        self.#method_name().await;
+                    }
                 }
             }
-        } else {
-            quote! {
-                #handler_str => {
-                    self.#method_name().await;
+            CallbackParamMode::Event => {
+                quote! {
+                    #handler_str => {
+                        self.#method_name(&__event).await;
+                    }
+                }
+            }
+            CallbackParamMode::Extracted(params) => {
+                // 生成参数绑定表达式
+                let bindings: Vec<_> = params.iter().map(|p| {
+                    let name = &p.name;
+                    let expr = &p.expr;
+                    quote! { let #name = #expr; }
+                }).collect();
+                // 生成参数名列表
+                let arg_names: Vec<_> = params.iter().map(|p| &p.name).collect();
+                quote! {
+                    #handler_str => {
+                        #(#bindings)*
+                        self.#method_name(#(#arg_names),*).await;
+                    }
                 }
             }
         }
@@ -651,6 +1414,41 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 self.get_field_inner(name)
             }
             
+            fn get_select_options(&self, name: &str) -> Option<Vec<::huiyu_gui_core::component::widget::select::SelectOption>> {
+                match name {
+                    #(#get_select_options_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>>> {
+                match name {
+                    #(#get_any_vec_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+                match name {
+                    #(#get_field_any_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>>> {
+                match name {
+                    #(#get_tree_items_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_as_table_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::table::TableItemData>>> {
+                match name {
+                    #(#get_table_items_arms)*
+                    _ => None,
+                }
+            }
+
             #on_create_impl
             #on_destroy_impl
             #on_update_impl

@@ -1,8 +1,19 @@
+//! 渲染工具函数模块
+//! 
+//! 提供基于 tiny-skia 的通用绘图辅助函数，
+//! 包括路径绘制、填充/描边处理和颜色样式转换等。
+
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Shader, Transform};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 
+/// 绘制路径（同时处理填充和描边）
+/// 
+/// # 参数
+/// * `pixmap_mut` - 可变的像素图引用
+/// * `path` - 要绘制的路径
+/// * `draw_attr` - 绘制属性（包含填充和描边设置）
 pub fn draw_path(pixmap_mut: &mut PixmapMut, path: &Path, draw_attr: &DrawAttr) {
     if let Some(fill_attr) = &draw_attr.fill_attr{
         draw_fill_path(pixmap_mut, path, fill_attr);

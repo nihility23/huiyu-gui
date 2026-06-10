@@ -1,3 +1,7 @@
+//! 状态栏模块
+//!
+//! 提供窗口底部状态栏组件，支持多面板布局、对齐方式和临时消息显示。
+
 use crate::component::widget::common::Alignment;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -8,9 +12,15 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use std::time::{Instant, Duration};
 
+/// 状态面板结构体
+///
+/// 表示状态栏中的一个信息面板，包含显示文本、宽度和对齐方式。
 pub struct StatusPanel {
+    /// 面板显示的内容文本
     pub content: String,
+    /// 面板的宽度（像素）
     pub width: f32,
+    /// 内容的对齐方式（左/中/右/拉伸）
     pub align: Alignment,
 }
 
@@ -29,14 +39,26 @@ impl StatusPanel {
     }
 }
 
+/// 状态栏结构体
+///
+/// 窗口底部的状态栏组件，可包含多个信息面板和临时提示消息。
+/// 支持面板分割、文本对齐、定时消息显示等功能。
 pub struct StatusBar {
+    /// 状态栏的 X 坐标位置
     pub x: f32,
+    /// 状态栏的 Y 坐标位置
     pub y: f32,
+    /// 状态栏的总宽度
     pub width: f32,
+    /// 状态栏的高度（默认 25 像素）
     pub height: f32,
+    /// 包含的状态面板列表
     pub panels: Vec<StatusPanel>,
+    /// 临时显示的消息（可选，用于提示信息）
     temporary_message: Option<String>,
+    /// 临时消息的超时时间点（可选）
     message_timeout: Option<Instant>,
+    /// 状态栏是否可见
     pub is_visible: bool,
 }
 

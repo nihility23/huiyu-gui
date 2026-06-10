@@ -1,3 +1,7 @@
+//! 组件工厂模块
+//! 提供视图注册、组件管理、事件处理和渲染的核心功能
+//! 是 UI 系统的中枢模块，负责协调视图、组件和渲染之间的关系
+
 use std::sync::Arc;
 use std::sync::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -19,30 +23,57 @@ use crate::event::{EventType, Event};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, info};
 
+/// 视图 ID 计数器（全局原子计数器）
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// 视图 ID 类型别名
 pub type ViewId = u64;
 
+/// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
-#[derive(Clone)]
+/// 视图信息结构体
+/// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
 pub struct ViewInfo {
+    /// 视图唯一标识符
     pub id: ViewId,
+    /// 视图类型名称
     pub view_name: String,
+    /// UI 布局名称
     pub ui_name: String,
+    /// 解析后的组件树
     pub components: Vec<Component>,
+    /// 布局计算结果列表
     pub layout_results: Vec<LayoutResult>,
+    /// 组件注册表
     pub widget_registry: Arc<Mutex<WidgetRegistry>>,
+    /// 视图的运行时引用
     pub view_ref: Option<ViewRef>,
+    /// 事件回调处理器映射表：(widget_id, event_type) -> handler_name
     pub callback_handlers: HashMap<(u64, EventType), String>,
+    /// 数据绑定映射：字段名 -> 组件 ID
     pub bindings: HashMap<String, u64>,
+    /// 选项绑定映射：字段名 -> 组件 ID（用于 Select/List 组件）
+    pub options_bindings: HashMap<String, u64>,
+    /// 保存 List 组件的数据（用于 resize 重建后恢复）
+    /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
+    pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
+    /// 保存 Tree 组件的数据（用于 resize 重建后恢复）
+    pub tree_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>>>,
+    /// 保存 Table 组件的数据（用于 resize 重建后恢复）
+    pub table_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>>>,
+    /// 是否已完成首次渲染
     pub first_render_done: bool,
+    /// 窗口宽度
     pub window_width: u32,
+    /// 窗口高度
     pub window_height: u32,
+    /// DPI 缩放因子
     pub dpi: f32,
 }
 
 impl ViewInfo {
+    /// 创建新的视图信息（基础版本，不包含视图引用）
     pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
         Self {
             id,
@@ -54,14 +85,18 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
+            options_bindings: HashMap::new(),
+            list_data_cache: HashMap::new(),
+            tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
             dpi: 96.0,
         }
     }
-    
-    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+
+    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
             view_name,
@@ -71,7 +106,11 @@ impl ViewInfo {
             widget_registry,
             view_ref: Some(view_ref),
             callback_handlers,
-            bindings: HashMap::new(),
+            bindings,
+            options_bindings,
+            list_data_cache: HashMap::new(),
+            tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -79,7 +118,7 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>) -> Self {
+    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
             view_name,
@@ -89,7 +128,11 @@ impl ViewInfo {
             widget_registry,
             view_ref: None,
             callback_handlers,
-            bindings: HashMap::new(),
+            bindings,
+            options_bindings,
+            list_data_cache: HashMap::new(),
+            tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -97,6 +140,7 @@ impl ViewInfo {
         }
     }
 
+    /// 创建仅包含绑定信息的视图信息
     pub fn with_bindings(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>) -> Self {
         Self {
             id,
@@ -108,6 +152,10 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers,
             bindings,
+            options_bindings: HashMap::new(),
+            list_data_cache: HashMap::new(),
+            tree_data_cache: HashMap::new(),
+            table_data_cache: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -148,13 +196,52 @@ impl ViewInfo {
     }
 }
 
+impl Clone for ViewInfo {
+    fn clone(&self) -> Self {
+        // Arc 廉价克隆，无需深拷贝
+        let list_data_cache = self.list_data_cache.iter()
+            .map(|(wid, items)| (*wid, items.clone()))
+            .collect();
+        let tree_data_cache = self.tree_data_cache.iter()
+            .map(|(wid, items)| (*wid, items.clone()))
+            .collect();
+        let table_data_cache = self.table_data_cache.iter()
+            .map(|(wid, items)| (*wid, items.clone()))
+            .collect();
+        Self {
+            id: self.id,
+            view_name: self.view_name.clone(),
+            ui_name: self.ui_name.clone(),
+            components: self.components.clone(),
+            layout_results: self.layout_results.clone(),
+            widget_registry: self.widget_registry.clone(),
+            view_ref: self.view_ref.clone(),
+            callback_handlers: self.callback_handlers.clone(),
+            bindings: self.bindings.clone(),
+            options_bindings: self.options_bindings.clone(),
+            list_data_cache,
+            tree_data_cache,
+            table_data_cache,
+            first_render_done: self.first_render_done,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            dpi: self.dpi,
+        }
+    }
+}
+
+/// 视图注册表结构体
+/// 管理所有已注册的视图，提供按 ID 或 UI 名称查找的功能
 #[derive(Clone)]
 pub struct ViewRegistry {
+    /// 视图 ID 到视图信息的映射
     views: HashMap<ViewId, ViewInfo>,
+    /// UI 名称到视图 ID 的映射（用于快速查找）
     ui_name_map: HashMap<String, ViewId>,
 }
 
 impl ViewRegistry {
+    /// 创建新的空视图注册表
     pub fn new() -> Self {
         Self {
             views: HashMap::new(),
@@ -182,6 +269,7 @@ impl ViewRegistry {
         self.views.get(&id)
     }
 
+    /// 根据 ID 获取视图信息的可变引用
     pub fn get_mut(&mut self, id: ViewId) -> Option<&mut ViewInfo> {
         self.views.get_mut(&id)
     }
@@ -205,12 +293,22 @@ impl ViewRegistry {
 
     pub async fn trigger_event_with_callback(&self, view_id: ViewId, event: Event) -> bool {
         if let Some(view_info) = self.views.get(&view_id) {
-            if let Some(handler_name) = view_info.get_callback_handler(event.widget_id, event.event_type) {
+            // 优先通过 (widget_id, event_type) 查找注册的回调
+            let mut handler_name: Option<String> = view_info.get_callback_handler(event.widget_id, event.event_type)
+                .map(|s| s.clone());
+            // 兜底：List 子组件点击时，handler 名存储在 event.value 中
+            if handler_name.is_none() {
+                if let Some(ref value) = event.value {
+                    if let Some(s) = value.as_str() {
+                        handler_name = Some(s.to_string());
+                    }
+                }
+            }
+
+            if let Some(handler_name) = handler_name {
                 if let Some(view_ref) = view_info.get_view_ref() {
                     let mut view = view_ref.lock().await;
-                    tracing::info!("Triggering {:?} handler '{}' for widget {} with value {:?}",
-                        event.event_type, handler_name, event.widget_id, event.value);
-                    view.handle_callback(handler_name, &event).await;
+                    view.handle_callback(&handler_name, &event).await;
                     return true;
                 }
             }
@@ -259,6 +357,7 @@ impl WidgetFactory {
         Arc::new(AsyncMutex::new(registry))
     }
 
+    /// 获取指定视图的运行时引用
     pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get(view_id).and_then(|v| v.get_view_ref())
@@ -294,6 +393,81 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 显示 Popup
+    /// 遍历所有 view 查找包含 Popup 的 widget_registry 并显示
+    pub fn show_popup_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(popup_id) = reg.find_popup_id() {
+                reg.show_popup(popup_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Popup
+    /// 遍历所有 view 查找包含 Popup 的 widget_registry 并隐藏
+    pub fn hide_popup_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(popup_id) = reg.find_popup_id() {
+                reg.hide_popup(popup_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 显示 Dialog
+    /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并显示
+    pub fn show_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(dialog_id) = reg.find_dialog_id() {
+                reg.show_dialog(dialog_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Dialog
+    /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并隐藏
+    pub fn hide_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(dialog_id) = reg.find_dialog_id() {
+                reg.hide_dialog(dialog_id);
+            }
+        }
+    }
+
+    /// 获取指定 view 中 Canvas 组件的可变引用，执行绘制操作并标记脏
+    pub fn update_canvas_by_ui_name<F>(_ui_name: &str, f: F)
+    where
+        F: FnOnce(&mut crate::component::widget::canvas::Canvas),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(canvas_id) = reg.find_canvas_id() {
+                if let Some(widget_ptr) = reg.get(canvas_id) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                            f(canvas);
+                        }
+                    }
+                }
+                reg.mark_dirty(canvas_id);
+                break; // 只更新第一个找到的 Canvas
+            }
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
@@ -318,16 +492,17 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
+        let mut options_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers);
+        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers, bindings, options_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -338,10 +513,234 @@ impl WidgetFactory {
         {
             let mut v = view_ref.lock().await;
             v.on_create().await;
+
+            // Sync options fields to Select widgets
+            let (options_bindings, widget_registry) = {
+                let registry = VIEW_REGISTRY.read().unwrap();
+                if let Some(view_info) = registry.get(view_id) {
+                    (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                } else {
+                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                }
+            };
+
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(options) = v.get_select_options(field_name) {
+                    tracing::debug!("get_select_options('{}') returned {} options for widget id={}", field_name, options.len(), widget_id);
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_select_options(*widget_id, options);
+                    tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    // 数据绑定：先尝试 List，失败则尝试 Tree
+                    let item_count = items.len();
+                    tracing::debug!("SYNC: field='{}' got {} items for widget={}", field_name, item_count, widget_id);
+
+                    // 保留原始数据用于缓存（Arc 包装）
+                    let cached_list: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> = items
+                        .into_iter()
+                        .map(|item| std::sync::Arc::from(item))
+                        .collect();
+
+                    // 重新读取用于设置数据
+                    let items_for_set = v.get_field_as_any_vec(field_name).unwrap_or_default();
+
+                    // 先尝试 List
+                    let mut reg = widget_registry.lock().unwrap();
+                    let list_ok = reg.set_list_data_any(*widget_id, items_for_set);
+                    drop(reg);
+
+                    if list_ok {
+                        // List 成功：缓存到 list_data_cache
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            let count = cached_list.len();
+                            vi.list_data_cache.insert(*widget_id, cached_list);
+                            tracing::debug!("SYNC: cached {} List items for widget={}", count, widget_id);
+                        }
+                    } else {
+                        // List 失败：尝试 Tree（从 Vec 数据转换）
+                        let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                            .map(|item| item.clone_any())
+                            .collect();
+                        let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = items_for_tree.iter()
+                            .map(|item| std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(item.clone_any())) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>)
+                            .collect();
+
+                        let mut reg = widget_registry.lock().unwrap();
+                        let tree_ok = reg.set_tree_data_any(*widget_id, tree_items);
+                        drop(reg);
+
+                        if tree_ok {
+                            let mut registry = VIEW_REGISTRY.write().unwrap();
+                            if let Some(vi) = registry.get_mut(view_id) {
+                                let count = tree_cached.len();
+                                vi.tree_data_cache.insert(*widget_id, tree_cached);
+                                tracing::debug!("SYNC: cached {} Tree items for widget={}", count, widget_id);
+                            }
+                        } else {
+                            tracing::debug!("SYNC: field='{}' data could not be set as List or Tree for widget={}", field_name, widget_id);
+                        }
+                    }
+                } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                    // 通过 get_field_as_tree_items 获取 TreeItemData 列表（能正确递归构建子树）
+                    tracing::debug!("SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={}", field_name, tree_items.len(), widget_id);
+
+                    // 缓存：用 AnyTreeItemData 包装以便 clone_any
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = tree_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_as_tree_items) for widget={} in register_view_with_box", widget_id);
+                        }
+                    } else {
+                        tracing::debug!("SYNC: field='{}' get_field_as_tree_items data could not be set as Tree for widget={}", field_name, widget_id);
+                    }
+                } else if let Some(table_items) = v.get_field_as_table_items(field_name) {
+                    // 尝试 Table 数据绑定
+                    tracing::debug!("SYNC: field='{}' got {} table items for widget={}", field_name, table_items.len(), widget_id);
+
+                    let table_cached: Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>> = table_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let table_ok = reg.set_table_data_from_items(*widget_id, table_items);
+                    drop(reg);
+
+                    if table_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.table_data_cache.insert(*widget_id, table_cached);
+                            tracing::debug!("SYNC: cached Table items for widget={}", widget_id);
+                        }
+                    }
+                } else if let Some(single_item) = v.get_field_any(field_name) {
+                    // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
+                    tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={}", field_name, widget_id);
+
+                    // 使用 from_tree_item_data 构造，这样能正确提取 children
+                    // single_item 是 Box<dyn Any>（内含 TreeData 等实现了 TreeItemData 的类型）
+                    // 先包装为 AnyTreeItemData，再转为 Box<dyn TreeItemData>
+                    let tree_item: Box<dyn crate::component::widget::tree::TreeItemData> =
+                        Box::new(crate::component::widget::tree::AnyTreeItemData::from_tree_item_data(
+                            Box::new(crate::component::widget::tree::AnyTreeItemData::new(single_item))
+                        ));
+
+                    // 缓存
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = vec![
+                        std::sync::Arc::from(tree_item.clone_box())
+                    ];
+
+                    // 构造 items 列表用于 set_data_from_items
+                    let tree_items: Vec<Box<dyn crate::component::widget::tree::TreeItemData>> = vec![tree_item];
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_any) for widget={} in register_view_with_box", widget_id);
+                        }
+                    } else {
+                        tracing::debug!("SYNC: field='{}' get_field_any data could not be set as Tree for widget={}", field_name, widget_id);
+                    }
+                } else {
+                    tracing::debug!("get_select_options('{}') / get_field_as_any_vec returned None for widget id={}", field_name, widget_id);
+                }
+            }
         }
         tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
         
         view_id
+    }
+
+    /// 从 View 读取数据并同步到 widget + 缓存（供 resize 重建后恢复，支持 List 和 Tree）
+    pub async fn sync_list_data_to_cache(view_id: ViewId) {
+        let (options_bindings, view_ref) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            if let Some(vi) = registry.get(view_id) {
+                (vi.options_bindings.clone(), vi.view_ref.clone())
+            } else {
+                return;
+            }
+        };
+
+        if let Some(vr) = view_ref {
+            let mut v = vr.lock().await;
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    // 先尝试同步到 List
+                    let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                    let registry = VIEW_REGISTRY.read().unwrap();
+                    let list_ok = if let Some(vi) = registry.get(view_id) {
+                        if let Ok(mut reg) = vi.widget_registry.lock() {
+                            reg.set_list_data_any(*widget_id, items_for_list)
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if list_ok {
+                        // List 缓存
+                        let cached: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> =
+                            v.get_field_as_any_vec(field_name).into_iter().flatten()
+                            .map(|item| std::sync::Arc::from(item))
+                            .collect();
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.list_data_cache.insert(*widget_id, cached);
+                        }
+                    } else {
+                        // 尝试同步到 Tree
+                        let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                        // 用于 set_tree_data_any
+                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                            .map(|item| item.clone_any())
+                            .collect();
+                        // 缓存：从原始 ListItemData 包装为 Arc<dyn TreeItemData>
+                        let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = items_for_tree.iter()
+                            .map(|item| std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(item.clone_any())) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>)
+                            .collect();
+
+                        let registry = VIEW_REGISTRY.read().unwrap();
+                        let tree_ok = if let Some(vi) = registry.get(view_id) {
+                            if let Ok(mut reg) = vi.widget_registry.lock() {
+                                // 重新构造 Any 数据用于设置（因为上面消耗了 tree_items）
+                                let items2: Vec<Box<dyn std::any::Any + Send + Sync>> = tree_cached.iter()
+                                    .map(|item| item.clone_any())
+                                    .collect();
+                                reg.set_tree_data_any(*widget_id, items2)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if tree_ok {
+                            let mut registry = VIEW_REGISTRY.write().unwrap();
+                            if let Some(vi) = registry.get_mut(view_id) {
+                                vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub async fn register_view_with_components(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
@@ -353,18 +752,19 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
+        let mut options_bindings = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = if let Some(vr) = view_ref {
-            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr, callback_handlers)
+        let view_info = if let Some(ref vr) = view_ref {
+            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr.clone(), callback_handlers, bindings, options_bindings)
         } else {
-            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers)
+            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers, bindings, options_bindings)
         };
         
         {
@@ -372,6 +772,82 @@ impl WidgetFactory {
             registry.register(view_info);
         }
         
+        // Sync options from view to Select widgets if view_ref is provided
+        if let Some(vr) = view_ref {
+            let v = vr.lock().await;
+            let (options_bindings, widget_registry) = {
+                let registry = VIEW_REGISTRY.read().unwrap();
+                if let Some(view_info) = registry.get(view_id) {
+                    (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                } else {
+                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                }
+            };
+            
+            for (field_name, widget_id) in &options_bindings {
+                if let Some(options) = v.get_select_options(field_name) {
+                    let mut reg = widget_registry.lock().unwrap();
+                    reg.set_select_options(*widget_id, options);
+                    tracing::debug!("Synced options for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
+                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                    // 先尝试 List
+                    let mut reg = widget_registry.lock().unwrap();
+                    let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                    if !reg.set_list_data_any(*widget_id, items_for_list) {
+                        // List 失败，尝试 Tree（从 Vec 数据转换）
+                        let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
+                            .into_iter()
+                            .map(|item| item.clone_any())
+                            .collect();
+                        drop(reg);
+                        let mut reg2 = widget_registry.lock().unwrap();
+                        reg2.set_tree_data_any(*widget_id, tree_items);
+                    }
+                    tracing::debug!("Synced data for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
+                } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                    // 通过 get_field_as_tree_items 获取 TreeItemData 列表（能正确递归构建子树）
+                    tracing::debug!("SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={} in register_view_with_components_and_view_ref", field_name, tree_items.len(), widget_id);
+
+                    let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = tree_items.iter()
+                        .map(|item| std::sync::Arc::from(item.clone_box()))
+                        .collect();
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_from_items(*widget_id, tree_items);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_as_tree_items) for widget={} in register_view_with_components_and_view_ref", widget_id);
+                        }
+                    }
+                } else if let Some(single_item) = v.get_field_any(field_name) {
+                    // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
+                    tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={} in register_view_with_components_and_view_ref", field_name, widget_id);
+
+                    let wrapped = std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(single_item)) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>;
+                    let tree_cached = vec![wrapped.clone()];
+                    let tree_items_for_set: Vec<Box<dyn std::any::Any + Send + Sync>> =
+                        vec![wrapped.clone_any()];
+
+                    let mut reg = widget_registry.lock().unwrap();
+                    let tree_ok = reg.set_tree_data_any(*widget_id, tree_items_for_set);
+                    drop(reg);
+
+                    if tree_ok {
+                        let mut registry = VIEW_REGISTRY.write().unwrap();
+                        if let Some(vi) = registry.get_mut(view_id) {
+                            vi.tree_data_cache.insert(*widget_id, tree_cached);
+                            tracing::debug!("SYNC: cached Tree items (from get_field_any) for widget={} in register_view_with_components_and_view_ref", widget_id);
+                        }
+                    }
+                }
+            }
+        }
+
         view_id
     }
 
@@ -384,13 +860,99 @@ impl WidgetFactory {
             let dpi = view_info.dpi;
             
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
+            
+            let select_states = widget_registry.get_all_select_states();
+            let select_options = widget_registry.get_all_select_options();
+            tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
+            
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
+            view_info.options_bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, dpi);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
+            
+            for (widget_id, selected_index) in select_states {
+                if widget_registry.set_select_selected_index(widget_id, selected_index) {
+                    tracing::debug!("Restored select widget {} selected_index to {}", widget_id, selected_index);
+                }
+            }
+            
+            for (widget_id, options) in select_options {
+                if widget_registry.set_select_options(widget_id, options) {
+                    tracing::debug!("Restored select options for widget id={}", widget_id);
+                }
+            }
+
+            // 重建后恢复数据
+            // 1. 从 view_ref 直接重新读取数据（最可靠，不依赖缓存）
+            if let Some(ref vr) = view_info.view_ref {
+                if let Ok(v) = vr.try_lock() {
+                    for (field_name, widget_id) in &view_info.options_bindings {
+                        if let Some(items) = v.get_field_as_any_vec(field_name) {
+                            let count = items.len();
+                            // 先尝试 List
+                            if !widget_registry.set_list_data_any(*widget_id, items) {
+                                // List 失败，尝试 Tree（从 Vec 数据转换）
+                                let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|item| item.clone_any())
+                                    .collect();
+                                widget_registry.set_tree_data_any(*widget_id, tree_items);
+                                tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
+                            } else {
+                                tracing::debug!("RE-SYNC: field='{}' got {} List items for widget={}", field_name, count, widget_id);
+                            }
+                        } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
+                            // 通过 get_field_as_tree_items 恢复（能正确递归构建子树）
+                            tracing::debug!("RE-SYNC: field='{}' got {} tree items via get_field_as_tree_items for widget={}", field_name, tree_items.len(), widget_id);
+                            widget_registry.set_tree_data_from_items(*widget_id, tree_items);
+                        } else if let Some(single_item) = v.get_field_any(field_name) {
+                            // 非 Vec 字段（如 tree_data: T）：通过 get_field_any 恢复
+                            let wrapped = std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(single_item)) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>;
+                            let tree_items_for_set: Vec<Box<dyn std::any::Any + Send + Sync>> =
+                                vec![wrapped.clone_any()];
+                            if widget_registry.set_tree_data_any(*widget_id, tree_items_for_set) {
+                                tracing::debug!("RE-SYNC: field='{}' restored Tree data via get_field_any for widget={}", field_name, widget_id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 从缓存恢复 List 数据（备选方案）
+            for (widget_id, items) in &view_info.list_data_cache {
+                let restored: Vec<Box<dyn crate::component::widget::list::ListItemData>> = items.iter()
+                    .map(|item| {
+                        let any = item.clone_any();
+                        Box::new(crate::component::widget::list::AnyListItemData::new(any)) as Box<dyn crate::component::widget::list::ListItemData>
+                    })
+                    .collect();
+                widget_registry.set_list_data_any(*widget_id, restored);
+                tracing::debug!("RESTORE: widget={} restored {} List items", widget_id, items.len());
+            }
+
+            // 3. 从缓存恢复 Tree 数据（使用 set_tree_data_from_items 保留实际类型，避免 AnyTreeItemData 包装导致 clone_any 返回 ArcAnyWrapper）
+            for (widget_id, items) in &view_info.tree_data_cache {
+                let restored: Vec<Box<dyn crate::component::widget::tree::TreeItemData>> = items.iter()
+                    .map(|item| item.clone_box())
+                    .collect();
+                widget_registry.set_tree_data_from_items(*widget_id, restored);
+                tracing::debug!("RESTORE: widget={} restored {} Tree items", widget_id, items.len());
+            }
+
+            // 4. 从缓存恢复 Table 数据
+            for (widget_id, items) in &view_info.table_data_cache {
+                let restored: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items.iter()
+                    .map(|item| item.clone_box())
+                    .collect();
+                widget_registry.set_table_data_from_items(*widget_id, restored);
+                tracing::debug!("RESTORE: widget={} restored {} Table items", widget_id, items.len());
+            }
+
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }
@@ -645,10 +1207,11 @@ impl WidgetFactory {
                 let mut callback_handlers = HashMap::new();
                 let mut bindings = HashMap::new();
                 let mut reverse_bindings = HashMap::new();
+                let mut options_bindings = HashMap::new();
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, 96.0);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -664,7 +1227,9 @@ impl WidgetFactory {
                     layout_results,
                     widget_registry,
                     view_ref.clone(),
-                    callback_handlers
+                    callback_handlers,
+                    bindings,
+                    options_bindings
                 );
                 
                 {
@@ -676,6 +1241,24 @@ impl WidgetFactory {
                 {
                     let mut v = view_ref.lock().await;
                     v.on_create().await;
+                    
+                    // Sync options fields to Select widgets
+                    let (options_bindings, widget_registry) = {
+                        let registry = VIEW_REGISTRY.read().unwrap();
+                        if let Some(view_info) = registry.get(new_view_id) {
+                            (view_info.options_bindings.clone(), view_info.widget_registry.clone())
+                        } else {
+                            (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                        }
+                    };
+                    
+                    for (field_name, widget_id) in &options_bindings {
+                        if let Some(options) = v.get_select_options(field_name) {
+                            let mut reg = widget_registry.lock().unwrap();
+                            reg.set_select_options(*widget_id, options);
+                            tracing::debug!("Synced options for field '{}' to widget id={}", field_name, widget_id);
+                        }
+                    }
                 }
                 tracing::debug!("on_create completed for view '{}' (id={})", view_name, new_view_id);
                 
@@ -704,19 +1287,51 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
         dpi: f32,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
                 }
+                continue;
+            }
+            
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
                 continue;
             }
             
             if let Some(widget) = create_widget(component, layout, dpi) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
+
+                // 自动注册可见的浮动组件到 Overlay 层
+                if component.tag == "Popup" || component.tag == "Dialog" {
+                    if let Some(widget_ptr) = registry.get(layout.id) {
+                        if let Ok(w) = widget_ptr.lock() {
+                            let should_register = if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
+                                popup.is_visible
+                            } else if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                                dialog.is_visible
+                            } else {
+                                false
+                            };
+                            drop(w);
+                            if should_register {
+                                if let Ok(mut w) = widget_ptr.lock() {
+                                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                                        let overlay = popup.create_overlay_entry(layout.id);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                                        let overlay = dialog.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             
             for (attr_name, attr_value) in &component.attributes {
@@ -731,24 +1346,30 @@ impl WidgetFactory {
                 }
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    bindings.insert(field_name.clone(), layout.id);
-                    reverse_bindings.insert(layout.id, field_name.clone());
-                    tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), layout.id);
+                        tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
+                    } else {
+                        bindings.insert(field_name.clone(), layout.id);
+                        reverse_bindings.insert(layout.id, field_name.clone());
+                        tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
+                    }
                 }
             }
             
             if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, dpi);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
             }
         }
     }
 
     fn render_widgets_recursive(
-        render: &mut dyn Render, 
-        components: &[Component], 
-        layout_results: &[LayoutResult], 
+        render: &mut dyn Render,
+        components: &[Component],
+        layout_results: &[LayoutResult],
         registry: &WidgetRegistry
     ) {
+        // 渲染所有普通组件（Select 不再需要特殊处理，下拉内容由 Overlay 层渲染）
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
@@ -756,24 +1377,26 @@ impl WidgetFactory {
                 }
                 continue;
             }
-            
-            tracing::debug!("Rendering component: {} at ({}, {}) size ({}, {})", 
-                           component.tag, layout.x, layout.y, layout.width, layout.height);
-            
+
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+                continue;
+            }
+
             if let Some(widget_ptr) = registry.get(layout.id) {
-                tracing::debug!("Found widget in registry for id={}", layout.id);
                 if let Ok(widget) = widget_ptr.lock() {
                     widget.render(render);
                 }
             } else {
-                tracing::debug!("Widget not in registry, using layout render for id={}", layout.id);
                 Self::render_layout_component(render, component, layout);
             }
-            
+
             if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }
+
+        // 最后渲染 Overlay 层（弹框/下拉等覆盖层，保证在最上层）
+        registry.render_overlays(render);
     }
 
     fn render_layout_component(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {

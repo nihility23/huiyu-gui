@@ -1,17 +1,46 @@
 use crate::shape::Shape;
 
+/// 渲染器 trait，定义图形渲染的核心抽象接口
 pub trait Render: Send + Sync {
+    /// 绘制指定形状到目标表面
     fn draw_shape(&mut self, shape: Shape);
-    
+
+    /// 调整渲染区域尺寸
     fn resize(&mut self, width: u32, height: u32);
-    
+
+    /// 设置缩放因子（用于高 DPI 适配等场景）
+    fn set_scale_factor(&mut self, scale_factor: f32);
+
+    /// 清除渲染内容
     fn clear(&mut self);
-    
+
+    /// 根据文本内容和字体大小计算文本宽度
     fn get_text_width(&self, text: &str, font_size: f32) -> f32;
-    
+
+    /// 将渲染结果写入像素缓冲区
     fn render_to_buffer(&mut self, buffer: &mut [u32]);
-    
+
+    /// 设置裁剪区域，后续绘制只在该矩形范围内可见
+    fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32);
+
+    /// 弹出裁剪区域，恢复之前的裁剪状态
+    fn pop_clip(&mut self);
+
+    /// 返回自身引用的 Any 类型，用于向下转型
     fn as_any(&self) -> &dyn std::any::Any;
-    
+
+    /// 返回可变自身引用的 Any 类型，用于向下转型
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+
+    /// 保存当前像素缓冲区为背景（用于 Overlay 渲染优化）
+    fn save_background(&mut self);
+
+    /// 恢复之前保存的背景像素缓冲区
+    fn restore_background(&mut self);
+
+    /// 是否已保存背景
+    fn has_saved_background(&self) -> bool;
+
+    /// 清除已保存的背景
+    fn clear_saved_background(&mut self);
 }

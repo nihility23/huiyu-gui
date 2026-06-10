@@ -1,3 +1,10 @@
+//! UI 模块
+//! 提供用户界面的核心功能，包括：
+//! - UI 构建器（builder）：解析和构建 UI 布局
+//! - 组件工厂（widget_factory）：管理视图和组件的注册、创建与渲染
+//! - 视图接口（view）：定义视图的生命周期回调
+//! - 热重载（hot_reload）：支持 UI 文件修改时自动重新加载
+
 pub mod builder;
 pub mod widget_factory;
 pub mod view;

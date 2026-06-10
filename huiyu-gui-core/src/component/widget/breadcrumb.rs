@@ -1,3 +1,6 @@
+//! 面包屑导航模块
+//! 提供面包屑导航组件，用于显示当前页面在层级结构中的位置，支持点击导航
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -5,12 +8,18 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 面包屑导航项结构体
+/// 表示导航路径中的一个节点，包含显示文本和可选的链接地址
 pub struct BreadcrumbItem {
+    /// 导航项的显示标签文本
     pub label: String,
+    /// 导航项关联的链接地址（可选）
     pub href: Option<String>,
 }
 
+/// 面包屑导航项的实现方法
 impl BreadcrumbItem {
+    /// 创建一个新的面包屑导航项
     pub fn new(label: &str, href: Option<&str>) -> Self {
         Self {
             label: label.to_string(),
@@ -19,14 +28,22 @@ impl BreadcrumbItem {
     }
 }
 
+/// 面包屑导航组件结构体
+/// 用于展示层级导航路径，帮助用户了解当前位置并提供快速导航
 pub struct Breadcrumb {
+    /// 组件的x坐标位置
     pub x: f32,
+    /// 组件的y坐标位置
     pub y: f32,
+    /// 导航项列表
     items: Vec<BreadcrumbItem>,
+    /// 导航项之间的分隔符（默认为"›"）
     separator: String,
 }
 
+/// 面包屑导航的核心功能实现
 impl Breadcrumb {
+    /// 创建一个新的面包屑导航实例
     pub fn new(x: f32, y: f32) -> Self {
         Self {
             x, y,
@@ -35,6 +52,7 @@ impl Breadcrumb {
         }
     }
 
+    /// 添加一个导航项到面包屑末尾
     pub fn add_item(&mut self, label: &str, href: Option<&str>) {
         self.items.push(BreadcrumbItem {
             label: label.to_string(),
@@ -42,16 +60,19 @@ impl Breadcrumb {
         });
     }
 
+    /// 批量添加多个导航项（仅包含标签，无链接）
     pub fn add_items(&mut self, items: Vec<&str>) {
         for (i, label) in items.iter().enumerate() {
             self.add_item(label, None);
         }
     }
 
+    /// 设置导航项之间的分隔符
     pub fn set_separator(&mut self, separator: &str) {
         self.separator = separator.to_string();
     }
 
+    /// 处理鼠标点击事件，返回被点击的导航项索引（如果有的话）
     pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<usize> {
         let mut x_offset = self.x;
         for (i, item) in self.items.iter().enumerate() {

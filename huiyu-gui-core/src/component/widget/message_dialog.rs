@@ -1,3 +1,6 @@
+//! 消息对话框模块
+//! 提供用于显示信息、警告、错误和成功消息的模态对话框组件
+
 use crate::component::widget::common::MessageType;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -8,27 +11,48 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 消息框结构体
+/// 用于向用户显示各种类型消息的模态对话框
 pub struct MessageBox {
+    /// 对话框的x坐标位置
     pub x: f32,
+    /// 对话框的y坐标位置
     pub y: f32,
+    /// 对话框的宽度
     pub width: f32,
+    /// 对话框的高度
     pub height: f32,
+    /// 对话框标题文本
     pub title: String,
+    /// 消息内容文本
     pub message: String,
+    /// 消息类型（决定图标和颜色）
     pub message_type: MessageType,
+    /// 对话框是否可见
     pub is_visible: bool,
+    /// 是否为模态对话框
     pub is_modal: bool,
+    /// 用户操作结果（可选）
     pub result: Option<MessageBoxResult>,
 }
 
+/// 消息框结果枚举
+/// 表示用户对消息框的操作响应
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MessageBoxResult {
+    /// 确认/确定
     Ok,
+    /// 取消
     Cancel,
+    /// 是
     Yes,
+    /// 否
     No,
+    /// 中止
     Abort,
+    /// 重试
     Retry,
+    /// 忽略
     Ignore,
 }
 

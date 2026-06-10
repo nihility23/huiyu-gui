@@ -1,3 +1,6 @@
+//! 布局容器控件模块
+//! 提供通用的布局容器组件，支持垂直布局、水平布局和盒式布局
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::render::Render;
@@ -9,21 +12,37 @@ use huiyu_gui_ui::style::unit::Unit;
 
 use crate::component::widget::Widget;
 
+/// 布局类型枚举
+/// 定义容器支持的三种布局模式
 pub enum LayoutType {
+    /// 垂直布局：子组件从上到下排列
     VLayout,
+    /// 水平布局：子组件从左到右排列
     HLayout,
+    /// 盒式布局：灵活的盒子模型布局
     BoxLayout,
 }
 
+/// 布局容器结构体
+/// 一个通用容器组件，用于组织和排列其他UI元素
 pub struct Layout {
+    /// 容器的x坐标位置
     pub x: f32,
+    /// 容器的y坐标位置
     pub y: f32,
+    /// 容器的宽度
     pub width: f32,
+    /// 容器的高度
     pub height: f32,
+    /// 布局类型（垂直/水平/盒式）
     pub layout_type: LayoutType,
+    /// 背景颜色（可选）
     pub background: Option<Color>,
+    /// 边框宽度（可选）
     pub border_width: Option<f32>,
+    /// 边框颜色（可选）
     pub border_color: Option<Color>,
+    /// 边框圆角半径（可选）
     pub border_radius: Option<f32>,
 }
 

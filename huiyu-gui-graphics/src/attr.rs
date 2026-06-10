@@ -14,19 +14,26 @@ pub struct DrawAttr{
     pub transform: Option<Transform>,
 }
 
+/// 描边属性，定义形状轮廓的绘制样式
 #[derive(Debug,Clone)]
 pub struct StrokeAttr{
+    /// 描边颜色样式
     pub color_style: ColorStyle,
+    /// 线条样式（实线/虚线等）
     pub line_style: LineStyle,
+    /// 线条宽度（像素）
     pub line_width: u32,
 }
 
+/// 填充属性，定义形状内部的填充样式
 #[derive(Debug,Clone)]
 pub struct FillAttr{
+    /// 填充颜色样式
     pub color_style: ColorStyle,
 }
 
 impl StrokeAttr {
+    /// 创建默认描边属性实例
     pub fn new() -> Self{
         Self{
             color_style: Default::default(),
@@ -79,16 +86,19 @@ impl DrawAttr {
         }
     }
 
+    /// 设置描边属性（链式调用）
     pub fn stroke_attr(mut self, stroke_attr: StrokeAttr) -> Self{
         self.stroke_attr = Some(stroke_attr);
         self
     }
 
+    /// 设置填充属性（链式调用）
     pub fn fill_attr(mut self, fill_attr: FillAttr) -> Self{
         self.fill_attr = Some(fill_attr);
         self
     }
 
+    /// 设置裁剪遮罩区域（链式调用）
     pub fn clip_mask(mut self, clip_mask: Rect) -> Self{
         self.clip_mask = Some(clip_mask);
         self

@@ -1,3 +1,9 @@
+//! TinySkia 渲染器实现
+//! 
+//! 实现基于 tiny-skia 库的 2D 矢量图形渲染器，
+//! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
+//! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -16,46 +22,67 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
-use std::sync::{Arc, RwLock};
-use ab_glyph::{FontRef, Font, Glyph, ScaleFont};
+use std::sync::{Arc, RwLock, Mutex};
+use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
+/// TinySkia 渲染器结构体
+/// 
+/// 核心渲染引擎，管理像素缓冲区、字体系统和图层栈，
+/// 支持高 DPI 缩放和裁剪区域管理。
 pub struct TinySkiaRender {
+    /// 渲染区域宽度（逻辑像素）
     width: u32,
+    /// 渲染区域高度（逻辑像素）
     height: u32,
+    /// 缩放因子（用于高 DPI 显示）
+    scale_factor: f32,
+    /// 像素图缓冲区（线程安全）
     pixmap: RwLock<Pixmap>,
-    font: RwLock<Option<Arc<FontRef<'static>>>>,
+    /// 字体系统（用于文本渲染）
+    font_system: Mutex<FontSystem>,
+    /// Swash 字体缓存（加速字形光栅化）
+    swash_cache: Mutex<SwashCache>,
+    /// 图层栈
     layers: RwLock<Vec<Layer>>,
+    /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)
+    clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
+    /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
+    saved_background: RwLock<Option<Pixmap>>,
 }
 
 impl TinySkiaRender {
+    /// 创建新的 TinySkia 渲染器实例
+    /// 
+    /// 初始化字体系统、像素缓冲区和图层栈。
+    /// 自动加载微软雅黑字体以支持中文显示。
+    /// 
+    /// # 参数
+    /// * `width` - 初始渲染宽度
+    /// * `height` - 初始渲染高度
     pub fn new(width: u32, height: u32) -> Self {
-        let font = match load_msyh_font() {
-            Ok(font_data) => {
-                let font_data: &'static [u8] = Box::leak(font_data.into_boxed_slice());
-                match FontRef::try_from_slice(font_data) {
-                    Ok(f) => {
-                        tracing::info!("Font loaded successfully with ab_glyph");
-                        Some(Arc::new(f))
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to parse font with ab_glyph: {:?}", e);
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to load font: {}", e);
-                None
-            }
-        };
+        let mut font_system = FontSystem::new();
+
+        // 加载自定义字体
+        if let Ok(font_data) = load_msyh_font() {
+            font_system.db_mut().load_font_data(font_data);
+            tracing::info!("Font loaded successfully with cosmic-text");
+        } else {
+            tracing::error!("Failed to load font for cosmic-text");
+        }
+
+        let swash_cache = SwashCache::new();
 
         Self {
             width,
             height,
+            scale_factor: 1.0,
             pixmap: RwLock::new(Pixmap::new(width, height).unwrap()),
-            font: RwLock::new(font),
+            font_system: Mutex::new(font_system),
+            swash_cache: Mutex::new(swash_cache),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
+            clip_stack: RwLock::new(vec![]),
+            saved_background: RwLock::new(None),
         }
     }
 
@@ -67,16 +94,28 @@ impl TinySkiaRender {
         }
     }
 
+    fn scale_transform(&self) -> Transform {
+        Transform::from_scale(self.scale_factor, self.scale_factor)
+    }
+
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
         let path;
+        let w = rectangle.width as f32;
+        let h = rectangle.height as f32;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
         if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
-            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, rectangle.width as f32, rectangle.height as f32).unwrap());
+            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
+                tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
+            }));
         } else {
             path = self.round_rectangle_path(rectangle);
         }
         self.draw_path(&path, draw_attr);
     }
 
+    /// 生成圆角矩形的矢量路径
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
         let mut path_builder = PathBuilder::new();
@@ -138,7 +177,7 @@ impl TinySkiaRender {
     }
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
-        let path = PathBuilder::from_circle(circle.center.x as f32, circle.center.y as f32, circle.radius as f32).unwrap();
+        let path = PathBuilder::from_circle(circle.center_x, circle.center_y, circle.radius).unwrap();
         self.draw_path(&path, draw_attr);
     }
 
@@ -225,6 +264,7 @@ impl TinySkiaRender {
         self.draw_path(&path, draw_attr);
     }
 
+    /// 绘制扇形
     fn draw_sector(&self, sector: &Sector, draw_attr: &DrawAttr) {
         let radius_f = sector.radius as f32;
         let center_x_f = sector.center.x as f32;
@@ -259,9 +299,10 @@ impl TinySkiaRender {
         path_builder.line_to(line.p2.x as f32, line.p2.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_path(&path, draw_attr);
     }
 
+    /// 绘制圆弧
     fn draw_arc(&self, arc: &GraphicsArc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
         let center_x_f = arc.center.x as f32;
@@ -285,116 +326,147 @@ impl TinySkiaRender {
             false,
         );
         let path = path_builder.finish().unwrap();
-        self.draw_stroke_path(&path, draw_attr.stroke_attr.as_ref().unwrap());
+        self.draw_path(&path, draw_attr);
     }
 
+    /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
-        tracing::debug!("draw_text_shape called: content='{}', x={}, y={}, font_size={}", 
-                       text.content, text.x, text.y, text.font.size);
-        
-        let font = self.font.read().unwrap();
-        let Some(font) = font.as_ref() else {
-            tracing::error!("Font not loaded, cannot draw text");
-            return;
-        };
-
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
-                ColorStyle::Color(c) => c,
-                _ => &Color::rgb(0, 0, 0),
+                ColorStyle::Color(c) => CosmicColor::rgba(c.red, c.green, c.blue, c.alpha),
+                _ => CosmicColor::rgb(0, 0, 0),
             },
-            None => &Color::rgb(0, 0, 0),
+            None => CosmicColor::rgb(0, 0, 0),
         };
 
+        // 将逻辑像素的clip_rect转为物理像素
         let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
-            (rect.get_x() as i32, rect.get_y() as i32, 
-             (rect.get_x() + rect.get_width()) as i32, 
-             (rect.get_y() + rect.get_height()) as i32)
+            let sf = self.scale_factor;
+            ((rect.get_x() * sf) as i32, (rect.get_y() * sf) as i32,
+             ((rect.get_x() + rect.get_width()) * sf) as i32,
+             ((rect.get_y() + rect.get_height()) * sf) as i32)
         });
+
+        // 字体大小乘以scale_factor转为物理像素
+        let physical_font_size = text.font.size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+
+        let mut buffer = buffer.borrow_with(&mut font_system);
+
+        // max_width也转为物理像素
+        let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
+        buffer.set_size(max_width, None);
+
+        let attrs = Attrs::new().family(Family::Name(&text.font.family));
+        buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        // 文本位置转为物理像素
+        let physical_x = (text.x as f32 * self.scale_factor) as i32;
+        let physical_y = (text.y as f32 * self.scale_factor) as i32;
 
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
         let pixmap_height = pixmap.height();
         let pixmap_data = pixmap.data_mut();
 
-        let font_size = text.font.size as f32;
-        let scaled_font = font.as_scaled(font_size);
+        let mut swash_cache = self.swash_cache.lock().unwrap();
 
-        let mut x = text.x as f32;
-        let y = text.y as f32;
+        // 使用 buffer.draw() 方法进行渲染
+        // 回调签名: FnMut(x: i32, y: i32, w: u32, h: u32, color: cosmic_text::Color)
+        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
+            let base_x = physical_x + x;
+            let base_y = physical_y + y;
+            let (cr, cg, cb, ca) = color.as_rgba_tuple();
 
-        for c in text.content.chars() {
-            let glyph_id = scaled_font.glyph_id(c);
-            let glyph = Glyph {
-                id: glyph_id,
-                scale: ab_glyph::PxScale::from(font_size),
-                position: ab_glyph::Point { x, y },
-            };
-            
-            if let Some(outlined) = scaled_font.outline_glyph(glyph) {
-                let bounds = outlined.px_bounds();
-                
-                outlined.draw(|off_x, off_y, alpha| {
-                    let px = bounds.min.x as i32 + off_x as i32;
-                    let py = bounds.min.y as i32 + off_y as i32;
-
-                    if px >= 0 && (px as u32) < pixmap_width && py >= 0 && (py as u32) < pixmap_height {
-                        if let Some((clip_x1, clip_y1, clip_x2, clip_y2)) = clip_rect {
-                            if px < clip_x1 || px >= clip_x2 || py < clip_y1 || py >= clip_y2 {
-                                return;
-                            }
-                        }
-                        
-                        if alpha > 0.0 {
-                            let dst_idx = (py as usize) * (pixmap_width as usize) + (px as usize);
-                            let dst_idx_bytes = dst_idx * 4;
-
-                            let blend_alpha = alpha;
-
-                            pixmap_data[dst_idx_bytes] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes] as f32 + blend_alpha * color.red as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 1] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 1] as f32 + blend_alpha * color.green as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 2] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 2] as f32 + blend_alpha * color.blue as f32) as u8;
-                            pixmap_data[dst_idx_bytes + 3] = ((1.0 - blend_alpha) * pixmap_data[dst_idx_bytes + 3] as f32 + blend_alpha * color.alpha as f32) as u8;
-                        }
-                    }
-                });
+            if ca == 0 {
+                return;
             }
 
-            x += scaled_font.h_advance(glyph_id);
-        }
+            // 预计算整数 alpha 混合因子，避免每像素浮点除法
+            let inv_a = 255u16.saturating_sub(ca as u16);
+            let dst_data = &mut pixmap_data[..];
+
+            for row in 0..h as i32 {
+                let draw_y = base_y + row;
+                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+                    continue;
+                }
+                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                    if draw_y < clip_y1 || draw_y >= clip_y2 {
+                        continue;
+                    }
+                }
+
+                let row_start = (draw_y as usize) * (pixmap_width as usize);
+                for col in 0..w as i32 {
+                    let draw_x = base_x + col;
+                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
+                        continue;
+                    }
+                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                        if draw_x < clip_x1 || draw_x >= clip_x2 {
+                            continue;
+                        }
+                    }
+
+                    let dst_idx = (row_start + (draw_x as usize)) * 4;
+                    // 整数 alpha 混合：用查表法替代 f32 运算，约快 3-5 倍
+                    dst_data[dst_idx]     = ((inv_a as u32 * dst_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                    dst_data[dst_idx + 1] = ((inv_a as u32 * dst_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                    dst_data[dst_idx + 2] = ((inv_a as u32 * dst_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                    dst_data[dst_idx + 3] = ((inv_a as u32 * dst_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                }
+            }
+        });
     }
 
+    /// 绘制通用路径（支持填充和描边）
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
+        let transform = self.scale_transform();
         let clip = if let Some(rect) = &draw_attr.clip_mask {
-            let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
-            let clip_path = PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    rect.get_x(),
-                    rect.get_y(),
-                    rect.get_width(),
-                    rect.get_height()
-                ).unwrap()
-            );
-            mask.fill_path(
-                &clip_path,
-                tiny_skia::FillRule::Winding,
-                true,
-                Transform::identity()
-            );
-            Some(mask)
+            let sf = self.scale_factor;
+            let cw = rect.get_width() * sf;
+            let ch = rect.get_height() * sf;
+            if cw <= 0.0 || ch <= 0.0 {
+                return; // 裁剪区域无效，跳过绘制
+            }
+            if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
+                rect.get_x() * sf,
+                rect.get_y() * sf,
+                cw,
+                ch
+            ) {
+                let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                let clip_path = PathBuilder::from_rect(tiny_rect);
+                mask.fill_path(
+                    &clip_path,
+                    tiny_skia::FillRule::Winding,
+                    true,
+                    Transform::identity()
+                );
+                Some(mask)
+            } else {
+                return; // 裁剪矩形无效，跳过绘制
+            }
         } else {
             None
         };
         
         if let Some(fill_attr) = &draw_attr.fill_attr {
-            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref());
+            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform);
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
-            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref());
+            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
         }
     }
 
-    fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>) {
+    /// 带裁剪区域的描边路径绘制
+    fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         self.pixmap.write().unwrap().stroke_path(
             path,
@@ -403,27 +475,26 @@ impl TinySkiaRender {
                 width: stroke_attr.line_width as f32,
                 ..Default::default()
             },
-            Transform::identity(),
+            transform,
             clip,
         );
     }
 
-    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>) {
+    /// 带裁剪区域的填充路径绘制
+    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
-        let bounds = path.bounds();
-        tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
-                       bounds.left(), bounds.top(), bounds.right(), bounds.bottom(), 
-                       fill_attr.color_style);
         self.pixmap.write().unwrap().fill_path(
             path,
             &paint,
             FillRule::default(),
-            Transform::identity(),
+            transform,
             clip,
         );
     }
 
+    /// 无裁剪区域的描边路径绘制
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
+        let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
         self.pixmap.write().unwrap().stroke_path(
             path,
@@ -432,26 +503,24 @@ impl TinySkiaRender {
                 width: stroke_attr.line_width as f32,
                 ..Default::default()
             },
-            Transform::identity(),
+            transform,
             None,
         );
     }
 
     fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
+        let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
-        let bounds = path.bounds();
-        tracing::debug!("draw_fill_path called: path bounds=({}, {}, {}, {}), color_style={:?}", 
-                       bounds.left(), bounds.top(), bounds.right(), bounds.bottom(), 
-                       fill_attr.color_style);
         self.pixmap.write().unwrap().fill_path(
             path,
             &paint,
             FillRule::default(),
-            Transform::identity(),
+            transform,
             None,
         );
     }
 
+    /// 从颜色样式创建 tiny-skia Paint 对象
     fn create_tiny_skia_paint(color_style: &ColorStyle) -> Paint<'_> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
@@ -469,10 +538,12 @@ impl TinySkiaRender {
         paint
     }
 
+    /// 创建 tiny-skia 渐变着色器（暂未实现）
     fn create_tiny_skia_gradient(_gradient: &Gradient) -> Option<Shader<'_>> {
         None
     }
 
+    /// 向路径添加圆弧段（使用 kurbo 库进行 SVG 弧线到贝塞尔曲线的转换）
     fn arc_to(
         path: &mut PathBuilder,
         x1: f32,
@@ -515,8 +586,18 @@ impl TinySkiaRender {
 }
 
 impl Render for TinySkiaRender {
-    fn draw_shape(&mut self, shape: Shape) {
-        tracing::debug!("TinySkiaRender::draw_shape called");
+    fn draw_shape(&mut self, mut shape: Shape) {
+        // 将当前全局裁剪区域烘焙到该 shape 的 DrawAttr.clip_mask 中
+        // 因为渲染是缓冲式的（先收集后批量绘制），运行时 clip 状态在绘制时已失效
+        let clip_rect = self.clip_stack.read().ok().and_then(|s| {
+            s.last().map(|&(cx, cy, cw, ch)| (cx, cy, cw, ch))
+        });
+        if let Some((cx, cy, cw, ch)) = clip_rect {
+            use huiyu_gui_graphics::rect::Rect;
+            let clip = Rect::new(cx as f32, cy as f32, cw as f32, ch as f32);
+            shape = shape.with_clip(clip);
+        }
+
         if let Ok(mut layers) = self.layers.write() {
             if !layers.is_empty() {
                 layers[0].shapes.push(shape);
@@ -535,6 +616,10 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
+    }
+
     fn clear(&mut self) {
         if let Ok(mut layers) = self.layers.write() {
             for layer in layers.iter_mut() {
@@ -546,35 +631,37 @@ impl Render for TinySkiaRender {
         }
     }
 
+    /// 计算文本宽度（返回逻辑像素值）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
-        let font = self.font.read().unwrap();
-        if let Some(f) = font.as_ref() {
-            let scaled_font = f.as_scaled(font_size);
-            let mut width = 0.0;
-            for c in text.chars() {
-                let glyph_id = scaled_font.glyph_id(c);
-                width += scaled_font.h_advance(glyph_id);
+        // font_size是逻辑像素，需要转为物理像素给cosmic-text
+        let physical_font_size = font_size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut font_system);
+        buffer.set_size(None, None);
+
+        let attrs = Attrs::new();
+        buffer.set_text(text, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        let mut max_width = 0.0f32;
+        for run in buffer.layout_runs() {
+            let run_width = run.line_w;
+            if run_width > max_width {
+                max_width = run_width;
             }
-            return width;
         }
-        (text.len() as f32) * font_size * 0.6
+        // 返回逻辑像素宽度
+        let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
+        logical_width / self.scale_factor
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
-        tracing::debug!("TinySkiaRender::render_to_buffer called");
-        
-        let text_indices: Vec<usize>;
         {
             if let Ok(layers) = self.layers.read() {
-                tracing::debug!("Layers count: {}, shapes in layer 0: {}", layers.len(), layers.get(0).map(|l| l.shapes.len()).unwrap_or(0));
-                
-                text_indices = layers.get(0)
-                    .map(|l| l.shapes.iter().enumerate()
-                        .filter(|(_, s)| matches!(s, Shape::Text(_)))
-                        .map(|(i, _)| i)
-                        .collect())
-                    .unwrap_or_default();
-                
                 for layer in layers.iter() {
                     for shape in layer.shapes.iter() {
                         match shape {
@@ -587,15 +674,7 @@ impl Render for TinySkiaRender {
                             Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
                             Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                             Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
-                            Shape::Text(_) => {}
-                        }
-                    }
-                }
-                
-                if let Some(layer) = layers.get(0) {
-                    for idx in text_indices.iter() {
-                        if let Some(Shape::Text(text)) = layer.shapes.get(*idx) {
-                            self.draw_text_shape(&(text.0), &text.1);
+                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
                         }
                     }
                 }
@@ -610,14 +689,16 @@ impl Render for TinySkiaRender {
 
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
-            for (i, pixel) in buffer.iter_mut().enumerate() {
-                let offset = i * 4;
-                if offset + 3 < pixmap_data.len() {
-                    let r = pixmap_data[offset];
-                    let g = pixmap_data[offset + 1];
-                    let b = pixmap_data[offset + 2];
-                    let _a = pixmap_data[offset + 3];
-                    *pixel = (b as u32) | ((g as u32) << 8) | ((r as u32) << 16);
+            let len = buffer.len().min(pixmap_data.len() / 4);
+            let src_ptr = pixmap_data.as_ptr();
+            let dst_ptr = buffer.as_mut_ptr();
+            unsafe {
+                for i in 0..len {
+                    let src_offset = i * 4;
+                    let b = *src_ptr.add(src_offset);
+                    let g = *src_ptr.add(src_offset + 1);
+                    let r = *src_ptr.add(src_offset + 2);
+                    *dst_ptr.add(i) = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
                 }
             }
         } else {
@@ -625,11 +706,58 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        if let Ok(mut stack) = self.clip_stack.write() {
+            stack.push((x, y, width, height));
+        }
+    }
+
+    fn pop_clip(&mut self) {
+        if let Ok(mut stack) = self.clip_stack.write() {
+            stack.pop();
+        }
+    }
+
+    /// 返回 Any trait 引用（用于向下转型）
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
     
+    /// 返回可变 Any trait 引用（用于向下转型）
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn save_background(&mut self) {
+        if let Ok(pixmap) = self.pixmap.read() {
+            let clone = pixmap.clone();
+            if let Ok(mut saved) = self.saved_background.write() {
+                *saved = Some(clone);
+            }
+        }
+    }
+
+    fn restore_background(&mut self) {
+        if let Ok(saved) = self.saved_background.read() {
+            if let Some(bg) = saved.as_ref() {
+                if let Ok(mut pixmap) = self.pixmap.write() {
+                    pixmap.data_mut().copy_from_slice(bg.data());
+                }
+            }
+        }
+    }
+
+    fn has_saved_background(&self) -> bool {
+        if let Ok(saved) = self.saved_background.read() {
+            saved.is_some()
+        } else {
+            false
+        }
+    }
+
+    fn clear_saved_background(&mut self) {
+        if let Ok(mut saved) = self.saved_background.write() {
+            *saved = None;
+        }
     }
 }

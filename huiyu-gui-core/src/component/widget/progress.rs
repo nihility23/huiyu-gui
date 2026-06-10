@@ -1,0 +1,282 @@
+//! 进度条控件模块
+//! 提供进度条组件，支持确定进度和不确定（动画）两种模式
+
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::common::LayoutDirection;
+
+/// 进度条状态枚举
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ProgressStatus {
+    /// 正常状态
+    Normal,
+    /// 成功状态
+    Success,
+    /// 警告状态
+    Warning,
+    /// 错误状态
+    Error,
+}
+
+/// 进度条控件结构体
+/// 用于显示操作进度的条形指示器
+pub struct Progress {
+    /// 控件的x坐标位置
+    pub x: f32,
+    /// 控件的y坐标位置
+    pub y: f32,
+    /// 控件的宽度
+    pub width: f32,
+    /// 控件的高度
+    pub height: f32,
+    /// 当前进度值
+    pub value: f32,
+    /// 最小值
+    pub min_value: f32,
+    /// 最大值
+    pub max_value: f32,
+    /// 进度条方向
+    pub orientation: LayoutDirection,
+    /// 是否显示百分比文本
+    pub show_percentage: bool,
+    /// 是否为不确定进度模式（动画滚动效果）
+    pub indeterminate: bool,
+    /// 不确定模式动画偏移量
+    pub indeterminate_offset: f32,
+    /// 进度条状态
+    pub status: ProgressStatus,
+    /// 进度条填充颜色（可选，覆盖默认状态颜色）
+    pub fill_color: Option<Color>,
+    /// 轨道背景颜色
+    pub track_color: Option<Color>,
+    /// 边框圆角半径
+    pub border_radius: f32,
+    /// 条形高度（当方向为水平时为条形高度，垂直时为条形宽度）
+    pub bar_thickness: f32,
+}
+
+impl Progress {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            value: 0.0,
+            min_value: 0.0,
+            max_value: 100.0,
+            orientation: LayoutDirection::Horizontal,
+            show_percentage: false,
+            indeterminate: false,
+            indeterminate_offset: 0.0,
+            status: ProgressStatus::Normal,
+            fill_color: None,
+            track_color: None,
+            border_radius: 0.0,
+            bar_thickness: 0.0, // 0 表示自动（使用控件高度/宽度）
+        }
+    }
+
+    pub fn set_range(&mut self, min: f32, max: f32) {
+        self.min_value = min;
+        self.max_value = max;
+        self.value = self.value.clamp(min, max);
+    }
+
+    pub fn set_value(&mut self, value: f32) {
+        self.value = value.clamp(self.min_value, self.max_value);
+    }
+
+    /// 获取百分比（0~100）
+    pub fn get_percentage(&self) -> f32 {
+        let range = self.max_value - self.min_value;
+        if range == 0.0 {
+            return 0.0;
+        }
+        (self.value - self.min_value) / range * 100.0
+    }
+
+    /// 推进不确定模式动画
+    pub fn tick(&mut self) {
+        if self.indeterminate {
+            self.indeterminate_offset += 2.0;
+            let max_offset = match self.orientation {
+                LayoutDirection::Horizontal => self.width,
+                LayoutDirection::Vertical => self.height,
+            };
+            if self.indeterminate_offset > max_offset {
+                self.indeterminate_offset = -max_offset * 0.4;
+            }
+        }
+    }
+
+    /// 获取当前状态对应的填充颜色
+    fn get_fill_color(&self) -> Color {
+        if let Some(color) = self.fill_color {
+            return color;
+        }
+        match self.status {
+            ProgressStatus::Normal => Color::rgb(100, 150, 250),
+            ProgressStatus::Success => Color::rgb(82, 196, 26),
+            ProgressStatus::Warning => Color::rgb(250, 173, 20),
+            ProgressStatus::Error => Color::rgb(245, 63, 63),
+        }
+    }
+
+    /// 获取轨道背景颜色
+    fn get_track_color(&self) -> Color {
+        self.track_color.unwrap_or(Color::rgb(40, 40, 45))
+    }
+}
+
+impl Progress {
+    pub fn render(&self, render: &mut dyn Render) {
+        let fill_color = self.get_fill_color();
+        let track_color = self.get_track_color();
+
+        match self.orientation {
+            LayoutDirection::Horizontal => self.render_horizontal(render, fill_color, track_color),
+            LayoutDirection::Vertical => self.render_vertical(render, fill_color, track_color),
+        }
+
+        // 绘制百分比文本
+        if self.show_percentage && !self.indeterminate {
+            let percentage = self.get_percentage();
+            let percent_text = format!("{:.0}%", percentage);
+            let text_x = self.x + self.width / 2.0 - 15.0;
+            let text_y = self.y + self.height / 2.0 + 5.0;
+            let text_color = Color::rgb(220, 220, 220);
+            let text_shape = Text::new(text_x as i32, text_y as i32, percent_text)
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
+        }
+    }
+
+    fn render_horizontal(&self, render: &mut dyn Render, fill_color: Color, track_color: Color) {
+        let bar_height = if self.bar_thickness > 0.0 {
+            self.bar_thickness
+        } else {
+            self.height
+        };
+        let bar_y = self.y + (self.height - bar_height) / 2.0;
+
+        // 绘制轨道背景
+        let track_rect = Rectangle::new(self.x as i32, bar_y as i32, self.width as i32, bar_height as i32);
+        let track_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
+
+        if self.indeterminate {
+            // 不确定模式：绘制滑动条
+            let slide_width = self.width * 0.3;
+            let slide_x = self.x + self.indeterminate_offset;
+            let slide_rect = Rectangle::new(
+                slide_x.max(self.x) as i32,
+                bar_y as i32,
+                slide_width as i32,
+                bar_height as i32,
+            );
+            let slide_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(slide_rect, slide_draw_attr)));
+        } else {
+            // 确定模式：根据百分比绘制填充
+            let percentage = self.get_percentage() / 100.0;
+            let fill_width = self.width * percentage;
+            if fill_width > 0.0 {
+                let fill_rect = Rectangle::new(
+                    self.x as i32,
+                    bar_y as i32,
+                    fill_width as i32,
+                    bar_height as i32,
+                );
+                let fill_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect, fill_draw_attr)));
+            }
+        }
+    }
+
+    fn render_vertical(&self, render: &mut dyn Render, fill_color: Color, track_color: Color) {
+        let bar_width = if self.bar_thickness > 0.0 {
+            self.bar_thickness
+        } else {
+            self.width
+        };
+        let bar_x = self.x + (self.width - bar_width) / 2.0;
+
+        // 绘制轨道背景
+        let track_rect = Rectangle::new(bar_x as i32, self.y as i32, bar_width as i32, self.height as i32);
+        let track_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
+
+        if self.indeterminate {
+            // 不确定模式：绘制滑动条
+            let slide_height = self.height * 0.3;
+            let slide_y = self.y + self.height - self.indeterminate_offset - slide_height;
+            let slide_rect = Rectangle::new(
+                bar_x as i32,
+                slide_y.max(self.y).min(self.y + self.height - slide_height) as i32,
+                bar_width as i32,
+                slide_height as i32,
+            );
+            let slide_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(slide_rect, slide_draw_attr)));
+        } else {
+            // 确定模式：根据百分比从底部向上填充
+            let percentage = self.get_percentage() / 100.0;
+            let fill_height = self.height * percentage;
+            if fill_height > 0.0 {
+                let fill_rect = Rectangle::new(
+                    bar_x as i32,
+                    (self.y + self.height - fill_height) as i32,
+                    bar_width as i32,
+                    fill_height as i32,
+                );
+                let fill_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect, fill_draw_attr)));
+            }
+        }
+    }
+}
+
+impl Widget for Progress {
+    fn render(&self, render: &mut dyn Render) {
+        Progress::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}

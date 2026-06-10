@@ -1,3 +1,6 @@
+//! 轮播图模块
+//! 提供轮播/走马灯组件，支持自动播放、手动切换、滑动操作等功能
+
 use std::time::Instant;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -8,11 +11,16 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+/// 轮播项结构体
+/// 表示轮播图中的一张幻灯片或内容项
 pub struct CarouselItem {
+    /// 轮播项的内容文本
     pub content: String,
 }
 
+/// 轮播项的实现方法
 impl CarouselItem {
+    /// 创建一个新的轮播项
     pub fn new(content: &str) -> Self {
         Self {
             content: content.to_string(),
@@ -20,23 +28,39 @@ impl CarouselItem {
     }
 }
 
+/// 轮播图组件结构体
+/// 支持自动播放、手动翻页、触摸滑动等交互方式的内容轮播组件
 pub struct Carousel {
+    /// 组件的x坐标位置
     pub x: f32,
+    /// 组件的y坐标位置
     pub y: f32,
+    /// 轮播图的宽度
     pub width: f32,
+    /// 轮播图的高度
     pub height: f32,
 
+    /// 轮播项列表
     items: Vec<CarouselItem>,
+    /// 当前显示的轮播项索引
     pub current_index: usize,
+    /// 是否启用自动播放
     pub autoplay: bool,
+    /// 自动播放间隔时间（毫秒）
     pub autoplay_interval: u64,
+    /// 上次自动播放的时间戳（私有）
     last_autoplay: Instant,
+    /// 切换动画进度（0.0-1.0）
     pub animation_progress: f32,
+    /// 是否正在执行切换动画
     pub is_animating: bool,
+    /// 滑动开始时的x坐标（用于检测滑动手势）
     swipe_start_x: Option<f32>,
 }
 
+/// 轮播图核心功能的实现
 impl Carousel {
+    /// 创建一个新的轮播图实例
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,

@@ -71,5 +71,5 @@ regex = "1.11.1"
 quote = "1.0.40"
 syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
 proc-macro2 = "1.0"
-ab_glyph = "0.2"
+cosmic-text = "0.14"
 notify = "8.0.0"

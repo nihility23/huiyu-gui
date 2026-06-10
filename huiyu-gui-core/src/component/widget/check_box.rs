@@ -35,10 +35,15 @@ fn parse_border_color(color: &str) -> huiyu_gui_ui::style::color::Color {
     }
 }
 
+/// 复选框尺寸枚举
+/// 定义复选框支持的三种预设尺寸
 #[derive(Debug, Clone, PartialEq)]
 pub enum CheckBoxSize {
+    /// 中等尺寸（默认）
     Medium,
+    /// 小尺寸
     Small,
+    /// 超小尺寸
     Mini,
 }
 
@@ -162,12 +167,14 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
 
+        let theme = crate::theme::get_theme();
+
         let bg_color = if self.checked {
-            Color::rgb(100, 150, 250)
+            theme.checkbox_checked_bg
         } else if self.is_hovered {
-            Color::rgb(70, 70, 80)
+            theme.checkbox_hover_bg
         } else {
-            Color::rgb(50, 50, 55)
+            theme.checkbox_unchecked_bg
         };
 
         let box_size = self.size.box_size();
@@ -188,11 +195,11 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
                 let border_color = if let Some(ref color) = self.border_color {
                     parse_border_color(color)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.border_focused_color
                 } else if self.is_hovered {
-                    Color::rgb(120, 120, 130)
+                    theme.checkbox_border_hover
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.checkbox_border_normal
                 };
                 
                 let border_draw_attr = DrawAttr::new()
@@ -210,11 +217,11 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
                 let border_color = if let Some(ref color) = self.border_color {
                     parse_border_color(color)
                 } else if self.is_focused {
-                    Color::rgb(100, 150, 250)
+                    theme.border_focused_color
                 } else if self.is_hovered {
-                    Color::rgb(120, 120, 130)
+                    theme.checkbox_border_hover
                 } else {
-                    Color::rgb(100, 100, 110)
+                    theme.checkbox_border_normal
                 };
                 let border_draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
@@ -231,7 +238,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         }
 
         if self.checked {
-            let check_color = Color::rgb(255, 255, 255);
+            let check_color = theme.checkbox_check_mark_color;
             let line_width = box_size * 0.08;
             
             let padding = box_size * 0.22;
@@ -271,8 +278,8 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             let text_x = self.x + box_size + 8.0;
             let font_size = self.font_size;
             let box_center_y = box_y + box_size / 2.0;
-            let text_y = box_center_y + font_size / 2.0 - 2.0;
-            let text_color = Color::rgb(220, 220, 220);
+            let text_y = box_center_y - font_size / 2.0;
+            let text_color = theme.checkbox_text_color;
             
             let weight = match self.font_weight.to_lowercase().as_str() {
                 "bold" => FontWeight::Bold,

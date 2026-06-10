@@ -17,7 +17,7 @@ repository = {workspace = true}
 [dependencies]
 tiny-skia = { workspace = true }
 kurbo = { workspace = true }
-ab_glyph = { workspace = true }
+cosmic-text = { workspace = true }
 tracing = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }

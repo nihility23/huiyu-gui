@@ -1,3 +1,8 @@
+//! 布局核心模块
+//! 
+//! 定义 LayoutCore 结构体和 WidgetBase trait，
+//! 提供组件的位置、尺寸、样式属性管理和几何计算功能。
+
 use crate::style::background::Background;
 use crate::style::border::Border;
 use crate::style::color::Color;
@@ -9,29 +14,53 @@ use crate::style::position::Position;
 use crate::style::radius::Radius;
 use crate::style::unit::Unit;
 
+/// 布局核心数据结构
+/// 
+/// 存储组件的所有布局相关属性，
+/// 包括位置、尺寸、边距、内边距、背景、边框等。
 #[derive(Clone)]
 pub struct LayoutCore {
+    /// 组件唯一标识符
     pub id: i64,
+    /// X 坐标位置
     pub x: f32,
+    /// Y 坐标位置
     pub y: f32,
+    /// 宽度
     pub width: f32,
+    /// 高度
     pub height: f32,
+    /// 最小宽度限制
     pub min_width: f32,
+    /// 最小高度限制
     pub min_height: f32,
+    /// 最大宽度限制
     pub max_width: f32,
+    /// 最大高度限制
     pub max_height: f32,
+    /// 内边距
     pub padding: Padding,
+    /// 外边距
     pub margin: Margin,
+    /// 背景样式（可选）
     pub background: Option<Background>,
+    /// 边框样式（可选）
     pub border: Option<Border>,
+    /// 内容对齐方式（可选）
     pub gravity: Option<Gravity>,
+    /// 布局对齐方式（可选）
     pub layout_gravity: Option<Gravity>,
+    /// 权重值（用于弹性布局）
     pub weight: f32,
+    /// 是否可见
     pub visible: bool,
+    /// 是否启用（可交互）
     pub enabled: bool,
+    /// 不透明度（0-255）
     pub opacity: u8,
 }
 
+/// LayoutCore 的默认实现
 impl Default for LayoutCore {
     fn default() -> Self {
         Self {
@@ -58,69 +87,88 @@ impl Default for LayoutCore {
     }
 }
 
+/// LayoutCore 的构造方法实现
 impl LayoutCore {
+    /// 使用默认值创建新的 LayoutCore 实例
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// 设置位置坐标（链式调用）
     pub fn with_position(mut self, x: f32, y: f32) -> Self {
         self.x = x;
         self.y = y;
         self
     }
 
+    /// 设置尺寸（链式调用）
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
         self.width = width;
         self.height = height;
         self
     }
 
+    /// 设置背景颜色（链式调用）
     pub fn with_background_color(mut self, color: Color) -> Self {
         self.background = Some(Background::Color(color));
         self
     }
 
+    /// 设置边框样式（链式调用）
     pub fn with_border(mut self, border: Border) -> Self {
         self.border = Some(border);
         self
     }
 
+    /// 设置内边距（链式调用）
     pub fn with_padding(mut self, padding: Padding) -> Self {
         self.padding = padding;
         self
     }
 
+    /// 设置外边距（链式调用）
     pub fn with_margin(mut self, margin: Margin) -> Self {
         self.margin = margin;
         self
     }
 
+    /// 设置可见性（链式调用）
     pub fn with_visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
     }
 
+    /// 设置启用状态（链式调用）
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
+    /// 设置不透明度（链式调用）
     pub fn with_opacity(mut self, opacity: u8) -> Self {
         self.opacity = opacity;
         self
     }
 
+    /// 获取矩形区域坐标 (x, y, width, height)
     pub fn get_rect(&self) -> (f32, f32, f32, f32) {
         (self.x, self.y, self.width, self.height)
     }
 
+    /// 检查点是否在组件区域内
     pub fn contains_point(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
     }
 }
 
+/// 组件基础 trait
+/// 
+/// 定义所有 UI 组件必须实现的基本接口，
+/// 提供对布局核心属性的统一访问方式。
 pub trait WidgetBase: Send {
+    /// 获取布局核心的不可变引用
     fn core(&self) -> &LayoutCore;
+    /// 获取布局核心的可变引用
     fn core_mut(&mut self) -> &mut LayoutCore;
 
     fn get_id(&self) -> i64 {

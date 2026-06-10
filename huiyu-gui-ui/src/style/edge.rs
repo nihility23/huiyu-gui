@@ -1,10 +1,22 @@
+//! 边缘/间距模块
+//! 
+/// 定义四边（上下左右）的数据结构，用于表示边距和内边距。
+
 use crate::style::unit::Unit;
 
+/// 边缘结构体
+/// 
+/// 表示四个方向的尺寸值（上、下、左、右），
+/// 常用于表示内边距、外边距等属性。
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Edge{
+    /// 左侧值
     pub left:Unit,
+    /// 右侧值
     pub right:Unit,
+    /// 顶部值
     pub top:Unit,
+    /// 底部值
     pub bottom:Unit,
 }
 
