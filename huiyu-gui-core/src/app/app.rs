@@ -465,6 +465,10 @@ impl Application {
                     view_info.window_width = logical_width as u32;
                     view_info.window_height = logical_height as u32;
                     view_info.dpi = scale_factor;
+                    {
+                        let mut reg = view_info.widget_registry.lock().unwrap();
+                        reg.set_window_size(logical_width as f32, logical_height as f32);
+                    }
                     let components = view_info.components.clone();
                     drop(view_reg);
                     drop(windows_read);
@@ -695,7 +699,11 @@ impl Application {
             if let Some(view) = WidgetFactory::create_view(&ui_name) {
                 debug!("View '{}' created successfully, ui_name: {}", ui_name, view.get_ui_name());
                 let ui_content = view.get_ui_content();
-                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+                let ui_name = view.get_ui_name().to_string();
+                let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+                if was_cached {
+                    debug!("load_ui: cache hit for '{}'", ui_name);
+                }
                 
                 if components.is_empty() || components[0].tag != "Window" {
                     panic!("start_view root must be Window tag, but found: {}", 
@@ -1036,6 +1044,10 @@ impl ApplicationHandler<UserEvent> for Application {
                                     view_info.dpi = new_scale;
                                     view_info.window_width = logical_width;
                                     view_info.window_height = logical_height;
+                                    {
+                                        let mut reg = view_info.widget_registry.lock().unwrap();
+                                        reg.set_window_size(logical_width as f32, logical_height as f32);
+                                    }
                                     view_info.components.clone()
                                 } else {
                                     tracing::warn!("View {} not found in registry", view_id);

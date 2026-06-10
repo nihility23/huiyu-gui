@@ -169,6 +169,13 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
 
         let theme = crate::theme::get_theme();
 
+        // 先填充整个 widget 区域的背景色，清除旧内容（增量渲染时避免残影）
+        let bg_clear_color = Color::rgba(30, 30, 35, 255);
+        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let clear_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
+
         let bg_color = if self.checked {
             theme.checkbox_checked_bg
         } else if self.is_hovered {

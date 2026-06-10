@@ -17,6 +17,7 @@ repository = {workspace = true}
 [dependencies]
 lazy_static = { workspace = true }
 lombok = { workspace = true }
+logos = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

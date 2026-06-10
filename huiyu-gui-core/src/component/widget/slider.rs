@@ -141,6 +141,18 @@ impl Slider {
         use huiyu_gui_ui::style::color::Color;
         use huiyu_gui_ui::style::color_style::ColorStyle;
 
+        // 先用背景色填充 Slider 区域及手柄溢出区域，清除旧内容（避免增量渲染时残影）
+        // 手柄宽16px，中心对齐滑块位置，左右各溢出8px
+        let handle_overflow = 8.0;
+        let bg_x = (self.x - handle_overflow).max(0.0) as i32;
+        let bg_y = self.y as i32;
+        let bg_w = (self.width + handle_overflow * 2.0) as i32;
+        let bg_h = self.height as i32;
+        let bg_color = Color::rgba(30, 30, 35, 255);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(bg_x, bg_y, bg_w, bg_h), bg_draw_attr)));
+
         let track_rect = match self.orientation {
             LayoutDirection::Horizontal => {
                 Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 3.0) as i32, self.width as i32, 6)
@@ -220,6 +232,13 @@ impl Slider {
                 LayoutDirection::Vertical => self.x + self.width + 10.0,
             };
             let text_y = self.y + self.height/2.0 + 5.0;
+
+            // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）
+            let text_bg = Rectangle::new(text_x as i32, self.y as i32, 40, self.height as i32);
+            let text_bg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(30, 30, 35, 255))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(text_bg, text_bg_draw_attr)));
+
             let text_color = Color::rgb(220, 220, 220);
             let text = Text::new(text_x as i32, text_y as i32, value_text);
             let text_draw_attr = DrawAttr::new()
@@ -259,4 +278,14 @@ impl Widget for Slider {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
+        Some(self)
+    }
+}
+
+impl crate::component::widget::widget_trait::Clickable for Slider {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
