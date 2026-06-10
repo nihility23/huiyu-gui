@@ -483,6 +483,27 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
                         }
+                        if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                            use crate::operation::clickable::Clickable;
+                            slider.handle_mouse_click(x, y);
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Change, *id).with_value(slider.value));
+                        }
+                        if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                            if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                let date_str = format!("{}-{}-{}", cy, cm, cd);
+                                events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                            } else {
+                                self.dirty_widgets.insert(*id);
+                            }
+                        }
+                        if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                            if let Some(idx) = collapse.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Change, *id).with_value(idx as f64));
+                            }
+                        }
                         if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                             let old_checked = checkbox.checked;
                             checkbox.toggle();
@@ -672,6 +693,14 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        use crate::operation::clickable::Clickable;
+                        slider.handle_mouse_release();
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
                         if let Some(selected_text) = input.end_drag_selection() {
@@ -714,6 +743,15 @@ impl WidgetRegistry {
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        slider.handle_mouse_move(x, y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_dragging {
                         any_dragging = true;
@@ -843,7 +881,32 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                
+
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    let was_hovered = slider.is_hovered;
+                    use crate::operation::hoverable::Hoverable;
+                    slider.handle_mouse_move(x, y);
+                    if was_hovered != slider.is_hovered {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                    let old_hovered = calendar.hovered_cell;
+                    calendar.handle_mouse_move(x, y);
+                    if old_hovered != calendar.hovered_cell {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                    let old_hovered = collapse.hovered_header;
+                    collapse.handle_mouse_move(x, y);
+                    if old_hovered != collapse.hovered_header {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     let was_hovered = button.is_hovered;
                     let (wx, wy) = (button.x, button.y);
@@ -1386,6 +1449,45 @@ impl WidgetRegistry {
             self.unregister_overlay(id);
         }
     }
+
+    /// 显示 Tooltip（注册 Overlay）
+    pub fn show_tooltip(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(tooltip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
+                    tooltip.window_width = self.window_width;
+                    tooltip.window_height = self.window_height;
+                    tooltip.is_visible = true;
+                    tooltip.show_timer = Some(std::time::Instant::now());
+                    tooltip.fade_in_progress = 0.0;
+                    tooltip.is_fading = true;
+                    overlay_entry = Some(tooltip.create_overlay_entry(id));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Tooltip（注销 Overlay）
+    pub fn hide_tooltip(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(tooltip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
+                    tooltip.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+        }
+    }
 }
 
 impl Default for WidgetRegistry {
@@ -1561,6 +1663,299 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
+        "Slider" => {
+            let mut slider = crate::component::widget::slider::Slider::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(min) = get_attr_float(component, "min") {
+                if let Some(max) = get_attr_float(component, "max") {
+                    slider.set_range(min, max);
+                }
+            }
+            if let Some(value) = get_attr_float(component, "value") {
+                slider.set_value(value);
+            }
+            if let Some(step) = get_attr_float(component, "step") {
+                slider.set_step(step);
+            }
+            if let Some(direction) = get_attr_string(component, "orientation") {
+                match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => slider.set_orientation(crate::component::widget::common::LayoutDirection::Vertical),
+                    _ => slider.set_orientation(crate::component::widget::common::LayoutDirection::Horizontal),
+                }
+            }
+            if let Some(show_value) = get_attr_bool(component, "show-value") {
+                slider.show_value = show_value;
+            }
+
+            tracing::debug!("Created Slider at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",
+                layout.x, layout.y, layout.width, layout.height, slider.value, slider.min_value, slider.max_value);
+            Some(Arc::new(Mutex::new(Box::new(slider) as Box<dyn Widget>)))
+        }
+        "Loading" => {
+            let mut loading = crate::component::widget::loading::Loading::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(size) = get_attr_string(component, "size") {
+                match size.to_lowercase().as_str() {
+                    "small" | "s" => loading.size = crate::component::widget::loading::LoadingSize::Small,
+                    "large" | "l" => loading.size = crate::component::widget::loading::LoadingSize::Large,
+                    _ => loading.size = crate::component::widget::loading::LoadingSize::Medium,
+                }
+            }
+            if let Some(text) = get_attr_string(component, "text") {
+                loading.set_text(&text);
+            }
+            if let Some(show_text) = get_attr_bool(component, "show-text") {
+                loading.show_text = show_text;
+            }
+            if let Some(color) = get_attr_color(component, "color") {
+                loading.set_color(color);
+            }
+
+            tracing::debug!("Created Loading at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(loading) as Box<dyn Widget>)))
+        }
+        "Progress" | "ProgressBar" => {
+            let mut progress = crate::component::widget::progress::Progress::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(min) = get_attr_float(component, "min") {
+                if let Some(max) = get_attr_float(component, "max") {
+                    progress.set_range(min, max);
+                }
+            }
+            if let Some(value) = get_attr_float(component, "value") {
+                progress.set_value(value);
+            }
+            if let Some(show_percentage) = get_attr_bool(component, "show-percentage") {
+                progress.show_percentage = show_percentage;
+            }
+            if let Some(indeterminate) = get_attr_bool(component, "indeterminate") {
+                progress.indeterminate = indeterminate;
+            }
+            if let Some(direction) = get_attr_string(component, "orientation") {
+                match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => progress.orientation = crate::component::widget::common::LayoutDirection::Vertical,
+                    _ => progress.orientation = crate::component::widget::common::LayoutDirection::Horizontal,
+                }
+            }
+            if let Some(status) = get_attr_string(component, "status") {
+                match status.to_lowercase().as_str() {
+                    "success" => progress.status = crate::component::widget::progress::ProgressStatus::Success,
+                    "warning" => progress.status = crate::component::widget::progress::ProgressStatus::Warning,
+                    "error" => progress.status = crate::component::widget::progress::ProgressStatus::Error,
+                    _ => progress.status = crate::component::widget::progress::ProgressStatus::Normal,
+                }
+            }
+            if let Some(color) = get_attr_color(component, "fill-color") {
+                progress.fill_color = Some(color);
+            }
+            if let Some(color) = get_attr_color(component, "track-color") {
+                progress.track_color = Some(color);
+            }
+            if let Some(thickness) = get_attr_float(component, "bar-thickness") {
+                progress.bar_thickness = thickness;
+            }
+
+            tracing::debug!("Created Progress at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",
+                layout.x, layout.y, layout.width, layout.height, progress.value, progress.min_value, progress.max_value);
+            Some(Arc::new(Mutex::new(Box::new(progress) as Box<dyn Widget>)))
+        }
+        "Notification" => {
+            let mut notification = crate::component::widget::notification::Notification::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(title) = get_attr_string(component, "title") {
+                notification.title = title;
+            }
+            if let Some(message) = get_attr_string(component, "message") {
+                notification.message = message;
+            }
+            if let Some(msg_type) = get_attr_string(component, "type") {
+                notification.message_type = match msg_type.to_lowercase().as_str() {
+                    "warning" | "warn" => crate::component::widget::common::MessageType::Warning,
+                    "error" | "err" => crate::component::widget::common::MessageType::Error,
+                    "success" | "ok" => crate::component::widget::common::MessageType::Success,
+                    _ => crate::component::widget::common::MessageType::Info,
+                };
+            }
+            if let Some(duration) = get_attr_float(component, "duration") {
+                notification.duration_ms = duration as u64;
+            }
+            if let Some(position) = get_attr_string(component, "position") {
+                notification.position = match position.to_lowercase().as_str() {
+                    "top-right" | "tr" => crate::component::widget::notification::NotificationPosition::TopRight,
+                    "bottom-right" | "br" => crate::component::widget::notification::NotificationPosition::BottomRight,
+                    "top-left" | "tl" => crate::component::widget::notification::NotificationPosition::TopLeft,
+                    "bottom-left" | "bl" => crate::component::widget::notification::NotificationPosition::BottomLeft,
+                    "top-center" | "tc" => crate::component::widget::notification::NotificationPosition::TopCenter,
+                    "bottom-center" | "bc" => crate::component::widget::notification::NotificationPosition::BottomCenter,
+                    _ => crate::component::widget::notification::NotificationPosition::TopRight,
+                };
+            }
+            if let Some(show_close) = get_attr_bool(component, "show-close") {
+                notification.show_close_button = show_close;
+            }
+            if let Some(visible) = get_attr_bool(component, "visible") {
+                notification.is_visible = visible;
+            }
+
+            tracing::debug!("Created Notification at ({}, {}) size ({}, {}), type={:?}, duration={}ms",
+                layout.x, layout.y, layout.width, layout.height, notification.message_type, notification.duration_ms);
+            Some(Arc::new(Mutex::new(Box::new(notification) as Box<dyn Widget>)))
+        }
+        "Divider" => {
+            let mut divider = crate::component::widget::divider::Divider::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(direction) = get_attr_string(component, "orientation") {
+                match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => divider.set_orientation(crate::component::widget::common::LayoutDirection::Vertical),
+                    _ => divider.set_orientation(crate::component::widget::common::LayoutDirection::Horizontal),
+                }
+            }
+            if let Some(style) = get_attr_string(component, "style") {
+                match style.to_lowercase().as_str() {
+                    "dashed" => divider.set_style(crate::component::widget::divider::DividerStyle::Dashed),
+                    "dotted" => divider.set_style(crate::component::widget::divider::DividerStyle::Dotted),
+                    _ => divider.set_style(crate::component::widget::divider::DividerStyle::Solid),
+                }
+            }
+            if let Some(color) = get_attr_color(component, "color") {
+                divider.set_color(color);
+            }
+            if let Some(thickness) = get_attr_float(component, "thickness") {
+                divider.set_thickness(thickness);
+            }
+            if let Some(margin) = get_attr_float(component, "margin") {
+                divider.set_margin(margin);
+            }
+            if let Some(text) = get_attr_string(component, "text") {
+                divider.set_text(&text);
+            }
+
+            tracing::debug!("Created Divider at ({}, {}) size ({}, {}), orientation={:?}",
+                layout.x, layout.y, layout.width, layout.height, divider.orientation);
+            Some(Arc::new(Mutex::new(Box::new(divider) as Box<dyn Widget>)))
+        }
+        "Tooltip" => {
+            let mut tooltip = crate::component::widget::tooltip::Tooltip::new();
+            tooltip.x = layout.x;
+            tooltip.y = layout.y;
+            tooltip.target_width = layout.width;
+            tooltip.target_height = layout.height;
+
+            if let Some(text) = get_attr_string(component, "text") {
+                tooltip.text = text;
+            }
+            if let Some(direction) = get_attr_string(component, "direction") {
+                tooltip.direction = crate::component::widget::tooltip::TooltipDirection::from_str(&direction);
+            }
+            if let Some(delay) = get_attr_float(component, "delay") {
+                tooltip.delay_ms = delay as u64;
+            }
+            if let Some(gap) = get_attr_float(component, "gap") {
+                tooltip.gap = gap;
+            }
+            if let Some(max_width) = get_attr_float(component, "max-width") {
+                tooltip.max_width = max_width;
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                tooltip.font_size = font_size;
+            }
+
+            tracing::debug!("Created Tooltip at ({}, {}) size ({}, {}), direction={:?}",
+                layout.x, layout.y, layout.width, layout.height, tooltip.direction);
+            Some(Arc::new(Mutex::new(Box::new(tooltip) as Box<dyn Widget>)))
+        }
+        "Calendar" => {
+            let mut calendar = crate::component::widget::calendar::Calendar::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(year) = get_attr_float(component, "year") {
+                calendar.year = year as i32;
+            }
+            if let Some(month) = get_attr_float(component, "month") {
+                calendar.month = month as u32;
+            }
+            if let Some(day) = get_attr_float(component, "selected-day") {
+                calendar.selected_day = Some(day as u32);
+            }
+            if let Some(first_day) = get_attr_float(component, "first-day-of-week") {
+                calendar.first_day_of_week = first_day as u32;
+            }
+
+            tracing::debug!("Created Calendar at ({}, {}) size ({}, {}), year={}, month={}",
+                layout.x, layout.y, layout.width, layout.height, calendar.year, calendar.month);
+            Some(Arc::new(Mutex::new(Box::new(calendar) as Box<dyn Widget>)))
+        }
+        "Collapse" => {
+            let mut collapse = crate::component::widget::collapse::Collapse::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(mode) = get_attr_string(component, "mode") {
+                collapse.mode = match mode.to_lowercase().as_str() {
+                    "accordion" => crate::component::widget::collapse::CollapseMode::Accordion,
+                    _ => crate::component::widget::collapse::CollapseMode::Multiple,
+                };
+            }
+            if let Some(header_height) = get_attr_float(component, "header-height") {
+                collapse.header_height = header_height;
+            }
+
+            // 解析子组件作为面板项
+            for child in &component.children {
+                if child.tag == "CollapseItem" || child.tag == "Item" {
+                    let title = child.attributes.get("title")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let content = child.attributes.get("content")
+                        .or(child.attributes.get("text"))
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let expanded = child.attributes.get("expanded")
+                        .and_then(|v| match v {
+                            AttrValue::Bool(b) => Some(*b),
+                            AttrValue::String(s) => Some(s == "true"),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+                    let disabled = child.attributes.get("disabled")
+                        .and_then(|v| match v {
+                            AttrValue::Bool(b) => Some(*b),
+                            AttrValue::String(s) => Some(s == "true"),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+
+                    collapse.items.push(crate::component::widget::collapse::CollapseItem {
+                        title,
+                        content,
+                        is_expanded: expanded,
+                        disabled,
+                    });
+                }
+            }
+
+            tracing::debug!("Created Collapse at ({}, {}) size ({}, {}), items={}, mode={:?}",
+                layout.x, layout.y, layout.width, layout.height, collapse.items.len(), collapse.mode);
+            Some(Arc::new(Mutex::new(Box::new(collapse) as Box<dyn Widget>)))
         }
         "VLayout" => {
             let mut layout = crate::component::widget::layout::Layout::new(

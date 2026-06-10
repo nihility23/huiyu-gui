@@ -125,6 +125,7 @@ impl<'a> Tokenizer<'a> {
                 }
                 '#' => {
                     self.chars.next();
+                    // 尝试解析颜色值：# 后跟3位或6位十六进制数字
                     let mut color = String::from("#");
                     for _ in 0..6 {
                         if let Some(&c) = self.chars.peek() {
@@ -146,7 +147,14 @@ impl<'a> Tokenizer<'a> {
                         }
                         return Some(Token::Color(expanded));
                     } else {
-                        panic!("Invalid color format: {}", color);
+                        // 不是有效的颜色值，视为注释：跳过到行尾
+                        while let Some(&c) = self.chars.peek() {
+                            if c == '\n' {
+                                break;
+                            }
+                            self.chars.next();
+                        }
+                        continue;
                     }
                 }
                 '0'..='9' => {
@@ -173,6 +181,22 @@ impl<'a> Tokenizer<'a> {
                     }
                     let num: f32 = num_str.parse().unwrap_or(0.0);
                     return Some(Token::Number(num));
+                }
+                '/' => {
+                    self.chars.next();
+                    if let Some(&'/') = self.chars.peek() {
+                        // // 注释：跳过到行尾
+                        self.chars.next();
+                        while let Some(&c) = self.chars.peek() {
+                            if c == '\n' {
+                                break;
+                            }
+                            self.chars.next();
+                        }
+                        continue;
+                    } else {
+                        panic!("Unexpected character: /");
+                    }
                 }
                 _ if c.is_ascii_alphabetic() || c == '@' || c == '$' => {
                     let mut ident = String::new();

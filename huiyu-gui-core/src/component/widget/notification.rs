@@ -1,0 +1,299 @@
+//! 通知提示控件模块
+//! 提供自动消失的通知消息组件，支持多种消息类型和位置
+
+use crate::component::widget::common::MessageType;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
+use std::time::{Duration, Instant};
+
+/// 通知位置枚举
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum NotificationPosition {
+    /// 右上角
+    TopRight,
+    /// 右下角
+    BottomRight,
+    /// 左上角
+    TopLeft,
+    /// 左下角
+    BottomLeft,
+    /// 顶部居中
+    TopCenter,
+    /// 底部居中
+    BottomCenter,
+}
+
+/// 通知控件结构体
+/// 用于显示自动消失的提示消息，支持多种消息类型和淡出动画
+pub struct Notification {
+    /// 控件的x坐标位置
+    pub x: f32,
+    /// 控件的y坐标位置
+    pub y: f32,
+    /// 控件的宽度
+    pub width: f32,
+    /// 控件的高度
+    pub height: f32,
+    /// 通知标题
+    pub title: String,
+    /// 通知内容
+    pub message: String,
+    /// 消息类型
+    pub message_type: MessageType,
+    /// 是否可见
+    pub is_visible: bool,
+    /// 自动关闭延迟（毫秒），0 表示不自动关闭
+    pub duration_ms: u64,
+    /// 显示时间戳
+    show_time: Option<Instant>,
+    /// 淡出进度（0.0=完全可见，1.0=完全透明）
+    fade_out_progress: f32,
+    /// 是否正在淡出
+    is_fading_out: bool,
+    /// 淡出动画持续时间（毫秒）
+    fade_out_duration_ms: u64,
+    /// 通知位置
+    pub position: NotificationPosition,
+    /// 是否显示关闭按钮
+    pub show_close_button: bool,
+}
+
+impl Notification {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            title: String::new(),
+            message: String::new(),
+            message_type: MessageType::Info,
+            is_visible: false,
+            duration_ms: 3000,
+            show_time: None,
+            fade_out_progress: 0.0,
+            is_fading_out: false,
+            fade_out_duration_ms: 300,
+            position: NotificationPosition::TopRight,
+            show_close_button: true,
+        }
+    }
+
+    /// 显示通知
+    pub fn show(&mut self) {
+        self.is_visible = true;
+        self.show_time = Some(Instant::now());
+        self.fade_out_progress = 0.0;
+        self.is_fading_out = false;
+    }
+
+    /// 显示带内容的通知
+    pub fn show_with(&mut self, title: &str, message: &str, msg_type: MessageType) {
+        self.title = title.to_string();
+        self.message = message.to_string();
+        self.message_type = msg_type;
+        self.show();
+    }
+
+    /// 隐藏通知
+    pub fn hide(&mut self) {
+        self.is_visible = false;
+        self.show_time = None;
+        self.fade_out_progress = 0.0;
+        self.is_fading_out = false;
+    }
+
+    /// 开始淡出动画
+    pub fn start_fade_out(&mut self) {
+        self.is_fading_out = true;
+        self.fade_out_progress = 0.0;
+    }
+
+    /// 更新通知状态（检查自动关闭和淡出动画）
+    /// 返回 true 表示通知已完全消失
+    pub fn update(&mut self) -> bool {
+        if !self.is_visible {
+            return true;
+        }
+
+        // 检查是否需要开始淡出
+        if !self.is_fading_out && self.duration_ms > 0 {
+            if let Some(show_time) = self.show_time {
+                if Instant::now() >= show_time + Duration::from_millis(self.duration_ms) {
+                    self.start_fade_out();
+                }
+            }
+        }
+
+        // 更新淡出动画
+        if self.is_fading_out {
+            let fade_step = 1.0 / (self.fade_out_duration_ms as f32 / 16.0);
+            self.fade_out_progress += fade_step;
+            if self.fade_out_progress >= 1.0 {
+                self.hide();
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// 获取当前透明度
+    fn get_opacity(&self) -> f32 {
+        1.0 - self.fade_out_progress
+    }
+
+    /// 获取消息类型对应的主题色
+    fn get_theme_color(&self) -> Color {
+        match self.message_type {
+            MessageType::Info => Color::rgb(100, 150, 250),
+            MessageType::Warning => Color::rgb(250, 173, 20),
+            MessageType::Error => Color::rgb(245, 63, 63),
+            MessageType::Success => Color::rgb(82, 196, 26),
+        }
+    }
+
+    /// 获取消息类型对应的图标
+    fn get_icon(&self) -> &str {
+        match self.message_type {
+            MessageType::Info => "i",
+            MessageType::Warning => "!",
+            MessageType::Error => "x",
+            MessageType::Success => "ok",
+        }
+    }
+
+    /// 检测关闭按钮是否被点击
+    pub fn is_close_button_clicked(&self, mx: f32, my: f32) -> bool {
+        if !self.show_close_button || !self.is_visible {
+            return false;
+        }
+        let btn_x = self.x + self.width - 24.0;
+        let btn_y = self.y + 4.0;
+        let btn_size = 20.0;
+        mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size
+    }
+}
+
+impl Notification {
+    pub fn render(&self, render: &mut dyn Render) {
+        if !self.is_visible {
+            return;
+        }
+
+        let opacity = self.get_opacity();
+        let alpha = (opacity * 255.0) as u8;
+        let theme_color = self.get_theme_color();
+
+        // 绘制背景
+        let bg_color = Color::rgba(50, 50, 55, alpha);
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        // 绘制左侧主题色条
+        let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let strip_rect = Rectangle::new(self.x as i32, self.y as i32, 4, self.height as i32);
+        let strip_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
+
+        // 绘制边框
+        let border_color = Color::rgba(80, 80, 90, alpha);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        let border_width = 1;
+        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - 1.0) as i32, self.width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(self.x as i32, self.y as i32, border_width, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((self.x + self.width - 1.0) as i32, self.y as i32, border_width, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        // 绘制图标
+        let icon = self.get_icon();
+        let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let icon_text = Text::new((self.x + 14.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, icon.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let icon_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+
+        // 绘制标题
+        if !self.title.is_empty() {
+            let title_color = Color::rgba(230, 230, 230, alpha);
+            let title_text = Text::new((self.x + 36.0) as i32, (self.y + 18.0) as i32, self.title.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let title_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+        }
+
+        // 绘制消息内容
+        if !self.message.is_empty() {
+            let msg_color = Color::rgba(180, 180, 190, alpha);
+            let msg_y = if self.title.is_empty() {
+                self.y + self.height / 2.0 + 5.0
+            } else {
+                self.y + 36.0
+            };
+            let msg_text = Text::new((self.x + 36.0) as i32, msg_y as i32, self.message.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let msg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
+        }
+
+        // 绘制关闭按钮
+        if self.show_close_button {
+            let close_color = Color::rgba(160, 160, 170, alpha);
+            let close_text = Text::new(
+                (self.x + self.width - 20.0) as i32,
+                (self.y + self.height / 2.0 + 5.0) as i32,
+                "x".to_string(),
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let close_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+        }
+    }
+}
+
+impl Widget for Notification {
+    fn render(&self, render: &mut dyn Render) {
+        Notification::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}

@@ -1,0 +1,283 @@
+Window {
+    title: "Huiyu GUI Zoo - All Components"
+    width: 1000px
+    height: 800px
+    VLayout {
+        width: match_parent
+        height: match_parent
+        padding: 10px
+        background-color: #1e1e23
+        space: 8px
+
+        # Row 1: Button / Label / Input
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            Button {
+                text: "Button"
+                width: 100px
+                height: 36px
+                @click: "on_button_click"
+            }
+            Label {
+                text: "Label Label"
+                font-size: 14px
+                color: #e0e0e0
+                width: 120px
+                height: 36px
+                h-align: center
+                v-align: center
+            }
+            Input {
+                width: 200px
+                height: 36px
+                font-size: 14px
+                placeholder: "Input placeholder"
+                @change: "on_input_change"
+            }
+        }
+
+        # Row 2: CheckBox / Switch / Radio
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            CheckBox {
+                text: "CheckBox"
+                width: 120px
+                height: 36px
+                @change: "on_checkbox_change"
+            }
+            Switch {
+                width: 60px
+                height: 36px
+                @change: "on_switch_change"
+            }
+            RadioGroup {
+                width: 200px
+                height: 36px
+                spacing: 20px
+                Radio {
+                    label: "Option A"
+                    value: 1
+                }
+                Radio {
+                    label: "Option B"
+                    value: 2
+                }
+            }
+        }
+
+        # Row 3: Slider / Progress / Loading
+        HLayout {
+            width: match_parent
+            height: 50px
+            space: 8px
+            Slider {
+                width: 200px
+                height: 40px
+                min: 0
+                max: 100
+                value: 50
+                show-value: true
+                @change: "on_slider_change"
+            }
+            Progress {
+                width: 200px
+                height: 20px
+                value: 60
+                min: 0
+                max: 100
+                show-percentage: true
+            }
+            Loading {
+                width: 60px
+                height: 50px
+                size: medium
+                show-text: false
+            }
+        }
+
+        # Row 4: Select / Divider
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            Select {
+                width: 180px
+                height: 36px
+                font-size: 14px
+                options: {{options}}
+                @change: "on_select_change"
+            }
+            Divider {
+                width: 200px
+                height: 20px
+                orientation: vertical
+                style: dashed
+            }
+        }
+
+        # Tab area
+        Tab {
+            width: match_parent
+            height: 0
+            weight: 1
+            TabPage {
+                title: "Calendar"
+                Calendar {
+                    width: 320px
+                    height: 280px
+                }
+            }
+            TabPage {
+                title: "Collapse"
+                Collapse {
+                    width: match_parent
+                    height: match_parent
+                    mode: accordion
+                    CollapseItem {
+                        title: "Panel 1 - Introduction"
+                        content: "This is the content of panel 1. It demonstrates the collapse component."
+                        expanded: true
+                    }
+                    CollapseItem {
+                        title: "Panel 2 - Features"
+                        content: "Supports accordion mode and multiple mode. With arrow indicators."
+                    }
+                    CollapseItem {
+                        title: "Panel 3 - Usage"
+                        content: "Click the header to expand or collapse the panel."
+                    }
+                }
+            }
+            TabPage {
+                title: "List & Tree"
+                HLayout {
+                    width: match_parent
+                    height: match_parent
+                    List {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        data: {{data}}
+                        ListItemLayout {
+                            HLayout {
+                                height: 40px
+                                width: match_parent
+                                Label {
+                                    text: $index
+                                    height: match_parent
+                                    width: 60px
+                                }
+                                Button {
+                                    text: "Click"
+                                    height: match_parent
+                                    width: match_parent
+                                    @click: "click_list_item"
+                                }
+                            }
+                        }
+                    }
+                    Tree {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        checkable: true
+                        data: {{tree_data}}
+                        @click: "click_tree_item"
+                    }
+                }
+            }
+            TabPage {
+                title: "Notification"
+                VLayout {
+                    width: match_parent
+                    height: match_parent
+                    space: 8px
+                    HLayout {
+                        width: match_parent
+                        height: wrap_content
+                        space: 8px
+                        Button {
+                            text: "Info"
+                            width: 80px
+                            height: 36px
+                            @click: "notify_info"
+                        }
+                        Button {
+                            text: "Warning"
+                            width: 80px
+                            height: 36px
+                            @click: "notify_warning"
+                        }
+                        Button {
+                            text: "Error"
+                            width: 80px
+                            height: 36px
+                            @click: "notify_error"
+                        }
+                        Button {
+                            text: "Success"
+                            width: 80px
+                            height: 36px
+                            @click: "notify_success"
+                        }
+                    }
+                    Notification {
+                        x: 600
+                        y: 20
+                        width: 300
+                        height: 60
+                        title: "Info"
+                        message: "This is an info notification"
+                        type: info
+                        duration: 3000
+                        visible: false
+                    }
+                }
+            }
+        }
+
+        # Bottom: Dialog / Popup
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            Button {
+                text: "Show Dialog"
+                width: 120px
+                height: 36px
+                @click: "show_dialog"
+            }
+            Button {
+                text: "Show Popup"
+                width: 120px
+                height: 36px
+                @click: "show_popup"
+            }
+        }
+
+        Popup {
+            x: 300
+            y: 200
+            width: 280
+            height: 160
+            content: "This is a popup panel. Click outside to close."
+            shadow: true
+            close-on-click-outside: true
+            visible: false
+        }
+        Dialog {
+            x: 300
+            y: 200
+            width: 360
+            height: 240
+            title: "Dialog Title"
+            content: "This is a modal dialog with all components demo."
+            modal: true
+            visible: false
+        }
+    }
+}

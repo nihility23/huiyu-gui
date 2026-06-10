@@ -2,9 +2,11 @@
 //! 提供滑块/滑动条组件，支持水平/垂直方向、步进值调整和数值显示
 
 use super::common::LayoutDirection;
+use crate::component::widget::widget_trait::Widget;
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
 
 /// 滑块控件结构体
 /// 用于在指定范围内选择数值的交互式滑块组件
@@ -224,5 +226,37 @@ impl Slider {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
+    }
+}
+
+impl Widget for Slider {
+    fn render(&self, render: &mut dyn Render) {
+        Slider::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }

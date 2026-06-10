@@ -1,0 +1,543 @@
+//! 日历控件模块
+//! 提供日历组件，支持月份切换、日期选择和日期范围高亮
+
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
+
+/// 星期标题行
+const WEEKDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+
+/// 日历控件结构体
+/// 提供月视图日历，支持日期选择和月份前后切换
+pub struct Calendar {
+    /// 控件的x坐标位置
+    pub x: f32,
+    /// 控件的y坐标位置
+    pub y: f32,
+    /// 控件的宽度
+    pub width: f32,
+    /// 控件的高度
+    pub height: f32,
+    /// 当前显示的年份
+    pub year: i32,
+    /// 当前显示的月份（1-12）
+    pub month: u32,
+    /// 选中的日期（日，1-31），None 表示未选中
+    pub selected_day: Option<u32>,
+    /// 今天的年份
+    pub today_year: i32,
+    /// 今天的月份（1-12）
+    pub today_month: u32,
+    /// 今天的日期
+    pub today_day: u32,
+    /// 星期起始日（0=周日，1=周一）
+    pub first_day_of_week: u32,
+    /// 头部高度
+    pub header_height: f32,
+    /// 星期标题行高度
+    pub weekday_height: f32,
+    /// 日期单元格高度
+    pub cell_height: f32,
+    /// 头部背景颜色
+    pub header_bg_color: Color,
+    /// 星期标题背景颜色
+    pub weekday_bg_color: Color,
+    /// 日期单元格背景颜色
+    pub cell_bg_color: Color,
+    /// 悬停日期单元格背景颜色
+    pub cell_hover_bg_color: Color,
+    /// 选中日期背景颜色
+    pub selected_bg_color: Color,
+    /// 今天日期背景颜色
+    pub today_bg_color: Color,
+    /// 头部文字颜色
+    pub header_text_color: Color,
+    /// 星期标题文字颜色
+    pub weekday_text_color: Color,
+    /// 日期文字颜色
+    pub day_text_color: Color,
+    /// 非当月日期文字颜色
+    pub other_month_text_color: Color,
+    /// 选中日期文字颜色
+    pub selected_text_color: Color,
+    /// 今天日期文字颜色
+    pub today_text_color: Color,
+    /// 鼠标悬停的日期单元格索引（0-41）
+    pub hovered_cell: Option<usize>,
+    /// 边框圆角半径
+    pub border_radius: f32,
+}
+
+impl Calendar {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        let (today_year, today_month, today_day) = Self::today();
+
+        Self {
+            x, y, width, height,
+            year: today_year,
+            month: today_month,
+            selected_day: None,
+            today_year,
+            today_month,
+            today_day,
+            first_day_of_week: 0, // 周日开始
+            header_height: 36.0,
+            weekday_height: 28.0,
+            cell_height: 0.0, // 自动计算
+            header_bg_color: Color::rgb(55, 55, 65),
+            weekday_bg_color: Color::rgb(50, 50, 58),
+            cell_bg_color: Color::rgb(45, 45, 52),
+            cell_hover_bg_color: Color::rgb(60, 60, 72),
+            selected_bg_color: Color::rgb(100, 150, 250),
+            today_bg_color: Color::rgb(80, 120, 200),
+            header_text_color: Color::rgb(230, 230, 235),
+            weekday_text_color: Color::rgb(160, 160, 175),
+            day_text_color: Color::rgb(210, 210, 220),
+            other_month_text_color: Color::rgb(90, 90, 100),
+            selected_text_color: Color::rgb(255, 255, 255),
+            today_text_color: Color::rgb(255, 255, 255),
+            hovered_cell: None,
+            border_radius: 0.0,
+        }
+    }
+
+    /// 获取今天的日期
+    fn today() -> (i32, u32, u32) {
+        // 使用简单方式获取当前日期
+        let now = std::time::SystemTime::now();
+        let duration = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let secs = duration.as_secs();
+        // 简单计算：从1970-01-01开始
+        let days = secs / 86400;
+        let (y, m, d) = Self::days_to_date(days as i32);
+        (y, m, d)
+    }
+
+    /// 将自1970-01-01以来的天数转换为年月日
+    fn days_to_date(days: i32) -> (i32, u32, u32) {
+        let mut y = 1970;
+        let mut remaining = days;
+
+        loop {
+            let days_in_year = if Self::is_leap_year(y) { 366 } else { 365 };
+            if remaining < days_in_year {
+                break;
+            }
+            remaining -= days_in_year;
+            y += 1;
+        }
+
+        let leap = Self::is_leap_year(y);
+        let month_days = [
+            31, if leap { 29 } else { 28 }, 31, 30, 31, 30,
+            31, 31, 30, 31, 30, 31,
+        ];
+
+        let mut m = 0u32;
+        for &md in &month_days {
+            if remaining < md {
+                break;
+            }
+            remaining -= md;
+            m += 1;
+        }
+
+        (y, m + 1, (remaining + 1) as u32)
+    }
+
+    /// 判断是否闰年
+    fn is_leap_year(year: i32) -> bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    }
+
+    /// 获取指定月份的天数
+    fn days_in_month(year: i32, month: u32) -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => if Self::is_leap_year(year) { 29 } else { 28 },
+            _ => 0,
+        }
+    }
+
+    /// 获取指定月份第一天是星期几（0=周日）
+    fn first_day_of_month(year: i32, month: u32) -> u32 {
+        // 使用 Zeller 公式变体
+        let m = month as i32;
+        let y = if m < 3 { year - 1 } else { year };
+        let adjusted_m = if m < 3 { m + 12 } else { m };
+        let day_of_week = (1 + 13 * (adjusted_m + 1) / 5 + y + y / 4 - y / 100 + y / 400) % 7;
+        day_of_week as u32
+    }
+
+    /// 切换到上一个月
+    pub fn prev_month(&mut self) {
+        if self.month == 1 {
+            self.month = 12;
+            self.year -= 1;
+        } else {
+            self.month -= 1;
+        }
+        self.selected_day = None;
+    }
+
+    /// 切换到下一个月
+    pub fn next_month(&mut self) {
+        if self.month == 12 {
+            self.month = 1;
+            self.year += 1;
+        } else {
+            self.month += 1;
+        }
+        self.selected_day = None;
+    }
+
+    /// 选中指定日期
+    pub fn select_day(&mut self, day: u32) {
+        if day >= 1 && day <= Self::days_in_month(self.year, self.month) {
+            self.selected_day = Some(day);
+        }
+    }
+
+    /// 获取选中的日期 (year, month, day)
+    pub fn get_selected_date(&self) -> Option<(i32, u32, u32)> {
+        self.selected_day.map(|d| (self.year, self.month, d))
+    }
+
+    /// 获取月份名称
+    fn month_name(&self) -> String {
+        let names = ["1月", "2月", "3月", "4月", "5月", "6月",
+                     "7月", "8月", "9月", "10月", "11月", "12月"];
+        names[(self.month - 1) as usize].to_string()
+    }
+
+    /// 获取日期网格数据（6行7列=42个单元格）
+    /// 返回每个单元格的 (year, month, day, is_current_month)
+    fn get_grid_data(&self) -> Vec<(i32, u32, u32, bool)> {
+        let mut grid = Vec::with_capacity(42);
+
+        let first_day = Self::first_day_of_month(self.year, self.month);
+        let offset = if first_day >= self.first_day_of_week {
+            first_day - self.first_day_of_week
+        } else {
+            7 - self.first_day_of_week + first_day
+        };
+
+        // 上个月的日期
+        let (prev_year, prev_month) = if self.month == 1 {
+            (self.year - 1, 12u32)
+        } else {
+            (self.year, self.month - 1)
+        };
+        let prev_days = Self::days_in_month(prev_year, prev_month);
+
+        for i in 0..offset {
+            let day = prev_days - offset + 1 + i;
+            grid.push((prev_year, prev_month, day, false));
+        }
+
+        // 当月日期
+        let days = Self::days_in_month(self.year, self.month);
+        for day in 1..=days {
+            grid.push((self.year, self.month, day, true));
+        }
+
+        // 下个月的日期
+        let (next_year, next_month) = if self.month == 12 {
+            (self.year + 1, 1u32)
+        } else {
+            (self.year, self.month + 1)
+        };
+        let remaining = 42 - grid.len();
+        for day in 1..=remaining as u32 {
+            grid.push((next_year, next_month, day, false));
+        }
+
+        grid
+    }
+
+    /// 检测点击位置对应的日期
+    pub fn hit_test(&self, mx: f32, my: f32) -> Option<(i32, u32, u32)> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+
+        // 检查是否点击了导航按钮
+        let header_y = self.y;
+        if my >= header_y && my <= header_y + self.header_height {
+            let cell_width = self.width / 7.0;
+            // 上一月按钮区域
+            if mx >= self.x && mx < self.x + cell_width {
+                return Some((self.year, self.month, 0)); // 0 表示上一月
+            }
+            // 下一月按钮区域
+            if mx >= self.x + self.width - cell_width && mx <= self.x + self.width {
+                return Some((self.year, self.month, 32)); // 32 表示下一月
+            }
+            return None;
+        }
+
+        // 检查日期单元格
+        let grid_top = self.y + self.header_height + self.weekday_height;
+        if my < grid_top {
+            return None;
+        }
+
+        let cell_width = self.width / 7.0;
+        let grid = self.get_grid_data();
+
+        let col = ((mx - self.x) / cell_width) as usize;
+        let row = ((my - grid_top) / self.cell_height()) as usize;
+
+        if row < 6 && col < 7 {
+            let idx = row * 7 + col;
+            if idx < grid.len() {
+                let (y, m, d, is_current) = grid[idx];
+                if is_current {
+                    return Some((y, m, d));
+                }
+            }
+        }
+
+        None
+    }
+
+    /// 处理鼠标点击，返回选中的日期
+    pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<(i32, u32, u32)> {
+        let result = self.hit_test(mx, my)?;
+        let (_, _, day) = result;
+
+        if day == 0 {
+            self.prev_month();
+            return None;
+        }
+        if day == 32 {
+            self.next_month();
+            return None;
+        }
+
+        self.selected_day = Some(day);
+        Some(result)
+    }
+
+    /// 处理鼠标移动，更新悬停状态
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        let grid_top = self.y + self.header_height + self.weekday_height;
+        if my < grid_top || mx < self.x || mx > self.x + self.width {
+            self.hovered_cell = None;
+            return;
+        }
+
+        let cell_width = self.width / 7.0;
+        let col = ((mx - self.x) / cell_width) as usize;
+        let row = ((my - grid_top) / self.cell_height()) as usize;
+
+        if row < 6 && col < 7 {
+            self.hovered_cell = Some(row * 7 + col);
+        } else {
+            self.hovered_cell = None;
+        }
+    }
+
+    /// 计算日期单元格高度
+    fn cell_height(&self) -> f32 {
+        let available = self.height - self.header_height - self.weekday_height;
+        available / 6.0
+    }
+}
+
+impl Calendar {
+    pub fn render(&self, render: &mut dyn Render) {
+        let cell_width = self.width / 7.0;
+        let cell_h = self.cell_height();
+
+        // 整体背景
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.cell_bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        // ===== 头部：月份年份 + 导航按钮 =====
+        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
+        let header_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, header_draw_attr)));
+
+        // 上一月按钮 "<"
+        let prev_text = Text::new(
+            (self.x + cell_width / 2.0 - 5.0) as i32,
+            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            "<".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let prev_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(prev_text, prev_draw_attr)));
+
+        // 下一月按钮 ">"
+        let next_text = Text::new(
+            (self.x + self.width - cell_width / 2.0 - 5.0) as i32,
+            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            ">".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let next_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(next_text, next_draw_attr)));
+
+        // 月份年份标题
+        let title = format!("{} {}", self.year, self.month_name());
+        let title_width = render.get_text_width(&title, 14.0);
+        let title_text = Text::new(
+            (self.x + (self.width - title_width) / 2.0) as i32,
+            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            title,
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let title_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+
+        // ===== 星期标题行 =====
+        let weekday_y = self.y + self.header_height;
+        let weekday_rect = Rectangle::new(self.x as i32, weekday_y as i32, self.width as i32, self.weekday_height as i32);
+        let weekday_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.weekday_bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(weekday_rect, weekday_draw_attr)));
+
+        for (i, &name) in WEEKDAYS.iter().enumerate() {
+            let col = (i as u32 + self.first_day_of_week) % 7;
+            let text_x = self.x + col as f32 * cell_width + (cell_width - 12.0) / 2.0;
+            let text_y = weekday_y + self.weekday_height / 2.0 + 5.0;
+            let text = Text::new(text_x as i32, text_y as i32, name.to_string())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.weekday_text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
+
+        // ===== 日期网格 =====
+        let grid = self.get_grid_data();
+        let grid_top = weekday_y + self.weekday_height;
+
+        for (idx, &(cell_year, cell_month, cell_day, is_current_month)) in grid.iter().enumerate() {
+            let row = idx / 7;
+            let col = idx % 7;
+            let cell_x = self.x + col as f32 * cell_width;
+            let cell_y = grid_top + row as f32 * cell_h;
+
+            // 判断是否是今天
+            let is_today = cell_year == self.today_year
+                && cell_month == self.today_month
+                && cell_day == self.today_day;
+
+            // 判断是否是选中日期
+            let is_selected = is_current_month
+                && cell_year == self.year
+                && cell_month == self.month
+                && self.selected_day == Some(cell_day);
+
+            // 判断是否悬停
+            let is_hovered = self.hovered_cell == Some(idx);
+
+            // 绘制单元格背景
+            let bg_color = if is_selected {
+                self.selected_bg_color
+            } else if is_today {
+                self.today_bg_color
+            } else if is_hovered && is_current_month {
+                self.cell_hover_bg_color
+            } else {
+                self.cell_bg_color
+            };
+
+            let cell_rect = Rectangle::new(cell_x as i32, cell_y as i32, cell_width as i32, cell_h as i32);
+            let cell_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(cell_rect, cell_draw_attr)));
+
+            // 绘制日期文字
+            let text_color = if is_selected {
+                self.selected_text_color
+            } else if is_today {
+                self.today_text_color
+            } else if is_current_month {
+                self.day_text_color
+            } else {
+                self.other_month_text_color
+            };
+
+            let day_str = cell_day.to_string();
+            let text_width = render.get_text_width(&day_str, 12.0);
+            let text_x = cell_x + (cell_width - text_width) / 2.0;
+            let text_y = cell_y + cell_h / 2.0 + 4.0;
+
+            let text = Text::new(text_x as i32, text_y as i32, day_str)
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+        }
+
+        // 绘制网格线
+        let line_color = Color::rgb(60, 60, 70);
+        let line_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
+
+        // 水平线
+        for row in 0..=6 {
+            let line_y = grid_top + row as f32 * cell_h;
+            let line = Rectangle::new(self.x as i32, line_y as i32, self.width as i32, 1);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(line, line_draw_attr.clone())));
+        }
+
+        // 垂直线
+        for col in 0..=7 {
+            let line_x = self.x + col as f32 * cell_width;
+            let line = Rectangle::new(line_x as i32, grid_top as i32, 1, (cell_h * 6.0) as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(line, line_draw_attr.clone())));
+        }
+
+        // 头部分割线
+        let header_line = Rectangle::new(self.x as i32, (self.y + self.header_height) as i32, self.width as i32, 1);
+        let header_line_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 82))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(header_line, header_line_draw_attr)));
+    }
+}
+
+impl Widget for Calendar {
+    fn render(&self, render: &mut dyn Render) {
+        Calendar::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
