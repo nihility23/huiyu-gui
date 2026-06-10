@@ -13,8 +13,9 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr};
 use crate::operation::hoverable::Hoverable;
+use std::sync::{Arc, Mutex};
 
 /// 单个标签页定义
 pub struct TabPage {
@@ -24,6 +25,8 @@ pub struct TabPage {
     pub content_template: Option<Component>,
     /// 标签页宽度（根据标题文本自动计算）
     pub width: f32,
+    /// 已创建的内容 widget 列表（用于交互）
+    pub content_widgets: Vec<WidgetPtr>,
 }
 
 impl TabPage {
@@ -33,6 +36,7 @@ impl TabPage {
             title: title.to_string(),
             content_template: None,
             width,
+            content_widgets: Vec::new(),
         }
     }
 }
@@ -67,6 +71,10 @@ pub struct TabControl {
     pub border_width: Option<f32>,
     /// 边框圆角
     pub border_radius: f32,
+    /// 内容区域滚动偏移
+    pub scroll_offset: f32,
+    /// 内容实际高度（用于判断是否需要滚动条）
+    pub content_total_height: f32,
 }
 
 impl TabControl {
@@ -84,6 +92,8 @@ impl TabControl {
             border_color: None,
             border_width: None,
             border_radius: 0.0,
+            scroll_offset: 0.0,
+            content_total_height: 0.0,
         }
     }
 
@@ -157,6 +167,206 @@ impl TabControl {
             x_offset += page.width;
         }
         self.hovered_tab = None;
+    }
+
+    /// 确保当前选中页的内容 widget 已创建
+    pub fn ensure_content_widgets(&mut self) {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+
+        if self.selected_index >= self.pages.len() {
+            return;
+        }
+
+        // 先检查是否已有 widgets
+        if !self.pages[self.selected_index].content_widgets.is_empty() {
+            return;
+        }
+
+        // 克隆模板以避免借用冲突
+        let template = match self.pages[self.selected_index].content_template.clone() {
+            Some(t) => t,
+            None => return,
+        };
+
+        let widgets = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
+        self.pages[self.selected_index].content_widgets = widgets;
+    }
+
+    /// 从模板创建 widget 列表
+    fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<WidgetPtr> {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        let mut widgets = Vec::new();
+
+        if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
+            for (child_x, child_w, child_h, child) in child_positions {
+                if let Some(w) = self.create_single_widget(child, child_x, y, child_w, child_h) {
+                    widgets.push(w);
+                }
+            }
+        } else if template.tag == "VLayout" {
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let mut child_y = y;
+            for (i, child) in template.children.iter().enumerate() {
+                let child_h = if self.is_match_parent(child, "height") {
+                    height
+                } else {
+                    self.get_attr_px(child, "height").unwrap_or(height)
+                };
+                let child_w = if self.is_match_parent(child, "width") {
+                    width
+                } else {
+                    self.get_attr_px(child, "width").unwrap_or(width)
+                };
+                if let Some(w) = self.create_single_widget(child, x, child_y, child_w, child_h) {
+                    widgets.push(w);
+                }
+                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            }
+        } else {
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                widgets.push(w);
+            }
+        }
+
+        widgets
+    }
+
+    /// 创建单个 widget
+    fn create_single_widget(&self, component: &Component, x: f32, y: f32, width: f32, height: f32) -> Option<WidgetPtr> {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        let layout = LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x, y, width, height,
+            children: Vec::new(),
+        };
+        create_widget(component, &layout, 1.0)
+    }
+
+    /// 处理内容区域的鼠标点击
+    pub fn handle_content_click(&mut self, mx: f32, my: f32) -> bool {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+
+        // 检查是否在内容区域内
+        if mx < self.x || mx > self.x + self.width || my < content_y || my > content_y + content_h {
+            return false;
+        }
+
+        self.ensure_content_widgets();
+
+        if self.selected_index >= self.pages.len() {
+            return false;
+        }
+
+        let page = &mut self.pages[self.selected_index];
+        let adjusted_y = my + self.scroll_offset;
+
+        for widget_ptr in &page.content_widgets {
+            if let Ok(mut w) = widget_ptr.lock() {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                    // 尝试转发到各种可交互组件
+                    if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                        if calendar.handle_click(mx, adjusted_y).is_some() {
+                            return true;
+                        }
+                    }
+                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                        if collapse.handle_click(mx, adjusted_y).is_some() {
+                            return true;
+                        }
+                    }
+                    if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                        checkbox.toggle();
+                        return true;
+                    }
+                    if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                        use crate::operation::clickable::Clickable;
+                        radio.handle_mouse_click(mx, adjusted_y);
+                        return true;
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::clickable::Clickable;
+                        slider.handle_mouse_click(mx, adjusted_y);
+                        return true;
+                    }
+                    if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                        switch.toggle();
+                        return true;
+                    }
+                    if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        btn.is_pressed = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 处理内容区域的鼠标移动，返回是否有状态变化需要重绘
+    pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+
+        if mx < self.x || mx > self.x + self.width || my < content_y || my > content_y + content_h {
+            return false;
+        }
+
+        if self.selected_index >= self.pages.len() {
+            return false;
+        }
+
+        let page = &mut self.pages[self.selected_index];
+        let adjusted_y = my + self.scroll_offset;
+        let mut changed = false;
+
+        for widget_ptr in &page.content_widgets {
+            if let Ok(mut w) = widget_ptr.lock() {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                    if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                        let old_hovered = calendar.hovered_cell;
+                        calendar.handle_mouse_move(mx, adjusted_y);
+                        if old_hovered != calendar.hovered_cell {
+                            changed = true;
+                        }
+                    }
+                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                        let old_hovered = collapse.hovered_header;
+                        collapse.handle_mouse_move(mx, adjusted_y);
+                        if old_hovered != collapse.hovered_header {
+                            changed = true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = slider.is_hovered;
+                        slider.handle_mouse_move(mx, adjusted_y);
+                        if was_hovered != slider.is_hovered {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 处理滚动
+    pub fn handle_scroll(&mut self, delta: f32) {
+        let content_h = self.height - self.tab_height;
+        let max_scroll = (self.content_total_height - content_h).max(0.0);
+        self.scroll_offset = (self.scroll_offset + delta).clamp(0.0, max_scroll);
     }
 
     /// 获取选中标签页的克隆数据（用于事件回调）
@@ -538,17 +748,55 @@ impl Widget for TabControl {
         // 内容区域边框
         self.draw_border(render);
 
-        // 渲染选中标签页的内容模板
+        // 渲染选中标签页的内容（使用 clip 裁剪 + 滚动偏移）
         if self.selected_index < self.pages.len() {
-            if let Some(ref template) = self.pages[self.selected_index].content_template {
+            let page = &self.pages[self.selected_index];
+
+            // 推入裁剪区域
+            render.push_clip(self.x as i32, content_y as i32, self.width as u32, content_h as u32);
+
+            if !page.content_widgets.is_empty() {
+                // 使用已创建的 widget 渲染（支持交互）
+                for widget_ptr in &page.content_widgets {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        // 应用滚动偏移
+                        let (wx, wy) = w.get_position();
+                        w.set_position(wx, wy - self.scroll_offset);
+                        w.render(render);
+                        w.set_position(wx, wy);
+                    }
+                }
+            } else if let Some(ref template) = page.content_template {
                 self.render_template_content(render, template, content_y, content_h);
             } else {
                 // 默认内容：显示标签页标题
-                let page = &self.pages[self.selected_index];
                 let content_text = Text::new((self.x + 16.0) as i32, (content_y + 16.0) as i32, page.title.clone())
                     .with_font(Font::new(theme.font_family.clone(), 14.0));
                 render.draw_shape(Shape::Text(ShapeAttr(content_text,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+            }
+
+            // 弹出裁剪区域
+            render.pop_clip();
+
+            // 绘制滚动条
+            if self.content_total_height > content_h {
+                let scrollbar_width = 6.0;
+                let scrollbar_x = self.x + self.width - scrollbar_width - 2.0;
+                let scrollbar_track_h = content_h - 4.0;
+                let scrollbar_thumb_h = (content_h / self.content_total_height * scrollbar_track_h).max(20.0);
+                let max_scroll = self.content_total_height - content_h;
+                let scrollbar_thumb_y = content_y + 2.0 + (self.scroll_offset / max_scroll * (scrollbar_track_h - scrollbar_thumb_h));
+
+                // 滚动条轨道
+                let track_rect = Rectangle::new(scrollbar_x as i32, (content_y + 2.0) as i32, scrollbar_width as i32, scrollbar_track_h as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
+
+                // 滚动条滑块
+                let thumb_rect = Rectangle::new(scrollbar_x as i32, scrollbar_thumb_y as i32, scrollbar_width as i32, scrollbar_thumb_h as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
             }
         }
     }

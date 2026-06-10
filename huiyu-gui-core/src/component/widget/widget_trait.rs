@@ -642,6 +642,11 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Change, *id)
                                         .with_item(tab.selected_index, title));
                                 }
+                            } else {
+                                // 点击在内容区域，转发到内容组件
+                                if tab.handle_content_click(x, y) {
+                                    self.dirty_widgets.insert(*id);
+                                }
                             }
                         }
                         // Dialog handling
@@ -1046,6 +1051,10 @@ impl WidgetRegistry {
                     if was_hovered != tab.hovered_tab {
                         self.dirty_widgets.insert(*id);
                     }
+                    // 转发鼠标移动到内容组件，只在状态变化时标记 dirty
+                    if tab.handle_content_mouse_move(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_move(x, y);
@@ -1156,6 +1165,14 @@ impl WidgetRegistry {
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.scroll_by(-delta_y * 30.0);
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    let (wx, wy) = (tab.x, tab.y + tab.tab_height);
+                    let (ww, wh) = (tab.width, tab.height - tab.tab_height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        tab.handle_scroll(-delta_y * 30.0);
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }

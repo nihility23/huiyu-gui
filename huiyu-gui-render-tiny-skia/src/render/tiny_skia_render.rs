@@ -132,16 +132,16 @@ impl TinySkiaRender {
             false,
             true,
         );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(), rectangle.y as f32);
+        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32 - radius.top_right.to_f32(), rectangle.y as f32);
         Self::arc_to(
             &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(),
+            rectangle.x as f32 + rectangle.width as f32 - radius.top_right.to_f32(),
             rectangle.y as f32,
             rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + radius.top_left.to_f32(),
+            rectangle.y as f32 + radius.top_right.to_f32(),
             -90.0,
-            radius.top_left.to_f32(),
-            radius.top_left.to_f32(),
+            radius.top_right.to_f32(),
+            radius.top_right.to_f32(),
             false,
             true,
         );

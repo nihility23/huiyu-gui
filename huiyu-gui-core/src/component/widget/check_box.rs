@@ -201,29 +201,30 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         };
 
         if radius > 0.0 {
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-
-            // 双层 fill 绘制：先画边框色大矩形，再画填充色内缩矩形，避免 stroke 产生角落"十"字
-            if actual_border_width > 0.0 {
-                let border_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
-                let border_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
-
-                let inner_x = box_x + actual_border_width;
-                let inner_y = box_y + actual_border_width;
-                let inner_size = box_size - actual_border_width * 2.0;
-                let inner_radius = Radius::new_with_same(Unit::Px((radius - actual_border_width).max(0.0) as i32));
-                let inner_rect = Rectangle::new_with_radius(inner_x as i32, inner_y as i32, inner_size as i32, inner_size as i32, inner_radius);
-                let inner_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+            // 使用内缩路径 + fill + stroke，使 stroke 外边缘对齐原始边界
+            let (path_x, path_y, path_size, path_radius) = if actual_border_width > 0.0 {
+                let half_bw = actual_border_width / 2.0;
+                let px = box_x + half_bw;
+                let py = box_y + half_bw;
+                let ps = box_size - actual_border_width;
+                let pr = (radius - half_bw).max(0.0);
+                (px, py, ps, pr)
             } else {
-                let rounded_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
-                let draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
+                (box_x, box_y, box_size, radius)
+            };
+
+            let rounded_radius = Radius::new_with_same(Unit::Px(path_radius as i32));
+            let rounded_rect = Rectangle::new_with_radius(path_x as i32, path_y as i32, path_size as i32, path_size as i32, rounded_radius);
+
+            let mut draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+
+            if actual_border_width > 0.0 {
+                draw_attr = draw_attr
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
             }
+
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
         } else {
             let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
             let draw_attr = DrawAttr::new()
