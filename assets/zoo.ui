@@ -5,34 +5,34 @@ Window {
     VLayout {
         width: match_parent
         height: match_parent
-        padding: 10px
+        padding: 8px
         background-color: #1e1e23
-        space: 8px
+        space: 6px
 
         # Row 1: Button / Label / Input
         HLayout {
             width: match_parent
             height: wrap_content
-            space: 8px
+            space: 6px
             Button {
                 text: "Button"
-                width: 100px
-                height: 36px
+                width: 80px
+                height: 28px
                 @click: "on_button_click"
             }
             Label {
                 text: "Label Label"
-                font-size: 14px
+                font-size: 12px
                 color: #e0e0e0
-                width: 120px
-                height: 36px
+                width: 100px
+                height: 28px
                 h-align: center
                 v-align: center
             }
             Input {
-                width: 200px
-                height: 36px
-                font-size: 14px
+                width: 160px
+                height: 28px
+                font-size: 12px
                 placeholder: "Input placeholder"
                 @change: "on_input_change"
             }
@@ -42,22 +42,22 @@ Window {
         HLayout {
             width: match_parent
             height: wrap_content
-            space: 8px
+            space: 6px
             CheckBox {
                 text: "CheckBox"
-                width: 120px
-                height: 36px
+                width: 100px
+                height: 28px
                 @change: "on_checkbox_change"
             }
             Switch {
-                width: 60px
-                height: 36px
+                width: 44px
+                height: 22px
                 @change: "on_switch_change"
             }
             RadioGroup {
-                width: 200px
-                height: 36px
-                spacing: 20px
+                width: 180px
+                height: 28px
+                spacing: 16px
                 Radio {
                     label: "Option A"
                     value: 1
@@ -72,11 +72,11 @@ Window {
         # Row 3: Slider / Progress / Loading
         HLayout {
             width: match_parent
-            height: 50px
-            space: 8px
+            height: 36px
+            space: 6px
             Slider {
-                width: 200px
-                height: 40px
+                width: 160px
+                height: 32px
                 min: 0
                 max: 100
                 value: 50
@@ -84,17 +84,17 @@ Window {
                 @change: "on_slider_change"
             }
             Progress {
-                width: 200px
-                height: 20px
+                width: 160px
+                height: 14px
                 value: 60
                 min: 0
                 max: 100
                 show-percentage: true
             }
             Loading {
-                width: 60px
-                height: 50px
-                size: medium
+                width: 40px
+                height: 36px
+                size: small
                 show-text: false
             }
         }
@@ -103,17 +103,17 @@ Window {
         HLayout {
             width: match_parent
             height: wrap_content
-            space: 8px
+            space: 6px
             Select {
-                width: 180px
-                height: 36px
-                font-size: 14px
+                width: 150px
+                height: 28px
+                font-size: 12px
                 options: {{options}}
                 @change: "on_select_change"
             }
             Divider {
-                width: 200px
-                height: 20px
+                width: 160px
+                height: 14px
                 orientation: vertical
                 style: dashed
             }
@@ -127,8 +127,8 @@ Window {
             TabPage {
                 title: "Calendar"
                 Calendar {
-                    width: 320px
-                    height: 280px
+                    width: 280px
+                    height: 240px
                 }
             }
             TabPage {
@@ -164,12 +164,12 @@ Window {
                         data: {{data}}
                         ListItemLayout {
                             HLayout {
-                                height: 40px
+                                height: 32px
                                 width: match_parent
                                 Label {
                                     text: $index
                                     height: match_parent
-                                    width: 60px
+                                    width: 50px
                                 }
                                 Button {
                                     text: "Click"
@@ -195,33 +195,33 @@ Window {
                 VLayout {
                     width: match_parent
                     height: match_parent
-                    space: 8px
+                    space: 6px
                     HLayout {
                         width: match_parent
                         height: wrap_content
-                        space: 8px
+                        space: 6px
                         Button {
                             text: "Info"
-                            width: 80px
-                            height: 36px
+                            width: 64px
+                            height: 28px
                             @click: "notify_info"
                         }
                         Button {
                             text: "Warning"
-                            width: 80px
-                            height: 36px
+                            width: 64px
+                            height: 28px
                             @click: "notify_warning"
                         }
                         Button {
                             text: "Error"
-                            width: 80px
-                            height: 36px
+                            width: 64px
+                            height: 28px
                             @click: "notify_error"
                         }
                         Button {
                             text: "Success"
-                            width: 80px
-                            height: 36px
+                            width: 64px
+                            height: 28px
                             @click: "notify_success"
                         }
                     }
@@ -244,17 +244,17 @@ Window {
         HLayout {
             width: match_parent
             height: wrap_content
-            space: 8px
+            space: 6px
             Button {
                 text: "Show Dialog"
-                width: 120px
-                height: 36px
+                width: 100px
+                height: 28px
                 @click: "show_dialog"
             }
             Button {
                 text: "Show Popup"
-                width: 120px
-                height: 36px
+                width: 100px
+                height: 28px
                 @click: "show_popup"
             }
         }
