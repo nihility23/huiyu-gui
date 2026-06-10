@@ -88,8 +88,8 @@ impl Calendar {
             today_month,
             today_day,
             first_day_of_week: 0, // 周日开始
-            header_height: 36.0,
-            weekday_height: 28.0,
+            header_height: 28.0,
+            weekday_height: 22.0,
             cell_height: 0.0, // 自动计算
             header_bg_color: Color::rgb(55, 55, 65),
             weekday_bg_color: Color::rgb(50, 50, 58),
@@ -372,32 +372,32 @@ impl Calendar {
 
         // 上一月按钮 "<"
         let prev_text = Text::new(
-            (self.x + cell_width / 2.0 - 5.0) as i32,
-            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            (self.x + cell_width / 2.0 - 4.0) as i32,
+            (self.y + self.header_height / 2.0 + 4.0) as i32,
             "<".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let prev_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(prev_text, prev_draw_attr)));
 
         // 下一月按钮 ">"
         let next_text = Text::new(
-            (self.x + self.width - cell_width / 2.0 - 5.0) as i32,
-            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            (self.x + self.width - cell_width / 2.0 - 4.0) as i32,
+            (self.y + self.header_height / 2.0 + 4.0) as i32,
             ">".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let next_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(next_text, next_draw_attr)));
 
         // 月份年份标题
         let title = format!("{} {}", self.year, self.month_name());
-        let title_width = render.get_text_width(&title, 14.0);
+        let title_width = render.get_text_width(&title, 11.0);
         let title_text = Text::new(
             (self.x + (self.width - title_width) / 2.0) as i32,
-            (self.y + self.header_height / 2.0 + 5.0) as i32,
+            (self.y + self.header_height / 2.0 + 4.0) as i32,
             title,
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let title_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
@@ -411,10 +411,10 @@ impl Calendar {
 
         for (i, &name) in WEEKDAYS.iter().enumerate() {
             let col = (i as u32 + self.first_day_of_week) % 7;
-            let text_x = self.x + col as f32 * cell_width + (cell_width - 12.0) / 2.0;
-            let text_y = weekday_y + self.weekday_height / 2.0 + 5.0;
+            let text_x = self.x + col as f32 * cell_width + (cell_width - 10.0) / 2.0;
+            let text_y = weekday_y + self.weekday_height / 2.0 + 4.0;
             let text = Text::new(text_x as i32, text_y as i32, name.to_string())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.weekday_text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
@@ -472,12 +472,12 @@ impl Calendar {
             };
 
             let day_str = cell_day.to_string();
-            let text_width = render.get_text_width(&day_str, 12.0);
+            let text_width = render.get_text_width(&day_str, 10.0);
             let text_x = cell_x + (cell_width - text_width) / 2.0;
-            let text_y = cell_y + cell_h / 2.0 + 4.0;
+            let text_y = cell_y + cell_h / 2.0 + 3.0;
 
             let text = Text::new(text_x as i32, text_y as i32, day_str)
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));

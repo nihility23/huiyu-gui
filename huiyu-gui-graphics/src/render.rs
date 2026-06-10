@@ -43,4 +43,7 @@ pub trait Render: Send + Sync {
 
     /// 清除已保存的背景
     fn clear_saved_background(&mut self);
+
+    /// 获取渲染器的逻辑尺寸（宽度, 高度）
+    fn get_logical_size(&self) -> (f32, f32);
 }

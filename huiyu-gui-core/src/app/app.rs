@@ -327,6 +327,8 @@ impl Application {
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         if has_overlay {
                             win.render.save_background();
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.render_overlays(win.render.as_mut());
                         }
                         win.present();
                     } else if overlay_just_removed {

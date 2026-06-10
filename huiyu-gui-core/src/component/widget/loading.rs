@@ -65,9 +65,9 @@ impl Loading {
     /// 获取指示器直径
     fn indicator_size(&self) -> f32 {
         match self.size {
-            LoadingSize::Small => 16.0,
-            LoadingSize::Medium => 24.0,
-            LoadingSize::Large => 32.0,
+            LoadingSize::Small => 12.0,
+            LoadingSize::Medium => 18.0,
+            LoadingSize::Large => 24.0,
         }
     }
 
@@ -104,7 +104,7 @@ impl Loading {
         let indicator_size = self.indicator_size();
         let center_x = self.x + self.width / 2.0;
         let center_y = if self.show_text {
-            self.y + self.height / 2.0 - 10.0
+            self.y + self.height / 2.0 - 6.0
         } else {
             self.y + self.height / 2.0
         };
@@ -119,7 +119,7 @@ impl Loading {
         };
         let arc_draw_attr = DrawAttr::new()
             .stroke_attr(StrokeAttr::new()
-                .line_width(3)
+                .line_width(2)
                 .color_style(ColorStyle::Color(self.color)));
         render.draw_shape(Shape::Arc(ShapeAttr(arc, arc_draw_attr)));
 
@@ -128,9 +128,9 @@ impl Loading {
             let text_color = Color::rgb(180, 180, 190);
             let text_shape = Text::new(
                 (center_x - 30.0) as i32,
-                (center_y + indicator_size / 2.0 + 8.0) as i32,
+                (center_y + indicator_size / 2.0 + 6.0) as i32,
                 self.text.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));

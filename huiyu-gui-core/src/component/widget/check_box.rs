@@ -56,17 +56,17 @@ impl Default for CheckBoxSize {
 impl CheckBoxSize {
     pub fn box_size(&self) -> f32 {
         match self {
-            Self::Medium => 28.0,
-            Self::Small => 20.0,
-            Self::Mini => 14.0,
+            Self::Medium => 20.0,
+            Self::Small => 16.0,
+            Self::Mini => 12.0,
         }
     }
-    
+
     pub fn border_width(&self) -> f32 {
         match self {
-            Self::Medium => 2.0,
-            Self::Small => 1.5,
-            Self::Mini => 1.0,
+            Self::Medium => 1.5,
+            Self::Small => 1.0,
+            Self::Mini => 0.8,
         }
     }
     
@@ -111,7 +111,7 @@ impl CheckBox {
             is_focused: false,
             is_hovered: false,
             is_pressed: false,
-            font_size: 16.0,
+            font_size: 13.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
@@ -131,7 +131,7 @@ impl CheckBox {
             is_focused: false,
             is_hovered: false,
             is_pressed: false,
-            font_size: 16.0,
+            font_size: 13.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
@@ -282,7 +282,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         if !self.label.is_empty() {
             use huiyu_gui_ui::style::font::{Font, FontWeight};
             
-            let text_x = self.x + box_size + 8.0;
+            let text_x = self.x + box_size + 6.0;
             let font_size = self.font_size;
             let box_center_y = box_y + box_size / 2.0;
             let text_y = box_center_y - font_size / 2.0;

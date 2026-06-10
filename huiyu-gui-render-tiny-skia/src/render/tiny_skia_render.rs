@@ -760,4 +760,10 @@ impl Render for TinySkiaRender {
             *saved = None;
         }
     }
+
+    fn get_logical_size(&self) -> (f32, f32) {
+        let logical_w = self.width as f32 / self.scale_factor;
+        let logical_h = self.height as f32 / self.scale_factor;
+        (logical_w, logical_h)
+    }
 }

@@ -859,6 +859,7 @@ impl WidgetRegistry {
         }
         
         if let Some(select_id) = expanded_select_id {
+            let mut overlay_to_register: Option<crate::component::widget::widget_trait::OverlayEntry> = None;
             if let Some(widget) = self.widgets.get(&select_id) {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
@@ -870,9 +871,16 @@ impl WidgetRegistry {
                         let is_hovered_index = select.get_hovered_index();
                         if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
                             self.dirty_widgets.insert(select_id);
+                            // 重新注册 overlay 以更新 hovered_index
+                            if was_hovered_index != is_hovered_index {
+                                overlay_to_register = Some(select.create_overlay_entry(select_id));
+                            }
                         }
                     }
                 }
+            }
+            if let Some(overlay) = overlay_to_register {
+                self.register_overlay(overlay);
             }
             return;
         }

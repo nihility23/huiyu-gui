@@ -142,8 +142,8 @@ impl Slider {
         use huiyu_gui_ui::style::color_style::ColorStyle;
 
         // 先用背景色填充 Slider 区域及手柄溢出区域，清除旧内容（避免增量渲染时残影）
-        // 手柄宽16px，中心对齐滑块位置，左右各溢出8px
-        let handle_overflow = 8.0;
+        // 手柄宽12px，中心对齐滑块位置，左右各溢出6px
+        let handle_overflow = 6.0;
         let bg_x = (self.x - handle_overflow).max(0.0) as i32;
         let bg_y = self.y as i32;
         let bg_w = (self.width + handle_overflow * 2.0) as i32;
@@ -155,10 +155,10 @@ impl Slider {
 
         let track_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 3.0) as i32, self.width as i32, 6)
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 2.0) as i32, self.width as i32, 4)
             }
             LayoutDirection::Vertical => {
-                Rectangle::new((self.x + self.width/2.0 - 3.0) as i32, self.y as i32, 6, self.height as i32)
+                Rectangle::new((self.x + self.width/2.0 - 2.0) as i32, self.y as i32, 4, self.height as i32)
             }
         };
 
@@ -170,11 +170,11 @@ impl Slider {
         let percent = (self.value - self.min_value) / (self.max_value - self.min_value);
         let filled_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 3.0) as i32, (self.width * percent) as i32, 6)
+                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - 2.0) as i32, (self.width * percent) as i32, 4)
             }
             LayoutDirection::Vertical => {
                 let filled_height = self.height * percent;
-                Rectangle::new((self.x + self.width/2.0 - 3.0) as i32, (self.y + self.height - filled_height) as i32, 6, filled_height as i32)
+                Rectangle::new((self.x + self.width/2.0 - 2.0) as i32, (self.y + self.height - filled_height) as i32, 4, filled_height as i32)
             }
         };
 
@@ -190,10 +190,10 @@ impl Slider {
 
         let handle_rect = match self.orientation {
             LayoutDirection::Horizontal => {
-                Rectangle::new((handle_pos - 8.0) as i32, self.y as i32, 16, self.height as i32)
+                Rectangle::new((handle_pos - 6.0) as i32, self.y as i32, 12, self.height as i32)
             }
             LayoutDirection::Vertical => {
-                Rectangle::new(self.x as i32, (handle_pos - 8.0) as i32, self.width as i32, 16)
+                Rectangle::new(self.x as i32, (handle_pos - 6.0) as i32, self.width as i32, 12)
             }
         };
 
@@ -228,13 +228,13 @@ impl Slider {
         if self.show_value {
             let value_text = format!("{:.0}", self.value);
             let text_x = match self.orientation {
-                LayoutDirection::Horizontal => self.x + self.width + 10.0,
-                LayoutDirection::Vertical => self.x + self.width + 10.0,
+                LayoutDirection::Horizontal => self.x + self.width + 6.0,
+                LayoutDirection::Vertical => self.x + self.width + 6.0,
             };
-            let text_y = self.y + self.height/2.0 + 5.0;
+            let text_y = self.y + self.height/2.0 + 4.0;
 
             // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）
-            let text_bg = Rectangle::new(text_x as i32, self.y as i32, 40, self.height as i32);
+            let text_bg = Rectangle::new(text_x as i32, self.y as i32, 30, self.height as i32);
             let text_bg_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(30, 30, 35, 255))));
             render.draw_shape(Shape::Rectangle(ShapeAttr(text_bg, text_bg_draw_attr)));

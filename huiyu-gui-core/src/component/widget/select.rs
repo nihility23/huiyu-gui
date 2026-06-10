@@ -64,8 +64,8 @@ pub struct Select {
 }
 
 impl Select {
-    const FONT_SIZE: f32 = 14.0;
-    const VERTICAL_PADDING: f32 = 8.0;
+    const FONT_SIZE: f32 = 12.0;
+    const VERTICAL_PADDING: f32 = 10.0;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -370,7 +370,7 @@ impl Select {
         // 选中项文本
         if !self.options.is_empty() {
             let text = Text::new(
-                (self.x + 10.0) as i32,
+                (self.x + 8.0) as i32,
                 (self.y + (display_h - self.font_size) / 2.0) as i32,
                 self.options[self.selected_index].label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -379,11 +379,11 @@ impl Select {
         }
 
         // 下拉箭头（V/Λ 形）
-        let arrow_cx = self.x + self.width - 14.0;
+        let arrow_cx = self.x + self.width - 10.0;
         let arrow_cy = self.y + display_h / 2.0;
         let arrow_color = theme.select_arrow_color;
-        let arrow_size = 4.5_f32;
-        let line_width = 2.0;
+        let arrow_size = 3.5_f32;
+        let line_width = 1.5;
 
         use huiyu_gui_graphics::basic_shape::line::Line;
         use huiyu_gui_graphics::basic_shape::point::Point;
@@ -469,7 +469,7 @@ impl Select {
             }
 
             let text = Text::new(
-                (self.x + 10.0) as i32,
+                (self.x + 8.0) as i32,
                 (option_y + (item_h - self.font_size) / 2.0) as i32,
                 option.label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));

@@ -154,11 +154,11 @@ impl Progress {
         if self.show_percentage && !self.indeterminate {
             let percentage = self.get_percentage();
             let percent_text = format!("{:.0}%", percentage);
-            let text_x = self.x + self.width / 2.0 - 15.0;
-            let text_y = self.y + self.height / 2.0 + 5.0;
+            let text_x = self.x + self.width / 2.0 - 12.0;
+            let text_y = self.y + self.height / 2.0 + 4.0;
             let text_color = Color::rgb(220, 220, 220);
             let text_shape = Text::new(text_x as i32, text_y as i32, percent_text)
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));

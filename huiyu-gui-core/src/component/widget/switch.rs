@@ -78,7 +78,7 @@ impl crate::component::widget::widget_trait::Widget for Switch {
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
 
         // 绘制圆形滑块
-        let knob_padding = 3.0;
+        let knob_padding = 2.0;
         let knob_diameter = self.height - knob_padding * 2.0;
         let knob_x = if self.checked {
             self.x + self.width - knob_diameter - knob_padding
