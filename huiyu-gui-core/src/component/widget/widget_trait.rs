@@ -505,6 +505,20 @@ impl WidgetRegistry {
                                 self.dirty_widgets.insert(*id);
                             }
                         }
+                        if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                            if carousel.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Change, *id).with_value(carousel.current_index as f64));
+                            }
+                        }
+                        if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                            if datepicker.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                if let Some(date_str) = datepicker.get_selected_date() {
+                                    events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                                }
+                            }
+                        }
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
                             if let Some(idx) = collapse.handle_click(x, y) {
                                 self.dirty_widgets.insert(*id);
@@ -941,6 +955,22 @@ impl WidgetRegistry {
                     let old_hovered = calendar.hovered_cell;
                     calendar.handle_mouse_move(x, y);
                     if old_hovered != calendar.hovered_cell {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                    let old_hover_prev = carousel.hover_prev;
+                    let old_hover_next = carousel.hover_next;
+                    let old_hover_dot = carousel.hover_dot;
+                    carousel.handle_mouse_move(x, y);
+                    if old_hover_prev != carousel.hover_prev || old_hover_next != carousel.hover_next || old_hover_dot != carousel.hover_dot {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    if datepicker.handle_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -1994,6 +2024,50 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Calendar at ({}, {}) size ({}, {}), year={}, month={}",
                 layout.x, layout.y, layout.width, layout.height, calendar.year, calendar.month);
             Some(Arc::new(Mutex::new(Box::new(calendar) as Box<dyn Widget>)))
+        }
+        "Carousel" => {
+            let mut carousel = crate::component::widget::carousel::Carousel::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(autoplay) = get_attr_bool(component, "autoplay") {
+                carousel.set_autoplay(autoplay);
+            }
+            if let Some(interval) = get_attr_float(component, "interval") {
+                carousel.set_autoplay_interval(interval as u64);
+            }
+
+            // 从子节点解析 CarouselItem
+            for child in &component.children {
+                if child.tag == "CarouselItem" {
+                    let content = get_attr_string(child, "content")
+                        .or_else(|| get_attr_string(child, "text"))
+                        .unwrap_or_default();
+                    carousel.add_item(&content);
+                }
+            }
+
+            tracing::debug!("Created Carousel with {} items", carousel.get_item_count());
+            Some(Arc::new(Mutex::new(Box::new(carousel) as Box<dyn Widget>)))
+        }
+        "DatePicker" => {
+            let mut datepicker = crate::component::widget::date_picker::DatePicker::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(year) = get_attr_float(component, "year") {
+                datepicker.year = year as i32;
+            }
+            if let Some(month) = get_attr_float(component, "month") {
+                datepicker.month = month as u32;
+            }
+            if let Some(day) = get_attr_float(component, "day") {
+                datepicker.selected_day = Some(day as u32);
+                datepicker.display_text = format!("{}-{:02}-{:02}", datepicker.year, datepicker.month, day as u32);
+            }
+
+            tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);
+            Some(Arc::new(Mutex::new(Box::new(datepicker) as Box<dyn Widget>)))
         }
         "Collapse" => {
             let mut collapse = crate::component::widget::collapse::Collapse::new(

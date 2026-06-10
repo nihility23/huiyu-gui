@@ -1,5 +1,5 @@
 //! 轮播图模块
-//! 提供轮播/走马灯组件，支持自动播放、手动切换、滑动操作等功能
+//! 提供轮播/走马灯组件，支持自动播放、手动切换、指示点等功能
 
 use std::time::Instant;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
@@ -10,57 +10,44 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use crate::component::widget::widget_trait::Widget;
 
 /// 轮播项结构体
-/// 表示轮播图中的一张幻灯片或内容项
 pub struct CarouselItem {
     /// 轮播项的内容文本
     pub content: String,
+    /// 轮播项背景色
+    pub bg_color: Option<Color>,
 }
 
-/// 轮播项的实现方法
 impl CarouselItem {
-    /// 创建一个新的轮播项
     pub fn new(content: &str) -> Self {
-        Self {
-            content: content.to_string(),
-        }
+        Self { content: content.to_string(), bg_color: None }
     }
 }
 
-/// 轮播图组件结构体
-/// 支持自动播放、手动翻页、触摸滑动等交互方式的内容轮播组件
+/// 轮播图组件
 pub struct Carousel {
-    /// 组件的x坐标位置
     pub x: f32,
-    /// 组件的y坐标位置
     pub y: f32,
-    /// 轮播图的宽度
     pub width: f32,
-    /// 轮播图的高度
     pub height: f32,
-
-    /// 轮播项列表
     items: Vec<CarouselItem>,
-    /// 当前显示的轮播项索引
     pub current_index: usize,
-    /// 是否启用自动播放
     pub autoplay: bool,
-    /// 自动播放间隔时间（毫秒）
     pub autoplay_interval: u64,
-    /// 上次自动播放的时间戳（私有）
     last_autoplay: Instant,
-    /// 切换动画进度（0.0-1.0）
-    pub animation_progress: f32,
-    /// 是否正在执行切换动画
-    pub is_animating: bool,
-    /// 滑动开始时的x坐标（用于检测滑动手势）
-    swipe_start_x: Option<f32>,
+    /// 鼠标悬停在左箭头
+    pub hover_prev: bool,
+    /// 鼠标悬停在右箭头
+    pub hover_next: bool,
+    /// 鼠标悬停在指示点上
+    pub hover_dot: Option<usize>,
 }
 
-/// 轮播图核心功能的实现
 impl Carousel {
-    /// 创建一个新的轮播图实例
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
@@ -69,16 +56,14 @@ impl Carousel {
             autoplay: false,
             autoplay_interval: 3000,
             last_autoplay: Instant::now(),
-            animation_progress: 0.0,
-            is_animating: false,
-            swipe_start_x: None,
+            hover_prev: false,
+            hover_next: false,
+            hover_dot: None,
         }
     }
 
     pub fn add_item(&mut self, content: &str) {
-        self.items.push(CarouselItem {
-            content: content.to_string(),
-        });
+        self.items.push(CarouselItem::new(content));
     }
 
     pub fn set_autoplay(&mut self, enabled: bool) {
@@ -93,25 +78,17 @@ impl Carousel {
     pub fn next(&mut self) {
         if self.items.is_empty() { return; }
         self.current_index = (self.current_index + 1) % self.items.len();
-        self.start_animation();
     }
 
     pub fn prev(&mut self) {
         if self.items.is_empty() { return; }
         self.current_index = (self.current_index + self.items.len() - 1) % self.items.len();
-        self.start_animation();
     }
 
     pub fn go_to(&mut self, index: usize) {
-        if index < self.items.len() && index != self.current_index {
+        if index < self.items.len() {
             self.current_index = index;
-            self.start_animation();
         }
-    }
-
-    fn start_animation(&mut self) {
-        self.is_animating = true;
-        self.animation_progress = 0.0;
     }
 
     pub fn update(&mut self) {
@@ -122,31 +99,72 @@ impl Carousel {
                 self.last_autoplay = Instant::now();
             }
         }
+    }
 
-        if self.is_animating {
-            self.animation_progress += 0.05;
-            if self.animation_progress >= 1.0 {
-                self.animation_progress = 1.0;
-                self.is_animating = false;
-            }
+    /// 处理鼠标点击，返回是否切换了页面
+    pub fn handle_click(&mut self, mx: f32, my: f32) -> bool {
+        if self.items.is_empty() { return false; }
+
+        // 检查左箭头
+        let btn_size = 28.0;
+        let btn_y = self.y + (self.height - btn_size) / 2.0;
+        if mx >= self.x + 8.0 && mx <= self.x + 8.0 + btn_size && my >= btn_y && my <= btn_y + btn_size {
+            self.prev();
+            return true;
         }
-    }
 
-    pub fn handle_swipe_start(&mut self, x: f32) {
-        self.swipe_start_x = Some(x);
-    }
+        // 检查右箭头
+        if mx >= self.x + self.width - btn_size - 8.0 && mx <= self.x + self.width - 8.0 && my >= btn_y && my <= btn_y + btn_size {
+            self.next();
+            return true;
+        }
 
-    pub fn handle_swipe_end(&mut self, x: f32) {
-        if let Some(start_x) = self.swipe_start_x {
-            let dx = x - start_x;
-            if dx.abs() > 50.0 {
-                if dx > 0.0 {
-                    self.prev();
-                } else {
-                    self.next();
+        // 检查指示点
+        if self.items.len() > 1 {
+            let dot_size = 8.0;
+            let dot_spacing = 14.0;
+            let total_width = (self.items.len() as f32) * dot_spacing;
+            let start_x = self.x + (self.width - total_width) / 2.0;
+            let dot_y = self.y + self.height - 18.0;
+
+            for i in 0..self.items.len() {
+                let dot_x = start_x + (i as f32) * dot_spacing;
+                if mx >= dot_x && mx <= dot_x + dot_size && my >= dot_y && my <= dot_y + dot_size {
+                    if i != self.current_index {
+                        self.go_to(i);
+                        return true;
+                    }
                 }
             }
-            self.swipe_start_x = None;
+        }
+
+        false
+    }
+
+    /// 处理鼠标移动
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        let btn_size = 28.0;
+        let btn_y = self.y + (self.height - btn_size) / 2.0;
+
+        self.hover_prev = mx >= self.x + 8.0 && mx <= self.x + 8.0 + btn_size && my >= btn_y && my <= btn_y + btn_size;
+        self.hover_next = mx >= self.x + self.width - btn_size - 8.0 && mx <= self.x + self.width - 8.0 && my >= btn_y && my <= btn_y + btn_size;
+
+        // 检查指示点 hover
+        self.hover_dot = None;
+        if self.items.len() > 1 {
+            let dot_size = 8.0;
+            let dot_spacing = 14.0;
+            let total_width = (self.items.len() as f32) * dot_spacing;
+            let start_x = self.x + (self.width - total_width) / 2.0;
+            let dot_y = self.y + self.height - 18.0;
+
+            for i in 0..self.items.len() {
+                let dot_x = start_x + (i as f32) * dot_spacing;
+                if mx >= dot_x && mx <= dot_x + dot_size && my >= dot_y && my <= dot_y + dot_size {
+                    self.hover_dot = Some(i);
+                    break;
+                }
+            }
         }
     }
 
@@ -154,95 +172,103 @@ impl Carousel {
         self.items.get(self.current_index)
     }
 
-    pub fn get_items(&self) -> &[CarouselItem] {
-        &self.items
-    }
-
     pub fn get_item_count(&self) -> usize {
         self.items.len()
     }
-
-    pub fn clear(&mut self) {
-        self.items.clear();
-        self.current_index = 0;
-    }
 }
 
-impl Carousel {
-    pub fn render(&self, render: &mut dyn Render) {
+impl Widget for Carousel {
+    fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
+        // 背景
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_color = Color::rgb(45, 45, 50);
+        let bg_color = Color::rgb(40, 40, 48);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
 
+        // 当前项内容
         if let Some(item) = self.get_current_item() {
-            let text_color = Color::rgb(220, 220, 220);
-            let text = Text::new(
-                (self.x + 20.0) as i32,
-                (self.y + self.height / 2.0 + 5.0) as i32,
-                item.content.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+            let item_bg = item.bg_color.unwrap_or(Color::rgb(55, 55, 68));
+            let item_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(item_rect,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(item_bg))))));
+
+            // 内容文本居中
+            let text_color = Color::rgb(230, 230, 240);
+            let font_size = 16.0;
+            let text_width = render.get_text_width(&item.content, font_size);
+            let text_x = self.x + (self.width - text_width) / 2.0;
+            let text_y = self.y + (self.height - font_size) / 2.0 - 10.0;
+            let text = Text::new(text_x as i32, text_y as i32, item.content.clone())
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            render.draw_shape(Shape::Text(ShapeAttr(text,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+
+            // 页码
+            let page_text = format!("{}/{}", self.current_index + 1, self.items.len());
+            let page_font_size = 12.0;
+            let page_y = self.y + (self.height - page_font_size) / 2.0 + 10.0;
+            let page_text_shape = Text::new(text_x as i32, page_y as i32, page_text)
+                .with_font(Font::new(theme.font_family.clone(), page_font_size));
+            render.draw_shape(Shape::Text(ShapeAttr(page_text_shape,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(140, 140, 155)))))));
         }
 
-        let border_width = 1.0;
-        let border_color = Color::rgb(80, 80, 90);
-        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
-        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
-        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
-        let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
-        let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
-
-        let btn_size = 30.0;
+        // 左右箭头按钮
+        let btn_size = 28.0;
         let btn_y = self.y + (self.height - btn_size) / 2.0;
 
-        let prev_btn_rect = Rectangle::new((self.x + 10.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
-        let btn_color = Color::rgba(80, 80, 90, 200);
-        let btn_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(prev_btn_rect, btn_draw_attr.clone())));
-        let btn_text_color = Color::rgb(200, 200, 200);
-        let prev_btn_text = Text::new(
-            (self.x + 18.0) as i32,
-            (btn_y + 20.0) as i32,
-            "◀".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let prev_btn_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_text_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(prev_btn_text, prev_btn_text_draw_attr)));
+        // 左箭头
+        let prev_btn_color = if self.hover_prev { Color::rgba(100, 100, 115, 220) } else { Color::rgba(70, 70, 85, 180) };
+        let prev_rect = Rectangle::new((self.x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
+        let prev_radius = Radius::new_with_same(Unit::Px(4));
+        let prev_rounded = Rectangle::new_with_radius((self.x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32, prev_radius);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(prev_rounded,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(prev_btn_color))))));
+        let prev_text = Text::new((self.x + 16.0) as i32, (btn_y + (btn_size - 14.0) / 2.0) as i32, "<".to_string())
+            .with_font(Font::new(theme.font_family.clone(), 14.0));
+        render.draw_shape(Shape::Text(ShapeAttr(prev_text,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 210)))))));
 
-        let next_btn_rect = Rectangle::new((self.x + self.width - btn_size - 10.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(next_btn_rect, btn_draw_attr)));
-        let next_btn_text = Text::new(
-            (self.x + self.width - btn_size - 2.0) as i32,
-            (btn_y + 20.0) as i32,
-            "▶".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let next_btn_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_text_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(next_btn_text, next_btn_text_draw_attr)));
+        // 右箭头
+        let next_btn_color = if self.hover_next { Color::rgba(100, 100, 115, 220) } else { Color::rgba(70, 70, 85, 180) };
+        let next_rounded = Rectangle::new_with_radius((self.x + self.width - btn_size - 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32, Radius::new_with_same(Unit::Px(4)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(next_rounded,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(next_btn_color))))));
+        let next_text = Text::new((self.x + self.width - btn_size - 1.0) as i32, (btn_y + (btn_size - 14.0) / 2.0) as i32, ">".to_string())
+            .with_font(Font::new(theme.font_family.clone(), 14.0));
+        render.draw_shape(Shape::Text(ShapeAttr(next_text,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 210)))))));
 
+        // 指示点
         if self.items.len() > 1 {
             let dot_size = 8.0;
-            let dot_spacing = 12.0;
+            let dot_spacing = 14.0;
             let total_width = (self.items.len() as f32) * dot_spacing;
             let start_x = self.x + (self.width - total_width) / 2.0;
-            let dot_y = self.y + self.height - 20.0;
+            let dot_y = self.y + self.height - 18.0;
 
             for i in 0..self.items.len() {
                 let dot_x = start_x + (i as f32) * dot_spacing;
-                let dot_rect = Rectangle::new(dot_x as i32, dot_y as i32, dot_size as i32, dot_size as i32);
                 let dot_color = if i == self.current_index {
-                    Color::rgb(100, 150, 250)
+                    theme.primary_color
+                } else if self.hover_dot == Some(i) {
+                    Color::rgb(140, 140, 155)
                 } else {
-                    Color::rgb(100, 100, 110)
+                    Color::rgb(90, 90, 100)
                 };
-                let dot_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(dot_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(dot_rect, dot_draw_attr)));
+                let dot_rect = Rectangle::new(dot_x as i32, dot_y as i32, dot_size as i32, dot_size as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(dot_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(dot_color))))));
             }
         }
     }
+
+    fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
+    fn set_size(&mut self, width: f32, height: f32) { self.width = width; self.height = height; }
+    fn get_position(&self) -> (f32, f32) { (self.x, self.y) }
+    fn get_size(&self) -> (f32, f32) { (self.width, self.height) }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
