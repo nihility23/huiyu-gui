@@ -223,6 +223,159 @@ impl TabControl {
         was_pressed || any_released
     }
 
+    /// 转发字符输入到内容组件（Input/TextArea 等）
+    pub fn handle_char_input(&mut self, c: char) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.insert_char(c);
+                        return true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        if c == '\n' || c == '\r' {
+                            textarea.insert_newline();
+                        } else {
+                            textarea.insert_char(c);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发按键事件到内容组件
+    pub fn handle_key_event(&mut self, key: &str) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { input.backspace(); true }
+                            "Delete" => { input.delete(); true }
+                            "ArrowLeft" => { input.move_cursor_left(); true }
+                            "ArrowRight" => { input.move_cursor_right(); true }
+                            "Home" => { input.move_cursor_home(); true }
+                            "End" => { input.move_cursor_end(); true }
+                            _ => false,
+                        };
+                        if handled { return true; }
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { textarea.backspace(); true }
+                            "Delete" => { textarea.delete(); true }
+                            "ArrowLeft" => { textarea.move_cursor_left(); true }
+                            "ArrowRight" => { textarea.move_cursor_right(); true }
+                            "ArrowUp" => { textarea.move_cursor_up(); true }
+                            "ArrowDown" => { textarea.move_cursor_down(); true }
+                            "Home" => { textarea.move_cursor_home(); true }
+                            "End" => { textarea.move_cursor_end(); true }
+                            "Enter" => { textarea.insert_newline(); true }
+                            _ => false,
+                        };
+                        if handled { return true; }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 预编辑到内容组件
+    pub fn handle_ime_preedit(&mut self, text: &str) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_ime_preedit(Some(text.to_string()));
+                        return true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_ime_preedit(Some(text.to_string()));
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 提交到内容组件
+    pub fn handle_ime_commit(&mut self, text: &str) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.commit_ime_text(text);
+                        return true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        textarea.commit_ime_text(text);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发光标闪烁到内容组件
+    pub fn toggle_cursor(&self) -> bool {
+        let interactive = self.find_interactive_widgets();
+        let mut any_toggled = false;
+        for widget_ptr in &interactive {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.toggle_cursor();
+                        any_toggled = true;
+                    }
+                }
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.toggle_cursor();
+                        any_toggled = true;
+                    }
+                }
+            }
+        }
+        any_toggled
+    }
+
+    /// 转发滚动偏移更新到内容组件
+    pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.update_scroll_offset(render);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.scroll_y = textarea.update_scroll(render);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.tab_height {
             self.hovered_tab = None;

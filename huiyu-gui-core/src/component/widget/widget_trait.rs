@@ -319,6 +319,10 @@ impl WidgetRegistry {
                         textarea.toggle_cursor();
                         self.dirty_widgets.insert(*id);
                     }
+                } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.toggle_cursor() {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }
@@ -1207,6 +1211,14 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Change, *id).with_value(value));
                     }
                 }
+                // TabControl: 转发字符输入到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_char_input(c) {
+                        self.dirty_widgets.insert(*id);
+                        // 获取内容组件的值作为事件值
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
             }
         }
         events
@@ -1277,6 +1289,13 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // TabControl: 转发按键事件到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_key_event(key) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
             }
         }
         events
@@ -1294,6 +1313,10 @@ impl WidgetRegistry {
                     if textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
                     }
+                }
+                // TabControl: 转发滚动偏移更新到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    tab.update_scroll_offsets(render);
                 }
             }
         }
@@ -1356,6 +1379,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // TabControl: 转发 IME 预编辑到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if let Some(ref t) = text {
+                        if tab.handle_ime_preedit(t) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1380,6 +1411,13 @@ impl WidgetRegistry {
                         let value = textarea.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
                         events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                // TabControl: 转发 IME 提交到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_ime_commit(text) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
                     }
                 }
             }
@@ -1934,6 +1972,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(line_height) = get_attr_float(component, "line-height") {
                 textarea.line_height = line_height;
+            }
+            if let Some(rows) = get_attr_float(component, "rows") {
+                textarea.rows = rows as u32;
+                textarea.height = textarea.calc_height_from_rows();
+            }
+            if let Some(wrap) = get_attr_bool(component, "wrap") {
+                textarea.wrap = wrap;
             }
 
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 

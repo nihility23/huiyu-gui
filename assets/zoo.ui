@@ -38,7 +38,7 @@ Window {
             }
             TextArea {
                 width: 200px
-                height: 60px
+                rows: 3
                 font-size: 14px
                 placeholder: "TextArea placeholder"
             }

@@ -56,6 +56,10 @@ pub struct TextArea {
     pub scroll_y: f32,
     /// IME预编辑文本
     pub ime_preedit: Option<String>,
+    /// 可见行数（0 表示使用 height）
+    pub rows: u32,
+    /// 是否自动换行
+    pub wrap: bool,
     cursor_visible: Cell<bool>,
 }
 
@@ -96,6 +100,8 @@ impl Default for TextArea {
             border_radius: 4.0,
             scroll_y: 0.0,
             ime_preedit: None,
+            rows: 0,
+            wrap: true,
             cursor_visible: Cell::new(true),
         }
     }
@@ -169,35 +175,183 @@ impl TextArea {
         self.selection_end = None;
     }
 
-    /// 获取文本行列表
+    /// 获取文本行列表（不含自动换行）
     fn get_lines(&self) -> Vec<&str> {
         self.text.split('\n').collect()
     }
 
-    /// 获取光标所在行和列
+    /// 获取自动换行后的行列表，每行包含 (文本, 是否为软换行)
+    fn get_wrapped_lines(&self, render: &dyn Render) -> Vec<(String, bool)> {
+        let border_w = self.border_width.unwrap_or(1.0);
+        let text_width = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+        if text_width <= 0.0 || !self.wrap {
+            // 不换行：每行一个
+            return self.get_lines().iter().map(|l| (l.to_string(), false)).collect();
+        }
+
+        let mut result = Vec::new();
+        for line in self.get_lines() {
+            if line.is_empty() {
+                result.push((String::new(), false));
+                continue;
+            }
+            let line_width = render.get_text_width(line, self.font_size);
+            if line_width <= text_width {
+                result.push((line.to_string(), false));
+                continue;
+            }
+            // 需要自动换行：逐字符拆分
+            let chars: Vec<char> = line.chars().collect();
+            let mut start = 0;
+            while start < chars.len() {
+                let mut end = chars.len();
+                // 二分查找最大不超宽的子串
+                let mut lo = start + 1;
+                let mut hi = chars.len();
+                while lo <= hi {
+                    let mid = (lo + hi) / 2;
+                    let sub: String = chars[start..mid].iter().collect();
+                    let w = render.get_text_width(&sub, self.font_size);
+                    if w <= text_width {
+                        lo = mid + 1;
+                        end = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                if end <= start {
+                    end = start + 1; // 至少一个字符
+                }
+                let sub: String = chars[start..end.min(chars.len())].iter().collect();
+                let is_soft_wrap = end < chars.len();
+                result.push((sub, is_soft_wrap));
+                start = end;
+            }
+        }
+        result
+    }
+
+    /// 获取光标所在行和列（字符偏移，非字节偏移）
     fn cursor_line_col(&self) -> (usize, usize) {
-        let text_before: String = self.text.chars().take(self.cursor).collect();
-        let line = text_before.matches('\n').count();
-        let last_newline = text_before.rfind('\n');
-        let col = match last_newline {
-            Some(idx) => text_before.len() - idx - 1,
-            None => text_before.len(),
+        let chars: Vec<char> = self.text.chars().take(self.cursor).collect();
+        let line = chars.iter().filter(|&&c| c == '\n').count();
+        let col = match chars.iter().rposition(|&c| c == '\n') {
+            Some(idx) => chars.len() - idx - 1,
+            None => chars.len(),
         };
         (line, col)
     }
 
-    /// 计算内容总高度
-    fn content_height(&self, render: &dyn Render) -> f32 {
+    /// 获取光标在自动换行后的行索引
+    fn cursor_wrapped_line(&self, render: &dyn Render) -> usize {
+        let (logical_line, col) = self.cursor_line_col();
         let lines = self.get_lines();
+        let border_w = self.border_width.unwrap_or(1.0);
+        let text_width = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+
+        let mut wrapped_line_idx = 0;
+        for (i, line) in lines.iter().enumerate() {
+            if i == logical_line {
+                // 在当前逻辑行中找到光标所在的换行行
+                if text_width <= 0.0 || !self.wrap || line.is_empty() {
+                    return wrapped_line_idx;
+                }
+                let line_width = render.get_text_width(line, self.font_size);
+                if line_width <= text_width {
+                    return wrapped_line_idx;
+                }
+                // 需要找到光标 col 对应的换行行
+                let chars: Vec<char> = line.chars().collect();
+                let mut start = 0;
+                while start < chars.len() {
+                    let mut end = chars.len();
+                    let mut lo = start + 1;
+                    let mut hi = chars.len();
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2;
+                        let sub: String = chars[start..mid].iter().collect();
+                        let w = render.get_text_width(&sub, self.font_size);
+                        if w <= text_width {
+                            lo = mid + 1;
+                            end = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    if end <= start {
+                        end = start + 1;
+                    }
+                    let end = end.min(chars.len());
+                    if col >= start && col < end {
+                        return wrapped_line_idx;
+                    }
+                    if col >= end {
+                        wrapped_line_idx += 1;
+                        start = end;
+                    } else {
+                        return wrapped_line_idx;
+                    }
+                }
+                return wrapped_line_idx;
+            }
+            // 计算该逻辑行占多少换行行
+            if text_width > 0.0 && self.wrap && !line.is_empty() {
+                let line_width = render.get_text_width(line, self.font_size);
+                if line_width > text_width {
+                    let chars: Vec<char> = line.chars().collect();
+                    let mut start = 0;
+                    while start < chars.len() {
+                        let mut end = chars.len();
+                        let mut lo = start + 1;
+                        let mut hi = chars.len();
+                        while lo <= hi {
+                            let mid = (lo + hi) / 2;
+                            let sub: String = chars[start..mid].iter().collect();
+                            let w = render.get_text_width(&sub, self.font_size);
+                            if w <= text_width {
+                                lo = mid + 1;
+                                end = mid;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        if end <= start { end = start + 1; }
+                        start = end.min(chars.len());
+                        wrapped_line_idx += 1;
+                    }
+                } else {
+                    wrapped_line_idx += 1;
+                }
+            } else {
+                wrapped_line_idx += 1;
+            }
+        }
+        wrapped_line_idx
+    }
+
+    /// 计算内容总高度（考虑自动换行）
+    fn content_height(&self, render: &dyn Render) -> f32 {
+        let wrapped_lines = self.get_wrapped_lines(render);
         let line_h = self.font_size * self.line_height;
-        lines.len() as f32 * line_h
+        wrapped_lines.len() as f32 * line_h
+    }
+
+    /// 根据 rows 属性计算高度
+    pub fn calc_height_from_rows(&self) -> f32 {
+        if self.rows > 0 {
+            let line_h = self.font_size * self.line_height;
+            let border_w = self.border_width.unwrap_or(1.0);
+            self.rows as f32 * line_h + self.padding_top + self.padding_bottom + 2.0 * border_w
+        } else {
+            self.height
+        }
     }
 
     /// 更新滚动偏移，确保光标可见
     pub fn update_scroll(&self, render: &dyn Render) -> f32 {
-        let (line, _) = self.cursor_line_col();
+        let cursor_line = self.cursor_wrapped_line(render);
         let line_h = self.font_size * self.line_height;
-        let cursor_y = line as f32 * line_h;
+        let cursor_y = cursor_line as f32 * line_h;
         let visible_h = self.height - self.padding_top - self.padding_bottom;
 
         let mut scroll = self.scroll_y;
@@ -242,33 +396,93 @@ impl TextArea {
         let line_h = self.font_size * self.line_height;
 
         let relative_y = click_y - text_y + self.scroll_y;
-        let line_idx = (relative_y / line_h).floor() as usize;
-        let lines = self.get_lines();
-        let line_idx = line_idx.min(lines.len().saturating_sub(1));
+        let wrapped_line_idx = (relative_y / line_h).floor() as usize;
+        let wrapped_lines = self.get_wrapped_lines(render);
+        let wrapped_line_idx = wrapped_line_idx.min(wrapped_lines.len().saturating_sub(1));
 
-        let line_text = lines.get(line_idx).unwrap_or(&"");
         let relative_x = click_x - text_x;
 
-        // 在该行内找到最近的位置
-        let chars: Vec<char> = line_text.chars().collect();
-        let mut best_pos = 0;
-        let mut best_diff = relative_x.abs();
+        // 将 wrapped_line_idx 映射回逻辑行和列
+        let mut logical_line = 0;
+        let mut char_offset_in_line = 0;
+        let mut current_wrapped = 0;
 
-        for i in 0..=chars.len() {
-            let text_before: String = chars.iter().take(i).collect();
-            let width = render.get_text_width(&text_before, self.font_size);
-            let diff = (relative_x - width).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best_pos = i;
+        let lines = self.get_lines();
+        for (i, line) in lines.iter().enumerate() {
+            let line_width = render.get_text_width(line, self.font_size);
+            let text_width = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+
+            if self.wrap && text_width > 0.0 && line_width > text_width && !line.is_empty() {
+                // 该逻辑行有多行换行
+                let chars: Vec<char> = line.chars().collect();
+                let mut start = 0;
+                while start < chars.len() {
+                    let mut end = chars.len();
+                    let mut lo = start + 1;
+                    let mut hi = chars.len();
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2;
+                        let sub: String = chars[start..mid].iter().collect();
+                        let w = render.get_text_width(&sub, self.font_size);
+                        if w <= text_width {
+                            lo = mid + 1;
+                            end = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    if end <= start { end = start + 1; }
+                    let end = end.min(chars.len());
+
+                    if current_wrapped == wrapped_line_idx {
+                        logical_line = i;
+                        // 在这个子行中找到最近的位置
+                        let sub_chars: Vec<char> = chars[start..end].iter().copied().collect();
+                        let mut best_pos = 0;
+                        let mut best_diff = relative_x.abs();
+                        for j in 0..=sub_chars.len() {
+                            let text_before: String = sub_chars.iter().take(j).collect();
+                            let w = render.get_text_width(&text_before, self.font_size);
+                            let diff = (relative_x - w).abs();
+                            if diff < best_diff {
+                                best_diff = diff;
+                                best_pos = j;
+                            }
+                        }
+                        char_offset_in_line = start + best_pos;
+                        break;
+                    }
+                    current_wrapped += 1;
+                    start = end;
+                }
+            } else {
+                // 该逻辑行只有一行
+                if current_wrapped == wrapped_line_idx {
+                    logical_line = i;
+                    let chars: Vec<char> = line.chars().collect();
+                    let mut best_pos = 0;
+                    let mut best_diff = relative_x.abs();
+                    for j in 0..=chars.len() {
+                        let text_before: String = chars.iter().take(j).collect();
+                        let w = render.get_text_width(&text_before, self.font_size);
+                        let diff = (relative_x - w).abs();
+                        if diff < best_diff {
+                            best_diff = diff;
+                            best_pos = j;
+                        }
+                    }
+                    char_offset_in_line = best_pos;
+                    break;
+                }
+                current_wrapped += 1;
             }
         }
 
-        // 将行内偏移转为全局字符索引
+        // 将逻辑行+列转为全局字符索引
         let mut global_idx = 0;
         for (i, line) in lines.iter().enumerate() {
-            if i == line_idx {
-                global_idx += best_pos;
+            if i == logical_line {
+                global_idx += char_offset_in_line;
                 break;
             }
             global_idx += line.chars().count() + 1; // +1 for '\n'
@@ -503,7 +717,9 @@ impl Widget for TextArea {
             }
         }
 
-        // 渲染文本行
+        // 渲染文本行（使用自动换行）
+        let wrapped_lines = self.get_wrapped_lines(render);
+
         if self.text.is_empty() && self.ime_preedit.is_none() {
             // 占位符
             let placeholder_y = text_start_y;
@@ -515,29 +731,24 @@ impl Widget for TextArea {
                 .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
-            let lines = self.get_lines();
             let font = Font::new(self.font_family.clone(), self.font_size);
-            for (line_idx, line) in lines.iter().enumerate() {
-                if line.is_empty() && self.ime_preedit.is_none() { continue; }
+            for (line_idx, (line_text, _is_soft_wrap)) in wrapped_lines.iter().enumerate() {
+                if line_text.is_empty() && self.ime_preedit.is_none() { continue; }
                 let line_y = text_start_y + line_idx as f32 * line_h;
                 // 跳过不可见行
                 if line_y + line_h < self.y + actual_border_width { continue; }
                 if line_y > self.y + self.height - actual_border_width { break; }
 
-                let mut line_text = line.to_string();
+                let mut display_text = line_text.clone();
                 // IME预编辑文本显示在光标行
                 if let Some(ref preedit) = self.ime_preedit {
-                    let (cursor_line, _) = self.cursor_line_col();
-                    if line_idx == cursor_line {
-                        let col = {
-                            let text_before: String = line.chars().take(self.cursor - line.chars().take(self.cursor_line_col().0 * 999).count().min(line.chars().count())).collect();
-                            0 // 简化：IME追加到行末
-                        };
-                        line_text.push_str(preedit);
+                    let cursor_wrapped = self.cursor_wrapped_line(render);
+                    if line_idx == cursor_wrapped {
+                        display_text.push_str(preedit);
                     }
                 }
 
-                let mut text_obj = Text::new(text_x as i32, line_y as i32, line_text);
+                let mut text_obj = Text::new(text_x as i32, line_y as i32, display_text);
                 text_obj.font = font.clone();
                 let draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
@@ -546,14 +757,99 @@ impl Widget for TextArea {
             }
         }
 
-        // 渲染光标
+        // 渲染光标（使用自动换行后的行位置）
         if self.is_focused {
-            let (line, col) = self.cursor_line_col();
+            let (logical_line, col) = self.cursor_line_col();
             let lines = self.get_lines();
-            let line_text = lines.get(line).unwrap_or(&"");
-            let text_before: String = line_text.chars().take(col).collect();
-            let cursor_x = text_x + render.get_text_width(&text_before, self.font_size);
-            let cursor_y = text_start_y + line as f32 * line_h;
+            let line_text = lines.get(logical_line).unwrap_or(&"");
+
+            // 计算光标在换行后的行索引和该行内的 x 偏移
+            let border_w = self.border_width.unwrap_or(1.0);
+            let text_width = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+            let mut cursor_wrapped_line = 0;
+            let mut cursor_x_offset = 0.0;
+
+            if self.wrap && text_width > 0.0 {
+                let line_full_width = render.get_text_width(line_text, self.font_size);
+                if line_full_width > text_width && !line_text.is_empty() {
+                    // 该逻辑行有换行，找到光标所在的子行
+                    let chars: Vec<char> = line_text.chars().collect();
+                    let mut start = 0;
+                    while start < chars.len() {
+                        let mut end = chars.len();
+                        let mut lo = start + 1;
+                        let mut hi = chars.len();
+                        while lo <= hi {
+                            let mid = (lo + hi) / 2;
+                            let sub: String = chars[start..mid].iter().collect();
+                            let w = render.get_text_width(&sub, self.font_size);
+                            if w <= text_width {
+                                lo = mid + 1;
+                                end = mid;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        if end <= start { end = start + 1; }
+                        let end = end.min(chars.len());
+
+                        if col >= start && col < end {
+                            // 光标在这个子行
+                            let text_before: String = chars[start..col].iter().collect();
+                            cursor_x_offset = render.get_text_width(&text_before, self.font_size);
+                            break;
+                        }
+                        if col >= end {
+                            cursor_wrapped_line += 1;
+                            start = end;
+                        } else {
+                            break;
+                        }
+                    }
+                } else {
+                    // 该逻辑行只有一行
+                    let text_before: String = line_text.chars().take(col).collect();
+                    cursor_x_offset = render.get_text_width(&text_before, self.font_size);
+                }
+            } else {
+                let text_before: String = line_text.chars().take(col).collect();
+                cursor_x_offset = render.get_text_width(&text_before, self.font_size);
+            }
+
+            // 计算光标所在逻辑行之前的所有换行行数
+            let mut wrapped_line_offset = 0;
+            for (i, line) in lines.iter().enumerate() {
+                if i >= logical_line { break; }
+                if self.wrap && text_width > 0.0 && !line.is_empty() {
+                    let lw = render.get_text_width(line, self.font_size);
+                    if lw > text_width {
+                        let chars: Vec<char> = line.chars().collect();
+                        let mut start = 0;
+                        while start < chars.len() {
+                            let mut end = chars.len();
+                            let mut lo = start + 1;
+                            let mut hi = chars.len();
+                            while lo <= hi {
+                                let mid = (lo + hi) / 2;
+                                let sub: String = chars[start..mid].iter().collect();
+                                let w = render.get_text_width(&sub, self.font_size);
+                                if w <= text_width { lo = mid + 1; end = mid; }
+                                else { hi = mid - 1; }
+                            }
+                            if end <= start { end = start + 1; }
+                            start = end.min(chars.len());
+                            wrapped_line_offset += 1;
+                        }
+                    } else {
+                        wrapped_line_offset += 1;
+                    }
+                } else {
+                    wrapped_line_offset += 1;
+                }
+            }
+
+            let cursor_y = text_start_y + (wrapped_line_offset + cursor_wrapped_line) as f32 * line_h;
+            let cursor_x = text_x + cursor_x_offset;
 
             let color = if self.cursor_visible.get() {
                 self.cursor_color
@@ -570,32 +866,37 @@ impl Widget for TextArea {
             let cursor_draw_attr = DrawAttr {
                 stroke_attr: None,
                 fill_attr: Some(FillAttr { color_style: ColorStyle::Color(color) }),
-                clip_mask: Some(clip_rect),
+                clip_mask: Some(clip_rect.clone()),
                 transform: None,
             };
             render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
         }
 
-        // 滚动条
+        // 滚动条（在裁剪区域内绘制，避免超出可视区域）
         let content_h = self.content_height(render);
         let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
         if content_h > visible_h {
             let scrollbar_w = 6.0;
             let scrollbar_x = self.x + self.width - scrollbar_w - 4.0;
+            let track_top = self.y + self.padding_top + actual_border_width;
             let track_h = visible_h;
             let thumb_h = (visible_h / content_h * track_h).max(20.0);
             let max_scroll = content_h - visible_h;
-            let thumb_y = self.y + self.padding_top + actual_border_width + (self.scroll_y / max_scroll * (track_h - thumb_h));
+            let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
 
             // 轨道
-            let track_rect = Rectangle::new(scrollbar_x as i32, (self.y + self.padding_top + actual_border_width) as i32, scrollbar_w as i32, track_h as i32);
+            let track_rect = Rectangle::new(scrollbar_x as i32, track_top as i32, scrollbar_w as i32, track_h as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 60)))))));
+                DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 60))))
+                    .clip_mask(clip_rect.clone()))));
 
             // 滑块
             let thumb_rect = Rectangle::new(scrollbar_x as i32, thumb_y as i32, scrollbar_w as i32, thumb_h as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
+                DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130))))
+                    .clip_mask(clip_rect))));
         }
     }
 
