@@ -125,13 +125,6 @@ Window {
             height: 0
             weight: 1
             TabPage {
-                title: "Calendar"
-                Calendar {
-                    width: 320px
-                    height: 280px
-                }
-            }
-            TabPage {
                 title: "Collapse"
                 Collapse {
                     width: match_parent

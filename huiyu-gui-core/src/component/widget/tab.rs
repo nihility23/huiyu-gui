@@ -15,6 +15,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr};
 use crate::operation::hoverable::Hoverable;
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 /// 单个标签页定义
@@ -48,8 +49,8 @@ pub struct TabControl {
     pub width: f32,
     pub height: f32,
 
-    /// 标签页列表
-    pages: Vec<TabPage>,
+    /// 标签页列表（使用 RefCell 以便在 render(&self) 中创建缓存 widget）
+    pages: RefCell<Vec<TabPage>>,
     /// 当前选中的标签页索引
     pub selected_index: usize,
     /// 标签栏高度
@@ -81,7 +82,7 @@ impl TabControl {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
-            pages: Vec::new(),
+            pages: RefCell::new(Vec::new()),
             selected_index: 0,
             tab_height: 36.0,
             tab_padding: 16.0,
@@ -99,35 +100,37 @@ impl TabControl {
 
     /// 添加标签页
     pub fn add_page(&mut self, title: &str) -> usize {
-        let index = self.pages.len();
-        self.pages.push(TabPage::new(title));
+        let pages = self.pages.get_mut();
+        let index = pages.len();
+        pages.push(TabPage::new(title));
         index
     }
 
     /// 添加带模板的标签页
     pub fn add_page_with_template(&mut self, title: &str, template: Component) -> usize {
-        let index = self.pages.len();
+        let pages = self.pages.get_mut();
+        let index = pages.len();
         let mut page = TabPage::new(title);
         page.content_template = Some(template);
-        self.pages.push(page);
+        pages.push(page);
         index
     }
 
     /// 选择标签页
     pub fn select_page(&mut self, index: usize) {
-        if index < self.pages.len() && index != self.selected_index {
+        if index < self.pages.borrow().len() && index != self.selected_index {
             self.selected_index = index;
         }
     }
 
     /// 获取标签页数量
     pub fn get_page_count(&self) -> usize {
-        self.pages.len()
+        self.pages.borrow().len()
     }
 
     /// 获取当前选中标签标题
-    pub fn get_selected_title(&self) -> Option<&str> {
-        self.pages.get(self.selected_index).map(|p| p.title.as_str())
+    pub fn get_selected_title(&self) -> Option<String> {
+        self.pages.borrow().get(self.selected_index).map(|p| p.title.clone())
     }
 
     /// 处理鼠标点击，返回被点击的标签页索引
@@ -136,16 +139,20 @@ impl TabControl {
             return None;
         }
 
+        let mut clicked_index = None;
         let mut x_offset = self.x;
-        for (i, page) in self.pages.iter().enumerate() {
+        for (i, page) in self.pages.borrow().iter().enumerate() {
             if mx >= x_offset && mx <= x_offset + page.width {
-                self.select_page(i);
-                self.is_pressed = true;
-                return Some(i);
+                clicked_index = Some(i);
+                break;
             }
             x_offset += page.width;
         }
-        None
+        if let Some(i) = clicked_index {
+            self.select_page(i);
+            self.is_pressed = true;
+        }
+        clicked_index
     }
 
     pub fn handle_mouse_release(&mut self) {
@@ -159,7 +166,7 @@ impl TabControl {
         }
 
         let mut x_offset = self.x;
-        for (i, page) in self.pages.iter().enumerate() {
+        for (i, page) in self.pages.borrow().iter().enumerate() {
             if mx >= x_offset && mx <= x_offset + page.width {
                 self.hovered_tab = Some(i);
                 return;
@@ -170,27 +177,29 @@ impl TabControl {
     }
 
     /// 确保当前选中页的内容 widget 已创建
-    pub fn ensure_content_widgets(&mut self) {
+    pub fn ensure_content_widgets(&self) {
         let content_y = self.y + self.tab_height;
         let content_h = self.height - self.tab_height;
 
-        if self.selected_index >= self.pages.len() {
+        let pages = self.pages.borrow();
+        if self.selected_index >= pages.len() {
             return;
         }
 
         // 先检查是否已有 widgets
-        if !self.pages[self.selected_index].content_widgets.is_empty() {
+        if !pages[self.selected_index].content_widgets.is_empty() {
             return;
         }
 
         // 克隆模板以避免借用冲突
-        let template = match self.pages[self.selected_index].content_template.clone() {
+        let template = match pages[self.selected_index].content_template.clone() {
             Some(t) => t,
             None => return,
         };
+        drop(pages); // 释放 borrow 再 borrow_mut
 
         let widgets = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
-        self.pages[self.selected_index].content_widgets = widgets;
+        self.pages.borrow_mut()[self.selected_index].content_widgets = widgets;
     }
 
     /// 从模板创建 widget 列表
@@ -261,11 +270,12 @@ impl TabControl {
 
         self.ensure_content_widgets();
 
-        if self.selected_index >= self.pages.len() {
+        if self.selected_index >= self.pages.borrow().len() {
             return false;
         }
 
-        let page = &mut self.pages[self.selected_index];
+        let pages = self.pages.borrow();
+        let page = &pages[self.selected_index];
         let adjusted_y = my + self.scroll_offset;
 
         for widget_ptr in &page.content_widgets {
@@ -321,11 +331,12 @@ impl TabControl {
             return false;
         }
 
-        if self.selected_index >= self.pages.len() {
+        if self.selected_index >= self.pages.borrow().len() {
             return false;
         }
 
-        let page = &mut self.pages[self.selected_index];
+        let pages = self.pages.borrow();
+        let page = &pages[self.selected_index];
         let adjusted_y = my + self.scroll_offset;
         let mut changed = false;
 
@@ -371,7 +382,7 @@ impl TabControl {
 
     /// 获取选中标签页的克隆数据（用于事件回调）
     pub fn get_selected_cloned_any(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
-        if self.selected_index < self.pages.len() {
+        if self.selected_index < self.pages.borrow().len() {
             Some(Box::new(self.selected_index))
         } else {
             None
@@ -661,9 +672,12 @@ impl Widget for TabControl {
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
-        if self.pages.is_empty() {
+        if self.pages.borrow().is_empty() {
             return;
         }
+
+        // 确保当前选中页的 widget 已创建（缓存，避免每帧重建）
+        self.ensure_content_widgets();
 
         // 内容区域
         let content_y = self.y + self.tab_height;
@@ -687,7 +701,8 @@ impl Widget for TabControl {
 
         // 渲染每个标签
         let mut x_offset = self.x;
-        for (i, page) in self.pages.iter().enumerate() {
+        let pages = self.pages.borrow();
+        for (i, page) in pages.iter().enumerate() {
             let is_selected = i == self.selected_index;
             let is_hovered = self.hovered_tab == Some(i);
 
@@ -749,8 +764,8 @@ impl Widget for TabControl {
         self.draw_border(render);
 
         // 渲染选中标签页的内容（使用 clip 裁剪 + 滚动偏移）
-        if self.selected_index < self.pages.len() {
-            let page = &self.pages[self.selected_index];
+        if self.selected_index < pages.len() {
+            let page = &pages[self.selected_index];
 
             // 推入裁剪区域
             render.push_clip(self.x as i32, content_y as i32, self.width as u32, content_h as u32);
@@ -851,7 +866,7 @@ impl Hoverable for TabControl {
         }
 
         let mut x_offset = self.x;
-        for (i, page) in self.pages.iter().enumerate() {
+        for (i, page) in self.pages.borrow().iter().enumerate() {
             if mx >= x_offset && mx <= x_offset + page.width {
                 self.hovered_tab = Some(i);
                 return;

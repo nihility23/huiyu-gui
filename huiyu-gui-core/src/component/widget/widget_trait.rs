@@ -278,16 +278,16 @@ impl WidgetRegistry {
 
     pub fn toggle_cursor_blink(&mut self) {
         for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
-                        drop(w);
-                        if let Ok(mut w) = widget.lock() {
-                            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                                input.toggle_cursor();
-                                self.dirty_widgets.insert(*id);
-                            }
-                        }
+                        input.toggle_cursor();
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.toggle_cursor();
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -477,6 +477,15 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Focus, *id));
                             }
                         }
+                    } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        let was_focused = textarea.is_focused;
+                        textarea.set_focused(true);
+                        textarea.set_cursor_from_click(x, y, render);
+                        textarea.clear_selection();
+                        self.dirty_widgets.insert(*id);
+                        if !was_focused {
+                            events.push(Event::new(EventType::Focus, *id));
+                        }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
@@ -652,7 +661,7 @@ impl WidgetRegistry {
                             if let Some(clicked_index) = tab.handle_mouse_pressed(x, y) {
                                 self.dirty_widgets.insert(*id);
                                 if tab.selected_index != old_index {
-                                    let title = tab.get_selected_title().unwrap_or("").to_string();
+                                    let title = tab.get_selected_title().unwrap_or_default();
                                     events.push(Event::new(EventType::Change, *id)
                                         .with_item(tab.selected_index, title));
                                 }
@@ -700,6 +709,13 @@ impl WidgetRegistry {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_focused {
                             input.set_focused(false);
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Blur, *id));
+                        }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_focused {
+                            textarea.set_focused(false);
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Blur, *id));
                         }
@@ -933,6 +949,17 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let was_hovered = textarea.is_hovered;
+                    let (wx, wy) = textarea.get_position();
+                    let (ww, wh) = textarea.get_size();
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    if was_hovered != is_hovered {
+                        textarea.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     let was_hovered = slider.is_hovered;
                     use crate::operation::hoverable::Hoverable;
@@ -1109,6 +1136,19 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Change, *id).with_value(value));
                     }
                 }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        if c == '\n' || c == '\r' {
+                            textarea.insert_newline();
+                        } else {
+                            textarea.insert_char(c);
+                        }
+                        self.dirty_widgets.insert(*id);
+                        let value = textarea.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
             }
         }
         events
@@ -1157,6 +1197,28 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { textarea.backspace(); true }
+                            "Delete" => { textarea.delete(); true }
+                            "ArrowLeft" => { textarea.move_cursor_left(); true }
+                            "ArrowRight" => { textarea.move_cursor_right(); true }
+                            "ArrowUp" => { textarea.move_cursor_up(); true }
+                            "ArrowDown" => { textarea.move_cursor_down(); true }
+                            "Home" => { textarea.move_cursor_home(); true }
+                            "End" => { textarea.move_cursor_end(); true }
+                            "Enter" => { textarea.insert_newline(); true }
+                            _ => false,
+                        };
+                        if handled {
+                            self.dirty_widgets.insert(*id);
+                            let value = textarea.text.clone();
+                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                            events.push(Event::new(EventType::Change, *id).with_value(value));
+                        }
+                    }
+                }
             }
         }
         events
@@ -1168,6 +1230,11 @@ impl WidgetRegistry {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         input.update_scroll_offset(render);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.scroll_y = textarea.update_scroll(render);
                     }
                 }
             }
@@ -1204,6 +1271,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let (wx, wy) = textarea.get_position();
+                    let (ww, wh) = textarea.get_size();
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        textarea.scroll_y = (textarea.scroll_y - delta_y * 30.0).max(0.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
     }
@@ -1214,6 +1289,12 @@ impl WidgetRegistry {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         input.set_ime_preedit(text.clone());
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_ime_preedit(text.clone());
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -1230,6 +1311,15 @@ impl WidgetRegistry {
                         input.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
                         let value = input.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        textarea.commit_ime_text(text);
+                        self.dirty_widgets.insert(*id);
+                        let value = textarea.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
                         events.push(Event::new(EventType::Change, *id).with_value(value));
                     }
@@ -1755,6 +1845,42 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Input: placeholder={:?}, prefix_icon={:?}, suffix_icon={:?}, clearable={}, readonly={}, border_width={:?}, border_radius={}", 
                            input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly, input.border_width, input.border_radius);
             Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
+        }
+        "TextArea" | "Textarea" => {
+            let mut textarea = crate::component::widget::textarea::TextArea::new();
+            textarea.x = layout.x;
+            textarea.y = layout.y;
+            textarea.width = layout.width;
+            textarea.height = layout.height;
+
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                textarea.placeholder = placeholder;
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                textarea.set_text(&value);
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                textarea.font_size = font_size;
+            }
+            if let Some(readonly) = get_attr_bool(component, "readonly") {
+                textarea.is_readonly = readonly;
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                textarea.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                textarea.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                textarea.border_radius = border_radius;
+            }
+            if let Some(line_height) = get_attr_float(component, "line-height") {
+                textarea.line_height = line_height;
+            }
+
+            tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
+                           textarea.placeholder, textarea.is_readonly, textarea.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
         }
         "Image" => {
             let image = crate::component::widget::image::Image::new(

@@ -10,6 +10,7 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
+use std::cell::{Cell, RefCell};
 
 /// 星期标题行
 const WEEKDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
@@ -73,6 +74,16 @@ pub struct Calendar {
     pub hovered_cell: Option<usize>,
     /// 边框圆角半径
     pub border_radius: f32,
+    /// 缓存的网格数据（避免每帧重新计算）
+    cached_grid: RefCell<Vec<(i32, u32, u32, bool)>>,
+    /// 缓存对应的年份（用于判断缓存是否过期）
+    cached_year: Cell<i32>,
+    /// 缓存对应的月份
+    cached_month: Cell<u32>,
+    /// 缓存的日期数字文本宽度（1-31 各数字的宽度）
+    day_text_widths: RefCell<[f32; 31]>,
+    /// 日期文本宽度是否已计算
+    day_widths_computed: Cell<bool>,
 }
 
 impl Calendar {
@@ -105,6 +116,11 @@ impl Calendar {
             today_text_color: Color::rgb(255, 255, 255),
             hovered_cell: None,
             border_radius: 0.0,
+            cached_grid: RefCell::new(Vec::new()),
+            cached_year: Cell::new(0),
+            cached_month: Cell::new(0),
+            day_text_widths: RefCell::new([0.0; 31]),
+            day_widths_computed: Cell::new(false),
         }
     }
 
@@ -218,9 +234,18 @@ impl Calendar {
         names[(self.month - 1) as usize].to_string()
     }
 
-    /// 获取日期网格数据（6行7列=42个单元格）
-    /// 返回每个单元格的 (year, month, day, is_current_month)
-    fn get_grid_data(&self) -> Vec<(i32, u32, u32, bool)> {
+    /// 获取日期网格数据（带缓存，月份不变时复用）
+    fn get_grid_data_cached_ref(&self) -> std::cell::Ref<'_, [(i32, u32, u32, bool)]> {
+        if self.cached_year.get() != self.year || self.cached_month.get() != self.month || self.cached_grid.borrow().is_empty() {
+            *self.cached_grid.borrow_mut() = self.compute_grid_data();
+            self.cached_year.set(self.year);
+            self.cached_month.set(self.month);
+        }
+        std::cell::Ref::map(self.cached_grid.borrow(), |v| v.as_slice())
+    }
+
+    /// 计算日期网格数据（6行7列=42个单元格）
+    fn compute_grid_data(&self) -> Vec<(i32, u32, u32, bool)> {
         let mut grid = Vec::with_capacity(42);
 
         let first_day = Self::first_day_of_month(self.year, self.month);
@@ -291,7 +316,7 @@ impl Calendar {
         }
 
         let cell_width = self.width / 7.0;
-        let grid = self.get_grid_data();
+        let grid = self.compute_grid_data();
 
         let col = ((mx - self.x) / cell_width) as usize;
         let row = ((my - grid_top) / self.cell_height()) as usize;
@@ -353,10 +378,19 @@ impl Calendar {
     }
 }
 
-impl Calendar {
-    pub fn render(&self, render: &mut dyn Render) {
+impl Widget for Calendar {
+    fn render(&self, render: &mut dyn Render) {
         let cell_width = self.width / 7.0;
         let cell_h = self.cell_height();
+
+        // 预计算日期文本宽度（仅首次调用时计算）
+        if !self.day_widths_computed.get() {
+            let mut widths = self.day_text_widths.borrow_mut();
+            for day in 1..=31u32 {
+                widths[(day - 1) as usize] = render.get_text_width(&day.to_string(), 10.0);
+            }
+            self.day_widths_computed.set(true);
+        }
 
         // 整体背景
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
@@ -420,8 +454,8 @@ impl Calendar {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        // ===== 日期网格 =====
-        let grid = self.get_grid_data();
+        // ===== 日期网格（使用缓存） =====
+        let grid = self.get_grid_data_cached_ref();
         let grid_top = weekday_y + self.weekday_height;
 
         for (idx, &(cell_year, cell_month, cell_day, is_current_month)) in grid.iter().enumerate() {
@@ -430,21 +464,17 @@ impl Calendar {
             let cell_x = self.x + col as f32 * cell_width;
             let cell_y = grid_top + row as f32 * cell_h;
 
-            // 判断是否是今天
             let is_today = cell_year == self.today_year
                 && cell_month == self.today_month
                 && cell_day == self.today_day;
 
-            // 判断是否是选中日期
             let is_selected = is_current_month
                 && cell_year == self.year
                 && cell_month == self.month
                 && self.selected_day == Some(cell_day);
 
-            // 判断是否悬停
             let is_hovered = self.hovered_cell == Some(idx);
 
-            // 绘制单元格背景
             let bg_color = if is_selected {
                 self.selected_bg_color
             } else if is_today {
@@ -460,7 +490,6 @@ impl Calendar {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(cell_rect, cell_draw_attr)));
 
-            // 绘制日期文字
             let text_color = if is_selected {
                 self.selected_text_color
             } else if is_today {
@@ -471,11 +500,15 @@ impl Calendar {
                 self.other_month_text_color
             };
 
-            let day_str = cell_day.to_string();
-            let text_width = render.get_text_width(&day_str, 10.0);
+            let text_width = if cell_day >= 1 && cell_day <= 31 {
+                self.day_text_widths.borrow()[(cell_day - 1) as usize]
+            } else {
+                0.0
+            };
             let text_x = cell_x + (cell_width - text_width) / 2.0;
             let text_y = cell_y + cell_h / 2.0 + 3.0;
 
+            let day_str = cell_day.to_string();
             let text = Text::new(text_x as i32, text_y as i32, day_str)
                 .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let text_draw_attr = DrawAttr::new()
@@ -488,14 +521,12 @@ impl Calendar {
         let line_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
 
-        // 水平线
         for row in 0..=6 {
             let line_y = grid_top + row as f32 * cell_h;
             let line = Rectangle::new(self.x as i32, line_y as i32, self.width as i32, 1);
             render.draw_shape(Shape::Rectangle(ShapeAttr(line, line_draw_attr.clone())));
         }
 
-        // 垂直线
         for col in 0..=7 {
             let line_x = self.x + col as f32 * cell_width;
             let line = Rectangle::new(line_x as i32, grid_top as i32, 1, (cell_h * 6.0) as i32);
@@ -507,12 +538,6 @@ impl Calendar {
         let header_line_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 82))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(header_line, header_line_draw_attr)));
-    }
-}
-
-impl Widget for Calendar {
-    fn render(&self, render: &mut dyn Render) {
-        Calendar::render(self, render);
     }
 
     fn set_position(&mut self, x: f32, y: f32) {

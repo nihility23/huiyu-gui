@@ -116,64 +116,67 @@ impl TinySkiaRender {
     }
 
     /// 生成圆角矩形的矢量路径
+    /// 使用二次贝塞尔曲线近似四分之一圆弧
+    /// 对于二次贝塞尔曲线近似 90° 圆弧，控制点距圆心距离 = r / cos(45°) = r * sqrt(2)
+    /// 顺时针方向绘制：左上 → 右上 → 右下 → 左下
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
-        let mut path_builder = PathBuilder::new();
-        path_builder.move_to(rectangle.x as f32, rectangle.y as f32 + radius.top_left.to_f32());
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32,
-            rectangle.y as f32 + radius.top_left.to_f32(),
-            rectangle.x as f32 + radius.top_left.to_f32(),
-            rectangle.y as f32,
-            -180.0,
-            radius.top_left.to_f32(),
-            radius.top_left.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32 - radius.top_right.to_f32(), rectangle.y as f32);
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32 - radius.top_right.to_f32(),
-            rectangle.y as f32,
-            rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + radius.top_right.to_f32(),
-            -90.0,
-            radius.top_right.to_f32(),
-            radius.top_right.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32, rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32());
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32(),
-            rectangle.x as f32 + rectangle.width as f32 - radius.bottom_right.to_f32(),
-            rectangle.y as f32 + rectangle.height as f32,
-            0.0,
-            radius.bottom_right.to_f32(),
-            radius.bottom_right.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + radius.bottom_left.to_f32(), rectangle.y as f32 + rectangle.height as f32);
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + radius.bottom_left.to_f32(),
-            rectangle.y as f32 + rectangle.height as f32,
-            rectangle.x as f32,
-            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_left.to_f32(),
-            -180.0,
-            radius.bottom_left.to_f32(),
-            radius.bottom_left.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32, rectangle.y as f32 + radius.bottom_left.to_f32());
-        path_builder.close();
-        path_builder.finish().unwrap()
+        let x = rectangle.x as f32;
+        let y = rectangle.y as f32;
+        let w = rectangle.width as f32;
+        let h = rectangle.height as f32;
+        let mut pb = PathBuilder::new();
+
+        let tl = radius.top_left.to_f32();
+        let tr = radius.top_right.to_f32();
+        let br = radius.bottom_right.to_f32();
+        let bl = radius.bottom_left.to_f32();
+
+        // 从左上角圆弧的起点开始（顺时针方向）
+        pb.move_to(x, y + tl);
+
+        // 左上角圆弧：从 (x, y+tl) 到 (x+tl, y)
+        // 圆心 (x+tl, y+tl)，控制点在圆心处（二次贝塞尔近似90°圆弧的控制点就是圆心）
+        if tl > 0.0 {
+            pb.quad_to(x, y, x + tl, y);
+        } else {
+            pb.line_to(x, y);
+        }
+
+        // 上边 → 右上角
+        pb.line_to(x + w - tr, y);
+        // 右上角：从 (x+w-tr, y) 到 (x+w, y+tr)
+        // 圆心 (x+w-tr, y+tr)
+        if tr > 0.0 {
+            pb.quad_to(x + w, y, x + w, y + tr);
+        } else {
+            pb.line_to(x + w, y);
+        }
+
+        // 右边 → 右下角
+        pb.line_to(x + w, y + h - br);
+        // 右下角：从 (x+w, y+h-br) 到 (x+w-br, y+h)
+        // 圆心 (x+w-br, y+h-br)
+        if br > 0.0 {
+            pb.quad_to(x + w, y + h, x + w - br, y + h);
+        } else {
+            pb.line_to(x + w, y + h);
+        }
+
+        // 下边 → 左下角
+        pb.line_to(x + bl, y + h);
+        // 左下角：从 (x+bl, y+h) 到 (x, y+h-bl)
+        // 圆心 (x+bl, y+h-bl)
+        if bl > 0.0 {
+            pb.quad_to(x, y + h, x, y + h - bl);
+        } else {
+            pb.line_to(x, y + h);
+        }
+
+        // 左边回到起点
+        pb.line_to(x, y + tl);
+        pb.close();
+        pb.finish().unwrap()
     }
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
