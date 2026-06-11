@@ -831,6 +831,12 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_release();
                 }
+                // TabControl: 转发 release 到内容组件（Splitter/Slider 等）
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_mouse_release() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         events
