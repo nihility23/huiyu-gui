@@ -61,6 +61,10 @@ pub struct WidgetRegistry {
     overlay_changed: bool,
     /// 标记 overlay 是否刚被移除（需要全量渲染来恢复被遮挡的内容）
     overlay_removed: bool,
+    /// 标记 overlay 层自身需要重绘（如 hovered_index 变化），不触发基础层重绘
+    overlay_dirty: bool,
+    /// overlay 移除后跳过下一次基础层 hover 处理，避免鼠标位置在原 overlay 区域触发误 hover
+    skip_next_base_hover: bool,
     /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
@@ -78,6 +82,8 @@ impl WidgetRegistry {
             overlay_entries: Vec::new(),
             overlay_changed: false,
             overlay_removed: false,
+            overlay_dirty: false,
+            skip_next_base_hover: false,
             window_width: 800.0,
             window_height: 600.0,
         }
@@ -146,6 +152,8 @@ impl WidgetRegistry {
         self.needs_full_render = false;
         self.overlay_changed = false;
         self.overlay_removed = false;
+        self.overlay_dirty = false;
+        // skip_next_base_hover 不在这里重置，需要在 handle_mouse_move 中消费
     }
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
@@ -182,12 +190,23 @@ impl WidgetRegistry {
         if self.overlay_entries.len() != before {
             self.overlay_changed = true;
             self.overlay_removed = true;
+            self.skip_next_base_hover = true;
         }
     }
 
     /// 是否存在任何 Overlay 条目
     pub fn has_overlay(&self) -> bool {
         !self.overlay_entries.is_empty()
+    }
+
+    /// 标记 overlay 层需要重绘（不触发基础层重绘）
+    pub fn mark_overlay_dirty(&mut self) {
+        self.overlay_dirty = true;
+    }
+
+    /// overlay 层是否需要重绘
+    pub fn is_overlay_dirty(&self) -> bool {
+        self.overlay_dirty
     }
 
     /// Overlay 是否刚发生变化（新增/移除），需要全量渲染
@@ -263,6 +282,17 @@ impl WidgetRegistry {
         self.render_overlays(render);
     }
 
+    /// 只渲染脏 widgets，不渲染 overlay 层
+    pub fn render_dirty_widgets_only(&self, render: &mut dyn Render) {
+        for id in &self.dirty_widgets {
+            if let Some(widget_ptr) = self.widgets.get(id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    widget.render(render);
+                }
+            }
+        }
+    }
+
     pub fn has_focused_input(&self) -> bool {
         for widget in self.widgets.values() {
             if let Ok(w) = widget.lock() {
@@ -306,6 +336,45 @@ impl WidgetRegistry {
 
         // 1. 优先检测 Overlay 层是否被点击（弹框/下拉等覆盖层优先接收事件）
         let overlay_hit = self.overlay_hit_test(x, y);
+
+        // 检查点击是否在 overlay bounds 内（即使 click_fn 未命中，也不应传播到基础层）
+        let click_in_overlay_bounds = self.overlay_entries.iter().any(|entry| {
+            let (bx, by, bw, bh) = entry.bounds;
+            x >= bx && x <= bx + bw && y >= by && y <= by + bh
+        });
+
+        // 无论是否命中 overlay，都检查是否有需要关闭的 Popup（close_on_click_outside）
+        // 如果点击不在 popup overlay 区域内，就应该关闭 popup
+        let mut popups_to_close: Vec<u64> = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
+                    if popup.is_visible && popup.close_on_click_outside {
+                        // 检查点击是否在 popup 区域内
+                        let inside = x >= popup.x && x <= popup.x + popup.width
+                            && y >= popup.y && y <= popup.y + popup.height;
+                        if !inside {
+                            popups_to_close.push(*id);
+                        }
+                    }
+                }
+            }
+        }
+        for id in &popups_to_close {
+            if let Some(widget) = self.widgets.get(id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                        popup.hide();
+                    }
+                }
+            }
+            self.unregister_overlay(*id);
+            self.dirty_widgets.insert(*id);
+        }
+        if !popups_to_close.is_empty() {
+            self.overlay_changed = true;
+        }
+
         if let Some(hit_source_id) = overlay_hit {
             let mut overlay_action: Option<OverlayAction> = None;
             // Overlay 层被点击，交给对应的源组件处理
@@ -325,11 +394,9 @@ impl WidgetRegistry {
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
-                        } else if select.is_expanded {
-                            // 仍在展开状态，更新 Overlay（hover 等状态可能变化）
-                            let overlay = select.create_overlay_entry(hit_source_id);
-                            overlay_action = Some(OverlayAction::Register(overlay));
                         }
+                        // Select 仍在展开状态时无需重新注册 overlay
+                        // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
                     }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
@@ -378,33 +445,7 @@ impl WidgetRegistry {
             return events;
         }
 
-        // 2. 点击非 Overlay 区域时，检查是否有需要关闭的 Popup（close_on_click_outside）
-        let mut popups_to_close: Vec<u64> = Vec::new();
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
-                    if popup.is_visible && popup.close_on_click_outside {
-                        popups_to_close.push(*id);
-                    }
-                }
-            }
-        }
-        for id in &popups_to_close {
-            if let Some(widget) = self.widgets.get(id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
-                        popup.hide();
-                    }
-                }
-            }
-            self.unregister_overlay(*id);
-            self.dirty_widgets.insert(*id);
-        }
-        if !popups_to_close.is_empty() {
-            self.overlay_changed = true;
-        }
-
-        // 3. 检查是否有展开的 Select，点击非 Overlay 区域时收起
+        // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
         let mut expanded_select_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
@@ -445,10 +486,13 @@ impl WidgetRegistry {
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
             }
-            // 如果 Select 收起了（点击了外部区域），继续处理其他组件的点击
-            if !select_collapsed {
-                return events;
-            }
+            // Select 的点击操作已处理完毕，直接返回，不再传播到其他组件
+            return events;
+        }
+
+        // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
+        if click_in_overlay_bounds {
+            return events;
         }
 
         // 3. 普通组件点击处理
@@ -658,9 +702,9 @@ impl WidgetRegistry {
                         // Tab handling
                         if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                             let old_index = tab.selected_index;
-                            if let Some(clicked_index) = tab.handle_mouse_pressed(x, y) {
-                                self.dirty_widgets.insert(*id);
+                            if let Some(_clicked_index) = tab.handle_mouse_pressed(x, y) {
                                 if tab.selected_index != old_index {
+                                    self.dirty_widgets.insert(*id);
                                     let title = tab.get_selected_title().unwrap_or_default();
                                     events.push(Event::new(EventType::Change, *id)
                                         .with_item(tab.selected_index, title));
@@ -896,42 +940,52 @@ impl WidgetRegistry {
             return;
         }
 
-        let mut expanded_select_id: Option<u64> = None;
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    if select.is_expanded {
-                        expanded_select_id = Some(*id);
-                        break;
+        // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
+        let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
+            let (bx, by, bw, bh) = entry.bounds;
+            x >= bx && x <= bx + bw && y >= by && y <= by + bh
+        });
+
+        if mouse_in_overlay {
+            // 鼠标在 overlay 区域内，只处理 overlay 相关组件的 hover
+            let mut expanded_select_id: Option<u64> = None;
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(w) = widget.lock() {
+                    if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                        if select.is_expanded {
+                            expanded_select_id = Some(*id);
+                            break;
+                        }
                     }
                 }
             }
-        }
-        
-        if let Some(select_id) = expanded_select_id {
-            let mut overlay_to_register: Option<crate::component::widget::widget_trait::OverlayEntry> = None;
-            if let Some(widget) = self.widgets.get(&select_id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                        use crate::operation::hoverable::Hoverable;
-                        let was_hovered = select.is_hovered;
-                        let was_hovered_index = select.get_hovered_index();
-                        select.handle_mouse_move(x, y);
-                        let is_hovered = select.is_hovered;
-                        let is_hovered_index = select.get_hovered_index();
-                        if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
-                            self.dirty_widgets.insert(select_id);
-                            // 重新注册 overlay 以更新 hovered_index
+            
+            if let Some(select_id) = expanded_select_id {
+                if let Some(widget) = self.widgets.get(&select_id) {
+                    if let Ok(mut w) = widget.lock() {
+                        if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                            use crate::operation::hoverable::Hoverable;
+                            let was_hovered = select.is_hovered;
+                            let was_hovered_index = select.get_hovered_index();
+                            select.handle_mouse_move(x, y);
+                            let is_hovered = select.is_hovered;
+                            let is_hovered_index = select.get_hovered_index();
+                            if was_hovered != is_hovered {
+                                self.dirty_widgets.insert(select_id);
+                            }
                             if was_hovered_index != is_hovered_index {
-                                overlay_to_register = Some(select.create_overlay_entry(select_id));
+                                self.overlay_dirty = true;
                             }
                         }
                     }
                 }
             }
-            if let Some(overlay) = overlay_to_register {
-                self.register_overlay(overlay);
-            }
+            return;
+        }
+
+        // overlay 刚移除后，跳过基础层 hover 处理，避免鼠标在原 overlay 区域触发误 hover
+        if self.skip_next_base_hover {
+            self.skip_next_base_hover = false;
             return;
         }
         
@@ -1102,12 +1156,10 @@ impl WidgetRegistry {
                     table.handle_mouse_move(x, y);
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    let was_hovered = tab.hovered_tab;
                     use crate::operation::hoverable::Hoverable;
                     tab.handle_mouse_move(x, y);
-                    if was_hovered != tab.hovered_tab {
-                        self.dirty_widgets.insert(*id);
-                    }
+                    // Tab hover 变化不标记 dirty，因为标题栏 hover 效果不值得重绘整个内容区域
+                    // hover 效果会在下次 Tab 因其他原因被渲染时更新
                     // 转发鼠标移动到内容组件，只在状态变化时标记 dirty
                     if tab.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);

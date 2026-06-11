@@ -282,18 +282,16 @@ impl Application {
                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                     {
                         let registry = widget_registry.lock().unwrap();
-                        if registry.get_dirty_widgets().is_empty() {
-                            tracing::debug!("No dirty widgets for window {}", window_id);
+                        let no_dirty = registry.get_dirty_widgets().is_empty();
+                        let no_overlay_dirty = !registry.is_overlay_dirty();
+                        let no_overlay_change = !registry.overlay_just_changed() && !registry.overlay_just_removed();
+                        if no_dirty && no_overlay_dirty && no_overlay_change {
+                            tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
                             return;
                         }
                         tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
                     }
                     
-                    let has_expanded_select = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.has_expanded_select()
-                    };
-
                     let overlay_just_changed = {
                         let registry = widget_registry.lock().unwrap();
                         registry.overlay_just_changed()
@@ -302,11 +300,6 @@ impl Application {
                     let overlay_just_removed = {
                         let registry = widget_registry.lock().unwrap();
                         registry.overlay_just_removed()
-                    };
-
-                    let select_just_collapsed = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.was_select_just_collapsed()
                     };
 
                     let needs_full_render = {
@@ -319,8 +312,13 @@ impl Application {
                         registry.has_overlay()
                     };
 
-                    if has_expanded_select || select_just_collapsed || needs_full_render {
-                        // Select 展开/收起、需要全量渲染 → 全量渲染
+                    let overlay_dirty = {
+                        let registry = widget_registry.lock().unwrap();
+                        registry.is_overlay_dirty()
+                    };
+
+                    if needs_full_render {
+                        // 需要全量渲染
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
@@ -332,11 +330,14 @@ impl Application {
                         }
                         win.present();
                     } else if overlay_just_removed {
-                        // Overlay 移除 → 恢复背景（无需全量渲染）
+                        // Overlay 移除 → 恢复背景 + 渲染脏组件（不含 overlay）
                         let mut win = window.lock().unwrap();
                         if win.render.has_saved_background() {
                             win.render.restore_background();
                             win.render.clear_saved_background();
+                            // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.render_dirty_widgets_only(win.render.as_mut());
                             win.present();
                         } else {
                             win.render.clear();
@@ -344,17 +345,30 @@ impl Application {
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
-                        // Overlay 新增 → 保存背景 + 渲染 overlay
+                        // Overlay 新增 → 渲染脏组件 + 保存背景 + 渲染 overlay
                         let mut win = window.lock().unwrap();
+                        let mut registry = widget_registry.lock().unwrap();
+                        registry.update_scroll_offsets(win.render.as_mut());
+                        registry.render_dirty_widgets(win.render.as_mut());
                         win.render.save_background();
+                        registry.render_overlays(win.render.as_mut());
+                        win.present();
+                    } else if has_overlay && overlay_dirty {
+                        // Overlay 层自身变化（如 hovered_index）→ 只恢复缓存背景 + 重绘 overlay
+                        // 不渲染任何基础层组件，保证性能
+                        let mut win = window.lock().unwrap();
+                        win.render.restore_background();
                         let mut registry = widget_registry.lock().unwrap();
                         registry.render_overlays(win.render.as_mut());
                         win.present();
                     } else if has_overlay {
-                        // Overlay 存在且有脏组件 → 恢复背景 + 渲染 overlay
+                        // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + 重新保存背景 + 渲染 overlay
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
                         let mut registry = widget_registry.lock().unwrap();
+                        registry.update_scroll_offsets(win.render.as_mut());
+                        registry.render_dirty_widgets(win.render.as_mut());
+                        win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
                         win.present();
                     } else {
