@@ -18,6 +18,16 @@ use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+/// 缓存的子组件信息
+struct CachedWidget {
+    /// 组件在模板中的 id（用于匹配）
+    template_id: u64,
+    /// 组件 tag
+    tag: String,
+    /// widget 实例
+    widget: WidgetPtr,
+}
+
 /// 单个标签页定义
 pub struct TabPage {
     /// 标签页标题
@@ -26,8 +36,10 @@ pub struct TabPage {
     pub content_template: Option<Component>,
     /// 标签页宽度（根据标题文本自动计算）
     pub width: f32,
-    /// 已创建的内容 widget 列表（用于交互）
+    /// 已创建的内容 widget 列表（用于交互，非容器模板的直接子组件）
     pub content_widgets: Vec<WidgetPtr>,
+    /// 所有叶子组件的缓存（交互+非交互），避免每帧 create_widget
+    cached_widgets: Vec<CachedWidget>,
 }
 
 impl TabPage {
@@ -38,6 +50,7 @@ impl TabPage {
             content_template: None,
             width,
             content_widgets: Vec::new(),
+            cached_widgets: Vec::new(),
         }
     }
 }
@@ -157,6 +170,33 @@ impl TabControl {
 
     pub fn handle_mouse_release(&mut self) {
         self.is_pressed = false;
+
+        // 转发 release 到 content_widgets
+        if self.selected_index < self.pages.borrow().len() {
+            let pages = self.pages.borrow();
+            let page = &pages[self.selected_index];
+            for widget_ptr in &page.content_widgets {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::clickable::Clickable;
+                        slider.handle_mouse_release();
+                    }
+                }
+            }
+            let interactive = self.find_interactive_widgets();
+            for widget_ptr in &interactive {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        use crate::operation::clickable::Clickable;
+                        splitter.handle_mouse_release();
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::clickable::Clickable;
+                        slider.handle_mouse_release();
+                    }
+                }
+            }
+        }
     }
 
     pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
@@ -191,12 +231,26 @@ impl TabControl {
             return;
         }
 
+        // 检查容器模板的 cached_widgets 是否已创建
+        let has_cached = !pages[self.selected_index].cached_widgets.is_empty();
+
         // 克隆模板以避免借用冲突
         let template = match pages[self.selected_index].content_template.clone() {
             Some(t) => t,
             None => return,
         };
         drop(pages); // 释放 borrow 再 borrow_mut
+
+        // 对于 VLayout/HLayout 容器模板，不创建 content_widgets，
+        // 让渲染走 render_template_content 分支（递归渲染所有子组件）
+        if template.tag == "VLayout" || template.tag == "HLayout" || template.tag == "BoxLayout" {
+            // 缓存所有叶子组件（交互+非交互），避免每帧 create_widget
+            if !has_cached {
+                let cached = self.collect_all_widgets(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
+                self.pages.borrow_mut()[self.selected_index].cached_widgets = cached;
+            }
+            return;
+        }
 
         let widgets = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
         self.pages.borrow_mut()[self.selected_index].content_widgets = widgets;
@@ -258,6 +312,80 @@ impl TabControl {
         create_widget(component, &layout, 1.0)
     }
 
+    /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
+    fn collect_all_widgets(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<CachedWidget> {
+        let mut widgets = Vec::new();
+
+        if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
+            for (child_x, child_w, child_h, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
+            }
+        } else if template.tag == "VLayout" {
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let mut child_y = y;
+            for (i, child) in template.children.iter().enumerate() {
+                let child_h = if self.is_match_parent(child, "height") {
+                    height
+                } else {
+                    self.get_attr_px(child, "height").unwrap_or(height)
+                };
+                let child_w = if self.is_match_parent(child, "width") {
+                    width
+                } else {
+                    self.get_attr_px(child, "width").unwrap_or(width)
+                };
+                widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
+                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            }
+        } else {
+            // 叶子组件：创建并缓存
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                });
+            }
+        }
+
+        widgets
+    }
+
+    /// 从 cached_widgets 中查找匹配的 widget 实例
+    fn find_cached_widget(&self, component: &Component) -> Option<WidgetPtr> {
+        let pages = self.pages.borrow();
+        if self.selected_index >= pages.len() {
+            return None;
+        }
+        for cached in &pages[self.selected_index].cached_widgets {
+            if cached.template_id == component.id && cached.tag == component.tag {
+                return Some(cached.widget.clone());
+            }
+        }
+        None
+    }
+
+    /// 从 cached_widgets 中查找匹配的可交互 widget（用于事件处理）
+    fn find_interactive_widgets(&self) -> Vec<WidgetPtr> {
+        let pages = self.pages.borrow();
+        if self.selected_index >= pages.len() {
+            return Vec::new();
+        }
+        pages[self.selected_index].cached_widgets.iter()
+            .filter(|c| self.is_interactive_tag(&c.tag))
+            .map(|c| c.widget.clone())
+            .collect()
+    }
+
+    fn is_interactive_tag(&self, tag: &str) -> bool {
+        matches!(tag,
+            "Splitter" | "Slider" | "Calendar" | "Collapse" |
+            "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
+            "RadioGroup" | "Input" | "TextArea" | "Select"
+        )
+    }
+
     /// 处理内容区域的鼠标点击
     pub fn handle_content_click(&mut self, mx: f32, my: f32) -> bool {
         let content_y = self.y + self.tab_height;
@@ -274,16 +402,16 @@ impl TabControl {
             return false;
         }
 
-        let pages = self.pages.borrow();
-        let page = &pages[self.selected_index];
         let adjusted_y = my + self.scroll_offset;
 
+        // 先尝试 content_widgets（非容器模板的缓存 widgets）
+        let pages = self.pages.borrow();
+        let page = &pages[self.selected_index];
         for widget_ptr in &page.content_widgets {
             if let Ok(mut w) = widget_ptr.lock() {
                 let (wx, wy) = w.get_position();
                 let (ww, wh) = w.get_size();
                 if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
-                    // 尝试转发到各种可交互组件
                     if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                         if calendar.handle_click(mx, adjusted_y).is_some() {
                             return true;
@@ -319,6 +447,39 @@ impl TabControl {
                 }
             }
         }
+
+        // 再尝试 interactive_widgets（容器模板内递归展开的可交互子组件）
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        use crate::operation::clickable::Clickable;
+                        if splitter.handle_mouse_click(mx, adjusted_y) {
+                            return true;
+                        }
+                    }
+                    if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                        if calendar.handle_click(mx, adjusted_y).is_some() {
+                            return true;
+                        }
+                    }
+                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                        if collapse.handle_click(mx, adjusted_y).is_some() {
+                            return true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::clickable::Clickable;
+                        if slider.handle_mouse_click(mx, adjusted_y) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -335,11 +496,12 @@ impl TabControl {
             return false;
         }
 
-        let pages = self.pages.borrow();
-        let page = &pages[self.selected_index];
         let adjusted_y = my + self.scroll_offset;
         let mut changed = false;
 
+        // 先尝试 content_widgets
+        let pages = self.pages.borrow();
+        let page = &pages[self.selected_index];
         for widget_ptr in &page.content_widgets {
             if let Ok(mut w) = widget_ptr.lock() {
                 let (wx, wy) = w.get_position();
@@ -364,6 +526,48 @@ impl TabControl {
                         let was_hovered = slider.is_hovered;
                         slider.handle_mouse_move(mx, adjusted_y);
                         if was_hovered != slider.is_hovered {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 再尝试 interactive_widgets（容器模板内递归展开的可交互子组件）
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_dragging = splitter.is_dragging;
+                        let was_hovered = splitter.is_hovered;
+                        splitter.handle_mouse_move(mx, adjusted_y);
+                        if was_dragging != splitter.is_dragging || was_hovered != splitter.is_hovered || splitter.is_dragging {
+                            changed = true;
+                        }
+                    }
+                    if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                        let old_hovered = calendar.hovered_cell;
+                        calendar.handle_mouse_move(mx, adjusted_y);
+                        if old_hovered != calendar.hovered_cell {
+                            changed = true;
+                        }
+                    }
+                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                        let old_hovered = collapse.hovered_header;
+                        collapse.handle_mouse_move(mx, adjusted_y);
+                        if old_hovered != collapse.hovered_header {
+                            changed = true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = slider.is_hovered;
+                        slider.handle_mouse_move(mx, adjusted_y);
+                        if was_hovered != slider.is_hovered || slider.is_dragging {
                             changed = true;
                         }
                     }
@@ -531,10 +735,21 @@ impl TabControl {
         }
     }
 
-    /// 渲染子组件：先尝试手动渲染已知组件，否则用 create_widget 创建临时实例
+    /// 渲染子组件：优先使用 cached_widgets 中的缓存实例，否则创建临时实例
     fn render_child_component(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32) {
-        use crate::component::widget::widget_trait::create_widget;
-        use huiyu_gui_ui::tree::locate::LayoutResult;
+        // 先尝试从 cached_widgets 中查找缓存实例（保留交互状态，避免 create_widget）
+        if let Some(widget_ptr) = self.find_cached_widget(component) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                // 更新位置（Splitter 拖拽后 split_ratio 变化，需要重新设置位置）
+                let (ww, wh) = w.get_size();
+                if (ww - width).abs() > 1.0 || (wh - height).abs() > 1.0 {
+                    w.set_position(x, y);
+                    w.set_size(width, height);
+                }
+                w.render(render);
+                return;
+            }
+        }
 
         // 先尝试用已知组件类型手动渲染
         match component.tag.as_str() {
@@ -550,6 +765,8 @@ impl TabControl {
         }
 
         // 其他组件使用 create_widget 创建临时实例并渲染
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
         let layout = LayoutResult {
             id: component.id,
             name: component.tag.clone(),

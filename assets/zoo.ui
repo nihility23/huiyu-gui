@@ -9,7 +9,7 @@ Window {
         background-color: #1e1e23
         space: 8px
 
-        # Row 1: Button / Label / Input
+        # Row 1: Button / Label / Input / TextArea
         HLayout {
             width: match_parent
             height: wrap_content
@@ -35,6 +35,12 @@ Window {
                 font-size: 14px
                 placeholder: "Input placeholder"
                 @change: "on_input_change"
+            }
+            TextArea {
+                width: 200px
+                height: 60px
+                font-size: 14px
+                placeholder: "TextArea placeholder"
             }
         }
 
@@ -99,7 +105,7 @@ Window {
             }
         }
 
-        # Row 4: Select / Divider
+        # Row 4: Select / Divider(horizontal)
         HLayout {
             width: match_parent
             height: wrap_content
@@ -117,6 +123,14 @@ Window {
                 orientation: vertical
                 style: dashed
             }
+        }
+
+        # Horizontal Divider
+        Divider {
+            width: match_parent
+            height: 20px
+            orientation: horizontal
+            style: solid
         }
 
         # Tab area
@@ -229,6 +243,50 @@ Window {
                         duration: 3000
                         visible: false
                     }
+                }
+            }
+            TabPage {
+                title: "Splitter"
+                Splitter {
+                    width: match_parent
+                    height: match_parent
+                    split-ratio: 0.5
+                    orientation: horizontal
+                }
+            }
+            TabPage {
+                title: "Calendar"
+                VLayout {
+                    width: match_parent
+                    height: match_parent
+                    space: 8px
+                    Calendar {
+                        width: 300px
+                        height: 280px
+                    }
+                }
+            }
+            TabPage {
+                title: "Table"
+                Table {
+                    width: match_parent
+                    height: match_parent
+                    Column {
+                        field: "name"
+                        title: "Name"
+                        width: 150
+                    }
+                    Column {
+                        field: "age"
+                        title: "Age"
+                        width: 80
+                    }
+                    Column {
+                        field: "city"
+                        title: "City"
+                        width: 200
+                    }
+                    data: {{table_data}}
                 }
             }
         }
