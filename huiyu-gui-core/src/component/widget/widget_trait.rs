@@ -301,6 +301,16 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        return true;
+                    }
+                }
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1312,6 +1322,10 @@ impl WidgetRegistry {
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
+                    } else {
+                        // 对未聚焦的 textarea 也 clamp scroll_y，防止滚轮滚动超出范围
+                        let max_scroll = textarea.max_scroll(render);
+                        textarea.scroll_y = textarea.scroll_y.clamp(0.0, max_scroll);
                     }
                 }
                 // TabControl: 转发滚动偏移更新到内容组件

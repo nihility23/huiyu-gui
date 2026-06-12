@@ -334,6 +334,26 @@ impl TabControl {
         false
     }
 
+    /// 检查内容组件中是否有聚焦的输入控件
+    pub fn has_focused_input(&self) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        return true;
+                    }
+                }
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 转发光标闪烁到内容组件
     pub fn toggle_cursor(&self) -> bool {
         let interactive = self.find_interactive_widgets();

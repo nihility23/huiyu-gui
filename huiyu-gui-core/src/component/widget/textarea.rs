@@ -282,10 +282,10 @@ impl TextArea {
                         end = start + 1;
                     }
                     let end = end.min(chars.len());
-                    if col >= start && col < end {
+                    if col >= start && col <= end {
                         return wrapped_line_idx;
                     }
-                    if col >= end {
+                    if col > end {
                         wrapped_line_idx += 1;
                         start = end;
                     } else {
@@ -347,12 +347,21 @@ impl TextArea {
         }
     }
 
+    /// 计算最大滚动偏移
+    pub fn max_scroll(&self, render: &dyn Render) -> f32 {
+        let content_h = self.content_height(render);
+        let border_w = self.border_width.unwrap_or(1.0);
+        let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * border_w;
+        (content_h - visible_h).max(0.0)
+    }
+
     /// 更新滚动偏移，确保光标可见
     pub fn update_scroll(&self, render: &dyn Render) -> f32 {
         let cursor_line = self.cursor_wrapped_line(render);
         let line_h = self.font_size * self.line_height;
         let cursor_y = cursor_line as f32 * line_h;
-        let visible_h = self.height - self.padding_top - self.padding_bottom;
+        let border_w = self.border_width.unwrap_or(1.0);
+        let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * border_w;
 
         let mut scroll = self.scroll_y;
         if cursor_y - scroll + line_h > visible_h {
@@ -361,7 +370,8 @@ impl TextArea {
         if cursor_y < scroll {
             scroll = cursor_y;
         }
-        scroll.max(0.0)
+        let max_scroll = self.max_scroll(render);
+        scroll.clamp(0.0, max_scroll)
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -793,13 +803,13 @@ impl Widget for TextArea {
                         if end <= start { end = start + 1; }
                         let end = end.min(chars.len());
 
-                        if col >= start && col < end {
+                        if col >= start && col <= end {
                             // 光标在这个子行
                             let text_before: String = chars[start..col].iter().collect();
                             cursor_x_offset = render.get_text_width(&text_before, self.font_size);
                             break;
                         }
-                        if col >= end {
+                        if col > end {
                             cursor_wrapped_line += 1;
                             start = end;
                         } else {
