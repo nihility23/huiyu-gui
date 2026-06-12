@@ -24,6 +24,7 @@ use huiyu_gui_ui::tree::locate::WindowDefinition;
 use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
@@ -77,6 +78,8 @@ pub struct Application {
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
     last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
+    /// 通知定时器是否激活
+    notification_timer_active: Arc<AtomicBool>,
 }
 
 impl Application {
@@ -94,6 +97,7 @@ impl Application {
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             last_render_time: Arc::new(Mutex::new(HashMap::new())),
+            notification_timer_active: Arc::new(AtomicBool::new(false)),
         }
     }
     
@@ -152,13 +156,17 @@ impl Application {
             }
         });
         
-        // 通知更新定时器（16ms ≈ 60fps，驱动淡出动画和自动关闭检查）
+        // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
+        // 只在有通知时激活，避免空转影响性能
         let notification_timer_sender = ui_sender.clone();
+        let notification_timer_active = self.notification_timer_active.clone();
         self.runtime.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(16));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
             loop {
                 interval.tick().await;
-                let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+                if notification_timer_active.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+                }
             }
         });
         
@@ -227,6 +235,7 @@ impl Application {
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
                 
+                let mut any_has_notifications = false;
                 for window_id in window_keys {
                     let view_id = {
                         let windows_read = windows.read().await;
@@ -242,6 +251,7 @@ impl Application {
                         let needs_render = if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
                             if registry.has_notifications() {
+                                any_has_notifications = true;
                                 registry.update_notifications()
                             } else {
                                 false
@@ -255,8 +265,16 @@ impl Application {
                         }
                     }
                 }
+                
+                // 没有通知时停止定时器
+                if !any_has_notifications {
+                    Application::get_instance().notification_timer_active.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             UiMessage::ShowNotification { title, message, message_type, duration_ms } => {
+                // 激活通知定时器
+                Application::get_instance().notification_timer_active.store(true, std::sync::atomic::Ordering::Relaxed);
+                
                 // 在当前焦点窗口（或第一个窗口）中显示通知
                 let windows_read = windows.read().await;
                 let target_window_id = windows_read.keys().next().copied();
@@ -377,15 +395,12 @@ impl Application {
                         )
                     };
 
-                    if no_dirty && no_overlay_dirty && no_overlay_change && !has_notifications && !needs_full_render {
+                    if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render {
                         tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
                         return;
                     }
 
-                    // 有通知时统一走全量渲染，保证通知正确显示和淡出动画
-                    let force_full_render = has_notifications;
-
-                    if needs_full_render || force_full_render {
+                    if needs_full_render {
                         // 需要全量渲染
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
@@ -411,10 +426,17 @@ impl Application {
                             // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
                             let mut registry = widget_registry.lock().unwrap();
                             registry.render_dirty_widgets_only(win.render.as_mut());
+                            if has_notifications {
+                                registry.render_notifications(win.render.as_mut());
+                            }
                             win.present();
                         } else {
                             win.render.clear();
                             WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                            if has_notifications {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.render_notifications(win.render.as_mut());
+                            }
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
@@ -425,6 +447,9 @@ impl Application {
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
+                        if has_notifications {
+                            registry.render_notifications(win.render.as_mut());
+                        }
                         win.present();
                     } else if has_overlay && overlay_dirty {
                         // Overlay 层自身变化（如 hovered_index）→ 只恢复缓存背景 + 重绘 overlay
@@ -433,6 +458,9 @@ impl Application {
                         win.render.restore_background();
                         let mut registry = widget_registry.lock().unwrap();
                         registry.render_overlays(win.render.as_mut());
+                        if has_notifications {
+                            registry.render_notifications(win.render.as_mut());
+                        }
                         win.present();
                     } else if has_overlay {
                         // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + 重新保存背景 + 渲染 overlay
@@ -443,6 +471,9 @@ impl Application {
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
+                        if has_notifications {
+                            registry.render_notifications(win.render.as_mut());
+                        }
                         win.present();
                     } else {
                         // 无 Overlay → 增量渲染
@@ -450,6 +481,9 @@ impl Application {
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
+                        if has_notifications {
+                            registry.render_notifications(win.render.as_mut());
+                        }
                         win.present();
                     }
                     
@@ -809,6 +843,27 @@ impl Application {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
                             registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                        }
+                    }
+
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
+            InnerEvent::MouseDbClickEvent(_, _mouse, pos) => {
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.handle_mouse_dbclick(pos.x, pos.y);
                         }
                     }
 
@@ -1248,9 +1303,13 @@ impl ApplicationHandler<UserEvent> for Application {
                         ElementState::Pressed => {
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MousePressedEvent(window_id.into(), mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseClickEvent(window_id.into(), mouse, pos.clone())));
-                            if self.last_mouse_time.is_some() && self.last_mouse_time.unwrap() - time_util::get_current_time_millis() < 300 {
-                                let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos)));
+                            let now = time_util::get_current_time_millis();
+                            if let Some(last) = self.last_mouse_time {
+                                if now - last < 300 {
+                                    let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos)));
+                                }
                             }
+                            self.last_mouse_time = Some(now);
                         }
                         ElementState::Released => {
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseReleaseEvent(window_id.into(), mouse, pos)));

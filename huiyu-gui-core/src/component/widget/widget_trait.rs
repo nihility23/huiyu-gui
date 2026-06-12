@@ -76,19 +76,10 @@ impl NotificationOverlay {
 
     /// 更新通知状态，返回 true 表示通知已完全消失
     pub fn update(&mut self) -> bool {
-        // 检查是否需要开始淡出
-        if !self.is_fading_out && self.duration_ms > 0 {
+        // 到时间直接消失，不做淡出动画
+        if self.duration_ms > 0 {
             if std::time::Instant::now() >= self.show_time + std::time::Duration::from_millis(self.duration_ms) {
-                self.start_fade_out();
-            }
-        }
-
-        // 更新淡出动画
-        if self.is_fading_out {
-            let fade_step = 1.0 / (self.fade_out_duration_ms as f32 / 16.0);
-            self.fade_out_progress += fade_step;
-            if self.fade_out_progress >= 1.0 {
-                return true; // 已完全消失
+                return true;
             }
         }
 
@@ -265,6 +256,8 @@ pub struct WidgetRegistry {
     notification_entries: Vec<NotificationOverlay>,
     /// 通知 ID 计数器
     notification_id_counter: u64,
+    /// 标记通知层自身需要重绘（如淡出动画），不触发基础层全量渲染
+    notification_dirty: bool,
     /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
@@ -287,6 +280,7 @@ impl WidgetRegistry {
             dragging_widget_id: None,
             notification_entries: Vec::new(),
             notification_id_counter: 0,
+            notification_dirty: false,
             window_width: 800.0,
             window_height: 600.0,
         }
@@ -356,6 +350,7 @@ impl WidgetRegistry {
         self.overlay_changed = false;
         self.overlay_removed = false;
         self.overlay_dirty = false;
+        self.notification_dirty = false;
         // skip_next_base_hover 不在这里重置，需要在 handle_mouse_move 中消费
     }
 
@@ -410,6 +405,11 @@ impl WidgetRegistry {
     /// overlay 层是否需要重绘
     pub fn is_overlay_dirty(&self) -> bool {
         self.overlay_dirty
+    }
+
+    /// 通知层是否需要重绘（淡出动画等）
+    pub fn is_notification_dirty(&self) -> bool {
+        self.notification_dirty
     }
 
     /// Overlay 是否刚发生变化（新增/移除），需要全量渲染
@@ -551,9 +551,14 @@ impl WidgetRegistry {
             Unregister(u64),
         }
 
-        // 0. 最高优先级：全局通知关闭按钮处理
+        // 0. 最高优先级：全局通知处理
+        // 检查点击是否在通知区域内
         if let Some(notification_id) = self.notification_close_hit_test(x, y) {
             self.remove_notification(notification_id);
+            return events;
+        }
+        // 检查点击是否在通知区域内（非关闭按钮），阻止传播到基础层
+        if self.notification_hit_test(x, y) {
             return events;
         }
 
@@ -899,6 +904,10 @@ impl WidgetRegistry {
                             self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                            // 点击时如果正在编辑，先提交编辑
+                            if table.is_editing() {
+                                table.commit_edit();
+                            }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
                                 let data_str = click_info.key.clone();
                                 let cloned_any = table.get_selected_cloned_any();
@@ -1536,6 +1545,14 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Input, *id));
                     }
                 }
+                // Table: 编辑模式下的字符输入
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_char(c) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
             }
         }
         events
@@ -1613,6 +1630,14 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Input, *id));
                     }
                 }
+                // Table: 编辑模式下的键盘处理
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_key(key) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
             }
         }
         events
@@ -1685,6 +1710,20 @@ impl WidgetRegistry {
         }
     }
 
+    /// 处理鼠标双击事件（主要用于 Table 双击编辑）
+    pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if x >= table.x && x <= table.x + table.width && y >= table.y && y <= table.y + table.height {
+                        table.handle_mouse_dbclick(x, y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn handle_ime_preedit(&mut self, text: Option<String>) {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -1739,6 +1778,15 @@ impl WidgetRegistry {
                     if tab.handle_ime_commit(text) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // Table: 编辑模式下的 IME 输入
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        for c in text.chars() {
+                            table.handle_edit_char(c);
+                        }
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -2141,14 +2189,10 @@ impl WidgetRegistry {
         let mut ids_to_remove = Vec::new();
 
         for notification in &mut self.notification_entries {
-            let was_fading = notification.is_fading_out;
             let disappeared = notification.update();
 
             if disappeared {
                 ids_to_remove.push(notification.id);
-                changed = true;
-            } else if notification.is_fading_out {
-                // 正在淡出中，每帧都需要重绘
                 changed = true;
             }
         }
@@ -2158,6 +2202,7 @@ impl WidgetRegistry {
         }
 
         if changed {
+            // 通知消失后需要全量渲染来清除残留区域
             self.needs_full_render = true;
         }
 
@@ -2189,6 +2234,17 @@ impl WidgetRegistry {
             }
         }
         None
+    }
+
+    /// 检查鼠标是否在任意通知区域内
+    pub fn notification_hit_test(&self, mx: f32, my: f32) -> bool {
+        for notification in &self.notification_entries {
+            let (x, y) = notification.get_display_position(self.window_width, self.window_height);
+            if mx >= x && mx <= x + notification.width && my >= y && my <= y + notification.height {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -3096,7 +3152,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(100.0);
-                        table.add_column(&field, &title, width);
+                        let editable = child.attributes.get("editable")
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => s.parse::<bool>().ok(),
+                                AttrValue::Number(n, _) => Some(*n != 0.0),
+                                AttrValue::Bool(b) => Some(*b),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        table.add_column_with_editable(&field, &title, width, editable);
                     }
                     "TableRowLayout" => {
                         // 行模板（类似 TreeItemLayout）

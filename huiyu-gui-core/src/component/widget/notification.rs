@@ -166,7 +166,7 @@ impl Notification {
 
         // 更新淡出动画
         if self.is_fading_out {
-            let fade_step = 1.0 / (self.fade_out_duration_ms as f32 / 16.0);
+            let fade_step = 1.0 / (self.fade_out_duration_ms as f32 / 33.0);
             self.fade_out_progress += fade_step;
             if self.fade_out_progress >= 1.0 {
                 self.hide();

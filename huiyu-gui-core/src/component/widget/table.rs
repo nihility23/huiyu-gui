@@ -45,6 +45,9 @@ pub trait TableItemData: Send + Sync + 'static {
     /// 获取默认显示值（当模板中未指定字段名时使用）
     fn display_value(&self) -> String;
 
+    /// 按字段名设置值（用于双击编辑后写回数据），默认不做任何操作
+    fn set_value(&mut self, _field_name: &str, _value: &str) {}
+
     /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
 
@@ -312,6 +315,8 @@ pub struct TableColumn {
     pub width: f32,
     /// 文本对齐方式
     pub align: Alignment,
+    /// 是否可编辑（双击进入编辑模式）
+    pub editable: bool,
 }
 
 impl TableColumn {
@@ -321,11 +326,17 @@ impl TableColumn {
             title: title.to_string(),
             width,
             align: Alignment::Start,
+            editable: false,
         }
     }
 
     pub fn with_alignment(mut self, align: Alignment) -> Self {
         self.align = align;
+        self
+    }
+
+    pub fn with_editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
         self
     }
 }
@@ -432,6 +443,13 @@ pub struct Table {
     sort_column: Option<usize>,
     /// 排序方向（升序/降序）
     sort_ascending: bool,
+
+    /// 正在编辑的行索引
+    editing_row: Option<usize>,
+    /// 正在编辑的列索引
+    editing_col: Option<usize>,
+    /// 编辑中的文本内容
+    editing_text: String,
 }
 
 impl Table {
@@ -465,6 +483,9 @@ impl Table {
             click_callback: None,
             sort_column: None,
             sort_ascending: true,
+            editing_row: None,
+            editing_col: None,
+            editing_text: String::new(),
         }
     }
 
@@ -535,6 +556,7 @@ impl Table {
             title: title.to_string(),
             width,
             align: Alignment::Start,
+            editable: false,
         });
     }
 
@@ -545,6 +567,18 @@ impl Table {
             title: title.to_string(),
             width,
             align,
+            editable: false,
+        });
+    }
+
+    /// 添加带编辑属性的列定义
+    pub fn add_column_with_editable(&mut self, field: &str, title: &str, width: f32, editable: bool) {
+        self.columns.push(TableColumn {
+            field: field.to_string(),
+            title: title.to_string(),
+            width,
+            align: Alignment::Start,
+            editable,
         });
     }
 
@@ -1010,6 +1044,115 @@ impl Table {
         })
     }
 
+    /// 处理双击事件：如果双击的列可编辑，进入编辑模式
+    pub fn handle_mouse_dbclick(&mut self, mx: f32, my: f32) {
+        // 如果已在编辑中，先确认编辑
+        if self.editing_row.is_some() {
+            self.commit_edit();
+        }
+
+        // 不在表格范围内
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return;
+        }
+
+        // 不在数据行区域
+        if my <= self.y + self.header_height {
+            return;
+        }
+
+        // 计算行索引
+        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
+        let row_index = (relative_y / self.row_height).floor() as usize;
+        if row_index >= self.data.len() {
+            return;
+        }
+
+        // 计算列索引
+        let mut col_index = 0usize;
+        let mut x_offset = self.x - self.scroll_offset_x;
+        for (i, col) in self.columns.iter().enumerate() {
+            if mx >= x_offset && mx <= x_offset + col.width {
+                col_index = i;
+                break;
+            }
+            x_offset += col.width;
+        }
+
+        // 检查该列是否可编辑
+        if col_index < self.columns.len() && self.columns[col_index].editable {
+            let cell_text = self.data[row_index].get_value(&self.columns[col_index].field)
+                .unwrap_or_else(|| self.data[row_index].display_value());
+            self.editing_row = Some(row_index);
+            self.editing_col = Some(col_index);
+            self.editing_text = cell_text;
+        }
+    }
+
+    /// 确认编辑，将编辑文本写回数据
+    pub fn commit_edit(&mut self) {
+        if let (Some(row), Some(col)) = (self.editing_row, self.editing_col) {
+            if row < self.data.len() && col < self.columns.len() {
+                self.data[row].set_value(&self.columns[col].field, &self.editing_text);
+            }
+        }
+        self.editing_row = None;
+        self.editing_col = None;
+        self.editing_text = String::new();
+    }
+
+    /// 取消编辑
+    pub fn cancel_edit(&mut self) {
+        self.editing_row = None;
+        self.editing_col = None;
+        self.editing_text = String::new();
+    }
+
+    /// 处理编辑状态下的键盘输入
+    pub fn handle_edit_key(&mut self, key: &str) -> bool {
+        if self.editing_row.is_none() {
+            return false;
+        }
+
+        match key {
+            "Enter" => {
+                self.commit_edit();
+                true
+            }
+            "Escape" => {
+                self.cancel_edit();
+                true
+            }
+            "Backspace" => {
+                self.editing_text.pop();
+                true
+            }
+            "Delete" => {
+                self.editing_text.clear();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 处理编辑状态下的字符输入
+    pub fn handle_edit_char(&mut self, c: char) -> bool {
+        if self.editing_row.is_none() {
+            return false;
+        }
+        if !c.is_control() {
+            self.editing_text.push(c);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 检查是否正在编辑
+    pub fn is_editing(&self) -> bool {
+        self.editing_row.is_some()
+    }
+
     /// 检测是否点击了模板中的子组件（如带 @click 的 Button）
     pub fn get_clicked_child(&self, mx: f32, my: f32, row: usize, _col: usize) -> Option<String> {
         let template = self.row_layout_template.as_ref()?;
@@ -1286,39 +1429,72 @@ impl Table {
         let mut x_offset = self.x - self.scroll_offset_x;
 
         for (col_idx, col) in self.columns.iter().enumerate() {
-            // 获取单元格值：优先使用 get_value(field)，回退到 display_value
-            let cell_text = row_data.get_value(&col.field)
-                .unwrap_or_else(|| row_data.display_value());
+            // 检查是否正在编辑此单元格
+            let is_editing = self.editing_row == Some(row_idx) && self.editing_col == Some(col_idx);
 
-            let font_size = 13.0;
+            if is_editing {
+                // 渲染编辑框
+                let edit_bg = Color::rgb(255, 255, 255);
+                let edit_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, self.row_height as i32);
+                let edit_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(edit_bg)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(edit_rect, edit_draw_attr)));
 
-            // 文本对齐
-            let text_x = match col.align {
-                Alignment::Start => x_offset + 10.0,
-                Alignment::Center => {
-                    let text_width = cell_text.len() as f32 * font_size * 0.6;
-                    x_offset + (col.width - text_width) / 2.0
-                }
-                Alignment::End => {
-                    let text_width = cell_text.len() as f32 * font_size * 0.6;
-                    x_offset + col.width - text_width - 10.0
-                }
-                Alignment::Stretch => x_offset + 10.0,
-            };
+                // 编辑框边框
+                let border_color = theme.primary_color;
+                let border_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, 2);
+                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
 
-            // 文本垂直居中
-            let text_y = y + (self.row_height - font_size) / 2.0;
+                // 编辑文本 + 光标
+                let font_size = 13.0;
+                let text_x = x_offset + 6.0;
+                let text_y = y + (self.row_height - font_size) / 2.0;
+                let text_color = Color::rgb(0, 0, 0);
+                let text = Text::new(text_x as i32, text_y as i32, self.editing_text.clone())
+                    .with_font(Font::new(theme.font_family.clone(), font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
-            let text_color = if is_selected {
-                theme.on_surface_color
+                // 光标
+                let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+                let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
+                let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
             } else {
-                theme.list_item_text_color
-            };
+                // 获取单元格值：优先使用 get_value(field)，回退到 display_value
+                let cell_text = row_data.get_value(&col.field)
+                    .unwrap_or_else(|| row_data.display_value());
 
-            let text = Text::new(text_x as i32, text_y as i32, cell_text)
-                .with_font(Font::new(theme.font_family.clone(), font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+                let font_size = 13.0;
+
+                // 文本对齐
+                let text_x = match col.align {
+                    Alignment::Start => x_offset + 10.0,
+                    Alignment::Center => {
+                        let text_width = cell_text.len() as f32 * font_size * 0.6;
+                        x_offset + (col.width - text_width) / 2.0
+                    }
+                    Alignment::End => {
+                        let text_width = cell_text.len() as f32 * font_size * 0.6;
+                        x_offset + col.width - text_width - 10.0
+                    }
+                    Alignment::Stretch => x_offset + 10.0,
+                };
+
+                // 文本垂直居中
+                let text_y = y + (self.row_height - font_size) / 2.0;
+
+                let text_color = if is_selected {
+                    theme.on_surface_color
+                } else {
+                    theme.list_item_text_color
+                };
+
+                let text = Text::new(text_x as i32, text_y as i32, cell_text)
+                    .with_font(Font::new(theme.font_family.clone(), font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            }
 
             // 列分隔线
             let line_color = theme.border_color;
