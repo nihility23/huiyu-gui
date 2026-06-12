@@ -201,21 +201,37 @@ impl ZooModel {
     #[callback]
     async fn notify_info(&mut self) {
         info!("[Zoo] Notify Info button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Info", "This is an info notification",
+            huiyu_gui_core::component::widget::common::MessageType::Info, 3000
+        );
     }
 
     #[callback]
     async fn notify_warning(&mut self) {
         info!("[Zoo] Notify Warning button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Warning", "This is a warning notification",
+            huiyu_gui_core::component::widget::common::MessageType::Warning, 3000
+        );
     }
 
     #[callback]
     async fn notify_error(&mut self) {
         info!("[Zoo] Notify Error button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Error", "This is an error notification",
+            huiyu_gui_core::component::widget::common::MessageType::Error, 5000
+        );
     }
 
     #[callback]
     async fn notify_success(&mut self) {
         info!("[Zoo] Notify Success button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Success", "This is a success notification",
+            huiyu_gui_core::component::widget::common::MessageType::Success, 2000
+        );
     }
 
     // ===== Dialog / Popup 回调 =====

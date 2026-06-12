@@ -152,6 +152,16 @@ impl Application {
             }
         });
         
+        // 通知更新定时器（16ms ≈ 60fps，驱动淡出动画和自动关闭检查）
+        let notification_timer_sender = ui_sender.clone();
+        self.runtime.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(16));
+            loop {
+                interval.tick().await;
+                let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+            }
+        });
+        
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
     }
@@ -169,6 +179,7 @@ impl Application {
                     win.resize_surface();
                     if let Some(view_id) = win.view_id {
                         let render = win.render.as_mut();
+                        render.clear();
                         WidgetFactory::render_tree_for_view_sync(render, view_id);
                     }
                     win.present();
@@ -208,6 +219,72 @@ impl Application {
                             }
                             Self::render_dirty_window(windows, window_id).await;
                         }
+                    }
+                }
+            }
+            UiMessage::NotificationTick => {
+                let windows_read = windows.read().await;
+                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+                drop(windows_read);
+                
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        if let Some(window) = windows_read.get(&window_id) {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        } else {
+                            None
+                        }
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        let needs_render = if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            if registry.has_notifications() {
+                                registry.update_notifications()
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        
+                        if needs_render {
+                            Self::render_dirty_window(windows, window_id).await;
+                        }
+                    }
+                }
+            }
+            UiMessage::ShowNotification { title, message, message_type, duration_ms } => {
+                // 在当前焦点窗口（或第一个窗口）中显示通知
+                let windows_read = windows.read().await;
+                let target_window_id = windows_read.keys().next().copied();
+                drop(windows_read);
+                
+                if let Some(window_id) = target_window_id {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        if let Some(window) = windows_read.get(&window_id) {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        } else {
+                            None
+                        }
+                    };
+                    
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            registry.add_notification(
+                                title,
+                                message,
+                                message_type,
+                                duration_ms,
+                                crate::component::widget::notification::NotificationPosition::TopRight,
+                            );
+                        }
+                        Self::render_dirty_window(windows, window_id).await;
                     }
                 }
             }
@@ -280,53 +357,49 @@ impl Application {
             
             if let Some(view_id) = view_id {
                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                    {
+                    // 一次性读取所有渲染状态，避免多次加锁
+                    let (no_dirty, no_overlay_dirty, no_overlay_change,
+                         overlay_just_changed, overlay_just_removed,
+                         needs_full_render, has_overlay, overlay_dirty,
+                         has_notifications) = {
                         let registry = widget_registry.lock().unwrap();
                         let no_dirty = registry.get_dirty_widgets().is_empty();
                         let no_overlay_dirty = !registry.is_overlay_dirty();
                         let no_overlay_change = !registry.overlay_just_changed() && !registry.overlay_just_removed();
-                        if no_dirty && no_overlay_dirty && no_overlay_change {
-                            tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
-                            return;
-                        }
-                        tracing::debug!("Dirty widgets: {:?}", registry.get_dirty_widgets());
+                        (
+                            no_dirty, no_overlay_dirty, no_overlay_change,
+                            registry.overlay_just_changed(),
+                            registry.overlay_just_removed(),
+                            registry.needs_full_render(),
+                            registry.has_overlay(),
+                            registry.is_overlay_dirty(),
+                            registry.has_notifications(),
+                        )
+                    };
+
+                    if no_dirty && no_overlay_dirty && no_overlay_change && !has_notifications && !needs_full_render {
+                        tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
+                        return;
                     }
-                    
-                    let overlay_just_changed = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.overlay_just_changed()
-                    };
 
-                    let overlay_just_removed = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.overlay_just_removed()
-                    };
+                    // 有通知时统一走全量渲染，保证通知正确显示和淡出动画
+                    let force_full_render = has_notifications;
 
-                    let needs_full_render = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.needs_full_render()
-                    };
-
-                    let has_overlay = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.has_overlay()
-                    };
-
-                    let overlay_dirty = {
-                        let registry = widget_registry.lock().unwrap();
-                        registry.is_overlay_dirty()
-                    };
-
-                    if needs_full_render {
+                    if needs_full_render || force_full_render {
                         // 需要全量渲染
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         if has_overlay {
-                            win.render.save_background();
                             let mut registry = widget_registry.lock().unwrap();
+                            win.render.save_background();
                             registry.render_overlays(win.render.as_mut());
+                        }
+                        // 渲染通知（在 overlay 之上）
+                        {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.render_notifications(win.render.as_mut());
                         }
                         win.present();
                     } else if overlay_just_removed {
@@ -465,6 +538,29 @@ impl Application {
         None
     }
 
+    /// 显示全局通知（在当前窗口的 overlay 层弹出自动消失的提示框）
+    /// 
+    /// # 参数
+    /// - `title`: 通知标题
+    /// - `message`: 通知内容
+    /// - `message_type`: 消息类型 (Info/Warning/Error/Success)
+    /// - `duration_ms`: 自动关闭延迟（毫秒），默认 3000
+    ///
+    /// # 示例
+    /// ```ignore
+    /// App::notification("提示", "操作成功", MessageType::Success, 3000);
+    /// ```
+    pub fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::ShowNotification {
+                title: title.to_string(),
+                message: message.to_string(),
+                message_type,
+                duration_ms,
+            });
+        }
+    }
+
     /// 异步处理窗口大小变化事件：重新计算布局并重建 Widget 树
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
         let windows_read = windows.read().await;
@@ -478,27 +574,42 @@ impl Application {
                 let view_registry = WidgetFactory::get_view_registry();
                 let mut view_reg = view_registry.lock().await;
                 if let Some(view_info) = view_reg.get_mut(view_id) {
-                    view_info.window_width = logical_width as u32;
-                    view_info.window_height = logical_height as u32;
+                    let old_width = view_info.window_width;
+                    let old_height = view_info.window_height;
+                    let new_width = logical_width as u32;
+                    let new_height = logical_height as u32;
+                    
+                    view_info.window_width = new_width;
+                    view_info.window_height = new_height;
                     view_info.dpi = scale_factor;
-                    {
-                        let mut reg = view_info.widget_registry.lock().unwrap();
-                        reg.set_window_size(logical_width as f32, logical_height as f32);
-                    }
-                    let components = view_info.components.clone();
-                    drop(view_reg);
-                    drop(windows_read);
                     
-                    let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                        &components, logical_width as u32, logical_height as u32
-                    );
+                    // 窗口大小未实际变化时，跳过重建，避免 TabControl 等内部状态丢失导致布局抖动
+                    let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
+                        || (old_height as f32 - new_height as f32).abs() > 0.5;
                     
-                    WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
-                    
-                    let windows_read = windows.read().await;
-                    if let Some(window) = windows_read.get(&window_id) {
-                        let mut win = window.lock().unwrap();
-                        win.draw();
+                    if size_changed {
+                        {
+                            let mut reg = view_info.widget_registry.lock().unwrap();
+                            reg.set_window_size(logical_width as f32, logical_height as f32);
+                        }
+                        let components = view_info.components.clone();
+                        drop(view_reg);
+                        drop(windows_read);
+                        
+                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                            &components, logical_width as u32, logical_height as u32
+                        );
+                        
+                        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+                        
+                        let windows_read = windows.read().await;
+                        if let Some(window) = windows_read.get(&window_id) {
+                            let mut win = window.lock().unwrap();
+                            win.draw();
+                        }
+                    } else {
+                        drop(view_reg);
+                        drop(windows_read);
                     }
                 }
             }
@@ -809,8 +920,10 @@ impl ApplicationHandler<UserEvent> for Application {
             tracing::info!("=== Creating window ===");
             tracing::info!("Logical size: {}x{}", logical_width, logical_height);
 
+            // 创建窗口时先设为不可见，避免初始渲染前出现尺寸闪烁
             let mut window_attrs = WinitWindow::default_attributes()
-                .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
+                .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
+                .with_visible(false);
 
             if !window_def.config.title.is_empty() {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
@@ -863,10 +976,6 @@ impl ApplicationHandler<UserEvent> for Application {
             
             if window_def.config.maximized {
                 window_attrs = window_attrs.with_maximized(true);
-            }
-            
-            if !window_def.config.visible {
-                window_attrs = window_attrs.with_visible(false);
             }
             
             if window_def.config.fullscreen {
@@ -926,6 +1035,11 @@ impl ApplicationHandler<UserEvent> for Application {
             {
                 let mut win_guard = win.lock().unwrap();
                 win_guard.draw();
+            }
+            
+            // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
+            if window_def.config.visible {
+                arc_win.set_visible(true);
             }
             
             if let Some(sender) = &self.ui_sender {
@@ -1243,7 +1357,8 @@ impl ApplicationHandler<UserEvent> for Application {
                     
                     let mut window_attrs = WinitWindow::default_attributes()
                         .with_title(&window_config.title)
-                        .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height));
+                        .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
+                        .with_visible(false);
                     
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
@@ -1271,10 +1386,6 @@ impl ApplicationHandler<UserEvent> for Application {
                     
                     if window_config.maximized {
                         window_attrs = window_attrs.with_maximized(true);
-                    }
-                    
-                    if !window_config.visible {
-                        window_attrs = window_attrs.with_visible(false);
                     }
                     
                     if window_config.fullscreen {
@@ -1339,6 +1450,11 @@ impl ApplicationHandler<UserEvent> for Application {
                             WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
                         }
                         win_guard.present();
+                    }
+                    
+                    // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
+                    if window_config.visible {
+                        arc_win.set_visible(true);
                     }
                     
                     if let Some(sender) = &self.ui_sender {

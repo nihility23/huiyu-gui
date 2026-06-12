@@ -4,6 +4,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use crate::event::{EventType, Event};
+use crate::component::widget::common::MessageType;
 
 pub type ClickCallback = Box<dyn FnMut() + Send>;
 
@@ -28,6 +29,199 @@ pub struct OverlayEntry {
     pub click_fn: OverlayClickFn,
     /// Overlay 区域的边界（用于脏渲染时判断重叠）
     pub bounds: (f32, f32, f32, f32), // (x, y, width, height)
+}
+
+/// 独立的通知 Overlay（不依赖 UI 声明的 Notification widget）
+/// 通过 App::notification() 全局 API 触发
+pub struct NotificationOverlay {
+    /// 唯一 ID
+    pub id: u64,
+    /// 通知标题
+    pub title: String,
+    /// 通知内容
+    pub message: String,
+    /// 消息类型
+    pub message_type: MessageType,
+    /// 显示时间戳
+    pub show_time: std::time::Instant,
+    /// 自动关闭延迟（毫秒）
+    pub duration_ms: u64,
+    /// 淡出进度（0.0=完全可见，1.0=完全透明）
+    pub fade_out_progress: f32,
+    /// 是否正在淡出
+    pub is_fading_out: bool,
+    /// 淡出动画持续时间（毫秒）
+    pub fade_out_duration_ms: u64,
+    /// 通知位置
+    pub position: crate::component::widget::notification::NotificationPosition,
+    /// 通知宽度
+    pub width: f32,
+    /// 通知高度
+    pub height: f32,
+    /// 通知距离窗口边缘的间距
+    pub margin: f32,
+}
+
+impl NotificationOverlay {
+    /// 获取当前透明度
+    pub fn get_opacity(&self) -> f32 {
+        1.0 - self.fade_out_progress
+    }
+
+    /// 开始淡出动画
+    pub fn start_fade_out(&mut self) {
+        self.is_fading_out = true;
+        self.fade_out_progress = 0.0;
+    }
+
+    /// 更新通知状态，返回 true 表示通知已完全消失
+    pub fn update(&mut self) -> bool {
+        // 检查是否需要开始淡出
+        if !self.is_fading_out && self.duration_ms > 0 {
+            if std::time::Instant::now() >= self.show_time + std::time::Duration::from_millis(self.duration_ms) {
+                self.start_fade_out();
+            }
+        }
+
+        // 更新淡出动画
+        if self.is_fading_out {
+            let fade_step = 1.0 / (self.fade_out_duration_ms as f32 / 16.0);
+            self.fade_out_progress += fade_step;
+            if self.fade_out_progress >= 1.0 {
+                return true; // 已完全消失
+            }
+        }
+
+        false
+    }
+
+    /// 根据位置和窗口尺寸计算通知的实际显示坐标
+    pub fn get_display_position(&self, window_width: f32, window_height: f32) -> (f32, f32) {
+        use crate::component::widget::notification::NotificationPosition;
+        let margin = self.margin;
+        match self.position {
+            NotificationPosition::TopRight => {
+                (window_width - self.width - margin, margin)
+            }
+            NotificationPosition::BottomRight => {
+                (window_width - self.width - margin, window_height - self.height - margin)
+            }
+            NotificationPosition::TopLeft => {
+                (margin, margin)
+            }
+            NotificationPosition::BottomLeft => {
+                (margin, window_height - self.height - margin)
+            }
+            NotificationPosition::TopCenter => {
+                ((window_width - self.width) / 2.0, margin)
+            }
+            NotificationPosition::BottomCenter => {
+                ((window_width - self.width) / 2.0, window_height - self.height - margin)
+            }
+        }
+    }
+
+    /// 渲染通知
+    pub fn render(&self, render: &mut dyn Render, window_width: f32, window_height: f32) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::basic_shape::text::Text;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        use huiyu_gui_ui::style::font::Font;
+
+        let (x, y) = self.get_display_position(window_width, window_height);
+        let alpha = (self.get_opacity() * 255.0) as u8;
+        let width = self.width;
+        let height = self.height;
+
+        // 获取消息类型对应的主题色
+        let theme_color = match self.message_type {
+            MessageType::Info => Color::rgb(100, 150, 250),
+            MessageType::Warning => Color::rgb(250, 173, 20),
+            MessageType::Error => Color::rgb(245, 63, 63),
+            MessageType::Success => Color::rgb(82, 196, 26),
+        };
+
+        // 绘制背景
+        let bg_color = Color::rgba(50, 50, 55, alpha);
+        let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        // 绘制左侧主题色条
+        let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let strip_rect = Rectangle::new(x as i32, y as i32, 4, height as i32);
+        let strip_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
+
+        // 绘制边框
+        let border_color = Color::rgba(80, 80, 90, alpha);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        let border_width = 1;
+        let top = Rectangle::new(x as i32, y as i32, width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(x as i32, (y + height - 1.0) as i32, width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(x as i32, y as i32, border_width, height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        // 绘制图标
+        let icon = match self.message_type {
+            MessageType::Info => "i",
+            MessageType::Warning => "!",
+            MessageType::Error => "x",
+            MessageType::Success => "ok",
+        };
+        let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let icon_text = Text::new((x + 14.0) as i32, (y + height / 2.0 + 5.0) as i32, icon.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let icon_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+
+        // 绘制标题
+        if !self.title.is_empty() {
+            let title_color = Color::rgba(230, 230, 230, alpha);
+            let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, self.title.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let title_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+        }
+
+        // 绘制消息内容
+        if !self.message.is_empty() {
+            let msg_color = Color::rgba(180, 180, 190, alpha);
+            let msg_y = if self.title.is_empty() {
+                y + height / 2.0 + 5.0
+            } else {
+                y + 36.0
+            };
+            let msg_text = Text::new((x + 36.0) as i32, msg_y as i32, self.message.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let msg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
+        }
+
+        // 绘制关闭按钮
+        let close_color = Color::rgba(160, 160, 170, alpha);
+        let close_text = Text::new(
+            (x + width - 20.0) as i32,
+            (y + height / 2.0 + 5.0) as i32,
+            "x".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+        let close_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+    }
 }
 
 pub trait Widget: Send {
@@ -65,6 +259,12 @@ pub struct WidgetRegistry {
     overlay_dirty: bool,
     /// overlay 移除后跳过下一次基础层 hover 处理，避免鼠标位置在原 overlay 区域触发误 hover
     skip_next_base_hover: bool,
+    /// 当前正在拖拽的 widget ID（用于快速定位，避免遍历所有 widget）
+    dragging_widget_id: Option<u64>,
+    /// 独立的通知 Overlay 列表（通过 App::notification() 全局 API 触发）
+    notification_entries: Vec<NotificationOverlay>,
+    /// 通知 ID 计数器
+    notification_id_counter: u64,
     /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
@@ -84,6 +284,9 @@ impl WidgetRegistry {
             overlay_removed: false,
             overlay_dirty: false,
             skip_next_base_hover: false,
+            dragging_widget_id: None,
+            notification_entries: Vec::new(),
+            notification_id_counter: 0,
             window_width: 800.0,
             window_height: 600.0,
         }
@@ -346,6 +549,12 @@ impl WidgetRegistry {
         enum OverlayAction {
             Register(OverlayEntry),
             Unregister(u64),
+        }
+
+        // 0. 最高优先级：全局通知关闭按钮处理
+        if let Some(notification_id) = self.notification_close_hit_test(x, y) {
+            self.remove_notification(notification_id);
+            return events;
         }
 
         // 1. 优先检测 Overlay 层是否被点击（弹框/下拉等覆盖层优先接收事件）
@@ -725,8 +934,14 @@ impl WidgetRegistry {
                                 }
                             } else {
                                 // 点击在内容区域，转发到内容组件
-                                if tab.handle_content_click(x, y) {
+                                if let Some(handler_name) = tab.handle_content_click(x, y) {
                                     self.dirty_widgets.insert(*id);
+                                    if !handler_name.is_empty() {
+                                        // 有 @click handler，生成 Click 事件
+                                        let mut event = Event::new(EventType::Click, *id)
+                                            .with_value(handler_name);
+                                        events.push(event);
+                                    }
                                 }
                             }
                         }
@@ -864,6 +1079,84 @@ impl WidgetRegistry {
         }
         let mut any_dragging = false;
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
+
+        // 快速路径：如果有缓存的拖拽 widget ID，直接定位
+        if let Some(drag_id) = self.dragging_widget_id {
+            if let Some(widget) = self.widgets.get(&drag_id) {
+                if let Ok(mut w) = widget.lock() {
+                    // Slider
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        if slider.is_dragging {
+                            any_dragging = true;
+                            use crate::operation::hoverable::Hoverable;
+                            slider.handle_mouse_move(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Input
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_dragging {
+                            any_dragging = true;
+                            if input.update_drag_selection(x, render) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // List
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        if list.is_scrolling() {
+                            any_dragging = true;
+                            list.handle_mouse_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Tree
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        if tree.is_scrolling() {
+                            any_dragging = true;
+                            tree.handle_mouse_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Table
+                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                        table.handle_mouse_drag(x, y);
+                    }
+                    // Dialog
+                    if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                        if dialog.is_dragging {
+                            any_dragging = true;
+                            dialog.handle_mouse_move(x, y);
+                            let overlay = dialog.create_overlay_entry(drag_id, self.window_width, self.window_height);
+                            overlay_actions.push(OverlayAction::Register(overlay));
+                        }
+                    }
+                    // Splitter
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        if splitter.is_dragging {
+                            any_dragging = true;
+                            use crate::operation::hoverable::Hoverable;
+                            splitter.handle_mouse_move(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                }
+            }
+            // 如果拖拽已结束，清除缓存
+            if !any_dragging {
+                self.dragging_widget_id = None;
+            }
+            // 延迟执行 Overlay 操作
+            for action in overlay_actions {
+                match action {
+                    OverlayAction::Register(entry) => self.register_overlay(entry),
+                    OverlayAction::Unregister(id) => self.unregister_overlay(id),
+                }
+            }
+            return any_dragging;
+        }
+
+        // 慢速路径：没有缓存，遍历所有 widget 查找拖拽中的组件
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
@@ -872,6 +1165,7 @@ impl WidgetRegistry {
                         use crate::operation::hoverable::Hoverable;
                         slider.handle_mouse_move(x, y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
 
@@ -881,6 +1175,7 @@ impl WidgetRegistry {
                         if input.update_drag_selection(x, render) {
                             self.dirty_widgets.insert(*id);
                         }
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
 
@@ -889,6 +1184,7 @@ impl WidgetRegistry {
                         any_dragging = true;
                         list.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -896,6 +1192,7 @@ impl WidgetRegistry {
                         any_dragging = true;
                         tree.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -905,9 +1202,19 @@ impl WidgetRegistry {
                     if dialog.is_dragging {
                         any_dragging = true;
                         dialog.handle_mouse_move(x, y);
-                        // Update overlay position
                         let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
                         overlay_actions.push(OverlayAction::Register(overlay));
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        splitter.handle_mouse_move(x, y);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
             }
@@ -1787,6 +2094,101 @@ impl WidgetRegistry {
         if should_unregister {
             self.unregister_overlay(id);
         }
+    }
+
+    /// 添加一个全局通知（不依赖 UI 声明的 Notification widget）
+    /// 返回通知 ID
+    pub fn add_notification(
+        &mut self,
+        title: String,
+        message: String,
+        message_type: MessageType,
+        duration_ms: u64,
+        position: crate::component::widget::notification::NotificationPosition,
+    ) -> u64 {
+        self.notification_id_counter += 1;
+        let id = self.notification_id_counter;
+        let notification = NotificationOverlay {
+            id,
+            title,
+            message,
+            message_type,
+            show_time: std::time::Instant::now(),
+            duration_ms,
+            fade_out_progress: 0.0,
+            is_fading_out: false,
+            fade_out_duration_ms: 300,
+            position,
+            width: 300.0,
+            height: 60.0,
+            margin: 16.0,
+        };
+        self.notification_entries.push(notification);
+        self.needs_full_render = true;
+        id
+    }
+
+    /// 移除指定 ID 的通知
+    pub fn remove_notification(&mut self, id: u64) {
+        self.notification_entries.retain(|n| n.id != id);
+        self.needs_full_render = true;
+    }
+
+    /// 更新所有通知的状态（检查自动关闭和淡出动画）
+    /// 返回 true 表示有通知状态发生了变化需要重绘
+    pub fn update_notifications(&mut self) -> bool {
+        let mut changed = false;
+        let mut ids_to_remove = Vec::new();
+
+        for notification in &mut self.notification_entries {
+            let was_fading = notification.is_fading_out;
+            let disappeared = notification.update();
+
+            if disappeared {
+                ids_to_remove.push(notification.id);
+                changed = true;
+            } else if notification.is_fading_out {
+                // 正在淡出中，每帧都需要重绘
+                changed = true;
+            }
+        }
+
+        for id in ids_to_remove {
+            self.notification_entries.retain(|n| n.id != id);
+        }
+
+        if changed {
+            self.needs_full_render = true;
+        }
+
+        changed
+    }
+
+    /// 渲染所有通知（在 overlay 层之后渲染，保证最顶层）
+    pub fn render_notifications(&self, render: &mut dyn Render) {
+        for notification in &self.notification_entries {
+            notification.render(render, self.window_width, self.window_height);
+        }
+    }
+
+    /// 检查是否有活跃的通知
+    pub fn has_notifications(&self) -> bool {
+        !self.notification_entries.is_empty()
+    }
+
+    /// 检查鼠标点击是否命中了某个通知的关闭按钮
+    /// 返回命中通知的 ID（如果有）
+    pub fn notification_close_hit_test(&self, mx: f32, my: f32) -> Option<u64> {
+        for notification in &self.notification_entries {
+            let (x, y) = notification.get_display_position(self.window_width, self.window_height);
+            let btn_x = x + notification.width - 24.0;
+            let btn_y = y + 4.0;
+            let btn_size = 20.0;
+            if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
+                return Some(notification.id);
+            }
+        }
+        None
     }
 }
 

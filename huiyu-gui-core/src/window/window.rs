@@ -163,6 +163,7 @@ impl Window {
 
     pub fn draw(&mut self){
         self.resize_surface();
+        self.render.clear();
         if let Some(view_id) = self.view_id {
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
         }

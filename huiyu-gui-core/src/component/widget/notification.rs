@@ -2,6 +2,7 @@
 //! 提供自动消失的通知消息组件，支持多种消息类型和位置
 
 use crate::component::widget::common::MessageType;
+use crate::component::widget::widget_trait::{OverlayEntry, OverlayRenderFn, OverlayClickFn};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -33,7 +34,7 @@ pub enum NotificationPosition {
 /// 通知控件结构体
 /// 用于显示自动消失的提示消息，支持多种消息类型和淡出动画
 pub struct Notification {
-    /// 控件的x坐标位置
+    /// 控件的x坐标位置（布局位置，作为 Overlay 显示时根据 position 重新计算）
     pub x: f32,
     /// 控件的y坐标位置
     pub y: f32,
@@ -63,6 +64,12 @@ pub struct Notification {
     pub position: NotificationPosition,
     /// 是否显示关闭按钮
     pub show_close_button: bool,
+    /// 窗口宽度（用于计算 Overlay 位置）
+    pub window_width: f32,
+    /// 窗口高度（用于计算 Overlay 位置）
+    pub window_height: f32,
+    /// 通知距离窗口边缘的间距
+    pub margin: f32,
 }
 
 impl Notification {
@@ -80,6 +87,34 @@ impl Notification {
             fade_out_duration_ms: 300,
             position: NotificationPosition::TopRight,
             show_close_button: true,
+            window_width: 800.0,
+            window_height: 600.0,
+            margin: 16.0,
+        }
+    }
+
+    /// 根据 position 和窗口尺寸计算通知的实际显示位置
+    pub fn get_display_position(&self) -> (f32, f32) {
+        let margin = self.margin;
+        match self.position {
+            NotificationPosition::TopRight => {
+                (self.window_width - self.width - margin, margin)
+            }
+            NotificationPosition::BottomRight => {
+                (self.window_width - self.width - margin, self.window_height - self.height - margin)
+            }
+            NotificationPosition::TopLeft => {
+                (margin, margin)
+            }
+            NotificationPosition::BottomLeft => {
+                (margin, self.window_height - self.height - margin)
+            }
+            NotificationPosition::TopCenter => {
+                ((self.window_width - self.width) / 2.0, margin)
+            }
+            NotificationPosition::BottomCenter => {
+                ((self.window_width - self.width) / 2.0, self.window_height - self.height - margin)
+            }
         }
     }
 
@@ -167,108 +202,132 @@ impl Notification {
         }
     }
 
-    /// 检测关闭按钮是否被点击
+    /// 检测关闭按钮是否被点击（使用实际显示位置）
     pub fn is_close_button_clicked(&self, mx: f32, my: f32) -> bool {
         if !self.show_close_button || !self.is_visible {
             return false;
         }
-        let btn_x = self.x + self.width - 24.0;
-        let btn_y = self.y + 4.0;
+        let (display_x, display_y) = self.get_display_position();
+        let btn_x = display_x + self.width - 24.0;
+        let btn_y = display_y + 4.0;
         let btn_size = 20.0;
         mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size
     }
-}
 
-impl Notification {
-    pub fn render(&self, render: &mut dyn Render) {
-        if !self.is_visible {
-            return;
-        }
+    /// 创建 Overlay 条目，将通知渲染到浮层
+    pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
+        let (display_x, display_y) = self.get_display_position();
 
+        // 克隆渲染所需数据
+        let x = display_x;
+        let y = display_y;
+        let width = self.width;
+        let height = self.height;
+        let title = self.title.clone();
+        let message = self.message.clone();
+        let _message_type = self.message_type;
         let opacity = self.get_opacity();
-        let alpha = (opacity * 255.0) as u8;
+        let show_close_button = self.show_close_button;
         let theme_color = self.get_theme_color();
+        let icon = self.get_icon().to_string();
 
-        // 绘制背景
-        let bg_color = Color::rgba(50, 50, 55, alpha);
-        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+        let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
+            let alpha = (opacity * 255.0) as u8;
 
-        // 绘制左侧主题色条
-        let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let strip_rect = Rectangle::new(self.x as i32, self.y as i32, 4, self.height as i32);
-        let strip_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
+            // 绘制背景
+            let bg_color = Color::rgba(50, 50, 55, alpha);
+            let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let bg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
-        // 绘制边框
-        let border_color = Color::rgba(80, 80, 90, alpha);
-        let border_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        let border_width = 1;
-        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
-        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - 1.0) as i32, self.width as i32, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
-        let left = Rectangle::new(self.x as i32, self.y as i32, border_width, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
-        let right = Rectangle::new((self.x + self.width - 1.0) as i32, self.y as i32, border_width, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+            // 绘制左侧主题色条
+            let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+            let strip_rect = Rectangle::new(x as i32, y as i32, 4, height as i32);
+            let strip_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
 
-        // 绘制图标
-        let icon = self.get_icon();
-        let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let icon_text = Text::new((self.x + 14.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, icon.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let icon_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+            // 绘制边框
+            let border_color = Color::rgba(80, 80, 90, alpha);
+            let border_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            let border_width = 1;
+            let top = Rectangle::new(x as i32, y as i32, width as i32, border_width);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+            let bottom = Rectangle::new(x as i32, (y + height - 1.0) as i32, width as i32, border_width);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+            let left = Rectangle::new(x as i32, y as i32, border_width, height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+            let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
-        // 绘制标题
-        if !self.title.is_empty() {
-            let title_color = Color::rgba(230, 230, 230, alpha);
-            let title_text = Text::new((self.x + 36.0) as i32, (self.y + 18.0) as i32, self.title.clone())
+            // 绘制图标
+            let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+            let icon_text = Text::new((x + 14.0) as i32, (y + height / 2.0 + 5.0) as i32, icon.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-            let title_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
-        }
+            let icon_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
 
-        // 绘制消息内容
-        if !self.message.is_empty() {
-            let msg_color = Color::rgba(180, 180, 190, alpha);
-            let msg_y = if self.title.is_empty() {
-                self.y + self.height / 2.0 + 5.0
-            } else {
-                self.y + 36.0
-            };
-            let msg_text = Text::new((self.x + 36.0) as i32, msg_y as i32, self.message.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-            let msg_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
-        }
+            // 绘制标题
+            if !title.is_empty() {
+                let title_color = Color::rgba(230, 230, 230, alpha);
+                let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, title.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+                let title_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+            }
 
-        // 绘制关闭按钮
-        if self.show_close_button {
-            let close_color = Color::rgba(160, 160, 170, alpha);
-            let close_text = Text::new(
-                (self.x + self.width - 20.0) as i32,
-                (self.y + self.height / 2.0 + 5.0) as i32,
-                "x".to_string(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-            let close_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+            // 绘制消息内容
+            if !message.is_empty() {
+                let msg_color = Color::rgba(180, 180, 190, alpha);
+                let msg_y = if title.is_empty() {
+                    y + height / 2.0 + 5.0
+                } else {
+                    y + 36.0
+                };
+                let msg_text = Text::new((x + 36.0) as i32, msg_y as i32, message.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                let msg_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
+            }
+
+            // 绘制关闭按钮
+            if show_close_button {
+                let close_color = Color::rgba(160, 160, 170, alpha);
+                let close_text = Text::new(
+                    (x + width - 20.0) as i32,
+                    (y + height / 2.0 + 5.0) as i32,
+                    "x".to_string(),
+                ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                let close_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+            }
+        });
+
+        let click_fn: OverlayClickFn = Box::new(move |mx: f32, my: f32| {
+            // 点击在通知区域内即命中
+            mx >= x && mx <= x + width && my >= y && my <= y + height
+        });
+
+        OverlayEntry {
+            source_id,
+            render_fn,
+            click_fn,
+            bounds: (display_x, display_y, self.width, self.height),
         }
     }
 }
 
 impl Widget for Notification {
     fn render(&self, render: &mut dyn Render) {
-        Notification::render(self, render);
+        // 作为普通 Widget 时不渲染（由 Overlay 系统渲染）
+        // 如果可见，则什么都不做，因为通知通过 Overlay 层渲染
+        let _ = render;
     }
 
     fn set_position(&mut self, x: f32, y: f32) {

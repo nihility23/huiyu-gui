@@ -37,6 +37,16 @@ struct CachedWidget {
     tag: String,
     /// widget 实例
     widget: WidgetPtr,
+    /// @click 回调 handler 名称
+    click_handler: Option<String>,
+    /// 缓存的 x 坐标
+    x: f32,
+    /// 缓存的 y 坐标
+    y: f32,
+    /// 缓存的宽度
+    width: f32,
+    /// 缓存的高度
+    height: f32,
 }
 
 /// 单个标签页定义
@@ -544,10 +554,17 @@ impl TabControl {
         } else {
             // 叶子组件：创建并缓存
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                let click_handler = template.attributes.get("@click")
+                    .and_then(|v| match v {
+                        AttrValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
                 widgets.push(CachedWidget {
                     template_id: template.id,
                     tag: template.tag.clone(),
                     widget: w,
+                    click_handler,
+                    x, y, width, height,
                 });
             }
         }
@@ -588,24 +605,25 @@ impl TabControl {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button"
         )
     }
 
     /// 处理内容区域的鼠标点击
-    pub fn handle_content_click(&mut self, mx: f32, my: f32) -> bool {
+    /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
+    pub fn handle_content_click(&mut self, mx: f32, my: f32) -> Option<String> {
         let content_y = self.y + self.tab_height;
         let content_h = self.height - self.tab_height;
 
         // 检查是否在内容区域内
         if mx < self.x || mx > self.x + self.width || my < content_y || my > content_y + content_h {
-            return false;
+            return None;
         }
 
         self.ensure_content_widgets();
 
         if self.selected_index >= self.pages.borrow().len() {
-            return false;
+            return None;
         }
 
         let adjusted_y = my + self.scroll_offset;
@@ -620,46 +638,67 @@ impl TabControl {
                     if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                         use crate::operation::clickable::Clickable;
                         if splitter.handle_mouse_click(mx, adjusted_y) {
-                            return true;
+                            return Some(String::new()); // Splitter 点击无 handler
                         }
                     }
                     if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                         if calendar.handle_click(mx, adjusted_y).is_some() {
-                            return true;
+                            return Some(String::new());
                         }
                     }
                     if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
                         if collapse.handle_click(mx, adjusted_y).is_some() {
-                            return true;
+                            return Some(String::new());
                         }
                     }
                     if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                         checkbox.toggle();
-                        return true;
+                        return Some(String::new());
                     }
                     if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
                         use crate::operation::clickable::Clickable;
                         radio.handle_mouse_click(mx, adjusted_y);
-                        return true;
+                        return Some(String::new());
                     }
                     if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                         use crate::operation::clickable::Clickable;
                         if slider.handle_mouse_click(mx, adjusted_y) {
-                            return true;
+                            return Some(String::new());
                         }
                     }
                     if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
                         switch.toggle();
-                        return true;
+                        return Some(String::new());
                     }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         btn.is_pressed = true;
-                        return true;
+                        let handler = self.find_click_handler_for_button(btn);
+                        return Some(handler.unwrap_or_default());
                     }
                 }
             }
         }
-        false
+        None
+    }
+
+    /// 在 cached_widgets 中查找 Button 的 @click handler（不加锁，使用缓存位置匹配）
+    fn find_click_handler_for_button(&self, btn: &crate::component::widget::button::Button) -> Option<String> {
+        let pages = self.pages.borrow();
+        if self.selected_index >= pages.len() {
+            return None;
+        }
+        let (bx, by) = btn.get_position();
+        let (bw, bh) = btn.get_size();
+        for cw in &pages[self.selected_index].cached_widgets {
+            if cw.tag != "Button" {
+                continue;
+            }
+            // 使用缓存的位置匹配，避免加锁死锁
+            if (cw.x - bx).abs() < 1.0 && (cw.y - by).abs() < 1.0 && (cw.width - bw).abs() < 1.0 && (cw.height - bh).abs() < 1.0 {
+                return cw.click_handler.clone();
+            }
+        }
+        None
     }
 
     /// 处理内容区域的鼠标移动，返回是否有状态变化需要重绘
@@ -746,6 +785,24 @@ impl TabControl {
                         let was_hovered = slider.is_hovered;
                         slider.handle_mouse_move(mx, adjusted_y);
                         if was_hovered != slider.is_hovered {
+                            changed = true;
+                        }
+                    }
+                    if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        let was_hovered = btn.is_hovered;
+                        btn.is_hovered = true;
+                        btn.is_pressed = false; // 鼠标移动时重置按下状态
+                        if was_hovered != btn.is_hovered {
+                            changed = true;
+                        }
+                    }
+                } else {
+                    // 鼠标不在该组件上，取消 hover 和 pressed
+                    if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        let was_hovered = btn.is_hovered;
+                        btn.is_hovered = false;
+                        btn.is_pressed = false;
+                        if was_hovered {
                             changed = true;
                         }
                     }
@@ -1318,8 +1375,15 @@ impl Widget for TabControl {
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
-        self.width = width;
-        self.height = height;
+        if (self.width - width).abs() > 1.0 || (self.height - height).abs() > 1.0 {
+            self.width = width;
+            self.height = height;
+            // 尺寸变化时清除缓存布局，避免使用过时的布局数据
+            let mut pages = self.pages.borrow_mut();
+            for page in pages.iter_mut() {
+                page.cached_layout = None;
+            }
+        }
     }
 
     fn get_position(&self) -> (f32, f32) {

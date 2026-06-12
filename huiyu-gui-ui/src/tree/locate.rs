@@ -197,15 +197,41 @@ pub fn locate_with_dpi(tree: &Vec<Component>, _dpi: f32) -> Vec<LayoutResult> {
 fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
     let mut results = Vec::new();
     for (i, component) in tree.iter().enumerate() {
-        let context = LayoutContext {
-            parent_x: 0.0,
-            parent_y: 0.0,
-            parent_width: 800.0,
-            parent_height: 600.0,
-            parent_padding: (0.0, 0.0, 0.0, 0.0),
-        };
-        let result = locate_component(component, &context, i, 0);
-        results.push(result);
+        if component.tag == "Window" {
+            let config = WindowConfig::from_component(component);
+            let mut children_layouts = Vec::new();
+            for (child_idx, child) in component.children.iter().enumerate() {
+                let context = LayoutContext {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_width: config.width as f32,
+                    parent_height: config.height as f32,
+                    parent_padding: (0.0, 0.0, 0.0, 0.0),
+                };
+                let result = locate_component(child, &context, child_idx, 0);
+                children_layouts.push(result);
+            }
+            let window_layout = LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: config.width as f32,
+                height: config.height as f32,
+                children: children_layouts,
+            };
+            results.push(window_layout);
+        } else {
+            let context = LayoutContext {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_width: 800.0,
+                parent_height: 600.0,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let result = locate_component(component, &context, i, 0);
+            results.push(result);
+        }
     }
     results
 }
@@ -293,15 +319,47 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
     let mut results = Vec::new();
     
     for (i, component) in components.iter().enumerate() {
-        let context = LayoutContext {
-            parent_x: 0.0,
-            parent_y: 0.0,
-            parent_width: width as f32,
-            parent_height: height as f32,
-            parent_padding: (0.0, 0.0, 0.0, 0.0),
-        };
-        let result = locate_component(component, &context, i, 0);
-        results.push(result);
+        if component.tag == "Window" {
+            // Window 组件需要特殊处理：使用实际窗口尺寸作为子组件的父上下文，
+            // 而不是 Window 自身的 width/height 属性
+            let config = WindowConfig::from_component(component);
+            let final_width = if width > 0 { width } else { config.width };
+            let final_height = if height > 0 { height } else { config.height };
+            
+            let mut children_layouts = Vec::new();
+            for (child_idx, child) in component.children.iter().enumerate() {
+                let context = LayoutContext {
+                    parent_x: 0.0,
+                    parent_y: 0.0,
+                    parent_width: final_width as f32,
+                    parent_height: final_height as f32,
+                    parent_padding: (0.0, 0.0, 0.0, 0.0),
+                };
+                let result = locate_component(child, &context, child_idx, 0);
+                children_layouts.push(result);
+            }
+            
+            let window_layout = LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: final_width as f32,
+                height: final_height as f32,
+                children: children_layouts,
+            };
+            results.push(window_layout);
+        } else {
+            let context = LayoutContext {
+                parent_x: 0.0,
+                parent_y: 0.0,
+                parent_width: width as f32,
+                parent_height: height as f32,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let result = locate_component(component, &context, i, 0);
+            results.push(result);
+        }
     }
     
     results
@@ -455,6 +513,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     for child in &parent.children {
         // 浮动组件不参与尺寸计算
         if is_floating_component(&child.tag) {
+            continue;
+        }
+        
+        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的尺寸计算
+        if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
 
@@ -612,6 +675,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 children: Vec::new(),
             };
             results.push(child_result);
+            continue;
+        }
+        
+        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的布局计算
+        if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
 

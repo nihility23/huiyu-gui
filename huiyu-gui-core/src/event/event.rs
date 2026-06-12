@@ -334,6 +334,19 @@ pub enum UiMessage {
     RenderDirtyRequest(WindowId),
     /// 光标闪烁定时器信号
     CursorBlinkTick,
+    /// 通知更新定时器信号（驱动自动关闭和淡出动画）
+    NotificationTick,
+    /// 显示全局通知
+    ShowNotification {
+        /// 通知标题
+        title: String,
+        /// 通知内容
+        message: String,
+        /// 消息类型
+        message_type: crate::component::widget::common::MessageType,
+        /// 自动关闭延迟（毫秒），0 表示不自动关闭
+        duration_ms: u64,
+    },
     /// 关闭窗口请求（窗口ID）
     CloseWindow(WindowId),
     /// 用户输入文本

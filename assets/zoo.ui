@@ -232,17 +232,6 @@ Window {
                             @click: "notify_success"
                         }
                     }
-                    Notification {
-                        x: 600
-                        y: 20
-                        width: 300
-                        height: 60
-                        title: "Info"
-                        message: "This is an info notification"
-                        type: info
-                        duration: 3000
-                        visible: false
-                    }
                 }
             }
             TabPage {
