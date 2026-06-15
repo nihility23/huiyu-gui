@@ -115,6 +115,8 @@ pub enum EventType {
     Clear,
     /// 选择事件
     Select,
+    /// 帧同步触发事件（FrameAnimation onTriggered）
+    Triggered,
 }
 
 impl EventType {
@@ -134,6 +136,7 @@ impl EventType {
             "input" => Some(EventType::Input),
             "clear" => Some(EventType::Clear),
             "select" => Some(EventType::Select),
+            "triggered" => Some(EventType::Triggered),
             _ => None,
         }
     }
@@ -332,10 +335,10 @@ pub enum UiMessage {
     RenderRequest(WindowId),
     /// 脏区域渲染请求（窗口ID）
     RenderDirtyRequest(WindowId),
-    /// 光标闪烁定时器信号
-    CursorBlinkTick,
     /// 通知更新定时器信号（驱动自动关闭和淡出动画）
     NotificationTick,
+    /// Loading 动画定时器信号（驱动旋转动画）
+    LoadingTick,
     /// 显示全局通知
     ShowNotification {
         /// 通知标题

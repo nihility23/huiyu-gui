@@ -61,6 +61,10 @@ pub struct TextArea {
     /// 是否自动换行
     pub wrap: bool,
     cursor_visible: Cell<bool>,
+    /// 光标闪烁帧计数器
+    cursor_blink_counter: Cell<u32>,
+    /// 光标闪烁间隔（帧数）
+    cursor_blink_interval: u32,
 }
 
 impl Default for TextArea {
@@ -103,6 +107,8 @@ impl Default for TextArea {
             rows: 0,
             wrap: true,
             cursor_visible: Cell::new(true),
+            cursor_blink_counter: Cell::new(0),
+            cursor_blink_interval: 10,
         }
     }
 }
@@ -378,13 +384,24 @@ impl TextArea {
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);
+            self.cursor_blink_counter.set(0);
         }
     }
 
-    pub fn toggle_cursor(&self) {
-        if self.is_focused {
-            self.cursor_visible.set(!self.cursor_visible.get());
+    /// 帧同步驱动光标闪烁，由 tick_loading_widgets 每帧调用
+    /// 返回 true 表示光标可见性发生了变化
+    pub fn tick_cursor(&self) -> bool {
+        if !self.is_focused {
+            return false;
         }
+        let count = self.cursor_blink_counter.get() + 1;
+        if count >= self.cursor_blink_interval {
+            self.cursor_blink_counter.set(0);
+            self.cursor_visible.set(!self.cursor_visible.get());
+            return true;
+        }
+        self.cursor_blink_counter.set(count);
+        false
     }
 
     pub fn set_ime_preedit(&mut self, preedit: Option<String>) {

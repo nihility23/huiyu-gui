@@ -146,16 +146,7 @@ impl Application {
                 }
             }
         });
-        
-        let cursor_timer_sender = ui_sender.clone();
-        self.runtime.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(530));
-            loop {
-                interval.tick().await;
-                let _ = cursor_timer_sender.send(UiMessage::CursorBlinkTick);
-            }
-        });
-        
+
         // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
         // 只在有通知时激活，避免空转影响性能
         let notification_timer_sender = ui_sender.clone();
@@ -167,6 +158,16 @@ impl Application {
                 if notification_timer_active.load(std::sync::atomic::Ordering::Relaxed) {
                     let _ = notification_timer_sender.send(UiMessage::NotificationTick);
                 }
+            }
+        });
+
+        // Loading 动画定时器（50ms ≈ 20fps，驱动旋转动画）
+        let loading_timer_sender = ui_sender.clone();
+        self.runtime.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
+            loop {
+                interval.tick().await;
+                let _ = loading_timer_sender.send(UiMessage::LoadingTick);
             }
         });
         
@@ -195,40 +196,6 @@ impl Application {
             }
             UiMessage::RenderDirtyRequest(window_id) => {
                 Self::render_dirty_window(windows, window_id).await;
-            }
-            UiMessage::CursorBlinkTick => {
-                let windows_read = windows.read().await;
-                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
-                drop(windows_read);
-                
-                for window_id in window_keys {
-                    let view_id = {
-                        let windows_read = windows.read().await;
-                        if let Some(window) = windows_read.get(&window_id) {
-                            let win = window.lock().unwrap();
-                            win.view_id
-                        } else {
-                            None
-                        }
-                    };
-                    
-                    if let Some(view_id) = view_id {
-                        let has_focused = if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let registry = widget_registry.lock().unwrap();
-                            registry.has_focused_input()
-                        } else {
-                            false
-                        };
-                        
-                        if has_focused {
-                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                let mut registry = widget_registry.lock().unwrap();
-                                registry.toggle_cursor_blink();
-                            }
-                            Self::render_dirty_window(windows, window_id).await;
-                        }
-                    }
-                }
             }
             UiMessage::NotificationTick => {
                 let windows_read = windows.read().await;
@@ -269,6 +236,44 @@ impl Application {
                 // 没有通知时停止定时器
                 if !any_has_notifications {
                     Application::get_instance().notification_timer_active.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            UiMessage::LoadingTick => {
+                let windows_read = windows.read().await;
+                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+                drop(windows_read);
+
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        if let Some(window) = windows_read.get(&window_id) {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let (has_loading, anim_events) = {
+                                let mut registry = widget_registry.lock().unwrap();
+                                let result = registry.tick_loading_widgets();
+                                drop(registry);
+                                result
+                            };
+                            if has_loading {
+                                Self::render_dirty_window(windows, window_id).await;
+                            }
+                            // 处理 FrameAnimation 的 onTriggered 事件
+                            if !anim_events.is_empty() {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for anim_event in anim_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, anim_event).await;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             UiMessage::ShowNotification { title, message, message_type, duration_ms } => {

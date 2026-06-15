@@ -274,10 +274,10 @@ impl TinySkiaRender {
         let center_y_f = sector.center.y as f32;
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(center_x_f, center_y_f);
-        let x_start = center_x_f + radius_f * (sector.start_angle.to_radians().cos());
-        let y_start = center_y_f - radius_f * (sector.start_angle.to_radians().sin());
-        let x_end = center_x_f + radius_f * (sector.end_angle.to_radians().cos());
-        let y_end = center_y_f - radius_f * (sector.end_angle.to_radians().sin());
+        let x_start = center_x_f + radius_f * (sector.start_angle.cos());
+        let y_start = center_y_f - radius_f * (sector.start_angle.sin());
+        let x_end = center_x_f + radius_f * (sector.end_angle.cos());
+        let y_end = center_y_f - radius_f * (sector.end_angle.sin());
         path_builder.line_to(x_start, y_start);
         Self::arc_to(
             &mut path_builder,
@@ -308,26 +308,26 @@ impl TinySkiaRender {
     /// 绘制圆弧
     fn draw_arc(&self, arc: &GraphicsArc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
-        let center_x_f = arc.center.x as f32;
-        let center_y_f = arc.center.y as f32;
+        let cx = arc.center.x as f32;
+        let cy = arc.center.y as f32;
+
+        // 用线段近似圆弧，保证圆形精度
+        let total_angle = arc.end_angle - arc.start_angle;
+        let num_segments = ((total_angle.abs() * radius_f / 2.0).ceil() as usize).max(8);
+        let step = total_angle / num_segments as f32;
+
         let mut path_builder = PathBuilder::new();
-        let x_start = center_x_f + radius_f * (arc.start_angle.to_radians().cos());
-        let y_start = center_y_f - radius_f * (arc.start_angle.to_radians().sin());
-        let x_end = center_x_f + radius_f * (arc.end_angle.to_radians().cos());
-        let y_end = center_y_f - radius_f * (arc.end_angle.to_radians().sin());
-        path_builder.move_to(x_start, y_start);
-        Self::arc_to(
-            &mut path_builder,
-            x_start,
-            y_start,
-            x_end,
-            y_end,
-            arc.start_angle as f64,
-            radius_f,
-            radius_f,
-            false,
-            false,
-        );
+        let start_x = cx + radius_f * arc.start_angle.cos();
+        let start_y = cy - radius_f * arc.start_angle.sin();
+        path_builder.move_to(start_x, start_y);
+
+        for i in 1..=num_segments {
+            let angle = arc.start_angle + step * i as f32;
+            let px = cx + radius_f * angle.cos();
+            let py = cy - radius_f * angle.sin();
+            path_builder.line_to(px, py);
+        }
+
         let path = path_builder.finish().unwrap();
         self.draw_path(&path, draw_attr);
     }

@@ -412,6 +412,57 @@ impl WidgetRegistry {
         self.notification_dirty
     }
 
+    /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
+    /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为 FrameAnimation 触发的事件
+    pub fn tick_loading_widgets(&mut self) -> (bool, Vec<crate::event::event::Event>) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        let mut has_anim = false;
+        let mut events = Vec::new();
+
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                    loading.tick();
+                    has_anim = true;
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(anim) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
+                    if anim.tick(now_ms) {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                    } else if anim.is_playing() {
+                        has_anim = true;
+                    }
+                }
+                if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
+                    if fa.tick() {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                        // 生成 onTriggered 事件
+                        if fa.on_triggered.is_some() {
+                            let event = crate::event::event::Event::new(
+                                crate::event::event::EventType::Triggered,
+                                *id,
+                            ).with_value(fa.current_frame as f64);
+                            events.push(event);
+                        }
+                    } else if fa.is_running() {
+                        has_anim = true;
+                    }
+                }
+            }
+        }
+
+        // 驱动光标闪烁（Input/TextArea 自带定时器，获取焦点时驱动）
+        self.tick_cursor_blink();
+
+        (has_anim, events)
+    }
+
     /// Overlay 是否刚发生变化（新增/移除），需要全量渲染
     pub fn overlay_just_changed(&self) -> bool {
         self.overlay_changed
@@ -519,26 +570,31 @@ impl WidgetRegistry {
         false
     }
 
-    pub fn toggle_cursor_blink(&mut self) {
+    /// 帧同步驱动光标闪烁（由 tick_loading_widgets 调用）
+    /// 返回 true 表示有光标可见性变化需要重绘
+    pub fn tick_cursor_blink(&mut self) -> bool {
+        let mut changed = false;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
-                        input.toggle_cursor();
+                    if input.tick_cursor() {
+                        changed = true;
                         self.dirty_widgets.insert(*id);
                     }
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
-                        textarea.toggle_cursor();
+                    if textarea.tick_cursor() {
+                        changed = true;
                         self.dirty_widgets.insert(*id);
                     }
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.toggle_cursor() {
+                    if tab.tick_cursor() {
+                        changed = true;
                         self.dirty_widgets.insert(*id);
                     }
                 }
             }
         }
+        changed
     }
 
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
@@ -2547,6 +2603,82 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Loading at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(loading) as Box<dyn Widget>)))
+        }
+        "SpriteAnimation" | "SpriteAnim" => {
+            let mut anim = crate::component::widget::sprite_animation::SpriteAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 精灵图模式
+            if let Some(src) = get_attr_string(component, "src") {
+                let cols = get_attr_float(component, "columns")
+                    .or(get_attr_float(component, "cols"))
+                    .unwrap_or(1.0) as u32;
+                let rows = get_attr_float(component, "rows")
+                    .unwrap_or(1.0) as u32;
+                let total = get_attr_float(component, "total-frames")
+                    .or(get_attr_float(component, "frames"))
+                    .unwrap_or((cols * rows) as f32) as u32;
+                anim.set_sprite_sheet(&src, cols, rows, total);
+            }
+
+            // 逐帧图片模式（逗号分隔）
+            if let Some(frames) = get_attr_string(component, "frame-paths") {
+                for path in frames.split(',') {
+                    let path = path.trim();
+                    if !path.is_empty() {
+                        anim.add_frame_path(path);
+                    }
+                }
+            }
+
+            // 播放参数
+            if let Some(fps) = get_attr_float(component, "fps") {
+                anim.set_fps(fps as u32);
+            }
+            if let Some(loop_play) = get_attr_bool(component, "loop") {
+                anim.loop_play = loop_play;
+            }
+            if let Some(auto_play) = get_attr_bool(component, "auto-play") {
+                anim.auto_play = auto_play;
+            }
+            if let Some(flip_h) = get_attr_bool(component, "flip-horizontal") {
+                anim.flip_horizontal = flip_h;
+            }
+            if let Some(flip_v) = get_attr_bool(component, "flip-vertical") {
+                anim.flip_vertical = flip_v;
+            }
+
+            // 自动播放
+            if anim.auto_play {
+                anim.play();
+            }
+
+            tracing::debug!("Created SpriteAnimation at ({}, {}) size ({}, {}), fps={}, loop={}, frames={}",
+                layout.x, layout.y, layout.width, layout.height, anim.fps, anim.loop_play, anim.total_frames);
+            Some(Arc::new(Mutex::new(Box::new(anim) as Box<dyn Widget>)))
+        }
+        "FrameAnimation" => {
+            let mut fa = crate::component::widget::frame_animation::FrameAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(running) = get_attr_bool(component, "running") {
+                fa.running = running;
+            }
+
+            // 注册 @triggered 回调
+            if let Some(handler) = component.attributes.get("@triggered")
+                .or(component.attributes.get("@trigger"))
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                fa.on_triggered = Some(handler);
+            }
+
+            tracing::debug!("Created FrameAnimation at ({}, {}) running={}", layout.x, layout.y, fa.running);
+            Some(Arc::new(Mutex::new(Box::new(fa) as Box<dyn Widget>)))
         }
         "Progress" | "ProgressBar" => {
             let mut progress = crate::component::widget::progress::Progress::new(

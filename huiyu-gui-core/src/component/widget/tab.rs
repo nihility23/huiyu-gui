@@ -365,26 +365,25 @@ impl TabControl {
     }
 
     /// 转发光标闪烁到内容组件
-    pub fn toggle_cursor(&self) -> bool {
+    /// 帧同步驱动光标闪烁，返回是否有光标变化
+    pub fn tick_cursor(&self) -> bool {
         let interactive = self.find_interactive_widgets();
-        let mut any_toggled = false;
+        let mut any_changed = false;
         for widget_ptr in &interactive {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
-                        input.toggle_cursor();
-                        any_toggled = true;
+                    if input.tick_cursor() {
+                        any_changed = true;
                     }
                 }
                 if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
-                        textarea.toggle_cursor();
-                        any_toggled = true;
+                    if textarea.tick_cursor() {
+                        any_changed = true;
                     }
                 }
             }
         }
-        any_toggled
+        any_changed
     }
 
     /// 转发滚动偏移更新到内容组件

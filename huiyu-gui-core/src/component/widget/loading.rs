@@ -1,5 +1,6 @@
 //! 加载指示器控件模块
 //! 提供旋转动画风格的加载状态指示组件
+//! 内部使用 FrameAnimation 帧同步机制驱动旋转动画
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::arc::Arc;
@@ -12,6 +13,7 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::frame_animation::FrameAnimation;
 
 /// 加载指示器尺寸枚举
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -25,7 +27,7 @@ pub enum LoadingSize {
 }
 
 /// 加载指示器控件结构体
-/// 用于显示加载状态的旋转动画指示器
+/// 内部使用 FrameAnimation 帧同步机制驱动旋转动画
 pub struct Loading {
     /// 控件的x坐标位置
     pub x: f32,
@@ -37,7 +39,7 @@ pub struct Loading {
     pub height: f32,
     /// 加载指示器尺寸
     pub size: LoadingSize,
-    /// 当前旋转角度（弧度），用于动画
+    /// 当前旋转角度（弧度），由 FrameAnimation 驱动
     pub angle: f32,
     /// 是否显示文本提示
     pub show_text: bool,
@@ -47,10 +49,14 @@ pub struct Loading {
     pub color: Color,
     /// 背景颜色
     pub background_color: Option<Color>,
+    /// 内部帧同步动画驱动器
+    frame_animation: FrameAnimation,
 }
 
 impl Loading {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        let mut fa = FrameAnimation::new(x, y, width, height);
+        fa.start(); // 自动开始
         Self {
             x, y, width, height,
             size: LoadingSize::Medium,
@@ -59,6 +65,7 @@ impl Loading {
             text: "Loading...".to_string(),
             color: Color::rgb(100, 150, 250),
             background_color: None,
+            frame_animation: fa,
         }
     }
 
@@ -71,11 +78,15 @@ impl Loading {
         }
     }
 
-    /// 推进动画帧，更新旋转角度
+    /// 帧同步信号：由渲染管线每帧调用
+    /// 通过内部 FrameAnimation 驱动旋转角度
     pub fn tick(&mut self) {
-        self.angle += 0.1;
-        if self.angle > std::f32::consts::PI * 2.0 {
-            self.angle -= std::f32::consts::PI * 2.0;
+        if self.frame_animation.tick() {
+            // 每帧递增旋转角度（与渲染管线同步）
+            self.angle += 0.1;
+            if self.angle > std::f32::consts::PI * 2.0 {
+                self.angle -= std::f32::consts::PI * 2.0;
+            }
         }
     }
 
@@ -89,6 +100,11 @@ impl Loading {
 
     pub fn set_color(&mut self, color: Color) {
         self.color = color;
+    }
+
+    /// 获取当前帧计数（来自 FrameAnimation）
+    pub fn current_frame(&self) -> u64 {
+        self.frame_animation.current_frame
     }
 }
 
@@ -108,20 +124,34 @@ impl Loading {
         } else {
             self.y + self.height / 2.0
         };
-        let radius = (indicator_size / 2.0) as i32;
+        let radius = indicator_size / 2.0;
 
-        // 绘制旋转弧形（加载指示器）
-        let arc = Arc {
-            center: Point::new(center_x as i32, center_y as i32),
-            radius: radius as u32,
-            start_angle: self.angle,
-            end_angle: self.angle + std::f32::consts::PI * 1.5,
-        };
-        let arc_draw_attr = DrawAttr::new()
-            .stroke_attr(StrokeAttr::new()
-                .line_width(2)
-                .color_style(ColorStyle::Color(self.color)));
-        render.draw_shape(Shape::Arc(ShapeAttr(arc, arc_draw_attr)));
+        // 绘制渐变旋转弧：将 270 度弧分成多段，每段透明度递减
+        let total_arc = std::f32::consts::PI * 1.5; // 270 度
+        let num_segments = 12;
+        let seg_angle = total_arc / num_segments as f32;
+
+        for i in 0..num_segments {
+            let progress = i as f32 / (num_segments - 1) as f32;
+            // 从完全不透明渐变到几乎透明
+            let alpha = (255.0 * (1.0 - progress * 0.85)) as u8;
+            let seg_color = Color::rgba(self.color.red, self.color.green, self.color.blue, alpha);
+
+            let start_angle = self.angle + seg_angle * i as f32;
+            let end_angle = start_angle + seg_angle + 0.02; // 微小重叠避免缝隙
+
+            let arc = Arc {
+                center: Point::new(center_x as i32, center_y as i32),
+                radius: radius as u32,
+                start_angle,
+                end_angle,
+            };
+            let arc_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new()
+                    .line_width(2)
+                    .color_style(ColorStyle::Color(seg_color)));
+            render.draw_shape(Shape::Arc(ShapeAttr(arc, arc_draw_attr)));
+        }
 
         // 绘制提示文本
         if self.show_text {
