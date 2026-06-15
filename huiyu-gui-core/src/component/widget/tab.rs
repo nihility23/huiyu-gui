@@ -59,6 +59,8 @@ pub struct TabPage {
     pub width: f32,
     /// 已创建的内容 widget 列表（用于交互，非容器模板的直接子组件）
     pub content_widgets: Vec<WidgetPtr>,
+    /// content_widgets 中每个 widget 对应的 template_id（component.id）
+    content_widget_ids: Vec<u64>,
     /// 所有叶子组件的缓存（交互+非交互），避免每帧 create_widget
     cached_widgets: Vec<CachedWidget>,
     /// 按 template_id 索引的缓存 map，加速查找
@@ -82,6 +84,7 @@ impl TabPage {
             content_template: None,
             width,
             content_widgets: Vec::new(),
+            content_widget_ids: Vec::new(),
             cached_widgets: Vec::new(),
             cached_widget_map: HashMap::new(),
             cached_layout: None,
@@ -464,12 +467,15 @@ impl TabControl {
             return;
         }
 
-        let widgets = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
-        self.pages.borrow_mut()[self.selected_index].content_widgets = widgets;
+        let widget_pairs = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
+        let (widgets, ids): (Vec<_>, Vec<_>) = widget_pairs.into_iter().unzip();
+        let page = &mut self.pages.borrow_mut()[self.selected_index];
+        page.content_widgets = widgets;
+        page.content_widget_ids = ids;
     }
 
-    /// 从模板创建 widget 列表
-    fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<WidgetPtr> {
+    /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id) 元组
+    fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<(WidgetPtr, u64)> {
         use crate::component::widget::widget_trait::create_widget;
         use huiyu_gui_ui::tree::locate::LayoutResult;
 
@@ -479,7 +485,7 @@ impl TabControl {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_w, child_h, child) in child_positions {
                 if let Some(w) = self.create_single_widget(child, child_x, y, child_w, child_h) {
-                    widgets.push(w);
+                    widgets.push((w, child.id));
                 }
             }
         } else if template.tag == "VLayout" {
@@ -497,13 +503,13 @@ impl TabControl {
                     self.get_attr_px(child, "width").unwrap_or(width)
                 };
                 if let Some(w) = self.create_single_widget(child, x, child_y, child_w, child_h) {
-                    widgets.push(w);
+                    widgets.push((w, child.id));
                 }
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else {
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
-                widgets.push(w);
+                widgets.push((w, template.id));
             }
         }
 
@@ -578,6 +584,96 @@ impl TabControl {
             return None;
         }
         pages[self.selected_index].cached_widget_map.get(&component.id).cloned()
+    }
+
+    /// 通过 component id 在所有页面的缓存中查找 widget 实例
+    /// 用于外部（如 WidgetRegistry）通过 widget_id 查找 TabControl 内部的 List/Tree 等组件
+    /// 如果缓存为空，会先创建所有页面的缓存 widget
+    pub fn find_widget_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        // 先尝试查找
+        {
+            let pages = self.pages.borrow();
+            for page in pages.iter() {
+                if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
+                    return Some(widget_ptr.clone());
+                }
+                // 也搜索 content_widgets
+                for (i, id) in page.content_widget_ids.iter().enumerate() {
+                    if *id == widget_id {
+                        if let Some(widget_ptr) = page.content_widgets.get(i) {
+                            return Some(widget_ptr.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        // 缓存为空，确保所有页面的 widget 都被创建后再查找
+        self.ensure_all_pages_widgets();
+
+        let pages = self.pages.borrow();
+        for page in pages.iter() {
+            if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
+                return Some(widget_ptr.clone());
+            }
+            for (i, id) in page.content_widget_ids.iter().enumerate() {
+                if *id == widget_id {
+                    if let Some(widget_ptr) = page.content_widgets.get(i) {
+                        return Some(widget_ptr.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 确保所有页面的缓存 widget 都已创建
+    fn ensure_all_pages_widgets(&self) {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+        let page_count = self.pages.borrow().len();
+
+        for page_idx in 0..page_count {
+            let needs_create = {
+                let pages = self.pages.borrow();
+                if page_idx >= pages.len() {
+                    false
+                } else {
+                    pages[page_idx].cached_widgets.is_empty() && pages[page_idx].content_widgets.is_empty()
+                }
+            };
+
+            if !needs_create {
+                continue;
+            }
+
+            let template = {
+                let pages = self.pages.borrow();
+                if page_idx >= pages.len() {
+                    continue;
+                }
+                pages[page_idx].content_template.clone()
+            };
+
+            if let Some(template) = template {
+                if template.tag == "VLayout" || template.tag == "HLayout" || template.tag == "BoxLayout" {
+                    let cached = self.collect_all_widgets(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
+                    let mut map = HashMap::new();
+                    for c in &cached {
+                        map.insert(c.template_id, c.widget.clone());
+                    }
+                    let page = &mut self.pages.borrow_mut()[page_idx];
+                    page.cached_widget_map = map;
+                    page.cached_widgets = cached;
+                } else {
+                    let widget_pairs = self.create_widgets_from_template(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
+                    let (widgets, ids): (Vec<_>, Vec<_>) = widget_pairs.into_iter().unzip();
+                    let page = &mut self.pages.borrow_mut()[page_idx];
+                    page.content_widgets = widgets;
+                    page.content_widget_ids = ids;
+                }
+            }
+        }
     }
 
     /// 从 cached_widgets 和 content_widgets 中查找所有可交互 widget（用于事件处理）

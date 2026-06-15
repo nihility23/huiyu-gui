@@ -1350,6 +1350,10 @@ impl WidgetFactory {
             }
             
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+                // TabPage/TabItem 的子组件绑定需要递归注册
+                if (component.tag == "TabPage" || component.tag == "TabItem") && !component.children.is_empty() {
+                    Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                }
                 continue;
             }
             
@@ -1414,6 +1418,42 @@ impl WidgetFactory {
         }
     }
 
+    /// 递归注册 TabPage/TabItem 内部子组件的绑定信息
+    /// TabPage/TabItem 的子组件由 TabControl 延迟创建（CachedWidget），不走 WidgetRegistry，
+    /// 但它们的 data/options 绑定仍需注册到 options_bindings，以便数据同步时能找到目标
+    fn register_tab_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+    ) {
+        for component in components {
+            // 跳过不需要处理的标签
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+                continue;
+            }
+
+            // 注册绑定
+            for (attr_name, attr_value) in &component.attributes {
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                        tracing::debug!("Registered tab inner options binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        tracing::debug!("Registered tab inner binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
+                    }
+                }
+            }
+
+            // 递归处理子组件
+            if !component.children.is_empty() {
+                Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+            }
+        }
+    }
+
     fn render_widgets_recursive(
         render: &mut dyn Render,
         components: &[Component],
@@ -1445,9 +1485,7 @@ impl WidgetFactory {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }
-
-        // 最后渲染 Overlay 层（弹框/下拉等覆盖层，保证在最上层）
-        registry.render_overlays(render);
+        // Overlay 层由 render_dirty_window 负责渲染，不在这里渲染
     }
 
     fn render_layout_component(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {
