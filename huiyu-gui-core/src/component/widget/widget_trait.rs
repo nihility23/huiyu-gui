@@ -413,7 +413,7 @@ impl WidgetRegistry {
     }
 
     /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
-    /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为 FrameAnimation 触发的事件
+    /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为动画触发的事件
     pub fn tick_loading_widgets(&mut self) -> (bool, Vec<crate::event::event::Event>) {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -422,6 +422,10 @@ impl WidgetRegistry {
 
         let mut has_anim = false;
         let mut events = Vec::new();
+
+        // 收集 PropertyAnimation 的属性变更（延迟应用，避免借用冲突）
+        // (target_ui_name, property, value, anim_id, just_finished, on_finished)
+        let mut prop_changes: Vec<(String, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
 
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -442,7 +446,6 @@ impl WidgetRegistry {
                     if fa.tick() {
                         has_anim = true;
                         self.dirty_widgets.insert(*id);
-                        // 生成 onTriggered 事件
                         if fa.on_triggered.is_some() {
                             let event = crate::event::event::Event::new(
                                 crate::event::event::EventType::Triggered,
@@ -454,6 +457,85 @@ impl WidgetRegistry {
                         has_anim = true;
                     }
                 }
+                if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
+                    let was_running = pa.is_running();
+                    if pa.tick(now_ms) {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                        // 收集属性变更
+                        if let Some(ref target) = pa.target {
+                            prop_changes.push((
+                                target.clone(),
+                                pa.property,
+                                pa.current_value,
+                                *id,
+                                false,
+                                None,
+                            ));
+                        }
+                    }
+                    if pa.is_running() {
+                        has_anim = true;
+                    }
+                    // 检查动画是否刚完成
+                    if was_running && pa.is_finished() {
+                        if let Some(ref handler) = pa.on_finished {
+                            prop_changes.push((
+                                String::new(), // 不需要应用属性
+                                pa.property,
+                                pa.current_value,
+                                *id,
+                                true,
+                                Some(handler.clone()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 应用 PropertyAnimation 的属性变更到目标控件
+        for (target_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+            if !just_finished {
+                // 查找目标控件并应用属性
+                if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
+                    if target_id != *anim_id {
+                        if let Some(target_widget) = self.widgets.get(&target_id) {
+                            if let Ok(mut tw) = target_widget.lock() {
+                                match property {
+                                    crate::component::widget::property_animation::AnimatableProperty::X => {
+                                        let (_, y) = tw.get_position();
+                                        tw.set_position(*value, y);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Y => {
+                                        let (x, _) = tw.get_position();
+                                        tw.set_position(x, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Width => {
+                                        let (_, h) = tw.get_size();
+                                        tw.set_size(*value, h);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Height => {
+                                        let (w, _) = tw.get_size();
+                                        tw.set_size(w, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Opacity => {
+                                        // TODO: Widget trait 暂不支持 opacity
+                                    }
+                                }
+                                self.dirty_widgets.insert(target_id);
+                            }
+                        }
+                    }
+                }
+            }
+            // 触发 @finished 回调
+            if let Some(handler) = on_finished {
+                let event = crate::event::event::Event::new(
+                    crate::event::event::EventType::Triggered,
+                    *anim_id,
+                ).with_value(*value as f64);
+                events.push(event);
             }
         }
 
@@ -2679,6 +2761,72 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
 
             tracing::debug!("Created FrameAnimation at ({}, {}) running={}", layout.x, layout.y, fa.running);
             Some(Arc::new(Mutex::new(Box::new(fa) as Box<dyn Widget>)))
+        }
+        "PropertyAnimation" | "PropAnim" => {
+            let mut pa = crate::component::widget::property_animation::PropertyAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 目标控件
+            if let Some(target) = get_attr_string(component, "target") {
+                pa.target = Some(target);
+            }
+
+            // 动画属性
+            if let Some(prop_str) = get_attr_string(component, "property") {
+                if let Some(prop) = crate::component::widget::property_animation::AnimatableProperty::from_str(&prop_str) {
+                    pa.property = prop;
+                }
+            }
+
+            // from / to
+            if let Some(from) = get_attr_float(component, "from") {
+                pa.from = from;
+            }
+            if let Some(to) = get_attr_float(component, "to") {
+                pa.to = to;
+            }
+
+            // duration
+            if let Some(duration) = get_attr_float(component, "duration") {
+                pa.duration_ms = duration as u64;
+            }
+
+            // easing
+            if let Some(easing_str) = get_attr_string(component, "easing") {
+                if let Some(easing) = crate::component::widget::property_animation::EasingCurve::from_str(&easing_str) {
+                    pa.easing = easing;
+                }
+            }
+
+            // loop / reverse / auto-start
+            if let Some(looping) = get_attr_bool(component, "loop") {
+                pa.looping = looping;
+            }
+            if let Some(reverse) = get_attr_bool(component, "reverse") {
+                pa.reverse = reverse;
+            }
+            if let Some(auto_start) = get_attr_bool(component, "auto-start") {
+                pa.auto_start = auto_start;
+            }
+
+            // @finished 回调
+            if let Some(handler) = component.attributes.get("@finished")
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                pa.on_finished = Some(handler);
+            }
+
+            // 自动开始
+            if pa.auto_start {
+                pa.start();
+            }
+
+            tracing::debug!("Created PropertyAnimation target={:?} property={:?} from={} to={} duration={}ms",
+                pa.target, pa.property, pa.from, pa.to, pa.duration_ms);
+            Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
         }
         "Progress" | "ProgressBar" => {
             let mut progress = crate::component::widget::progress::Progress::new(
