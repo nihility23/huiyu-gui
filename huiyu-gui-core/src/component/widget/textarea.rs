@@ -385,6 +385,9 @@ impl TextArea {
         if focused {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
+        } else {
+            // 失焦时隐藏光标
+            self.cursor_visible.set(false);
         }
     }
 
@@ -878,7 +881,7 @@ impl Widget for TextArea {
             let cursor_y = text_start_y + (wrapped_line_offset + cursor_wrapped_line) as f32 * line_h;
             let cursor_x = text_x + cursor_x_offset;
 
-            let color = if self.cursor_visible.get() {
+            let color = if self.is_focused && self.cursor_visible.get() {
                 self.cursor_color
             } else {
                 self.background_color.unwrap_or(theme.input_bg_normal)

@@ -367,6 +367,30 @@ impl TabControl {
         false
     }
 
+    /// 清除内容区域中 Input/TextArea 的焦点状态
+    /// 当外部组件（如 Select）获得焦点时调用
+    pub fn clear_input_focus(&self) -> bool {
+        let interactive = self.find_interactive_widgets();
+        let mut any_changed = false;
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_focused(false);
+                        any_changed = true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_focused(false);
+                        any_changed = true;
+                    }
+                }
+            }
+        }
+        any_changed
+    }
+
     /// 转发光标闪烁到内容组件
     /// 帧同步驱动光标闪烁，返回是否有光标变化
     pub fn tick_cursor(&self) -> bool {

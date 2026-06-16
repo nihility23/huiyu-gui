@@ -677,9 +677,13 @@ impl WidgetRegistry {
     }
 
     /// 清除所有基础层组件的焦点和 hover 状态
-    /// 在 overlay/Select 等拦截点击时调用，确保 Input/TextArea 等组件正确失焦
-    fn clear_base_layer_focus_and_hover(&mut self, events: &mut Vec<Event>) {
+    /// 在 overlay/Select 等拦截点击时调用，确保 Input/TextArea/Select 等组件正确失焦
+    /// `exclude_id` 指定不需要清除焦点的组件 ID（通常是被点击的 Select）
+    fn clear_base_layer_focus_and_hover(&mut self, events: &mut Vec<Event>, exclude_id: Option<u64>) {
         for (id, widget) in self.widgets.iter() {
+            if exclude_id == Some(*id) {
+                continue;
+            }
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
@@ -703,6 +707,16 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_focused {
+                        select.is_focused = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if select.is_hovered {
+                        select.is_hovered = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_hovered {
                         button.is_hovered = false;
@@ -722,13 +736,16 @@ impl WidgetRegistry {
                         tab.handle_mouse_move(-1.0, -1.0);
                         self.dirty_widgets.insert(*id);
                     }
+                    // 清除 Tab 内部 Input/TextArea 的焦点
+                    if tab.clear_input_focus() {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }
     }
 
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
-        tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         let mut events = Vec::new();
 
         /// Overlay 操作（延迟执行，避免借用冲突）
@@ -737,16 +754,17 @@ impl WidgetRegistry {
             Unregister(u64),
         }
 
-        // 0. 最高优先级：全局通知处理
+
+        // 1. 最高优先级：全局通知处理
         // 检查点击是否在通知区域内
         if let Some(notification_id) = self.notification_close_hit_test(x, y) {
             self.remove_notification(notification_id);
-            self.clear_base_layer_focus_and_hover(&mut events);
+            self.clear_base_layer_focus_and_hover(&mut events, None);
             return events;
         }
         // 检查点击是否在通知区域内（非关闭按钮），阻止传播到基础层
         if self.notification_hit_test(x, y) {
-            self.clear_base_layer_focus_and_hover(&mut events);
+            self.clear_base_layer_focus_and_hover(&mut events, None);
             return events;
         }
 
@@ -858,8 +876,8 @@ impl WidgetRegistry {
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
             }
-            // Overlay 拦截了点击，清除基础层组件的焦点和 hover
-            self.clear_base_layer_focus_and_hover(&mut events);
+            // Overlay 拦截了点击，清除基础层组件的焦点和 hover（排除当前被点击的 Select）
+            self.clear_base_layer_focus_and_hover(&mut events, Some(hit_source_id));
             return events;
         }
 
@@ -878,7 +896,6 @@ impl WidgetRegistry {
 
         if let Some(select_id) = expanded_select_id {
             let mut overlay_action: Option<OverlayAction> = None;
-            let mut select_collapsed = false;
             if let Some(widget) = self.widgets.get(&select_id) {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
@@ -891,7 +908,6 @@ impl WidgetRegistry {
                         if was_expanded && !select.is_expanded {
                             overlay_action = Some(OverlayAction::Unregister(select_id));
                             self.select_just_collapsed = true;
-                            select_collapsed = true;
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
@@ -904,20 +920,21 @@ impl WidgetRegistry {
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
             }
-            // Select 拦截了点击，清除基础层组件的焦点和 hover
-            self.clear_base_layer_focus_and_hover(&mut events);
+            // Select 拦截了点击，清除基础层组件的焦点和 hover（排除当前被点击的 Select）
+            self.clear_base_layer_focus_and_hover(&mut events, Some(select_id));
             // Select 的点击操作已处理完毕，直接返回，不再传播到其他组件
             return events;
         }
 
         // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
         if click_in_overlay_bounds {
-            self.clear_base_layer_focus_and_hover(&mut events);
+            self.clear_base_layer_focus_and_hover(&mut events, None);
             return events;
         }
 
         // 3. 普通组件点击处理
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
+        let mut clicked_input_textarea_id: Option<u64> = None;  // 记录被点击的 Input/TextArea 的 id
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -937,6 +954,7 @@ impl WidgetRegistry {
                             input.start_drag_selection(render);
                             input.clear_selection();
                             self.dirty_widgets.insert(*id);
+                            clicked_input_textarea_id = Some(*id);
 
                             if !was_focused {
                                 events.push(Event::new(EventType::Focus, *id));
@@ -948,6 +966,7 @@ impl WidgetRegistry {
                         textarea.set_cursor_from_click(x, y, render);
                         textarea.clear_selection();
                         self.dirty_widgets.insert(*id);
+                        clicked_input_textarea_id = Some(*id);
                         if !was_focused {
                             events.push(Event::new(EventType::Focus, *id));
                         }
@@ -1181,12 +1200,13 @@ impl WidgetRegistry {
                         }
                     }
                 } else {
+                    // 点击不命中当前组件时，清除焦点和 hover 状态
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         let mut changed = false;
                         if input.is_focused {
                             input.set_focused(false);
-                            changed = true;
                             events.push(Event::new(EventType::Blur, *id));
+                            changed = true;
                         }
                         if input.is_hovered {
                             input.is_hovered = false;
@@ -1200,11 +1220,25 @@ impl WidgetRegistry {
                         let mut changed = false;
                         if textarea.is_focused {
                             textarea.set_focused(false);
-                            changed = true;
                             events.push(Event::new(EventType::Blur, *id));
+                            changed = true;
                         }
                         if textarea.is_hovered {
                             textarea.is_hovered = false;
+                            changed = true;
+                        }
+                        if changed {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        let mut changed = false;
+                        if select.is_focused {
+                            select.is_focused = false;
+                            changed = true;
+                        }
+                        if select.is_hovered {
+                            select.is_hovered = false;
                             changed = true;
                         }
                         if changed {
@@ -1231,6 +1265,10 @@ impl WidgetRegistry {
                             tab.handle_mouse_move(-1.0, -1.0);
                             self.dirty_widgets.insert(*id);
                         }
+                        // 清除 Tab 内部 Input/TextArea 的焦点
+                        if tab.clear_input_focus() {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
             }
@@ -1242,6 +1280,37 @@ impl WidgetRegistry {
                 OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
         }
+
+        // 循环结束后，清除仍有焦点的 Input/TextArea（排除刚被点击的）
+        // 这处理了点击非 Input/TextArea 组件（如 Select、Button、Tab）时
+        // Input/TextArea 焦点未被清除的情况
+        for (id, widget) in self.widgets.iter() {
+            if clicked_input_textarea_id == Some(*id) {
+                continue;  // 跳过刚被点击的 Input/TextArea
+            }
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.clear_input_focus() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+
         events
     }
 

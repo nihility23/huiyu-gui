@@ -401,9 +401,12 @@ impl Application {
                     };
 
                     if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render {
-                        tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
+                        // tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
                         return;
                     }
+
+                    tracing::warn!("[RENDER_DEBUG] render_dirty_window: no_dirty={}, no_overlay_dirty={}, overlay_just_changed={}, overlay_just_removed={}, needs_full_render={}, has_overlay={}",
+                        no_dirty, no_overlay_dirty, overlay_just_changed, overlay_just_removed, needs_full_render, has_overlay);
 
                     if needs_full_render {
                         // 需要全量渲染

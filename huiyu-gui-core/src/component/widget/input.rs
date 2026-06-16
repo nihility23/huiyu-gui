@@ -479,6 +479,7 @@ impl Input {
         let theme = crate::theme::get_theme();
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
+
         let bg_color = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
@@ -756,7 +757,7 @@ impl Input {
             radius: None,
         };
         
-        let color = if self.cursor_visible.get() {
+        let color = if self.is_focused && self.cursor_visible.get() {
             self.cursor_color
         } else {
             self.background_color.unwrap_or(theme.input_bg_normal)
@@ -801,10 +802,14 @@ impl Input {
     }
     
     pub fn set_focused(&mut self, focused: bool) {
+        tracing::warn!("[FOCUS_DEBUG] Input::set_focused({}), x={}, y={}", focused, self.x, self.y);
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
+        } else {
+            // 失焦时隐藏光标
+            self.cursor_visible.set(false);
         }
     }
 
