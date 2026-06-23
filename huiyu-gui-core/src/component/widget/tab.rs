@@ -367,23 +367,66 @@ impl TabControl {
         false
     }
 
-    /// 清除内容区域中 Input/TextArea 的焦点状态
+    /// 清除所有页面中 Input/TextArea 的焦点和 hover 状态
     /// 当外部组件（如 Select）获得焦点时调用
     pub fn clear_input_focus(&self) -> bool {
-        let interactive = self.find_interactive_widgets();
         let mut any_changed = false;
-        for widget_ptr in &interactive {
-            if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
-                        input.set_focused(false);
-                        any_changed = true;
+        let pages = self.pages.borrow();
+        for (_page_idx, page) in pages.iter().enumerate() {
+            for c in &page.cached_widgets {
+                if let Ok(mut w) = c.widget.lock() {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_focused { input.set_focused(false); any_changed = true; }
+                        if input.is_hovered { input.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
+                        if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        if select.is_focused { select.is_focused = false; any_changed = true; }
+                        if select.is_hovered { select.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
                     }
                 }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
-                        textarea.set_focused(false);
-                        any_changed = true;
+            }
+            for widget_ptr in &page.content_widgets {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_focused { input.set_focused(false); any_changed = true; }
+                        if input.is_hovered { input.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
+                        if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        if select.is_focused { select.is_focused = false; any_changed = true; }
+                        if select.is_hovered { select.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
+                    }
+                }
+            }
+            for (_key, widget_ptr) in &page.cached_widget_map {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_focused { input.set_focused(false); any_changed = true; }
+                        if input.is_hovered { input.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
+                        if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        if select.is_focused { select.is_focused = false; any_changed = true; }
+                        if select.is_hovered { select.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
                     }
                 }
             }

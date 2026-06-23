@@ -802,7 +802,6 @@ impl Input {
     }
     
     pub fn set_focused(&mut self, focused: bool) {
-        tracing::warn!("[FOCUS_DEBUG] Input::set_focused({}), x={}, y={}", focused, self.x, self.y);
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);
