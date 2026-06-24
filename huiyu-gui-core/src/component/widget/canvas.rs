@@ -131,30 +131,16 @@ impl Widget for Canvas {
             ));
         }
 
-        // 绘制边框
+        // 绘制边框（用单个 stroke 矩形替代4个填充矩形）
         if let Some(border_color) = self.border_color {
-            let bw = self.border_width.unwrap_or(1.0) as i32;
-            let x = self.x as i32;
-            let y = self.y as i32;
-            let w = self.width as i32;
-            let h = self.height as i32;
+            let bw = self.border_width.unwrap_or(1.0);
+            let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            // 上边
+                .stroke_attr(StrokeAttr::new()
+                    .line_width(bw as u32)
+                    .color_style(ColorStyle::Color(border_color)));
             render.draw_shape(Shape::Rectangle(
-                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y, w, bw), draw_attr.clone())
-            ));
-            // 下边
-            render.draw_shape(Shape::Rectangle(
-                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y + h - bw, w, bw), draw_attr.clone())
-            ));
-            // 左边
-            render.draw_shape(Shape::Rectangle(
-                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x, y, bw, h), draw_attr.clone())
-            ));
-            // 右边
-            render.draw_shape(Shape::Rectangle(
-                huiyu_gui_graphics::shape::ShapeAttr(Rectangle::new(x + w - bw, y, bw, h), draw_attr)
+                huiyu_gui_graphics::shape::ShapeAttr(border_rect, draw_attr)
             ));
         }
 

@@ -262,6 +262,9 @@ pub struct WidgetRegistry {
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
     pub window_height: f32,
+    /// 动画组件 ID 集合（Loading/SpriteAnimation/FrameAnimation/PropertyAnimation），
+    /// tick_loading_widgets 时只遍历这些组件，避免遍历所有 widgets
+    anim_widget_ids: HashSet<u64>,
 }
 
 impl WidgetRegistry {
@@ -283,6 +286,7 @@ impl WidgetRegistry {
             notification_dirty: false,
             window_width: 800.0,
             window_height: 600.0,
+            anim_widget_ids: HashSet::new(),
         }
     }
 
@@ -300,6 +304,16 @@ impl WidgetRegistry {
     }
 
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
+        // 检测是否为动画组件，记录到 anim_widget_ids 以优化 tick_loading_widgets
+        if let Ok(w) = widget.lock() {
+            if w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
+            {
+                self.anim_widget_ids.insert(id);
+            }
+        }
         self.widgets.insert(id, widget);
     }
 
@@ -414,6 +428,7 @@ impl WidgetRegistry {
 
     /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
     /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为动画触发的事件
+    /// 优化：只遍历 anim_widget_ids 中的组件，避免遍历所有 widgets
     pub fn tick_loading_widgets(&mut self) -> (bool, Vec<crate::event::event::Event>) {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -427,67 +442,71 @@ impl WidgetRegistry {
         // (target_ui_name, property, value, anim_id, just_finished, on_finished)
         let mut prop_changes: Vec<(String, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
 
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
-                    loading.tick();
-                    has_anim = true;
-                    self.dirty_widgets.insert(*id);
-                }
-                if let Some(anim) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
-                    if anim.tick(now_ms) {
+        // 只遍历动画组件，避免遍历所有 widgets
+        let anim_ids: Vec<u64> = self.anim_widget_ids.iter().copied().collect();
+        for id in anim_ids {
+            if let Some(widget) = self.widgets.get(&id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                        loading.tick();
                         has_anim = true;
-                        self.dirty_widgets.insert(*id);
-                    } else if anim.is_playing() {
-                        has_anim = true;
+                        self.dirty_widgets.insert(id);
                     }
-                }
-                if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
-                    if fa.tick() {
-                        has_anim = true;
-                        self.dirty_widgets.insert(*id);
-                        if fa.on_triggered.is_some() {
-                            let event = crate::event::event::Event::new(
-                                crate::event::event::EventType::Triggered,
-                                *id,
-                            ).with_value(fa.current_frame as f64);
-                            events.push(event);
-                        }
-                    } else if fa.is_running() {
-                        has_anim = true;
-                    }
-                }
-                if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
-                    let was_running = pa.is_running();
-                    if pa.tick(now_ms) {
-                        has_anim = true;
-                        self.dirty_widgets.insert(*id);
-                        // 收集属性变更
-                        if let Some(ref target) = pa.target {
-                            prop_changes.push((
-                                target.clone(),
-                                pa.property,
-                                pa.current_value,
-                                *id,
-                                false,
-                                None,
-                            ));
+                    if let Some(anim) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
+                        if anim.tick(now_ms) {
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                        } else if anim.is_playing() {
+                            has_anim = true;
                         }
                     }
-                    if pa.is_running() {
-                        has_anim = true;
+                    if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
+                        if fa.tick() {
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                            if fa.on_triggered.is_some() {
+                                let event = crate::event::event::Event::new(
+                                    crate::event::event::EventType::Triggered,
+                                    id,
+                                ).with_value(fa.current_frame as f64);
+                                events.push(event);
+                            }
+                        } else if fa.is_running() {
+                            has_anim = true;
+                        }
                     }
-                    // 检查动画是否刚完成
-                    if was_running && pa.is_finished() {
-                        if let Some(ref handler) = pa.on_finished {
-                            prop_changes.push((
-                                String::new(), // 不需要应用属性
-                                pa.property,
-                                pa.current_value,
-                                *id,
-                                true,
-                                Some(handler.clone()),
-                            ));
+                    if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
+                        let was_running = pa.is_running();
+                        if pa.tick(now_ms) {
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                            // 收集属性变更
+                            if let Some(ref target) = pa.target {
+                                prop_changes.push((
+                                    target.clone(),
+                                    pa.property,
+                                    pa.current_value,
+                                    id,
+                                    false,
+                                    None,
+                                ));
+                            }
+                        }
+                        if pa.is_running() {
+                            has_anim = true;
+                        }
+                        // 检查动画是否刚完成
+                        if was_running && pa.is_finished() {
+                            if let Some(ref handler) = pa.on_finished {
+                                prop_changes.push((
+                                    String::new(), // 不需要应用属性
+                                    pa.property,
+                                    pa.current_value,
+                                    id,
+                                    true,
+                                    Some(handler.clone()),
+                                ));
+                            }
                         }
                     }
                 }

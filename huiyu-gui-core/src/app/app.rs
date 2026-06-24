@@ -161,10 +161,10 @@ impl Application {
             }
         });
 
-        // Loading 动画定时器（50ms ≈ 20fps，驱动旋转动画）
+        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
         let loading_timer_sender = ui_sender.clone();
         self.runtime.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
             loop {
                 interval.tick().await;
                 let _ = loading_timer_sender.send(UiMessage::LoadingTick);

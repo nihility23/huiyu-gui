@@ -110,7 +110,7 @@ impl Loading {
 
 impl Loading {
     pub fn render(&self, render: &mut dyn Render) {
-        // 先用背景色填充整个 Loading 区域，清除旧内容（避免增量渲染时残影）
+        // 用背景色填充整个 Loading 区域，清除旧弧段（增量渲染必须先清除）
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
         let bg_color = self.background_color.unwrap_or(Color::rgba(30, 30, 35, 255));
         let bg_draw_attr = DrawAttr::new()
@@ -128,7 +128,7 @@ impl Loading {
 
         // 绘制渐变旋转弧：将 270 度弧分成多段，每段透明度递减
         let total_arc = std::f32::consts::PI * 1.5; // 270 度
-        let num_segments = 12;
+        let num_segments = 8;
         let seg_angle = total_arc / num_segments as f32;
 
         for i in 0..num_segments {
