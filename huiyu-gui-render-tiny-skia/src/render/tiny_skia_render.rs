@@ -634,6 +634,60 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let sx = (x as f32 * self.scale_factor) as u32;
+        let sy = (y as f32 * self.scale_factor) as u32;
+        let sw = (width as f32 * self.scale_factor) as u32;
+        let sh = (height as f32 * self.scale_factor) as u32;
+        if let Ok(mut guard) = self.pixmap.write() {
+            let pixmap: &mut Pixmap = &mut guard;
+            let pw = pixmap.width();
+            let ph = pixmap.height();
+            // 背景色 BGRA: (30, 30, 35, 255) → little-endian u32: 0xFF231E1E
+            let bg_pixel: u32 = 0xFF231E1E;
+            let data = pixmap.data_mut();
+            let bpp = 4; // bytes per pixel
+            for row in sy..sy.saturating_add(sh).min(ph) {
+                let row_start = row as usize * pw as usize * bpp;
+                for col in sx..sx.saturating_add(sw).min(pw) {
+                    let offset = row_start + col as usize * bpp;
+                    let pixel_bytes = bg_pixel.to_le_bytes();
+                    data[offset] = pixel_bytes[0];
+                    data[offset + 1] = pixel_bytes[1];
+                    data[offset + 2] = pixel_bytes[2];
+                    data[offset + 3] = pixel_bytes[3];
+                }
+            }
+        }
+    }
+
+    fn flush_shapes(&mut self) {
+        // 将缓冲的图层形状渲染到 pixmap，然后清除图层
+        if let Ok(layers) = self.layers.read() {
+            for layer in layers.iter() {
+                for shape in layer.shapes.iter() {
+                    match shape {
+                        Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                        Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                        Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                        Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                        Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                        Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                        Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                        Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                        Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                        Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                    }
+                }
+            }
+        }
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
+        }
+    }
+
     /// 计算文本宽度（返回逻辑像素值）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
         // font_size是逻辑像素，需要转为物理像素给cosmic-text

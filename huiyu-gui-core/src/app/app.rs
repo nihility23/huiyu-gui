@@ -405,7 +405,7 @@ impl Application {
                         return;
                     }
 
-                    tracing::warn!("[RENDER_DEBUG] render_dirty_window: no_dirty={}, no_overlay_dirty={}, overlay_just_changed={}, overlay_just_removed={}, needs_full_render={}, has_overlay={}",
+                    tracing::debug!("[RENDER_DEBUG] render_dirty_window: no_dirty={}, no_overlay_dirty={}, overlay_just_changed={}, overlay_just_removed={}, needs_full_render={}, has_overlay={}",
                         no_dirty, no_overlay_dirty, overlay_just_changed, overlay_just_removed, needs_full_render, has_overlay);
 
                     if needs_full_render {
@@ -448,11 +448,13 @@ impl Application {
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
-                        // Overlay 新增 → 渲染脏组件 + 保存背景 + 渲染 overlay
+                        // Overlay 新增 → 渲染脏组件 + flush到pixmap + 保存背景 + 渲染 overlay
+                        // flush_shapes 确保脏组件已渲染到 pixmap，save_background 保存的是正确状态
                         let mut win = window.lock().unwrap();
                         let mut registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
+                        win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
@@ -471,12 +473,13 @@ impl Application {
                         }
                         win.present();
                     } else if has_overlay {
-                        // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + 重新保存背景 + 渲染 overlay
+                        // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + flush到pixmap + 重新保存背景 + 渲染 overlay
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
                         let mut registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
+                        win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
