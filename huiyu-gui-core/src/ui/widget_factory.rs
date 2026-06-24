@@ -471,7 +471,10 @@ impl WidgetFactory {
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        if was_cached {
+            tracing::debug!("register_view: cache hit for '{}'", ui_name);
+        }
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         let view_name = std::any::type_name::<V>().to_string();
@@ -481,7 +484,10 @@ impl WidgetFactory {
     pub async fn register_view_from_box(view: Box<dyn View>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        if was_cached {
+            tracing::debug!("register_view_from_box: cache hit for '{}'", ui_name);
+        }
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
@@ -858,8 +864,11 @@ impl WidgetFactory {
             view_info.components = components.to_vec();
             
             let dpi = view_info.dpi;
+            let win_w = view_info.window_width as f32;
+            let win_h = view_info.window_height as f32;
             
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
+            widget_registry.set_window_size(win_w, win_h);
             
             let select_states = widget_registry.get_all_select_states();
             let select_options = widget_registry.get_all_select_options();
@@ -967,9 +976,10 @@ impl WidgetFactory {
             let mut v = view_ref.lock().await;
             if v.reload_ui() {
                 let ui_content = v.get_ui_content().to_string();
+                let ui_name = v.get_ui_name().to_string();
                 drop(v);
                 
-                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
+                let (new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
                 
                 let (width, height, dpi) = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -980,12 +990,30 @@ impl WidgetFactory {
                     }
                 };
                 
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, width, height, dpi);
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
                 let layout_results = locate_result.layouts;
                 
-                Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
+                // 尝试增量更新
+                let old_components = {
+                    let view_registry = VIEW_REGISTRY.read().unwrap();
+                    view_registry.get(view_id).map(|v| v.components.clone()).unwrap_or_default()
+                };
+
+                if !was_cached && !old_components.is_empty() {
+                    let diff = crate::ui::parse_cache::diff_components(&old_components, &new_components);
+                    let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
+                    
+                    if !update.full_rebuild && update.preserved_ids.len() > 0 {
+                        tracing::info!("Incremental reload for view {}: {} preserved, {} rebuild",
+                            view_id, update.preserved_ids.len(), update.rebuild_ids.len());
+                    } else {
+                        tracing::info!("Full rebuild for view {} (change ratio too high or first load)", view_id);
+                    }
+                }
                 
-                tracing::info!("View {} reloaded successfully with size {}x{} dpi {}", view_id, width, height, dpi);
+                Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                
+                tracing::info!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
             }
         }
@@ -1003,9 +1031,10 @@ impl WidgetFactory {
             let mut v = rt.block_on(view_ref.lock());
             if v.reload_ui() {
                 let ui_content = v.get_ui_content().to_string();
+                let ui_name = v.get_ui_name().to_string();
                 drop(v);
                 
-                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(&ui_content);
+                let (new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
                 
                 let (width, height, dpi) = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -1016,12 +1045,30 @@ impl WidgetFactory {
                     }
                 };
                 
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&components, width, height, dpi);
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
                 let layout_results = locate_result.layouts;
                 
-                Self::build_widgets_for_view_sync(view_id, &components, &layout_results);
+                // 尝试增量更新
+                let old_components = {
+                    let view_registry = VIEW_REGISTRY.read().unwrap();
+                    view_registry.get(view_id).map(|v| v.components.clone()).unwrap_or_default()
+                };
+
+                if !was_cached && !old_components.is_empty() {
+                    let diff = crate::ui::parse_cache::diff_components(&old_components, &new_components);
+                    let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
+                    
+                    if !update.full_rebuild && update.preserved_ids.len() > 0 {
+                        tracing::info!("Incremental reload for view {}: {} preserved, {} rebuild",
+                            view_id, update.preserved_ids.len(), update.rebuild_ids.len());
+                    } else {
+                        tracing::info!("Full rebuild for view {} (change ratio too high or first load)", view_id);
+                    }
+                }
                 
-                tracing::info!("View {} reloaded successfully with size {}x{} dpi {}", view_id, width, height, dpi);
+                Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                
+                tracing::info!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
             }
         }
@@ -1037,6 +1084,8 @@ impl WidgetFactory {
         if let Some(view_info) = view_registry.get_mut(view_id) {
             view_info.window_width = width;
             view_info.window_height = height;
+            let mut reg = view_info.widget_registry.lock().unwrap();
+            reg.set_window_size(width as f32, height as f32);
         }
     }
 
@@ -1053,6 +1102,8 @@ impl WidgetFactory {
             view_info.window_width = width;
             view_info.window_height = height;
             view_info.dpi = dpi;
+            let mut reg = view_info.widget_registry.lock().unwrap();
+            reg.set_window_size(width as f32, height as f32);
         }
     }
 
@@ -1175,7 +1226,7 @@ impl WidgetFactory {
     pub fn check_ui_is_window_root(ui_name: &str) -> bool {
         if let Some(view) = Self::create_view(ui_name) {
             let ui_content = view.get_ui_content();
-            let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+            let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
             !components.is_empty() && components[0].tag == "Window"
         } else {
             false
@@ -1200,7 +1251,7 @@ impl WidgetFactory {
             
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
-                let components = huiyu_gui_ui::tree::tokenizer::parse_layout(ui_content);
+                let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
                 let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
                 
                 let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
@@ -1299,6 +1350,10 @@ impl WidgetFactory {
             }
             
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+                // TabPage/TabItem 的子组件绑定需要递归注册
+                if (component.tag == "TabPage" || component.tag == "TabItem") && !component.children.is_empty() {
+                    Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                }
                 continue;
             }
             
@@ -1363,6 +1418,42 @@ impl WidgetFactory {
         }
     }
 
+    /// 递归注册 TabPage/TabItem 内部子组件的绑定信息
+    /// TabPage/TabItem 的子组件由 TabControl 延迟创建（CachedWidget），不走 WidgetRegistry，
+    /// 但它们的 data/options 绑定仍需注册到 options_bindings，以便数据同步时能找到目标
+    fn register_tab_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+    ) {
+        for component in components {
+            // 跳过不需要处理的标签
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+                continue;
+            }
+
+            // 注册绑定
+            for (attr_name, attr_value) in &component.attributes {
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                        tracing::debug!("Registered tab inner options binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        tracing::debug!("Registered tab inner binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
+                    }
+                }
+            }
+
+            // 递归处理子组件
+            if !component.children.is_empty() {
+                Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+            }
+        }
+    }
+
     fn render_widgets_recursive(
         render: &mut dyn Render,
         components: &[Component],
@@ -1394,9 +1485,7 @@ impl WidgetFactory {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }
-
-        // 最后渲染 Overlay 层（弹框/下拉等覆盖层，保证在最上层）
-        registry.render_overlays(render);
+        // Overlay 层由 render_dirty_window 负责渲染，不在这里渲染
     }
 
     fn render_layout_component(render: &mut dyn Render, component: &Component, layout: &LayoutResult) {

@@ -42,6 +42,9 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
 pub struct Select {
     pub x: f32,
     pub y: f32,
@@ -54,6 +57,8 @@ pub struct Select {
     pub is_focused: bool,
     pub is_hovered: bool,
     hovered_index: Option<usize>,
+    /// 与 overlay render_fn 共享的 hovered_index（-1 表示 None）
+    hovered_index_shared: Arc<AtomicI32>,
     is_pressed: bool,
     pub background_color: Option<Color>,
     pub hover_bg_color: Option<String>,
@@ -64,8 +69,8 @@ pub struct Select {
 }
 
 impl Select {
-    const FONT_SIZE: f32 = 14.0;
-    const VERTICAL_PADDING: f32 = 8.0;
+    const FONT_SIZE: f32 = 12.0;
+    const VERTICAL_PADDING: f32 = 10.0;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -76,6 +81,7 @@ impl Select {
             is_focused: false,
             is_hovered: false,
             hovered_index: None,
+            hovered_index_shared: Arc::new(AtomicI32::new(-1)),
             is_pressed: false,
             background_color: None,
             hover_bg_color: None,
@@ -155,6 +161,15 @@ impl Select {
     pub fn get_hovered_index(&self) -> Option<usize> {
         self.hovered_index
     }
+
+    /// 设置 hovered_index，同时更新共享的原子值供 overlay render_fn 读取
+    fn set_hovered_index(&mut self, index: Option<usize>) {
+        self.hovered_index = index;
+        self.hovered_index_shared.store(
+            index.map_or(-1, |i| i as i32),
+            Ordering::Relaxed,
+        );
+    }
 }
 
 impl Clickable for Select {
@@ -225,7 +240,7 @@ impl Hoverable for Select {
         });
 
         if !self.is_expanded {
-            self.hovered_index = None;
+            self.set_hovered_index(None);
             return;
         }
 
@@ -233,10 +248,10 @@ impl Hoverable for Select {
             && my >= list_y && my <= list_y + list_height {
             let hovered_idx = ((my - list_y) / item_h) as usize;
             if hovered_idx < self.options.len() {
-                self.hovered_index = Some(hovered_idx);
+                self.set_hovered_index(Some(hovered_idx));
             }
         } else {
-            self.hovered_index = None;
+            self.set_hovered_index(None);
         }
     }
 
@@ -321,17 +336,6 @@ impl Select {
 
         let radius = self.border_radius.min(self.width.min(display_h) / 2.0);
 
-        if radius > 0.0 {
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, display_h as i32, rounded_radius);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
-        } else {
-            let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, display_h as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
-        }
-
         // 边框
         let border_color = if let Some(ref color) = self.border_color {
             parse_color(color).unwrap_or(theme.border_color)
@@ -343,34 +347,59 @@ impl Select {
             theme.border_color
         };
 
-        let actual_border_width = self.border_width.unwrap_or(2.0);
+        let actual_border_width = self.border_width.unwrap_or(1.0);
 
         if radius > 0.0 {
-            use huiyu_gui_graphics::attr::StrokeAttr;
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, display_h as i32, rounded_radius);
-            let border_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+            // 有圆角：外层圆角矩形（边框色）+ 内层圆角矩形（背景色）
+            let outer_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let outer_rect = Rectangle::new_with_radius(
+                self.x as i32, self.y as i32,
+                self.width as i32, display_h as i32,
+                outer_radius,
+            );
+            let outer_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+            let inner_x = self.x + actual_border_width;
+            let inner_y = self.y + actual_border_width;
+            let inner_w = self.width - 2.0 * actual_border_width;
+            let inner_h = display_h - 2.0 * actual_border_width;
+            if inner_w > 0.0 && inner_h > 0.0 {
+                let inner_radius_val = (radius - actual_border_width).max(0.0);
+                let inner_radius = Radius::new_with_same(Unit::Px(inner_radius_val as i32));
+                let inner_rect = Rectangle::new_with_radius(
+                    inner_x as i32, inner_y as i32,
+                    inner_w as i32, inner_h as i32,
+                    inner_radius,
+                );
+                let inner_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+            }
         } else {
-            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-            let bottom = Rectangle::new(self.x as i32, (self.y + display_h - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, display_h as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, display_h as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+            // 无圆角：外层矩形（边框色）+ 内层矩形（背景色）
+            let outer_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, display_h as i32);
+            let outer_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+            let inner_x = self.x + actual_border_width;
+            let inner_y = self.y + actual_border_width;
+            let inner_w = self.width - 2.0 * actual_border_width;
+            let inner_h = display_h - 2.0 * actual_border_width;
+            if inner_w > 0.0 && inner_h > 0.0 {
+                let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
+                let inner_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+            }
         }
 
         // 选中项文本
         if !self.options.is_empty() {
             let text = Text::new(
-                (self.x + 10.0) as i32,
+                (self.x + 8.0) as i32,
                 (self.y + (display_h - self.font_size) / 2.0) as i32,
                 self.options[self.selected_index].label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -379,11 +408,11 @@ impl Select {
         }
 
         // 下拉箭头（V/Λ 形）
-        let arrow_cx = self.x + self.width - 14.0;
+        let arrow_cx = self.x + self.width - 10.0;
         let arrow_cy = self.y + display_h / 2.0;
         let arrow_color = theme.select_arrow_color;
-        let arrow_size = 4.5_f32;
-        let line_width = 2.0;
+        let arrow_size = 3.5_f32;
+        let line_width = 1.5;
 
         use huiyu_gui_graphics::basic_shape::line::Line;
         use huiyu_gui_graphics::basic_shape::point::Point;
@@ -437,26 +466,22 @@ impl Select {
         let list_y = self.y + display_h;
         let list_height = (self.options.len() as f32) * item_h;
 
-        // 下拉列表背景
-        let list_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
-
-        // 下拉列表边框
+        // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
         let border_color = theme.border_color;
         let border_width = 1.0;
-        let top = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, border_width as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-        let bottom = Rectangle::new(self.x as i32, (list_y + list_height - border_width) as i32, self.width as i32, border_width as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-        let left = Rectangle::new(self.x as i32, list_y as i32, border_width as i32, list_height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-        let right = Rectangle::new((self.x + self.width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        let outer_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
+        let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+        let inner_x = self.x + border_width;
+        let inner_y = list_y + border_width;
+        let inner_w = self.width - 2.0 * border_width;
+        let inner_h = list_height - 2.0 * border_width;
+        if inner_w > 0.0 && inner_h > 0.0 {
+            let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
+            let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+        }
 
         // 选项列表
         for (i, option) in self.options.iter().enumerate() {
@@ -469,7 +494,7 @@ impl Select {
             }
 
             let text = Text::new(
-                (self.x + 10.0) as i32,
+                (self.x + 8.0) as i32,
                 (option_y + (item_h - self.font_size) / 2.0) as i32,
                 option.label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -481,19 +506,21 @@ impl Select {
     /// 创建 Overlay 条目（展开时调用）
     ///
     /// 将下拉弹出内容注册到 Overlay 层，使其能覆盖兄弟节点
+    /// hovered_index 通过 Arc<AtomicI32> 共享，hover 变化时无需重新注册 overlay
     pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
         let display_h = self.wrap_content_height();
         let item_h = self.dropdown_item_height();
         let list_height = (self.options.len() as f32) * item_h;
-        let bounds = (self.x, self.y + display_h, self.width, list_height);
+        // bounds 包含主体区域和下拉列表区域，确保点击主体时也能被 overlay 检测到
+        let bounds = (self.x, self.y, self.width, display_h + list_height);
 
-        // 渲染回调：克隆 Select 的渲染所需数据
+        // 渲染回调：克隆 Select 的渲染所需数据（hovered_index 通过共享原子读取，无需重新注册）
         let x = self.x;
         let y = self.y;
         let width = self.width;
         let options = self.options.clone();
         let selected_index = self.selected_index;
-        let hovered_index = self.hovered_index;
+        let hovered_index_shared = Arc::clone(&self.hovered_index_shared);
         let font_size = self.font_size;
         let is_expanded = self.is_expanded;
 
@@ -509,26 +536,28 @@ impl Select {
                 let list_y = y + display_h;
                 let list_height = (options.len() as f32) * item_h_val;
 
-                // 下拉列表背景
-                let list_rect = Rectangle::new(x as i32, list_y as i32, width as i32, list_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(list_rect, draw_attr)));
+                // 从共享原子读取当前 hovered_index
+                let hovered_index = {
+                    let val = hovered_index_shared.load(Ordering::Relaxed);
+                    if val >= 0 { Some(val as usize) } else { None }
+                };
 
-                // 下拉列表边框
+                // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
                 let border_color = theme.border_color;
                 let border_width = 1.0;
-                let top = Rectangle::new(x as i32, list_y as i32, width as i32, border_width as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-                let bottom = Rectangle::new(x as i32, (list_y + list_height - border_width) as i32, width as i32, border_width as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-                let left = Rectangle::new(x as i32, list_y as i32, border_width as i32, list_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-                let right = Rectangle::new((x + width - border_width) as i32, list_y as i32, border_width as i32, list_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                let outer_rect = Rectangle::new(x as i32, list_y as i32, width as i32, list_height as i32);
+                let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+                let inner_x = x + border_width;
+                let inner_y = list_y + border_width;
+                let inner_w = width - 2.0 * border_width;
+                let inner_h = list_height - 2.0 * border_width;
+                if inner_w > 0.0 && inner_h > 0.0 {
+                    let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
+                    let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+                }
 
                 // 选项列表
                 for (i, option) in options.iter().enumerate() {
@@ -560,10 +589,11 @@ impl Select {
 
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
+                // 检测主体区域和下拉列表区域
                 let list_y = click_y + click_display_h;
                 let list_height = (click_options_count as f32) * click_item_h;
                 mx >= click_x && mx <= click_x + click_width
-                    && my >= list_y && my <= list_y + list_height
+                    && my >= click_y && my <= list_y + list_height
             });
 
         crate::component::widget::widget_trait::OverlayEntry {

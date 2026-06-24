@@ -80,6 +80,24 @@ impl std::str::FromStr for ZooTreeData {
     }
 }
 
+/// 表格数据结构体
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+pub struct ZooTableData {
+    pub name: String,
+    pub age: u32,
+    pub city: String,
+}
+
+impl ZooTableData {
+    pub fn new(name: &str, age: u32, city: &str) -> ZooTableData {
+        ZooTableData {
+            name: name.to_string(),
+            age,
+            city: city.to_string(),
+        }
+    }
+}
+
 /// 组件动物园视图模型
 #[view("zoo.ui")]
 pub struct ZooModel {
@@ -89,6 +107,8 @@ pub struct ZooModel {
     pub data: Vec<ZooData>,
     /// 树形数据
     pub tree_data: ZooTreeData,
+    /// 表格数据
+    pub table_data: Vec<ZooTableData>,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -119,8 +139,14 @@ impl ZooModel {
             ]);
         self.tree_data = root;
 
-        info!("[Zoo] Data initialized: {} options, {} list items, tree ready", 
-            self.options.len(), self.data.len());
+        // 初始化表格数据
+        self.table_data.push(ZooTableData::new("Alice", 28, "Beijing"));
+        self.table_data.push(ZooTableData::new("Bob", 35, "Shanghai"));
+        self.table_data.push(ZooTableData::new("Charlie", 22, "Guangzhou"));
+        self.table_data.push(ZooTableData::new("Diana", 30, "Shenzhen"));
+
+        info!("[Zoo] Data initialized: {} options, {} list items, tree ready, {} table rows",
+            self.options.len(), self.data.len(), self.table_data.len());
     }
 
     // ===== Button 回调 =====
@@ -175,21 +201,37 @@ impl ZooModel {
     #[callback]
     async fn notify_info(&mut self) {
         info!("[Zoo] Notify Info button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Info", "This is an info notification",
+            huiyu_gui_core::component::widget::common::MessageType::Info, 3000
+        );
     }
 
     #[callback]
     async fn notify_warning(&mut self) {
         info!("[Zoo] Notify Warning button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Warning", "This is a warning notification",
+            huiyu_gui_core::component::widget::common::MessageType::Warning, 3000
+        );
     }
 
     #[callback]
     async fn notify_error(&mut self) {
         info!("[Zoo] Notify Error button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Error", "This is an error notification",
+            huiyu_gui_core::component::widget::common::MessageType::Error, 5000
+        );
     }
 
     #[callback]
     async fn notify_success(&mut self) {
         info!("[Zoo] Notify Success button clicked");
+        huiyu_gui_core::app::app::Application::notification(
+            "Success", "This is a success notification",
+            huiyu_gui_core::component::widget::common::MessageType::Success, 2000
+        );
     }
 
     // ===== Dialog / Popup 回调 =====

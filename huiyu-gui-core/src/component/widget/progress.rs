@@ -135,6 +135,13 @@ impl Progress {
 
 impl Progress {
     pub fn render(&self, render: &mut dyn Render) {
+        // 先用背景色填充整个 Progress 区域，清除旧内容（避免增量渲染时残影）
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_color = Color::rgba(30, 30, 35, 255);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
         let fill_color = self.get_fill_color();
         let track_color = self.get_track_color();
 
@@ -143,15 +150,18 @@ impl Progress {
             LayoutDirection::Vertical => self.render_vertical(render, fill_color, track_color),
         }
 
-        // 绘制百分比文本
+        // 绘制百分比文本（在进度条水平和垂直正中间）
         if self.show_percentage && !self.indeterminate {
             let percentage = self.get_percentage();
             let percent_text = format!("{:.0}%", percentage);
-            let text_x = self.x + self.width / 2.0 - 15.0;
-            let text_y = self.y + self.height / 2.0 + 5.0;
+            let font_size = 10.0;
+            // 使用渲染器测量文本宽度，实现水平居中
+            let text_width = render.get_text_width(&percent_text, font_size);
+            let text_x = self.x + (self.width - text_width) / 2.0;
+            let text_y = self.y + (self.height - font_size) / 2.0;
             let text_color = Color::rgb(220, 220, 220);
             let text_shape = Text::new(text_x as i32, text_y as i32, percent_text)
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));

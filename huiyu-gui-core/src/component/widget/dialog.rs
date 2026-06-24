@@ -140,8 +140,13 @@ impl Dialog {
             return None; // 拖拽不返回结果
         }
 
-        // 模态对话框点击外部不关闭
+        // 模态对话框点击蒙版区域（对话框外部）关闭
         if self.is_modal {
+            if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+                self.result = DialogResult::Close;
+                self.hide();
+                return Some(DialogResult::Close);
+            }
             return None;
         }
 
@@ -178,7 +183,12 @@ impl Dialog {
 
     /// 创建 Overlay 条目（show 时调用）
     pub fn create_overlay_entry(&self, source_id: u64, window_width: f32, window_height: f32) -> OverlayEntry {
-        let bounds = (self.x, self.y, self.width, self.height);
+        // 模态对话框的 bounds 覆盖整个窗口，确保点击蒙版时也能命中
+        let bounds = if self.is_modal {
+            (0.0, 0.0, window_width, window_height)
+        } else {
+            (self.x, self.y, self.width, self.height)
+        };
 
         // 克隆渲染所需数据
         let x = self.x;
@@ -197,9 +207,10 @@ impl Dialog {
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
             let theme = crate::theme::get_theme();
 
-            // 模态遮罩
+            // 模态遮罩 - 使用渲染器的实际逻辑尺寸，确保覆盖整个窗口
             if is_modal {
-                let mask_rect = Rectangle::new(0, 0, window_width as i32, window_height as i32);
+                let (rw, rh) = render.get_logical_size();
+                let mask_rect = Rectangle::new(0, 0, rw as i32, rh as i32);
                 let draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(128, 128, 128, 80))));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));

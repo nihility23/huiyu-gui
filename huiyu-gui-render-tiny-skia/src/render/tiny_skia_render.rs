@@ -116,64 +116,67 @@ impl TinySkiaRender {
     }
 
     /// 生成圆角矩形的矢量路径
+    /// 使用二次贝塞尔曲线近似四分之一圆弧
+    /// 对于二次贝塞尔曲线近似 90° 圆弧，控制点距圆心距离 = r / cos(45°) = r * sqrt(2)
+    /// 顺时针方向绘制：左上 → 右上 → 右下 → 左下
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
-        let mut path_builder = PathBuilder::new();
-        path_builder.move_to(rectangle.x as f32, rectangle.y as f32 + radius.top_left.to_f32());
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32,
-            rectangle.y as f32 + radius.top_left.to_f32(),
-            rectangle.x as f32 + radius.top_left.to_f32(),
-            rectangle.y as f32,
-            -180.0,
-            radius.top_left.to_f32(),
-            radius.top_left.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(), rectangle.y as f32);
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32 - radius.top_left.to_f32(),
-            rectangle.y as f32,
-            rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + radius.top_left.to_f32(),
-            -90.0,
-            radius.top_left.to_f32(),
-            radius.top_left.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + rectangle.width as f32, rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32());
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + rectangle.width as f32,
-            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_right.to_f32(),
-            rectangle.x as f32 + rectangle.width as f32 - radius.bottom_right.to_f32(),
-            rectangle.y as f32 + rectangle.height as f32,
-            0.0,
-            radius.bottom_right.to_f32(),
-            radius.bottom_right.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32 + radius.bottom_left.to_f32(), rectangle.y as f32 + rectangle.height as f32);
-        Self::arc_to(
-            &mut path_builder,
-            rectangle.x as f32 + radius.bottom_left.to_f32(),
-            rectangle.y as f32 + rectangle.height as f32,
-            rectangle.x as f32,
-            rectangle.y as f32 + rectangle.height as f32 - radius.bottom_left.to_f32(),
-            -180.0,
-            radius.bottom_left.to_f32(),
-            radius.bottom_left.to_f32(),
-            false,
-            true,
-        );
-        path_builder.line_to(rectangle.x as f32, rectangle.y as f32 + radius.bottom_left.to_f32());
-        path_builder.close();
-        path_builder.finish().unwrap()
+        let x = rectangle.x as f32;
+        let y = rectangle.y as f32;
+        let w = rectangle.width as f32;
+        let h = rectangle.height as f32;
+        let mut pb = PathBuilder::new();
+
+        let tl = radius.top_left.to_f32();
+        let tr = radius.top_right.to_f32();
+        let br = radius.bottom_right.to_f32();
+        let bl = radius.bottom_left.to_f32();
+
+        // 从左上角圆弧的起点开始（顺时针方向）
+        pb.move_to(x, y + tl);
+
+        // 左上角圆弧：从 (x, y+tl) 到 (x+tl, y)
+        // 圆心 (x+tl, y+tl)，控制点在圆心处（二次贝塞尔近似90°圆弧的控制点就是圆心）
+        if tl > 0.0 {
+            pb.quad_to(x, y, x + tl, y);
+        } else {
+            pb.line_to(x, y);
+        }
+
+        // 上边 → 右上角
+        pb.line_to(x + w - tr, y);
+        // 右上角：从 (x+w-tr, y) 到 (x+w, y+tr)
+        // 圆心 (x+w-tr, y+tr)
+        if tr > 0.0 {
+            pb.quad_to(x + w, y, x + w, y + tr);
+        } else {
+            pb.line_to(x + w, y);
+        }
+
+        // 右边 → 右下角
+        pb.line_to(x + w, y + h - br);
+        // 右下角：从 (x+w, y+h-br) 到 (x+w-br, y+h)
+        // 圆心 (x+w-br, y+h-br)
+        if br > 0.0 {
+            pb.quad_to(x + w, y + h, x + w - br, y + h);
+        } else {
+            pb.line_to(x + w, y + h);
+        }
+
+        // 下边 → 左下角
+        pb.line_to(x + bl, y + h);
+        // 左下角：从 (x+bl, y+h) 到 (x, y+h-bl)
+        // 圆心 (x+bl, y+h-bl)
+        if bl > 0.0 {
+            pb.quad_to(x, y + h, x, y + h - bl);
+        } else {
+            pb.line_to(x, y + h);
+        }
+
+        // 左边回到起点
+        pb.line_to(x, y + tl);
+        pb.close();
+        pb.finish().unwrap()
     }
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
@@ -271,10 +274,10 @@ impl TinySkiaRender {
         let center_y_f = sector.center.y as f32;
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(center_x_f, center_y_f);
-        let x_start = center_x_f + radius_f * (sector.start_angle.to_radians().cos());
-        let y_start = center_y_f - radius_f * (sector.start_angle.to_radians().sin());
-        let x_end = center_x_f + radius_f * (sector.end_angle.to_radians().cos());
-        let y_end = center_y_f - radius_f * (sector.end_angle.to_radians().sin());
+        let x_start = center_x_f + radius_f * (sector.start_angle.cos());
+        let y_start = center_y_f - radius_f * (sector.start_angle.sin());
+        let x_end = center_x_f + radius_f * (sector.end_angle.cos());
+        let y_end = center_y_f - radius_f * (sector.end_angle.sin());
         path_builder.line_to(x_start, y_start);
         Self::arc_to(
             &mut path_builder,
@@ -305,26 +308,26 @@ impl TinySkiaRender {
     /// 绘制圆弧
     fn draw_arc(&self, arc: &GraphicsArc, draw_attr: &DrawAttr) {
         let radius_f = arc.radius as f32;
-        let center_x_f = arc.center.x as f32;
-        let center_y_f = arc.center.y as f32;
+        let cx = arc.center.x as f32;
+        let cy = arc.center.y as f32;
+
+        // 用线段近似圆弧，保证圆形精度
+        let total_angle = arc.end_angle - arc.start_angle;
+        let num_segments = ((total_angle.abs() * radius_f / 2.0).ceil() as usize).max(8);
+        let step = total_angle / num_segments as f32;
+
         let mut path_builder = PathBuilder::new();
-        let x_start = center_x_f + radius_f * (arc.start_angle.to_radians().cos());
-        let y_start = center_y_f - radius_f * (arc.start_angle.to_radians().sin());
-        let x_end = center_x_f + radius_f * (arc.end_angle.to_radians().cos());
-        let y_end = center_y_f - radius_f * (arc.end_angle.to_radians().sin());
-        path_builder.move_to(x_start, y_start);
-        Self::arc_to(
-            &mut path_builder,
-            x_start,
-            y_start,
-            x_end,
-            y_end,
-            arc.start_angle as f64,
-            radius_f,
-            radius_f,
-            false,
-            false,
-        );
+        let start_x = cx + radius_f * arc.start_angle.cos();
+        let start_y = cy - radius_f * arc.start_angle.sin();
+        path_builder.move_to(start_x, start_y);
+
+        for i in 1..=num_segments {
+            let angle = arc.start_angle + step * i as f32;
+            let px = cx + radius_f * angle.cos();
+            let py = cy - radius_f * angle.sin();
+            path_builder.line_to(px, py);
+        }
+
         let path = path_builder.finish().unwrap();
         self.draw_path(&path, draw_attr);
     }
@@ -631,6 +634,60 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let sx = (x as f32 * self.scale_factor) as u32;
+        let sy = (y as f32 * self.scale_factor) as u32;
+        let sw = (width as f32 * self.scale_factor) as u32;
+        let sh = (height as f32 * self.scale_factor) as u32;
+        if let Ok(mut guard) = self.pixmap.write() {
+            let pixmap: &mut Pixmap = &mut guard;
+            let pw = pixmap.width();
+            let ph = pixmap.height();
+            // 背景色 BGRA: (30, 30, 35, 255) → little-endian u32: 0xFF231E1E
+            let bg_pixel: u32 = 0xFF231E1E;
+            let data = pixmap.data_mut();
+            let bpp = 4; // bytes per pixel
+            for row in sy..sy.saturating_add(sh).min(ph) {
+                let row_start = row as usize * pw as usize * bpp;
+                for col in sx..sx.saturating_add(sw).min(pw) {
+                    let offset = row_start + col as usize * bpp;
+                    let pixel_bytes = bg_pixel.to_le_bytes();
+                    data[offset] = pixel_bytes[0];
+                    data[offset + 1] = pixel_bytes[1];
+                    data[offset + 2] = pixel_bytes[2];
+                    data[offset + 3] = pixel_bytes[3];
+                }
+            }
+        }
+    }
+
+    fn flush_shapes(&mut self) {
+        // 将缓冲的图层形状渲染到 pixmap，然后清除图层
+        if let Ok(layers) = self.layers.read() {
+            for layer in layers.iter() {
+                for shape in layer.shapes.iter() {
+                    match shape {
+                        Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                        Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                        Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                        Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                        Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                        Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                        Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                        Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                        Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                        Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                    }
+                }
+            }
+        }
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
+        }
+    }
+
     /// 计算文本宽度（返回逻辑像素值）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
         // font_size是逻辑像素，需要转为物理像素给cosmic-text
@@ -759,5 +816,11 @@ impl Render for TinySkiaRender {
         if let Ok(mut saved) = self.saved_background.write() {
             *saved = None;
         }
+    }
+
+    fn get_logical_size(&self) -> (f32, f32) {
+        let logical_w = self.width as f32 / self.scale_factor;
+        let logical_h = self.height as f32 / self.scale_factor;
+        (logical_w, logical_h)
     }
 }

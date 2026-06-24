@@ -102,6 +102,10 @@ pub struct Input {
     pub suffix_icon_height: f32,
     /// 光标是否可见（用于闪烁效果）
     cursor_visible: Cell<bool>,
+    /// 光标闪烁帧计数器（每帧递增，达到 interval 时切换可见性）
+    cursor_blink_counter: Cell<u32>,
+    /// 光标闪烁间隔（帧数，约 530ms / 50ms = ~10帧）
+    cursor_blink_interval: u32,
     /// 文本水平滚动偏移量
     pub scroll_offset: f32,
     /// IME预编辑文本（输入法组合中的文本）
@@ -138,19 +142,19 @@ impl Default for Input {
             x: 0.0,
             y: 0.0,
             width: 200.0,
-            height: 40.0,
+            height: 32.0,
             opacity: 255,
             visible: true,
-            padding_left: 8.0,
-            padding_right: 8.0,
-            padding_top: 8.0,
-            padding_bottom: 8.0,
+            padding_left: 6.0,
+            padding_right: 6.0,
+            padding_top: 6.0,
+            padding_bottom: 6.0,
             text: String::new(),
             cursor: 0,
             selection_start: None,
             selection_end: None,
             text_align: TextAlign::Left,
-            font_size: 14.0,
+            font_size: 12.0,
             font_family: "sans-serif".to_string(),
             font_weight: "normal".to_string(),
             is_focused: false,
@@ -167,7 +171,7 @@ impl Default for Input {
             selection_color: theme.input_selection_color,
             placeholder: "Enter text...".to_string(),
             placeholder_color: theme.input_placeholder_color,
-            placeholder_font_size: 14.0,
+            placeholder_font_size: 12.0,
             placeholder_font_family: "sans-serif".to_string(),
             placeholder_font_weight: "normal".to_string(),
             prefix_icon: None,
@@ -177,6 +181,8 @@ impl Default for Input {
             suffix_icon_width: 16.0,
             suffix_icon_height: 16.0,
             cursor_visible: Cell::new(true),
+            cursor_blink_counter: Cell::new(0),
+            cursor_blink_interval: 10, // ~530ms at 50ms/frame
             scroll_offset: 0.0,
             ime_preedit: None,
             border_width: None,
@@ -299,7 +305,7 @@ impl Input {
     }
 
     pub fn update_scroll_offset(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {
-        let border_width = 1.5f32;
+        let border_width = 1.0f32;
         let visible_width = self.width - self.padding_left - self.padding_right - 2.0 * border_width;
         
         if visible_width <= 0.0 {
@@ -356,7 +362,7 @@ impl Input {
     }
 
     pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
-        let border_width = 1.5f32;
+        let border_width = 1.0f32;
         let text_start_x = self.x + self.padding_left + border_width;
         let relative_x = click_x - text_start_x + self.scroll_offset;
         
@@ -472,7 +478,8 @@ impl Input {
 
         let theme = crate::theme::get_theme();
 
-        let actual_border_width = self.border_width.unwrap_or(1.5);
+        let actual_border_width = self.border_width.unwrap_or(1.0);
+
         let bg_color = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
@@ -489,63 +496,83 @@ impl Input {
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
-        if radius > 0.0 {
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let bg_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
-
-            if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(theme.input_border_normal)
-                } else if self.is_focused {
-                    theme.input_border_focused
-                } else if self.is_hovered {
-                    if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
-                    } else {
-                        theme.input_border_hover
-                    }
+        if actual_border_width > 0.0 {
+            // 统一使用外层+内层矩形方案，避免整数截断和 stroke 毛边问题
+            let border_color = if let Some(ref color) = self.border_color {
+                parse_color(color).unwrap_or(theme.input_border_normal)
+            } else if self.is_focused {
+                theme.input_border_focused
+            } else if self.is_hovered {
+                if let Some(ref hover_border) = self.hover_border_color {
+                    parse_color(hover_border).unwrap_or(theme.input_border_hover)
                 } else {
-                    theme.input_border_normal
-                };
-                let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-                let border_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(border_rect, border_draw_attr)));
+                    theme.input_border_hover
+                }
+            } else {
+                theme.input_border_normal
+            };
+
+            if radius > 0.0 {
+                // 有圆角：外层圆角矩形（边框色）+ 内层圆角矩形（背景色）
+                let outer_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let outer_rect = Rectangle::new_with_radius(
+                    self.x as i32, self.y as i32,
+                    self.width as i32, self.height as i32,
+                    outer_radius,
+                );
+                let outer_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(outer_rect, outer_draw_attr)));
+
+                let inner_x = self.x + actual_border_width;
+                let inner_y = self.y + actual_border_width;
+                let inner_w = self.width - 2.0 * actual_border_width;
+                let inner_h = self.height - 2.0 * actual_border_width;
+                if inner_w > 0.0 && inner_h > 0.0 {
+                    let inner_radius_val = (radius - actual_border_width).max(0.0);
+                    let inner_radius = Radius::new_with_same(Unit::Px(inner_radius_val as i32));
+                    let inner_rect = Rectangle::new_with_radius(
+                        inner_x as i32, inner_y as i32,
+                        inner_w as i32, inner_h as i32,
+                        inner_radius,
+                    );
+                    let inner_draw_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(inner_rect, inner_draw_attr)));
+                }
+            } else {
+                // 无圆角：外层矩形（边框色）+ 内层矩形（背景色）
+                let outer_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                let outer_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(outer_rect, outer_draw_attr)));
+
+                let inner_x = self.x + actual_border_width;
+                let inner_y = self.y + actual_border_width;
+                let inner_w = self.width - 2.0 * actual_border_width;
+                let inner_h = self.height - 2.0 * actual_border_width;
+                if inner_w > 0.0 && inner_h > 0.0 {
+                    let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
+                    let inner_draw_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(inner_rect, inner_draw_attr)));
+                }
             }
         } else {
-            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
-
-            if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(theme.input_border_normal)
-                } else if self.is_focused {
-                    theme.input_border_focused
-                } else if self.is_hovered {
-                    if let Some(ref hover_border) = self.hover_border_color {
-                        parse_color(hover_border).unwrap_or(theme.input_border_hover)
-                    } else {
-                        theme.input_border_hover
-                    }
-                } else {
-                    theme.input_border_normal
-                };
-                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
-                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(top_rect, border_draw_attr.clone())));
-
-                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bottom_rect, border_draw_attr.clone())));
-
-                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(left_rect, border_draw_attr.clone())));
-
-                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(right_rect, border_draw_attr)));
+            // 无边框：直接填充背景
+            if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let rounded_rect = Rectangle::new_with_radius(
+                    self.x as i32, self.y as i32,
+                    self.width as i32, self.height as i32,
+                    rounded_radius,
+                );
+                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(rounded_rect, bg_draw_attr)));
+            } else {
+                let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
             }
         }
 
@@ -708,7 +735,7 @@ impl Input {
 
         let theme = crate::theme::get_theme();
         
-        let border_width = 1.5f32;
+        let border_width = 1.0f32;
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         
         let mut cursor_x = if self.text.is_empty() {
@@ -730,7 +757,7 @@ impl Input {
             radius: None,
         };
         
-        let color = if self.cursor_visible.get() {
+        let color = if self.is_focused && self.cursor_visible.get() {
             self.cursor_color
         } else {
             self.background_color.unwrap_or(theme.input_bg_normal)
@@ -754,10 +781,20 @@ impl Input {
         render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(cursor_rect, cursor_draw_attr)));
     }
     
-    pub fn toggle_cursor(&self) {
-        if self.is_focused {
-            self.cursor_visible.set(!self.cursor_visible.get());
+    /// 帧同步驱动光标闪烁，由 tick_loading_widgets 每帧调用
+    /// 返回 true 表示光标可见性发生了变化
+    pub fn tick_cursor(&self) -> bool {
+        if !self.is_focused {
+            return false;
         }
+        let count = self.cursor_blink_counter.get() + 1;
+        if count >= self.cursor_blink_interval {
+            self.cursor_blink_counter.set(0);
+            self.cursor_visible.set(!self.cursor_visible.get());
+            return true;
+        }
+        self.cursor_blink_counter.set(count);
+        false
     }
     
     pub fn is_cursor_visible(&self) -> bool {
@@ -768,6 +805,10 @@ impl Input {
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);
+            self.cursor_blink_counter.set(0);
+        } else {
+            // 失焦时隐藏光标
+            self.cursor_visible.set(false);
         }
     }
 

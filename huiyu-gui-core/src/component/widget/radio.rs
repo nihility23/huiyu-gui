@@ -64,12 +64,12 @@ impl RadioGroup {
             selected_index: 0,
             is_hovered: false,
             hovered_index: None,
-            item_height: 24.0,
-            radio_size: 8.0,
+            item_height: 20.0,
+            radio_size: 6.0,
             direction: RadioDirection::Horizontal,
-            font_size: 13.0,
+            font_size: 12.0,
             border_color: None,
-            spacing: 16.0,
+            spacing: 12.0,
         }
     }
 
@@ -238,7 +238,7 @@ impl Widget for RadioGroup {
             }
 
             // 4. 绘制文本（文本视觉中心与圆心对齐）
-            let text_x = cx + r + 6.0;
+            let text_x = cx + r + 4.0;
             // 与 Label 的 VAlign::Center 一致：text_y = center_y - font_size / 2
             let text_y = cy - self.font_size / 2.0;
             let text_color = if is_selected {

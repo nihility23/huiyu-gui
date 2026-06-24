@@ -1,12 +1,14 @@
 //! UI 文件词法分析器和语法解析器模块
-//! 
+//!
 //! 实现 UI 布局文件的解析功能，将文本格式的 UI 描述转换为组件树结构。
 //! 支持组件定义、属性设置、嵌套结构和伪类选择器等语法。
+//! 使用 logos 进行高性能词法分析。
 
 use std::collections::HashMap;
-use std::iter::Peekable;
-use std::str::Chars;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use logos::Lexer;
+use logos::Logos;
 
 /// 全局组件 ID 计数器
 static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -51,10 +53,10 @@ pub enum AttrValue {
     Bool(bool),                    // 布尔值
 }
 
-// ======================== 2. 词法分析 (Tokenizer) ========================
+// ======================== 2. 词法分析 (Logos Lexer) ========================
 
 #[derive(Debug, PartialEq, Clone)]
-enum Token {
+pub enum Token {
     Ident(String),          // 标识符：组件名、属性名、变量名
     Colon,                  // :
     LBrace,                 // {
@@ -71,234 +73,225 @@ enum Token {
     Bool(bool),             // 布尔值
 }
 
-struct Tokenizer<'a> {
-    chars: Peekable<Chars<'a>>,
+/// logos 原始 token 枚举，用于驱动词法分析
+#[derive(Logos, Debug, PartialEq, Clone)]
+#[logos(skip r"[ \t\n\r,;]+")]
+#[logos(skip r"//[^\n]*")]
+#[logos(skip r"#[^\n]*")]
+enum RawToken {
+    #[token("{{")]
+    InterpolationStart,
+    #[token("}}")]
+    InterpolationEnd,
+    #[token("{")]
+    LBrace,
+    #[token("}")]
+    RBrace,
+    #[token(":")]
+    Colon,
+    #[token("match_parent")]
+    MatchParent,
+    #[token("wrap_content")]
+    WrapContent,
+    #[token("true")]
+    True,
+    #[token("false")]
+    False,
+    #[token("url")]
+    Url,
+    #[regex(r"[0-9]+\.?[0-9]*", parse_number)]
+    Number(f32),
+    #[regex(r"#[0-9a-fA-F]{6}")]
+    Color6,
+    #[regex(r"#[0-9a-fA-F]{3}")]
+    Color3,
+    #[regex(r#""[^"]*""#)]
+    DoubleString,
+    #[regex(r#"'[^']*'"#)]
+    SingleString,
+    #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*")]
+    Ident,
+    #[regex(r"px|hx|dp|pt|xh")]
+    Unit,
 }
 
-impl<'a> Tokenizer<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            chars: input.chars().peekable(),
+fn parse_number(lex: &mut Lexer<RawToken>) -> Option<f32> {
+    let slice = lex.slice();
+    slice.parse().ok()
+}
+
+/// 将 logos 的 RawToken 转换为高级 Token
+fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
+    match raw {
+        RawToken::Colon => Some(Token::Colon),
+        RawToken::LBrace => Some(Token::LBrace),
+        RawToken::RBrace => Some(Token::RBrace),
+        RawToken::InterpolationStart => Some(Token::InterpolationStart),
+        RawToken::InterpolationEnd => Some(Token::InterpolationEnd),
+        RawToken::MatchParent => Some(Token::MatchParent),
+        RawToken::WrapContent => Some(Token::WrapContent),
+        RawToken::True => Some(Token::Bool(true)),
+        RawToken::False => Some(Token::Bool(false)),
+        RawToken::Number(n) => Some(Token::Number(n)),
+        RawToken::Color6 => {
+            let s = lex.slice().to_string();
+            Some(Token::Color(s))
+        }
+        RawToken::Color3 => {
+            let s = lex.slice();
+            let mut expanded = String::from("#");
+            for c in s.chars().skip(1) {
+                expanded.push(c);
+                expanded.push(c);
+            }
+            Some(Token::Color(expanded))
+        }
+        RawToken::DoubleString => {
+            let s = lex.slice();
+            let content = s[1..s.len()-1].to_string();
+            Some(Token::StringLit(content))
+        }
+        RawToken::SingleString => {
+            let s = lex.slice();
+            let content = s[1..s.len()-1].to_string();
+            Some(Token::StringLit(content))
+        }
+        RawToken::Ident => {
+            let s = lex.slice().to_string();
+            Some(Token::Ident(s))
+        }
+        RawToken::Unit => {
+            let s = lex.slice().to_string();
+            Some(Token::Unit(s))
+        }
+        RawToken::Url => {
+            // url 后面需要手动解析 (...) 内容
+            // logos 不支持可变长度上下文，所以这里返回 None，
+            // 由 tokenize() 函数特殊处理
+            None
         }
     }
+}
 
-    fn next_token(&mut self) -> Option<Token> {
-        while let Some(&c) = self.chars.peek() {
-            match c {
-                ' ' | '\n' | '\t' | '\r' | ',' | ';' => {
-                    self.chars.next();
-                    continue;
+/// 使用 logos 进行词法分析，返回 Token 列表
+fn tokenize(input: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut lex = RawToken::lexer(input);
+
+    while let Some(result) = lex.next() {
+        match result {
+            Ok(raw) => {
+                if raw == RawToken::Url {
+                    // 特殊处理 url(...) 语法
+                    let remainder = lex.remainder();
+                    let url_content = parse_url_content(remainder);
+                    tokens.push(Token::Url(url_content.content));
+                    // 将 lexer 前进到 url(...) 之后的位置
+                    lex.bump(url_content.consumed_bytes);
+                } else if let Some(token) = convert_token(raw, &lex) {
+                    tokens.push(token);
                 }
-                ':' => {
-                    self.chars.next();
-                    return Some(Token::Colon);
-                }
-                '{' => {
-                    self.chars.next();
-                    if let Some(&'{') = self.chars.peek() {
-                        self.chars.next();
-                        return Some(Token::InterpolationStart);
-                    }
-                    return Some(Token::LBrace);
-                }
-                '}' => {
-                    self.chars.next();
-                    if let Some(&'}') = self.chars.peek() {
-                        self.chars.next();
-                        return Some(Token::InterpolationEnd);
-                    }
-                    return Some(Token::RBrace);
-                }
-                '"' | '\'' => {
-                    let quote_char = c;
-                    self.chars.next();
-                    let mut s = String::new();
-                    while let Some(&ch) = self.chars.peek() {
-                        if ch == quote_char {
-                            break;
-                        }
-                        s.push(ch);
-                        self.chars.next();
-                    }
-                    self.chars.next(); // 吃掉结尾的引号
-                    return Some(Token::StringLit(s));
-                }
-                '#' => {
-                    self.chars.next();
-                    // 尝试解析颜色值：# 后跟3位或6位十六进制数字
-                    let mut color = String::from("#");
-                    for _ in 0..6 {
-                        if let Some(&c) = self.chars.peek() {
-                            if c.is_ascii_hexdigit() {
-                                color.push(c);
-                                self.chars.next();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    if color.len() == 7 {
-                        return Some(Token::Color(color));
-                    } else if color.len() == 4 {
-                        let mut expanded = String::from("#");
-                        for c in color.chars().skip(1) {
-                            expanded.push(c);
-                            expanded.push(c);
-                        }
-                        return Some(Token::Color(expanded));
-                    } else {
-                        // 不是有效的颜色值，视为注释：跳过到行尾
-                        while let Some(&c) = self.chars.peek() {
-                            if c == '\n' {
-                                break;
-                            }
-                            self.chars.next();
-                        }
-                        continue;
-                    }
-                }
-                '0'..='9' => {
-                    let mut num_str = String::new();
-                    while let Some(&d) = self.chars.peek() {
-                        if d.is_ascii_digit() {
-                            num_str.push(d);
-                            self.chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(&'.') = self.chars.peek() {
-                        num_str.push('.');
-                        self.chars.next();
-                        while let Some(&d) = self.chars.peek() {
-                            if d.is_ascii_digit() {
-                                num_str.push(d);
-                                self.chars.next();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    let num: f32 = num_str.parse().unwrap_or(0.0);
-                    return Some(Token::Number(num));
-                }
-                '/' => {
-                    self.chars.next();
-                    if let Some(&'/') = self.chars.peek() {
-                        // // 注释：跳过到行尾
-                        self.chars.next();
-                        while let Some(&c) = self.chars.peek() {
-                            if c == '\n' {
-                                break;
-                            }
-                            self.chars.next();
-                        }
-                        continue;
-                    } else {
-                        panic!("Unexpected character: /");
-                    }
-                }
-                _ if c.is_ascii_alphabetic() || c == '@' || c == '$' => {
-                    let mut ident = String::new();
-                    ident.push(c);
-                    self.chars.next();
-                    while let Some(&ch) = self.chars.peek() {
-                        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '@' || ch == '-' || ch == '$' {
-                            ident.push(ch);
-                            self.chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    if ident == "match_parent" {
-                        return Some(Token::MatchParent);
-                    }
-                    if ident == "wrap_content" {
-                        return Some(Token::WrapContent);
-                    }
-                    if ident == "px" || ident == "hx" || ident == "dp" || ident == "pt" || ident == "xh" {
-                        return Some(Token::Unit(ident));
-                    }
-                    if ident == "url" {
-                        // 吃掉后面可能的空格，然后检查是否是 '('
-                        while let Some(&ch) = self.chars.peek() {
-                            if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
-                                self.chars.next();
-                            } else {
-                                break;
-                            }
-                        }
-                        if let Some(&'(') = self.chars.peek() {
-                            self.chars.next();
-                            // 现在读取直到遇到 ')'，并且处理可能的引号！
-                            let mut content = String::new();
-                            // 首先跳过 url( 后的可能的空格
-                            while let Some(&ch) = self.chars.peek() {
-                                if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
-                                    self.chars.next();
-                                } else {
-                                    break;
-                                }
-                            }
-                            
-                            // 检查是否有引号开头
-                            let mut has_quotes = false;
-                            let mut quote_char = '"';
-                            if let Some(&ch) = self.chars.peek() {
-                                if ch == '"' || ch == '\'' {
-                                    has_quotes = true;
-                                    quote_char = ch;
-                                    self.chars.next(); // 跳过开始引号
-                                }
-                            }
-                            
-                            // 读取内容直到对应的结束字符
-                            while let Some(&ch) = self.chars.peek() {
-                                if has_quotes && ch == quote_char {
-                                    // 找到结束引号
-                                    self.chars.next();
-                                    // 跳过后面的可能空格直到 )
-                                    while let Some(&ch2) = self.chars.peek() {
-                                        if ch2 == ' ' || ch2 == '\n' || ch2 == '\t' || ch2 == '\r' {
-                                            self.chars.next();
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    break;
-                                } else if !has_quotes && ch == ')' {
-                                    // 没有引号，直接到 )
-                                    break;
-                                } else {
-                                    content.push(ch);
-                                    self.chars.next();
-                                }
-                            }
-                            
-                            // 现在应该到 ) 了
-                            if let Some(&')') = self.chars.peek() {
-                                self.chars.next();
-                            } else {
-                                panic!("Expected ')' to close url()");
-                            }
-                            
-                            return Some(Token::Url(content));
-                        }
-                    }
-                    return Some(Token::Ident(ident));
-                }
-                _ => panic!("Unexpected character: {}", c),
+            }
+            Err(_) => {
+                // logos 遇到无法识别的字符时会跳过，继续解析
+                // 但我们保持与原有一致的行为：遇到非法字符 panic
+                let failed_slice = lex.slice();
+                panic!("Unexpected character in UI file: {:?}", failed_slice);
             }
         }
-        None
     }
 
-    fn collect(mut self) -> Vec<Token> {
-        let mut tokens = Vec::new();
-        while let Some(tok) = self.next_token() {
-            tokens.push(tok);
+    tokens
+}
+
+/// url(...) 内容解析结果
+struct UrlParseResult {
+    content: String,
+    consumed_bytes: usize,
+}
+
+/// 解析 url(...) 的内容，返回内容和消耗的字节数
+fn parse_url_content(remainder: &str) -> UrlParseResult {
+    let mut chars = remainder.chars().peekable();
+    let mut consumed = 0usize;
+
+    // 跳过空白
+    while let Some(&ch) = chars.peek() {
+        if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
+            consumed += ch.len_utf8();
+            chars.next();
+        } else {
+            break;
         }
-        tokens
+    }
+
+    // 期望 '('
+    match chars.peek() {
+        Some(&'(') => {
+            consumed += '('.len_utf8();
+            chars.next();
+        }
+        _ => panic!("Expected '(' after url"),
+    }
+
+    // 跳过空白
+    while let Some(&ch) = chars.peek() {
+        if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
+            consumed += ch.len_utf8();
+            chars.next();
+        } else {
+            break;
+        }
+    }
+
+    // 检查是否有引号
+    let mut has_quotes = false;
+    let mut quote_char = '"';
+    if let Some(&ch) = chars.peek() {
+        if ch == '"' || ch == '\'' {
+            has_quotes = true;
+            quote_char = ch;
+            consumed += ch.len_utf8();
+            chars.next();
+        }
+    }
+
+    // 读取内容
+    let mut content = String::new();
+    while let Some(&ch) = chars.peek() {
+        if has_quotes && ch == quote_char {
+            consumed += ch.len_utf8();
+            chars.next();
+            // 跳过引号后的空白
+            while let Some(&ch2) = chars.peek() {
+                if ch2 == ' ' || ch2 == '\n' || ch2 == '\t' || ch2 == '\r' {
+                    consumed += ch2.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            break;
+        } else if !has_quotes && ch == ')' {
+            break;
+        } else {
+            content.push(ch);
+            consumed += ch.len_utf8();
+            chars.next();
+        }
+    }
+
+    // 期望 ')'
+    match chars.peek() {
+        Some(&')') => {
+            consumed += ')'.len_utf8();
+        }
+        _ => panic!("Expected ')' to close url()"),
+    }
+
+    UrlParseResult {
+        content,
+        consumed_bytes: consumed,
     }
 }
 
@@ -441,15 +434,10 @@ impl Parser {
             AttrValue::Border(Box::new(val1), Box::new(val2), Box::new(val3))
         } else {
             // 先尝试解析布尔值 (true/false)
-            if let Some(Token::Ident(s)) = self.peek() {
-                if s == "true" {
-                    self.consume();
-                    return (key, AttrValue::Bool(true));
-                }
-                if s == "false" {
-                    self.consume();
-                    return (key, AttrValue::Bool(false));
-                }
+            if let Some(Token::Bool(b)) = self.peek() {
+                let b = *b;
+                self.consume();
+                return (key, AttrValue::Bool(b));
             }
             self.parse_attr_value()
         };
@@ -622,8 +610,7 @@ impl Parser {
 // ======================== 4. 一个辅助函数：从字符串解析出 Tree ========================
 
 pub fn parse_layout(input: &str) -> Vec<Component> {
-    let tokenizer = Tokenizer::new(input);
-    let tokens = tokenizer.collect();
+    let tokens = tokenize(input);
     let mut parser = Parser::new(tokens);
     parser.parse_program()
 }

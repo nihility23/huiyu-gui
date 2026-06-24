@@ -362,7 +362,7 @@ pub fn dark_gray_theme() -> Theme {
 
         checkbox_checked_bg: Color::rgb(100, 150, 250),
         checkbox_unchecked_bg: Color::rgb(50, 50, 55),
-        checkbox_hover_bg: Color::rgba(100, 150, 250, 40),
+        checkbox_hover_bg: Color::rgb(70, 80, 100),
         checkbox_border_normal: Color::rgb(100, 100, 110),
         checkbox_border_hover: Color::rgb(100, 150, 250),
         checkbox_check_mark_color: Color::rgb(255, 255, 255),

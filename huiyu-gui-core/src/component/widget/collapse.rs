@@ -302,11 +302,12 @@ impl Collapse {
             } else {
                 self.arrow_color
             };
+            let arrow_font_size = 12.0;
             let arrow_shape = Text::new(
                 (self.x + 12.0) as i32,
-                (current_y + self.header_height / 2.0 + 5.0) as i32,
+                (current_y + (self.header_height - arrow_font_size) / 2.0) as i32,
                 arrow_text.to_string(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            ).with_font(Font::new("Microsoft YaHei".to_string(), arrow_font_size));
             let arrow_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(arrow_color)));
             render.draw_shape(Shape::Text(ShapeAttr(arrow_shape, arrow_draw_attr)));
@@ -319,11 +320,12 @@ impl Collapse {
             } else {
                 self.header_text_color
             };
+            let title_font_size = 14.0;
             let title_shape = Text::new(
                 (self.x + 32.0) as i32,
-                (current_y + self.header_height / 2.0 + 5.0) as i32,
+                (current_y + (self.header_height - title_font_size) / 2.0) as i32,
                 item.title.clone(),
-            ).with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            ).with_font(Font::new("Microsoft YaHei".to_string(), title_font_size));
             let title_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
             render.draw_shape(Shape::Text(ShapeAttr(title_shape, title_draw_attr)));

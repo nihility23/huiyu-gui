@@ -14,6 +14,13 @@ pub trait Render: Send + Sync {
     /// 清除渲染内容
     fn clear(&mut self);
 
+    /// 清除指定矩形区域的渲染内容（用背景色填充）
+    fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
+
+    /// 将缓冲的图层形状渲染到像素缓冲区（不清除图层，不输出到屏幕）
+    /// 用于在 save_background 前确保脏组件已渲染到 pixmap
+    fn flush_shapes(&mut self);
+
     /// 根据文本内容和字体大小计算文本宽度
     fn get_text_width(&self, text: &str, font_size: f32) -> f32;
 
@@ -43,4 +50,7 @@ pub trait Render: Send + Sync {
 
     /// 清除已保存的背景
     fn clear_saved_background(&mut self);
+
+    /// 获取渲染器的逻辑尺寸（宽度, 高度）
+    fn get_logical_size(&self) -> (f32, f32);
 }

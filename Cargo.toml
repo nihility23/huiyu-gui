@@ -73,3 +73,4 @@ syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
 proc-macro2 = "1.0"
 cosmic-text = "0.14"
 notify = "8.0.0"
+logos = "0.15"

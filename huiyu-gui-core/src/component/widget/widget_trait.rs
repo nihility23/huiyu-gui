@@ -4,6 +4,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
 use crate::event::{EventType, Event};
+use crate::component::widget::common::MessageType;
 
 pub type ClickCallback = Box<dyn FnMut() + Send>;
 
@@ -28,6 +29,190 @@ pub struct OverlayEntry {
     pub click_fn: OverlayClickFn,
     /// Overlay 区域的边界（用于脏渲染时判断重叠）
     pub bounds: (f32, f32, f32, f32), // (x, y, width, height)
+}
+
+/// 独立的通知 Overlay（不依赖 UI 声明的 Notification widget）
+/// 通过 App::notification() 全局 API 触发
+pub struct NotificationOverlay {
+    /// 唯一 ID
+    pub id: u64,
+    /// 通知标题
+    pub title: String,
+    /// 通知内容
+    pub message: String,
+    /// 消息类型
+    pub message_type: MessageType,
+    /// 显示时间戳
+    pub show_time: std::time::Instant,
+    /// 自动关闭延迟（毫秒）
+    pub duration_ms: u64,
+    /// 淡出进度（0.0=完全可见，1.0=完全透明）
+    pub fade_out_progress: f32,
+    /// 是否正在淡出
+    pub is_fading_out: bool,
+    /// 淡出动画持续时间（毫秒）
+    pub fade_out_duration_ms: u64,
+    /// 通知位置
+    pub position: crate::component::widget::notification::NotificationPosition,
+    /// 通知宽度
+    pub width: f32,
+    /// 通知高度
+    pub height: f32,
+    /// 通知距离窗口边缘的间距
+    pub margin: f32,
+}
+
+impl NotificationOverlay {
+    /// 获取当前透明度
+    pub fn get_opacity(&self) -> f32 {
+        1.0 - self.fade_out_progress
+    }
+
+    /// 开始淡出动画
+    pub fn start_fade_out(&mut self) {
+        self.is_fading_out = true;
+        self.fade_out_progress = 0.0;
+    }
+
+    /// 更新通知状态，返回 true 表示通知已完全消失
+    pub fn update(&mut self) -> bool {
+        // 到时间直接消失，不做淡出动画
+        if self.duration_ms > 0 {
+            if std::time::Instant::now() >= self.show_time + std::time::Duration::from_millis(self.duration_ms) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// 根据位置和窗口尺寸计算通知的实际显示坐标
+    pub fn get_display_position(&self, window_width: f32, window_height: f32) -> (f32, f32) {
+        use crate::component::widget::notification::NotificationPosition;
+        let margin = self.margin;
+        match self.position {
+            NotificationPosition::TopRight => {
+                (window_width - self.width - margin, margin)
+            }
+            NotificationPosition::BottomRight => {
+                (window_width - self.width - margin, window_height - self.height - margin)
+            }
+            NotificationPosition::TopLeft => {
+                (margin, margin)
+            }
+            NotificationPosition::BottomLeft => {
+                (margin, window_height - self.height - margin)
+            }
+            NotificationPosition::TopCenter => {
+                ((window_width - self.width) / 2.0, margin)
+            }
+            NotificationPosition::BottomCenter => {
+                ((window_width - self.width) / 2.0, window_height - self.height - margin)
+            }
+        }
+    }
+
+    /// 渲染通知
+    pub fn render(&self, render: &mut dyn Render, window_width: f32, window_height: f32) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::basic_shape::text::Text;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        use huiyu_gui_ui::style::font::Font;
+
+        let (x, y) = self.get_display_position(window_width, window_height);
+        let alpha = (self.get_opacity() * 255.0) as u8;
+        let width = self.width;
+        let height = self.height;
+
+        // 获取消息类型对应的主题色
+        let theme_color = match self.message_type {
+            MessageType::Info => Color::rgb(100, 150, 250),
+            MessageType::Warning => Color::rgb(250, 173, 20),
+            MessageType::Error => Color::rgb(245, 63, 63),
+            MessageType::Success => Color::rgb(82, 196, 26),
+        };
+
+        // 绘制背景
+        let bg_color = Color::rgba(50, 50, 55, alpha);
+        let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        // 绘制左侧主题色条
+        let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let strip_rect = Rectangle::new(x as i32, y as i32, 4, height as i32);
+        let strip_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
+
+        // 绘制边框
+        let border_color = Color::rgba(80, 80, 90, alpha);
+        let border_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+        let border_width = 1;
+        let top = Rectangle::new(x as i32, y as i32, width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        let bottom = Rectangle::new(x as i32, (y + height - 1.0) as i32, width as i32, border_width);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        let left = Rectangle::new(x as i32, y as i32, border_width, height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+
+        // 绘制图标
+        let icon = match self.message_type {
+            MessageType::Info => "i",
+            MessageType::Warning => "!",
+            MessageType::Error => "x",
+            MessageType::Success => "ok",
+        };
+        let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
+        let icon_text = Text::new((x + 14.0) as i32, (y + height / 2.0 + 5.0) as i32, icon.to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let icon_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+
+        // 绘制标题
+        if !self.title.is_empty() {
+            let title_color = Color::rgba(230, 230, 230, alpha);
+            let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, self.title.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let title_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+        }
+
+        // 绘制消息内容
+        if !self.message.is_empty() {
+            let msg_color = Color::rgba(180, 180, 190, alpha);
+            let msg_y = if self.title.is_empty() {
+                y + height / 2.0 + 5.0
+            } else {
+                y + 36.0
+            };
+            let msg_text = Text::new((x + 36.0) as i32, msg_y as i32, self.message.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let msg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
+        }
+
+        // 绘制关闭按钮
+        let close_color = Color::rgba(160, 160, 170, alpha);
+        let close_text = Text::new(
+            (x + width - 20.0) as i32,
+            (y + height / 2.0 + 5.0) as i32,
+            "x".to_string(),
+        ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+        let close_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+    }
 }
 
 pub trait Widget: Send {
@@ -61,6 +246,18 @@ pub struct WidgetRegistry {
     overlay_changed: bool,
     /// 标记 overlay 是否刚被移除（需要全量渲染来恢复被遮挡的内容）
     overlay_removed: bool,
+    /// 标记 overlay 层自身需要重绘（如 hovered_index 变化），不触发基础层重绘
+    overlay_dirty: bool,
+    /// overlay 移除后跳过下一次基础层 hover 处理，避免鼠标位置在原 overlay 区域触发误 hover
+    skip_next_base_hover: bool,
+    /// 当前正在拖拽的 widget ID（用于快速定位，避免遍历所有 widget）
+    dragging_widget_id: Option<u64>,
+    /// 独立的通知 Overlay 列表（通过 App::notification() 全局 API 触发）
+    notification_entries: Vec<NotificationOverlay>,
+    /// 通知 ID 计数器
+    notification_id_counter: u64,
+    /// 标记通知层自身需要重绘（如淡出动画），不触发基础层全量渲染
+    notification_dirty: bool,
     /// 窗口宽度（用于 Dialog Overlay 渲染遮罩）
     pub window_width: f32,
     /// 窗口高度（用于 Dialog Overlay 渲染遮罩）
@@ -78,6 +275,12 @@ impl WidgetRegistry {
             overlay_entries: Vec::new(),
             overlay_changed: false,
             overlay_removed: false,
+            overlay_dirty: false,
+            skip_next_base_hover: false,
+            dragging_widget_id: None,
+            notification_entries: Vec::new(),
+            notification_id_counter: 0,
+            notification_dirty: false,
             window_width: 800.0,
             window_height: 600.0,
         }
@@ -146,6 +349,9 @@ impl WidgetRegistry {
         self.needs_full_render = false;
         self.overlay_changed = false;
         self.overlay_removed = false;
+        self.overlay_dirty = false;
+        self.notification_dirty = false;
+        // skip_next_base_hover 不在这里重置，需要在 handle_mouse_move 中消费
     }
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
@@ -182,12 +388,161 @@ impl WidgetRegistry {
         if self.overlay_entries.len() != before {
             self.overlay_changed = true;
             self.overlay_removed = true;
+            self.skip_next_base_hover = true;
         }
     }
 
     /// 是否存在任何 Overlay 条目
     pub fn has_overlay(&self) -> bool {
         !self.overlay_entries.is_empty()
+    }
+
+    /// 标记 overlay 层需要重绘（不触发基础层重绘）
+    pub fn mark_overlay_dirty(&mut self) {
+        self.overlay_dirty = true;
+    }
+
+    /// overlay 层是否需要重绘
+    pub fn is_overlay_dirty(&self) -> bool {
+        self.overlay_dirty
+    }
+
+    /// 通知层是否需要重绘（淡出动画等）
+    pub fn is_notification_dirty(&self) -> bool {
+        self.notification_dirty
+    }
+
+    /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
+    /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为动画触发的事件
+    pub fn tick_loading_widgets(&mut self) -> (bool, Vec<crate::event::event::Event>) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        let mut has_anim = false;
+        let mut events = Vec::new();
+
+        // 收集 PropertyAnimation 的属性变更（延迟应用，避免借用冲突）
+        // (target_ui_name, property, value, anim_id, just_finished, on_finished)
+        let mut prop_changes: Vec<(String, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
+
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                    loading.tick();
+                    has_anim = true;
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(anim) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
+                    if anim.tick(now_ms) {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                    } else if anim.is_playing() {
+                        has_anim = true;
+                    }
+                }
+                if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
+                    if fa.tick() {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                        if fa.on_triggered.is_some() {
+                            let event = crate::event::event::Event::new(
+                                crate::event::event::EventType::Triggered,
+                                *id,
+                            ).with_value(fa.current_frame as f64);
+                            events.push(event);
+                        }
+                    } else if fa.is_running() {
+                        has_anim = true;
+                    }
+                }
+                if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
+                    let was_running = pa.is_running();
+                    if pa.tick(now_ms) {
+                        has_anim = true;
+                        self.dirty_widgets.insert(*id);
+                        // 收集属性变更
+                        if let Some(ref target) = pa.target {
+                            prop_changes.push((
+                                target.clone(),
+                                pa.property,
+                                pa.current_value,
+                                *id,
+                                false,
+                                None,
+                            ));
+                        }
+                    }
+                    if pa.is_running() {
+                        has_anim = true;
+                    }
+                    // 检查动画是否刚完成
+                    if was_running && pa.is_finished() {
+                        if let Some(ref handler) = pa.on_finished {
+                            prop_changes.push((
+                                String::new(), // 不需要应用属性
+                                pa.property,
+                                pa.current_value,
+                                *id,
+                                true,
+                                Some(handler.clone()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 应用 PropertyAnimation 的属性变更到目标控件
+        for (target_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+            if !just_finished {
+                // 查找目标控件并应用属性
+                if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
+                    if target_id != *anim_id {
+                        if let Some(target_widget) = self.widgets.get(&target_id) {
+                            if let Ok(mut tw) = target_widget.lock() {
+                                match property {
+                                    crate::component::widget::property_animation::AnimatableProperty::X => {
+                                        let (_, y) = tw.get_position();
+                                        tw.set_position(*value, y);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Y => {
+                                        let (x, _) = tw.get_position();
+                                        tw.set_position(x, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Width => {
+                                        let (_, h) = tw.get_size();
+                                        tw.set_size(*value, h);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Height => {
+                                        let (w, _) = tw.get_size();
+                                        tw.set_size(w, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::Opacity => {
+                                        // TODO: Widget trait 暂不支持 opacity
+                                    }
+                                }
+                                self.dirty_widgets.insert(target_id);
+                            }
+                        }
+                    }
+                }
+            }
+            // 触发 @finished 回调
+            if let Some(handler) = on_finished {
+                let event = crate::event::event::Event::new(
+                    crate::event::event::EventType::Triggered,
+                    *anim_id,
+                ).with_value(*value as f64);
+                events.push(event);
+            }
+        }
+
+        // 驱动光标闪烁（Input/TextArea 自带定时器，获取焦点时驱动）
+        self.tick_cursor_blink();
+
+        (has_anim, events)
     }
 
     /// Overlay 是否刚发生变化（新增/移除），需要全量渲染
@@ -250,7 +605,7 @@ impl WidgetRegistry {
     }
 
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
-        // 渲染脏 widgets
+        // 渲染脏 widgets（不渲染 overlay，由调用方负责）
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
                 if let Ok(widget) = widget_ptr.lock() {
@@ -258,9 +613,17 @@ impl WidgetRegistry {
                 }
             }
         }
+    }
 
-        // 最后渲染 Overlay 层（保证弹框/下拉等覆盖层在最上层）
-        self.render_overlays(render);
+    /// 只渲染脏 widgets，不渲染 overlay 层
+    pub fn render_dirty_widgets_only(&self, render: &mut dyn Render) {
+        for id in &self.dirty_widgets {
+            if let Some(widget_ptr) = self.widgets.get(id) {
+                if let Ok(widget) = widget_ptr.lock() {
+                    widget.render(render);
+                }
+            }
+        }
     }
 
     pub fn has_focused_input(&self) -> bool {
@@ -271,23 +634,115 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        return true;
+                    }
+                }
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
     }
 
-    pub fn toggle_cursor_blink(&mut self) {
+    /// 帧同步驱动光标闪烁（由 tick_loading_widgets 调用）
+    /// 返回 true 表示有光标可见性变化需要重绘
+    pub fn tick_cursor_blink(&mut self) -> bool {
+        let mut changed = false;
         for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 清除所有基础层组件的焦点和 hover 状态
+    /// 在 overlay/Select 等拦截点击时调用，确保 Input/TextArea/Select 等组件正确失焦
+    /// `exclude_id` 指定不需要清除焦点的组件 ID（通常是被点击的 Select）
+    fn clear_base_layer_focus_and_hover(&mut self, events: &mut Vec<Event>, exclude_id: Option<u64>) {
+        for (id, widget) in self.widgets.iter() {
+            if exclude_id == Some(*id) {
+                continue;
+            }
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let mut need_render = false;
                     if input.is_focused {
-                        drop(w);
-                        if let Ok(mut w) = widget.lock() {
-                            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                                input.toggle_cursor();
-                                self.dirty_widgets.insert(*id);
-                            }
-                        }
+                        input.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                        need_render = true;
+                    }
+                    if input.is_hovered {
+                        input.is_hovered = false;
+                        need_render = true;
+                    }
+                    // 始终将 Input 加入 dirty_widgets，确保重新渲染
+                    // 即使 is_focused/is_hovered 已经是 false，屏幕上可能仍显示旧的蓝色边框
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                    }
+                    if textarea.is_hovered {
+                        textarea.is_hovered = false;
+                    }
+                    // 始终将 TextArea 加入 dirty_widgets
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_focused {
+                        select.is_focused = false;
+                    }
+                    if select.is_hovered {
+                        select.is_hovered = false;
+                    }
+                    // 始终将 Select 加入 dirty_widgets
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if button.is_hovered {
+                        button.is_hovered = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_hovered {
+                        use crate::operation::hoverable::Hoverable;
+                        slider.handle_mouse_move(-1.0, -1.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    use crate::operation::hoverable::Hoverable;
+                    if tab.is_hovered() {
+                        tab.handle_mouse_move(-1.0, -1.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                    // 清除 Tab 内部 Input/TextArea 的焦点
+                    if tab.clear_input_focus() {
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -295,7 +750,6 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
-        tracing::debug!("handle_mouse_click called at ({}, {})", x, y);
         let mut events = Vec::new();
 
         /// Overlay 操作（延迟执行，避免借用冲突）
@@ -304,8 +758,62 @@ impl WidgetRegistry {
             Unregister(u64),
         }
 
+        // 点击时先清除所有组件的焦点和 hover 状态
+        // 后续的点击处理会为被点击的组件重新设置焦点
+        self.clear_base_layer_focus_and_hover(&mut events, None);
+
+        // 1. 最高优先级：全局通知处理
+        // 检查点击是否在通知区域内
+        if let Some(notification_id) = self.notification_close_hit_test(x, y) {
+            self.remove_notification(notification_id);
+            return events;
+        }
+        // 检查点击是否在通知区域内（非关闭按钮），阻止传播到基础层
+        if self.notification_hit_test(x, y) {
+            return events;
+        }
+
         // 1. 优先检测 Overlay 层是否被点击（弹框/下拉等覆盖层优先接收事件）
         let overlay_hit = self.overlay_hit_test(x, y);
+
+        // 检查点击是否在 overlay bounds 内（即使 click_fn 未命中，也不应传播到基础层）
+        let click_in_overlay_bounds = self.overlay_entries.iter().any(|entry| {
+            let (bx, by, bw, bh) = entry.bounds;
+            x >= bx && x <= bx + bw && y >= by && y <= by + bh
+        });
+
+        // 无论是否命中 overlay，都检查是否有需要关闭的 Popup（close_on_click_outside）
+        // 如果点击不在 popup overlay 区域内，就应该关闭 popup
+        let mut popups_to_close: Vec<u64> = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
+                    if popup.is_visible && popup.close_on_click_outside {
+                        // 检查点击是否在 popup 区域内
+                        let inside = x >= popup.x && x <= popup.x + popup.width
+                            && y >= popup.y && y <= popup.y + popup.height;
+                        if !inside {
+                            popups_to_close.push(*id);
+                        }
+                    }
+                }
+            }
+        }
+        for id in &popups_to_close {
+            if let Some(widget) = self.widgets.get(id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
+                        popup.hide();
+                    }
+                }
+            }
+            self.unregister_overlay(*id);
+            self.dirty_widgets.insert(*id);
+        }
+        if !popups_to_close.is_empty() {
+            self.overlay_changed = true;
+        }
+
         if let Some(hit_source_id) = overlay_hit {
             let mut overlay_action: Option<OverlayAction> = None;
             // Overlay 层被点击，交给对应的源组件处理
@@ -325,11 +833,9 @@ impl WidgetRegistry {
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
-                        } else if select.is_expanded {
-                            // 仍在展开状态，更新 Overlay（hover 等状态可能变化）
-                            let overlay = select.create_overlay_entry(hit_source_id);
-                            overlay_action = Some(OverlayAction::Register(overlay));
                         }
+                        // Select 仍在展开状态时无需重新注册 overlay
+                        // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
                     }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
@@ -378,33 +884,7 @@ impl WidgetRegistry {
             return events;
         }
 
-        // 2. 点击非 Overlay 区域时，检查是否有需要关闭的 Popup（close_on_click_outside）
-        let mut popups_to_close: Vec<u64> = Vec::new();
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
-                    if popup.is_visible && popup.close_on_click_outside {
-                        popups_to_close.push(*id);
-                    }
-                }
-            }
-        }
-        for id in &popups_to_close {
-            if let Some(widget) = self.widgets.get(id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
-                        popup.hide();
-                    }
-                }
-            }
-            self.unregister_overlay(*id);
-            self.dirty_widgets.insert(*id);
-        }
-        if !popups_to_close.is_empty() {
-            self.overlay_changed = true;
-        }
-
-        // 3. 检查是否有展开的 Select，点击非 Overlay 区域时收起
+        // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
         let mut expanded_select_id: Option<u64> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
@@ -419,7 +899,6 @@ impl WidgetRegistry {
 
         if let Some(select_id) = expanded_select_id {
             let mut overlay_action: Option<OverlayAction> = None;
-            let mut select_collapsed = false;
             if let Some(widget) = self.widgets.get(&select_id) {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
@@ -432,7 +911,6 @@ impl WidgetRegistry {
                         if was_expanded && !select.is_expanded {
                             overlay_action = Some(OverlayAction::Unregister(select_id));
                             self.select_just_collapsed = true;
-                            select_collapsed = true;
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
@@ -445,10 +923,13 @@ impl WidgetRegistry {
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
             }
-            // 如果 Select 收起了（点击了外部区域），继续处理其他组件的点击
-            if !select_collapsed {
-                return events;
-            }
+            // Select 的点击操作已处理完毕，直接返回，不再传播到其他组件
+            return events;
+        }
+
+        // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
+        if click_in_overlay_bounds {
+            return events;
         }
 
         // 3. 普通组件点击处理
@@ -477,6 +958,15 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Focus, *id));
                             }
                         }
+                    } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        let was_focused = textarea.is_focused;
+                        textarea.set_focused(true);
+                        textarea.set_cursor_from_click(x, y, render);
+                        textarea.clear_selection();
+                        self.dirty_widgets.insert(*id);
+                        if !was_focused {
+                            events.push(Event::new(EventType::Focus, *id));
+                        }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
@@ -489,6 +979,13 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Change, *id).with_value(slider.value));
                         }
+                        if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                            use crate::operation::clickable::Clickable;
+                            if splitter.handle_mouse_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                            }
+                        }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                             if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
                                 self.dirty_widgets.insert(*id);
@@ -496,6 +993,20 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(date_str));
                             } else {
                                 self.dirty_widgets.insert(*id);
+                            }
+                        }
+                        if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                            if carousel.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Change, *id).with_value(carousel.current_index as f64));
+                            }
+                        }
+                        if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                            if datepicker.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                if let Some(date_str) = datepicker.get_selected_date() {
+                                    events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                                }
                             }
                         }
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
@@ -508,6 +1019,15 @@ impl WidgetRegistry {
                             let old_checked = checkbox.checked;
                             checkbox.toggle();
                             let new_checked = checkbox.checked;
+                            self.dirty_widgets.insert(*id);
+                            if old_checked != new_checked {
+                                events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            }
+                        }
+                        if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                            let old_checked = switch.checked;
+                            switch.toggle();
+                            let new_checked = switch.checked;
                             self.dirty_widgets.insert(*id);
                             if old_checked != new_checked {
                                 events.push(Event::new(EventType::Change, *id).with_value(new_checked));
@@ -593,6 +1113,10 @@ impl WidgetRegistry {
                             self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                            // 点击时如果正在编辑，先提交编辑
+                            if table.is_editing() {
+                                table.commit_edit();
+                            }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
                                 let data_str = click_info.key.clone();
                                 let cloned_any = table.get_selected_cloned_any();
@@ -619,12 +1143,23 @@ impl WidgetRegistry {
                         // Tab handling
                         if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                             let old_index = tab.selected_index;
-                            if let Some(clicked_index) = tab.handle_mouse_pressed(x, y) {
-                                self.dirty_widgets.insert(*id);
+                            if let Some(_clicked_index) = tab.handle_mouse_pressed(x, y) {
                                 if tab.selected_index != old_index {
-                                    let title = tab.get_selected_title().unwrap_or("").to_string();
+                                    self.dirty_widgets.insert(*id);
+                                    let title = tab.get_selected_title().unwrap_or_default();
                                     events.push(Event::new(EventType::Change, *id)
                                         .with_item(tab.selected_index, title));
+                                }
+                            } else {
+                                // 点击在内容区域，转发到内容组件
+                                if let Some(handler_name) = tab.handle_content_click(x, y) {
+                                    self.dirty_widgets.insert(*id);
+                                    if !handler_name.is_empty() {
+                                        // 有 @click handler，生成 Click 事件
+                                        let mut event = Event::new(EventType::Click, *id)
+                                            .with_value(handler_name);
+                                        events.push(event);
+                                    }
                                 }
                             }
                         }
@@ -661,14 +1196,6 @@ impl WidgetRegistry {
                             }
                         }
                     }
-                } else {
-                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                        if input.is_focused {
-                            input.set_focused(false);
-                            self.dirty_widgets.insert(*id);
-                            events.push(Event::new(EventType::Blur, *id));
-                        }
-                    }
                 }
             }
         }
@@ -679,6 +1206,7 @@ impl WidgetRegistry {
                 OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
         }
+
         events
     }
 
@@ -697,6 +1225,14 @@ impl WidgetRegistry {
                     if slider.is_dragging {
                         use crate::operation::clickable::Clickable;
                         slider.handle_mouse_release();
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        use crate::operation::clickable::Clickable;
+                        splitter.handle_mouse_release();
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -728,6 +1264,12 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_release();
                 }
+                // TabControl: 转发 release 到内容组件（Splitter/Slider 等）
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_mouse_release() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         events
@@ -741,6 +1283,84 @@ impl WidgetRegistry {
         }
         let mut any_dragging = false;
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
+
+        // 快速路径：如果有缓存的拖拽 widget ID，直接定位
+        if let Some(drag_id) = self.dragging_widget_id {
+            if let Some(widget) = self.widgets.get(&drag_id) {
+                if let Ok(mut w) = widget.lock() {
+                    // Slider
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        if slider.is_dragging {
+                            any_dragging = true;
+                            use crate::operation::hoverable::Hoverable;
+                            slider.handle_mouse_move(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Input
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_dragging {
+                            any_dragging = true;
+                            if input.update_drag_selection(x, render) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // List
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        if list.is_scrolling() {
+                            any_dragging = true;
+                            list.handle_mouse_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Tree
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        if tree.is_scrolling() {
+                            any_dragging = true;
+                            tree.handle_mouse_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                    // Table
+                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                        table.handle_mouse_drag(x, y);
+                    }
+                    // Dialog
+                    if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                        if dialog.is_dragging {
+                            any_dragging = true;
+                            dialog.handle_mouse_move(x, y);
+                            let overlay = dialog.create_overlay_entry(drag_id, self.window_width, self.window_height);
+                            overlay_actions.push(OverlayAction::Register(overlay));
+                        }
+                    }
+                    // Splitter
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        if splitter.is_dragging {
+                            any_dragging = true;
+                            use crate::operation::hoverable::Hoverable;
+                            splitter.handle_mouse_move(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
+                }
+            }
+            // 如果拖拽已结束，清除缓存
+            if !any_dragging {
+                self.dragging_widget_id = None;
+            }
+            // 延迟执行 Overlay 操作
+            for action in overlay_actions {
+                match action {
+                    OverlayAction::Register(entry) => self.register_overlay(entry),
+                    OverlayAction::Unregister(id) => self.unregister_overlay(id),
+                }
+            }
+            return any_dragging;
+        }
+
+        // 慢速路径：没有缓存，遍历所有 widget 查找拖拽中的组件
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
@@ -749,6 +1369,7 @@ impl WidgetRegistry {
                         use crate::operation::hoverable::Hoverable;
                         slider.handle_mouse_move(x, y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
 
@@ -758,6 +1379,7 @@ impl WidgetRegistry {
                         if input.update_drag_selection(x, render) {
                             self.dirty_widgets.insert(*id);
                         }
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
 
@@ -766,6 +1388,7 @@ impl WidgetRegistry {
                         any_dragging = true;
                         list.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -773,6 +1396,7 @@ impl WidgetRegistry {
                         any_dragging = true;
                         tree.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -782,9 +1406,19 @@ impl WidgetRegistry {
                     if dialog.is_dragging {
                         any_dragging = true;
                         dialog.handle_mouse_move(x, y);
-                        // Update overlay position
                         let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
                         overlay_actions.push(OverlayAction::Register(overlay));
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        splitter.handle_mouse_move(x, y);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
                     }
                 }
             }
@@ -829,6 +1463,39 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // 清除基础层组件的 hover 状态（鼠标被模态 overlay 拦截）
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_hovered {
+                            input.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_hovered {
+                            textarea.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered {
+                            button.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        if slider.is_hovered {
+                            use crate::operation::hoverable::Hoverable;
+                            slider.handle_mouse_move(-1.0, -1.0);
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        use crate::operation::hoverable::Hoverable;
+                        if tab.is_hovered() {
+                            tab.handle_mouse_move(-1.0, -1.0);
+                            need_dirty = true;
+                        }
+                    }
                 }
                 if need_dirty {
                     self.dirty_widgets.insert(*id);
@@ -837,37 +1504,144 @@ impl WidgetRegistry {
             return;
         }
 
-        let mut expanded_select_id: Option<u64> = None;
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    if select.is_expanded {
-                        expanded_select_id = Some(*id);
-                        break;
-                    }
-                }
-            }
-        }
-        
-        if let Some(select_id) = expanded_select_id {
-            if let Some(widget) = self.widgets.get(&select_id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                        use crate::operation::hoverable::Hoverable;
-                        let was_hovered = select.is_hovered;
-                        let was_hovered_index = select.get_hovered_index();
-                        select.handle_mouse_move(x, y);
-                        let is_hovered = select.is_hovered;
-                        let is_hovered_index = select.get_hovered_index();
-                        if was_hovered != is_hovered || was_hovered_index != is_hovered_index {
-                            self.dirty_widgets.insert(select_id);
+        // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
+        let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
+            let (bx, by, bw, bh) = entry.bounds;
+            x >= bx && x <= bx + bw && y >= by && y <= by + bh
+        });
+
+        if mouse_in_overlay {
+            // 鼠标在 overlay 区域内，只处理 overlay 相关组件的 hover
+            let mut expanded_select_id: Option<u64> = None;
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(w) = widget.lock() {
+                    if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                        if select.is_expanded {
+                            expanded_select_id = Some(*id);
+                            break;
                         }
                     }
                 }
             }
+
+            if let Some(select_id) = expanded_select_id {
+                if let Some(widget) = self.widgets.get(&select_id) {
+                    if let Ok(mut w) = widget.lock() {
+                        if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                            use crate::operation::hoverable::Hoverable;
+                            let was_hovered = select.is_hovered;
+                            let was_hovered_index = select.get_hovered_index();
+                            select.handle_mouse_move(x, y);
+                            let is_hovered = select.is_hovered;
+                            let is_hovered_index = select.get_hovered_index();
+                            if was_hovered != is_hovered {
+                                self.dirty_widgets.insert(select_id);
+                            }
+                            if was_hovered_index != is_hovered_index {
+                                self.overlay_dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 鼠标在 overlay 区域内，清除所有基础层组件的 hover 状态
+            for (id, widget) in self.widgets.iter() {
+                let mut need_dirty = false;
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_hovered {
+                            input.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_hovered {
+                            textarea.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        if slider.is_hovered {
+                            use crate::operation::hoverable::Hoverable;
+                            slider.handle_mouse_move(-1.0, -1.0); // 移出区域
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered {
+                            button.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        use crate::operation::hoverable::Hoverable;
+                        if tab.is_hovered() {
+                            tab.handle_mouse_move(-1.0, -1.0);
+                            need_dirty = true;
+                        }
+                    }
+                }
+                if need_dirty {
+                    self.dirty_widgets.insert(*id);
+                }
+            }
+
             return;
         }
-        
+
+        // overlay 刚移除后，跳过基础层 hover 处理，避免鼠标在原 overlay 区域触发误 hover
+        if self.skip_next_base_hover {
+            self.skip_next_base_hover = false;
+            return;
+        }
+
+        // 如果有非模态 overlay 存在（如 Select 展开），清除基础层组件的 hover 状态
+        // 避免鼠标在非 overlay 区域移动时给基础层组件设置 hover
+        if self.has_overlay() && !has_modal_overlay {
+            for (id, widget) in self.widgets.iter() {
+                let mut need_dirty = false;
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        if input.is_hovered {
+                            input.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_hovered {
+                            textarea.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if button.is_hovered {
+                            button.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                        if slider.is_hovered {
+                            use crate::operation::hoverable::Hoverable;
+                            slider.handle_mouse_move(-1.0, -1.0);
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        use crate::operation::hoverable::Hoverable;
+                        if tab.is_hovered() {
+                            tab.handle_mouse_move(-1.0, -1.0);
+                            need_dirty = true;
+                        }
+                    }
+                }
+                if need_dirty {
+                    self.dirty_widgets.insert(*id);
+                }
+            }
+            return;
+        }
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -882,11 +1656,31 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let was_hovered = textarea.is_hovered;
+                    let (wx, wy) = textarea.get_position();
+                    let (ww, wh) = textarea.get_size();
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    if was_hovered != is_hovered {
+                        textarea.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     let was_hovered = slider.is_hovered;
                     use crate::operation::hoverable::Hoverable;
                     slider.handle_mouse_move(x, y);
-                    if was_hovered != slider.is_hovered {
+                    if was_hovered != slider.is_hovered || slider.is_dragging {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let was_hovered = splitter.is_hovered;
+                    use crate::operation::hoverable::Hoverable;
+                    splitter.handle_mouse_move(x, y);
+                    if was_hovered != splitter.is_hovered || splitter.is_dragging {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -895,6 +1689,22 @@ impl WidgetRegistry {
                     let old_hovered = calendar.hovered_cell;
                     calendar.handle_mouse_move(x, y);
                     if old_hovered != calendar.hovered_cell {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                    let old_hover_prev = carousel.hover_prev;
+                    let old_hover_next = carousel.hover_next;
+                    let old_hover_dot = carousel.hover_dot;
+                    carousel.handle_mouse_move(x, y);
+                    if old_hover_prev != carousel.hover_prev || old_hover_next != carousel.hover_next || old_hover_dot != carousel.hover_dot {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    if datepicker.handle_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -936,13 +1746,25 @@ impl WidgetRegistry {
                     let (wx, wy) = (checkbox.x, checkbox.y);
                     let (ww, wh) = (checkbox.width, checkbox.height);
                     let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
-                    
+
                     if was_hovered != is_hovered {
                         checkbox.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                
+
+                if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                    let was_hovered = switch.is_hovered;
+                    let (wx, wy) = (switch.x, switch.y);
+                    let (ww, wh) = (switch.width, switch.height);
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+
+                    if was_hovered != is_hovered {
+                        switch.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     let was_hovered = select.is_hovered;
                     let display_h = select.wrap_content_height();
@@ -987,10 +1809,12 @@ impl WidgetRegistry {
                     table.handle_mouse_move(x, y);
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    let was_hovered = tab.hovered_tab;
                     use crate::operation::hoverable::Hoverable;
                     tab.handle_mouse_move(x, y);
-                    if was_hovered != tab.hovered_tab {
+                    // Tab hover 变化不标记 dirty，因为标题栏 hover 效果不值得重绘整个内容区域
+                    // hover 效果会在下次 Tab 因其他原因被渲染时更新
+                    // 转发鼠标移动到内容组件，只在状态变化时标记 dirty
+                    if tab.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -1015,6 +1839,35 @@ impl WidgetRegistry {
                         let value = input.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
                         events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        if c == '\n' || c == '\r' {
+                            textarea.insert_newline();
+                        } else {
+                            textarea.insert_char(c);
+                        }
+                        self.dirty_widgets.insert(*id);
+                        let value = textarea.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                // TabControl: 转发字符输入到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_char_input(c) {
+                        self.dirty_widgets.insert(*id);
+                        // 获取内容组件的值作为事件值
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // Table: 编辑模式下的字符输入
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_char(c) {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
             }
@@ -1065,6 +1918,43 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { textarea.backspace(); true }
+                            "Delete" => { textarea.delete(); true }
+                            "ArrowLeft" => { textarea.move_cursor_left(); true }
+                            "ArrowRight" => { textarea.move_cursor_right(); true }
+                            "ArrowUp" => { textarea.move_cursor_up(); true }
+                            "ArrowDown" => { textarea.move_cursor_down(); true }
+                            "Home" => { textarea.move_cursor_home(); true }
+                            "End" => { textarea.move_cursor_end(); true }
+                            "Enter" => { textarea.insert_newline(); true }
+                            _ => false,
+                        };
+                        if handled {
+                            self.dirty_widgets.insert(*id);
+                            let value = textarea.text.clone();
+                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                            events.push(Event::new(EventType::Change, *id).with_value(value));
+                        }
+                    }
+                }
+                // TabControl: 转发按键事件到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_key_event(key) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // Table: 编辑模式下的键盘处理
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_key(key) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
             }
         }
         events
@@ -1077,6 +1967,19 @@ impl WidgetRegistry {
                     if input.is_focused {
                         input.update_scroll_offset(render);
                     }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.scroll_y = textarea.update_scroll(render);
+                    } else {
+                        // 对未聚焦的 textarea 也 clamp scroll_y，防止滚轮滚动超出范围
+                        let max_scroll = textarea.max_scroll(render);
+                        textarea.scroll_y = textarea.scroll_y.clamp(0.0, max_scroll);
+                    }
+                }
+                // TabControl: 转发滚动偏移更新到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    tab.update_scroll_offsets(render);
                 }
             }
         }
@@ -1104,6 +2007,36 @@ impl WidgetRegistry {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.scroll_by(-delta_y * 30.0);
                 }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    let (wx, wy) = (tab.x, tab.y + tab.tab_height);
+                    let (ww, wh) = (tab.width, tab.height - tab.tab_height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        tab.handle_scroll(-delta_y * 30.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let (wx, wy) = textarea.get_position();
+                    let (ww, wh) = textarea.get_size();
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        textarea.scroll_y = (textarea.scroll_y - delta_y * 30.0).max(0.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 处理鼠标双击事件（主要用于 Table 双击编辑）
+    pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if x >= table.x && x <= table.x + table.width && y >= table.y && y <= table.y + table.height {
+                        table.handle_mouse_dbclick(x, y);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
     }
@@ -1115,6 +2048,20 @@ impl WidgetRegistry {
                     if input.is_focused {
                         input.set_ime_preedit(text.clone());
                         self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_ime_preedit(text.clone());
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                // TabControl: 转发 IME 预编辑到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if let Some(ref t) = text {
+                        if tab.handle_ime_preedit(t) {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
             }
@@ -1132,6 +2079,31 @@ impl WidgetRegistry {
                         let value = input.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
                         events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        textarea.commit_ime_text(text);
+                        self.dirty_widgets.insert(*id);
+                        let value = textarea.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
+                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                    }
+                }
+                // TabControl: 转发 IME 提交到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_ime_commit(text) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // Table: 编辑模式下的 IME 输入
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        for c in text.chars() {
+                            table.handle_edit_char(c);
+                        }
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }
@@ -1202,6 +2174,30 @@ impl WidgetRegistry {
                 }
             }
         }
+        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
+        self.set_list_data_in_tab_control(widget_id, items)
+    }
+
+    /// 在 TabControl 的缓存 widget 中查找并设置 List 数据
+    fn set_list_data_in_tab_control(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_data_boxed(items);
+                                // 标记 TabControl 为 dirty 以触发重绘
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -1218,6 +2214,33 @@ impl WidgetRegistry {
                         self.needs_full_render = true;
                     }
                     return true;
+                }
+            }
+        }
+        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
+        self.set_tree_data_in_tab_control(widget_id, items)
+    }
+
+    /// 在 TabControl 的缓存 widget 中查找并设置 Tree 数据
+    fn set_tree_data_in_tab_control(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                let was_empty = tree.root_count() == 0;
+                                tree.set_data_any(items);
+                                self.needs_full_render = true;
+                                if was_empty && tree.root_count() > 0 {
+                                    // Tree 从无数据变为有数据时，需要全量渲染
+                                }
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
                 }
             }
         }
@@ -1239,26 +2262,35 @@ impl WidgetRegistry {
                 }
             }
         }
-        false
-    }
-
-    pub fn set_table_data_any(&mut self, id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
-        if let Some(widget) = self.widgets.get(&id) {
-            if let Ok(mut w) = widget.lock() {
-                if w.as_any().downcast_ref::<crate::component::widget::table::Table>().is_some() {
-                    let table_items: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items
-                        .into_iter()
-                        .map(|item| Box::new(crate::component::widget::table::AnyTableItemData::new(item)) as Box<dyn crate::component::widget::table::TableItemData>)
-                        .collect();
-                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                        table.set_data_from_items(table_items);
-                        self.dirty_widgets.insert(id);
-                        return true;
+        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                let was_empty = tree.root_count() == 0;
+                                tree.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
                     }
                 }
             }
         }
         false
+    }
+
+    pub fn set_table_data_any(&mut self, id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        // 先转换为 TableItemData
+        let table_items: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items
+            .into_iter()
+            .map(|item| Box::new(crate::component::widget::table::AnyTableItemData::new(item)) as Box<dyn crate::component::widget::table::TableItemData>)
+            .collect();
+        self.set_table_data_from_items(id, table_items)
     }
 
     pub fn set_table_data_from_items(&mut self, id: u64, items: Vec<Box<dyn crate::component::widget::table::TableItemData>>) -> bool {
@@ -1268,6 +2300,24 @@ impl WidgetRegistry {
                     table.set_data_from_items(items);
                     self.dirty_widgets.insert(id);
                     return true;
+                }
+            }
+        }
+        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                                table.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
                 }
             }
         }
@@ -1488,6 +2538,109 @@ impl WidgetRegistry {
             self.unregister_overlay(id);
         }
     }
+
+    /// 添加一个全局通知（不依赖 UI 声明的 Notification widget）
+    /// 返回通知 ID
+    pub fn add_notification(
+        &mut self,
+        title: String,
+        message: String,
+        message_type: MessageType,
+        duration_ms: u64,
+        position: crate::component::widget::notification::NotificationPosition,
+    ) -> u64 {
+        self.notification_id_counter += 1;
+        let id = self.notification_id_counter;
+        let notification = NotificationOverlay {
+            id,
+            title,
+            message,
+            message_type,
+            show_time: std::time::Instant::now(),
+            duration_ms,
+            fade_out_progress: 0.0,
+            is_fading_out: false,
+            fade_out_duration_ms: 300,
+            position,
+            width: 300.0,
+            height: 60.0,
+            margin: 16.0,
+        };
+        self.notification_entries.push(notification);
+        self.needs_full_render = true;
+        id
+    }
+
+    /// 移除指定 ID 的通知
+    pub fn remove_notification(&mut self, id: u64) {
+        self.notification_entries.retain(|n| n.id != id);
+        self.needs_full_render = true;
+    }
+
+    /// 更新所有通知的状态（检查自动关闭和淡出动画）
+    /// 返回 true 表示有通知状态发生了变化需要重绘
+    pub fn update_notifications(&mut self) -> bool {
+        let mut changed = false;
+        let mut ids_to_remove = Vec::new();
+
+        for notification in &mut self.notification_entries {
+            let disappeared = notification.update();
+
+            if disappeared {
+                ids_to_remove.push(notification.id);
+                changed = true;
+            }
+        }
+
+        for id in ids_to_remove {
+            self.notification_entries.retain(|n| n.id != id);
+        }
+
+        if changed {
+            // 通知消失后需要全量渲染来清除残留区域
+            self.needs_full_render = true;
+        }
+
+        changed
+    }
+
+    /// 渲染所有通知（在 overlay 层之后渲染，保证最顶层）
+    pub fn render_notifications(&self, render: &mut dyn Render) {
+        for notification in &self.notification_entries {
+            notification.render(render, self.window_width, self.window_height);
+        }
+    }
+
+    /// 检查是否有活跃的通知
+    pub fn has_notifications(&self) -> bool {
+        !self.notification_entries.is_empty()
+    }
+
+    /// 检查鼠标点击是否命中了某个通知的关闭按钮
+    /// 返回命中通知的 ID（如果有）
+    pub fn notification_close_hit_test(&self, mx: f32, my: f32) -> Option<u64> {
+        for notification in &self.notification_entries {
+            let (x, y) = notification.get_display_position(self.window_width, self.window_height);
+            let btn_x = x + notification.width - 24.0;
+            let btn_y = y + 4.0;
+            let btn_size = 20.0;
+            if mx >= btn_x && mx <= btn_x + btn_size && my >= btn_y && my <= btn_y + btn_size {
+                return Some(notification.id);
+            }
+        }
+        None
+    }
+
+    /// 检查鼠标是否在任意通知区域内
+    pub fn notification_hit_test(&self, mx: f32, my: f32) -> bool {
+        for notification in &self.notification_entries {
+            let (x, y) = notification.get_display_position(self.window_width, self.window_height);
+            if mx >= x && mx <= x + notification.width && my >= y && my <= y + notification.height {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl Default for WidgetRegistry {
@@ -1656,6 +2809,49 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                            input.placeholder, input.prefix_icon, input.suffix_icon, input.is_clearable, input.is_readonly, input.border_width, input.border_radius);
             Some(Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)))
         }
+        "TextArea" | "Textarea" => {
+            let mut textarea = crate::component::widget::textarea::TextArea::new();
+            textarea.x = layout.x;
+            textarea.y = layout.y;
+            textarea.width = layout.width;
+            textarea.height = layout.height;
+
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                textarea.placeholder = placeholder;
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                textarea.set_text(&value);
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                textarea.font_size = font_size;
+            }
+            if let Some(readonly) = get_attr_bool(component, "readonly") {
+                textarea.is_readonly = readonly;
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                textarea.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                textarea.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                textarea.border_radius = border_radius;
+            }
+            if let Some(line_height) = get_attr_float(component, "line-height") {
+                textarea.line_height = line_height;
+            }
+            if let Some(rows) = get_attr_float(component, "rows") {
+                textarea.rows = rows as u32;
+                textarea.height = textarea.calc_height_from_rows();
+            }
+            if let Some(wrap) = get_attr_bool(component, "wrap") {
+                textarea.wrap = wrap;
+            }
+
+            tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
+                           textarea.placeholder, textarea.is_readonly, textarea.border_radius);
+            Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
+        }
         "Image" => {
             let image = crate::component::widget::image::Image::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -1694,6 +2890,33 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, slider.value, slider.min_value, slider.max_value);
             Some(Arc::new(Mutex::new(Box::new(slider) as Box<dyn Widget>)))
         }
+        "Splitter" => {
+            let mut splitter = crate::component::widget::splitter::Splitter::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(direction) = get_attr_string(component, "direction") {
+                match direction.to_lowercase().as_str() {
+                    "vertical" | "v" => splitter.set_direction(crate::component::widget::splitter::SplitDirection::Vertical),
+                    _ => splitter.set_direction(crate::component::widget::splitter::SplitDirection::Horizontal),
+                }
+            }
+            if let Some(ratio) = get_attr_float(component, "ratio") {
+                splitter.set_split_ratio(ratio);
+            }
+            if let Some(thickness) = get_attr_float(component, "bar-thickness") {
+                splitter.bar_thickness = thickness;
+            }
+            if let Some(min_ratio) = get_attr_float(component, "min-ratio") {
+                splitter.min_ratio = min_ratio;
+            }
+            if let Some(max_ratio) = get_attr_float(component, "max-ratio") {
+                splitter.max_ratio = max_ratio;
+            }
+
+            tracing::debug!("Created Splitter: direction={:?}, ratio={}", splitter.direction, splitter.split_ratio);
+            Some(Arc::new(Mutex::new(Box::new(splitter) as Box<dyn Widget>)))
+        }
         "Loading" => {
             let mut loading = crate::component::widget::loading::Loading::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -1719,6 +2942,148 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Loading at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(loading) as Box<dyn Widget>)))
+        }
+        "SpriteAnimation" | "SpriteAnim" => {
+            let mut anim = crate::component::widget::sprite_animation::SpriteAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 精灵图模式
+            if let Some(src) = get_attr_string(component, "src") {
+                let cols = get_attr_float(component, "columns")
+                    .or(get_attr_float(component, "cols"))
+                    .unwrap_or(1.0) as u32;
+                let rows = get_attr_float(component, "rows")
+                    .unwrap_or(1.0) as u32;
+                let total = get_attr_float(component, "total-frames")
+                    .or(get_attr_float(component, "frames"))
+                    .unwrap_or((cols * rows) as f32) as u32;
+                anim.set_sprite_sheet(&src, cols, rows, total);
+            }
+
+            // 逐帧图片模式（逗号分隔）
+            if let Some(frames) = get_attr_string(component, "frame-paths") {
+                for path in frames.split(',') {
+                    let path = path.trim();
+                    if !path.is_empty() {
+                        anim.add_frame_path(path);
+                    }
+                }
+            }
+
+            // 播放参数
+            if let Some(fps) = get_attr_float(component, "fps") {
+                anim.set_fps(fps as u32);
+            }
+            if let Some(loop_play) = get_attr_bool(component, "loop") {
+                anim.loop_play = loop_play;
+            }
+            if let Some(auto_play) = get_attr_bool(component, "auto-play") {
+                anim.auto_play = auto_play;
+            }
+            if let Some(flip_h) = get_attr_bool(component, "flip-horizontal") {
+                anim.flip_horizontal = flip_h;
+            }
+            if let Some(flip_v) = get_attr_bool(component, "flip-vertical") {
+                anim.flip_vertical = flip_v;
+            }
+
+            // 自动播放
+            if anim.auto_play {
+                anim.play();
+            }
+
+            tracing::debug!("Created SpriteAnimation at ({}, {}) size ({}, {}), fps={}, loop={}, frames={}",
+                layout.x, layout.y, layout.width, layout.height, anim.fps, anim.loop_play, anim.total_frames);
+            Some(Arc::new(Mutex::new(Box::new(anim) as Box<dyn Widget>)))
+        }
+        "FrameAnimation" => {
+            let mut fa = crate::component::widget::frame_animation::FrameAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(running) = get_attr_bool(component, "running") {
+                fa.running = running;
+            }
+
+            // 注册 @triggered 回调
+            if let Some(handler) = component.attributes.get("@triggered")
+                .or(component.attributes.get("@trigger"))
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                fa.on_triggered = Some(handler);
+            }
+
+            tracing::debug!("Created FrameAnimation at ({}, {}) running={}", layout.x, layout.y, fa.running);
+            Some(Arc::new(Mutex::new(Box::new(fa) as Box<dyn Widget>)))
+        }
+        "PropertyAnimation" | "PropAnim" => {
+            let mut pa = crate::component::widget::property_animation::PropertyAnimation::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 目标控件
+            if let Some(target) = get_attr_string(component, "target") {
+                pa.target = Some(target);
+            }
+
+            // 动画属性
+            if let Some(prop_str) = get_attr_string(component, "property") {
+                if let Some(prop) = crate::component::widget::property_animation::AnimatableProperty::from_str(&prop_str) {
+                    pa.property = prop;
+                }
+            }
+
+            // from / to
+            if let Some(from) = get_attr_float(component, "from") {
+                pa.from = from;
+            }
+            if let Some(to) = get_attr_float(component, "to") {
+                pa.to = to;
+            }
+
+            // duration
+            if let Some(duration) = get_attr_float(component, "duration") {
+                pa.duration_ms = duration as u64;
+            }
+
+            // easing
+            if let Some(easing_str) = get_attr_string(component, "easing") {
+                if let Some(easing) = crate::component::widget::property_animation::EasingCurve::from_str(&easing_str) {
+                    pa.easing = easing;
+                }
+            }
+
+            // loop / reverse / auto-start
+            if let Some(looping) = get_attr_bool(component, "loop") {
+                pa.looping = looping;
+            }
+            if let Some(reverse) = get_attr_bool(component, "reverse") {
+                pa.reverse = reverse;
+            }
+            if let Some(auto_start) = get_attr_bool(component, "auto-start") {
+                pa.auto_start = auto_start;
+            }
+
+            // @finished 回调
+            if let Some(handler) = component.attributes.get("@finished")
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                pa.on_finished = Some(handler);
+            }
+
+            // 自动开始
+            if pa.auto_start {
+                pa.start();
+            }
+
+            tracing::debug!("Created PropertyAnimation target={:?} property={:?} from={} to={} duration={}ms",
+                pa.target, pa.property, pa.from, pa.to, pa.duration_ms);
+            Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
         }
         "Progress" | "ProgressBar" => {
             let mut progress = crate::component::widget::progress::Progress::new(
@@ -1898,6 +3263,50 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, calendar.year, calendar.month);
             Some(Arc::new(Mutex::new(Box::new(calendar) as Box<dyn Widget>)))
         }
+        "Carousel" => {
+            let mut carousel = crate::component::widget::carousel::Carousel::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(autoplay) = get_attr_bool(component, "autoplay") {
+                carousel.set_autoplay(autoplay);
+            }
+            if let Some(interval) = get_attr_float(component, "interval") {
+                carousel.set_autoplay_interval(interval as u64);
+            }
+
+            // 从子节点解析 CarouselItem
+            for child in &component.children {
+                if child.tag == "CarouselItem" {
+                    let content = get_attr_string(child, "content")
+                        .or_else(|| get_attr_string(child, "text"))
+                        .unwrap_or_default();
+                    carousel.add_item(&content);
+                }
+            }
+
+            tracing::debug!("Created Carousel with {} items", carousel.get_item_count());
+            Some(Arc::new(Mutex::new(Box::new(carousel) as Box<dyn Widget>)))
+        }
+        "DatePicker" => {
+            let mut datepicker = crate::component::widget::date_picker::DatePicker::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(year) = get_attr_float(component, "year") {
+                datepicker.year = year as i32;
+            }
+            if let Some(month) = get_attr_float(component, "month") {
+                datepicker.month = month as u32;
+            }
+            if let Some(day) = get_attr_float(component, "day") {
+                datepicker.selected_day = Some(day as u32);
+                datepicker.display_text = format!("{}-{:02}-{:02}", datepicker.year, datepicker.month, day as u32);
+            }
+
+            tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);
+            Some(Arc::new(Mutex::new(Box::new(datepicker) as Box<dyn Widget>)))
+        }
         "Collapse" => {
             let mut collapse = crate::component::widget::collapse::Collapse::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -2049,9 +3458,26 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             checkbox.border_color = border_color;
             checkbox.border_radius = border_radius.unwrap_or(0.0);
             
-            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}", 
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}",
                 text, checked, font_size, size_str, border_width, checkbox.border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
+        }
+        "Switch" => {
+            let checked = get_attr_bool(component, "checked").unwrap_or(false);
+
+            let mut switch = crate::component::widget::switch::Switch::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            switch.checked = checked;
+
+            if let Some(color_str) = get_attr_string(component, "color") {
+                if let Some(color) = parse_color(&color_str) {
+                    switch.active_color = Some(color);
+                }
+            }
+
+            tracing::debug!("Created Switch: checked={}, color={:?}", checked, switch.active_color);
+            Some(Arc::new(Mutex::new(Box::new(switch) as Box<dyn Widget>)))
         }
         "Select" => {
             let mut select = crate::component::widget::select::Select::new(
@@ -2263,7 +3689,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(100.0);
-                        table.add_column(&field, &title, width);
+                        let editable = child.attributes.get("editable")
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => s.parse::<bool>().ok(),
+                                AttrValue::Number(n, _) => Some(*n != 0.0),
+                                AttrValue::Bool(b) => Some(*b),
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+                        table.add_column_with_editable(&field, &title, width, editable);
                     }
                     "TableRowLayout" => {
                         // 行模板（类似 TreeItemLayout）

@@ -56,17 +56,17 @@ impl Default for CheckBoxSize {
 impl CheckBoxSize {
     pub fn box_size(&self) -> f32 {
         match self {
-            Self::Medium => 28.0,
-            Self::Small => 20.0,
-            Self::Mini => 14.0,
+            Self::Medium => 20.0,
+            Self::Small => 16.0,
+            Self::Mini => 12.0,
         }
     }
-    
+
     pub fn border_width(&self) -> f32 {
         match self {
-            Self::Medium => 2.0,
-            Self::Small => 1.5,
-            Self::Mini => 1.0,
+            Self::Medium => 1.0,
+            Self::Small => 1.0,
+            Self::Mini => 0.8,
         }
     }
     
@@ -111,7 +111,7 @@ impl CheckBox {
             is_focused: false,
             is_hovered: false,
             is_pressed: false,
-            font_size: 16.0,
+            font_size: 13.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
@@ -131,7 +131,7 @@ impl CheckBox {
             is_focused: false,
             is_hovered: false,
             is_pressed: false,
-            font_size: 16.0,
+            font_size: 13.0,
             font_family: "微软雅黑".to_string(),
             font_weight: "normal".to_string(),
             size: CheckBoxSize::Medium,
@@ -157,7 +157,7 @@ impl CheckBox {
 
 impl crate::component::widget::widget_trait::Widget for CheckBox {
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
         use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
         use huiyu_gui_graphics::basic_shape::line::Line;
         use huiyu_gui_graphics::basic_shape::point::Point;
@@ -169,8 +169,15 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
 
         let theme = crate::theme::get_theme();
 
+        // 先填充整个 widget 区域的背景色，清除旧内容（增量渲染时避免残影）
+        let bg_clear_color = Color::rgba(30, 30, 35, 255);
+        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let clear_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
+
         let bg_color = if self.checked {
-            theme.checkbox_checked_bg
+            theme.primary_color
         } else if self.is_hovered {
             theme.checkbox_hover_bg
         } else {
@@ -184,75 +191,101 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         let box_y = self.y + (self.height - box_size) / 2.0;
         let radius = self.border_radius.min(box_size / 2.0);
 
-        if radius > 0.0 {
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let rounded_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
+        // 边框颜色：选中时与填充色一致，hover 时用主题色，否则用普通边框色
+        let border_color = if self.checked {
+            theme.primary_color
+        } else if self.is_hovered {
+            theme.checkbox_border_hover
+        } else {
+            theme.checkbox_border_normal
+        };
 
-            if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_border_color(color)
-                } else if self.is_focused {
-                    theme.border_focused_color
-                } else if self.is_hovered {
-                    theme.checkbox_border_hover
-                } else {
-                    theme.checkbox_border_normal
-                };
-                
-                let border_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
-                let border_rect = Rectangle::new_with_radius(box_x as i32, box_y as i32, box_size as i32, box_size as i32, rounded_radius);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        if actual_border_width > 0.0 {
+            // 统一使用外层+内层矩形方案，避免整数截断和 stroke 毛边问题
+            if radius > 0.0 {
+                // 有圆角：外层圆角矩形（边框色）+ 内层圆角矩形（背景色）
+                let outer_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let outer_rect = Rectangle::new_with_radius(
+                    box_x as i32, box_y as i32,
+                    box_size as i32, box_size as i32,
+                    outer_radius,
+                );
+                let outer_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+                let inner_bw = actual_border_width;
+                let inner_x = box_x + inner_bw;
+                let inner_y = box_y + inner_bw;
+                let inner_size = box_size - 2.0 * inner_bw;
+                if inner_size > 0.0 {
+                    let inner_radius_val = (radius - inner_bw).max(0.0);
+                    let inner_radius = Radius::new_with_same(Unit::Px(inner_radius_val as i32));
+                    let inner_rect = Rectangle::new_with_radius(
+                        inner_x as i32, inner_y as i32,
+                        inner_size as i32, inner_size as i32,
+                        inner_radius,
+                    );
+                    let inner_draw_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+                }
+            } else {
+                // 无圆角：外层矩形（边框色）+ 内层矩形（背景色）
+                let outer_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
+                let outer_draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
+
+                let inner_x = box_x + actual_border_width;
+                let inner_y = box_y + actual_border_width;
+                let inner_size = box_size - 2.0 * actual_border_width;
+                if inner_size > 0.0 {
+                    let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_size as i32, inner_size as i32);
+                    let inner_draw_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
+                }
             }
         } else {
-            let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
-
-            if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_border_color(color)
-                } else if self.is_focused {
-                    theme.border_focused_color
-                } else if self.is_hovered {
-                    theme.checkbox_border_hover
-                } else {
-                    theme.checkbox_border_normal
-                };
-                let border_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
-                let top_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
-                let bottom_rect = Rectangle::new(box_x as i32, (box_y + box_size - actual_border_width) as i32, box_size as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
-                let left_rect = Rectangle::new(box_x as i32, box_y as i32, actual_border_width as i32, box_size as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
-                let right_rect = Rectangle::new((box_x + box_size - actual_border_width) as i32, box_y as i32, actual_border_width as i32, box_size as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+            // 无边框：直接填充背景
+            if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let rounded_rect = Rectangle::new_with_radius(
+                    box_x as i32, box_y as i32,
+                    box_size as i32, box_size as i32,
+                    rounded_radius,
+                );
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, draw_attr)));
+            } else {
+                let box_rect = Rectangle::new(box_x as i32, box_y as i32, box_size as i32, box_size as i32);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect, draw_attr)));
             }
         }
 
         if self.checked {
+            use huiyu_gui_graphics::attr::StrokeAttr;
+            use huiyu_gui_ui::style::font::{Font, FontWeight};
+
             let check_color = theme.checkbox_check_mark_color;
             let line_width = box_size * 0.08;
-            
+
             let padding = box_size * 0.22;
             let check_height = box_size * 0.5;
             let check_width = box_size * 0.25;
-            
+
             let short_line_start_x = box_x + padding;
             let short_line_start_y = box_y + box_size * 0.55;
             let short_line_end_x = short_line_start_x + check_width;
             let short_line_end_y = short_line_start_y + check_height * 0.4;
-            
+
             let long_line_end_x = box_x + box_size - padding;
             let long_line_end_y = box_y + padding;
-            
+
             let short_line = Line {
                 p1: Point::new(short_line_start_x as i32, short_line_start_y as i32),
                 p2: Point::new(short_line_end_x as i32, short_line_end_y as i32),
@@ -262,7 +295,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             let line_draw_attr = DrawAttr::new()
                 .stroke_attr(StrokeAttr::new().line_width(line_width as u32).color_style(ColorStyle::Color(check_color)));
             render.draw_shape(Shape::Line(ShapeAttr(short_line, line_draw_attr.clone())));
-            
+
             let long_line = Line {
                 p1: Point::new(short_line_end_x as i32, short_line_end_y as i32),
                 p2: Point::new(long_line_end_x as i32, long_line_end_y as i32),
@@ -274,13 +307,13 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
 
         if !self.label.is_empty() {
             use huiyu_gui_ui::style::font::{Font, FontWeight};
-            
-            let text_x = self.x + box_size + 8.0;
+
+            let text_x = self.x + box_size + 6.0;
             let font_size = self.font_size;
             let box_center_y = box_y + box_size / 2.0;
             let text_y = box_center_y - font_size / 2.0;
             let text_color = theme.checkbox_text_color;
-            
+
             let weight = match self.font_weight.to_lowercase().as_str() {
                 "bold" => FontWeight::Bold,
                 "thin" => FontWeight::Thin,
@@ -288,14 +321,14 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
                 "medium" => FontWeight::Medium,
                 _ => FontWeight::Normal,
             };
-            
+
             let font = Font {
                 family: self.font_family.clone(),
                 size: font_size,
                 weight,
                 ..Default::default()
             };
-            
+
             let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
                 .with_font(font);
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));

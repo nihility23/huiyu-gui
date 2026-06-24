@@ -41,6 +41,12 @@ pub mod upload;
 pub mod file_dialog;
 pub mod animal_dialog;
 pub mod layout;
+pub mod splitter;
+pub mod date_picker;
+pub mod textarea;
+pub mod sprite_animation;
+pub mod frame_animation;
+pub mod property_animation;
 
 /// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
