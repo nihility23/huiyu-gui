@@ -224,6 +224,12 @@ pub trait Widget: Send {
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
+
+    /// 根据属性名设置属性值（用于 {{}} 绑定）
+    /// 默认实现支持常见属性，各组件可覆盖以支持更多属性
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        let _ = (attr_name, value);
+    }
 }
 
 pub trait Clickable: Widget {
@@ -346,6 +352,16 @@ impl WidgetRegistry {
 
     pub fn mark_dirty(&mut self, id: u64) {
         self.dirty_widgets.insert(id);
+    }
+
+    /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
+    pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
+        if let Some(widget_ptr) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                w.set_attr(attr_name, value);
+                self.dirty_widgets.insert(id);
+            }
+        }
     }
 
     /// 标记脏 widget 并设置需要全量渲染

@@ -66,6 +66,10 @@ pub struct Select {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub font_size: f32,
+    /// 占位符文本（无选项选中时显示）
+    pub placeholder: String,
+    /// 文本颜色（可选，支持颜色字符串解析）
+    pub color: Option<String>,
 }
 
 impl Select {
@@ -89,6 +93,8 @@ impl Select {
             border_width: None,
             border_color: None,
             font_size: Self::FONT_SIZE,
+            placeholder: String::new(),
+            color: None,
         }
     }
 
@@ -293,6 +299,15 @@ impl Widget for Select {
 
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "placeholder" => self.placeholder = value.to_string(),
+            "color" => self.color = Some(value.to_string()),
+            "border-color" => self.border_color = Some(value.to_string()),
+            _ => {}
+        }
     }
 }
 

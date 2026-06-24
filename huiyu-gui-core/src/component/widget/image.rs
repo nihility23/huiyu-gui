@@ -46,6 +46,8 @@ pub struct Image {
     pub is_loading: bool,
     /// 图像加载是否出错
     pub load_error: bool,
+    /// 图像源路径（可选，用于 {{}} 绑定）
+    pub src: Option<String>,
 }
 
 impl Image {
@@ -57,6 +59,7 @@ impl Image {
             border_radius: 0.0,
             is_loading: false,
             load_error: false,
+            src: None,
         }
     }
 
@@ -166,5 +169,12 @@ impl Widget for Image {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "src" => self.src = Some(value.to_string()),
+            _ => {}
+        }
     }
 }

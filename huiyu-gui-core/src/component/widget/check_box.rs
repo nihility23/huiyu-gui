@@ -97,6 +97,8 @@ pub struct CheckBox {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    /// 文本颜色（可选，支持颜色字符串解析）
+    pub color: Option<String>,
 }
 
 impl CheckBox {
@@ -118,9 +120,10 @@ impl CheckBox {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            color: None,
         }
     }
-    
+
     pub fn with_size(x: f32, y: f32, width: f32, height: f32, label: &str) -> Self {
         Self {
             id: 0,
@@ -138,6 +141,7 @@ impl CheckBox {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            color: None,
         }
     }
 
@@ -364,6 +368,20 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
     
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "text" => self.label = value.to_string(),
+            "color" => self.color = Some(value.to_string()),
+            "font-size" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.font_size = v;
+                }
+            }
+            "checked" => self.checked = value == "true" || value == "1",
+            _ => {}
+        }
     }
 }
 

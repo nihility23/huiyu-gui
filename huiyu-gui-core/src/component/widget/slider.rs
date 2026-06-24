@@ -39,6 +39,8 @@ pub struct Slider {
     pub is_pressed: bool,
     /// 鼠标是否悬停在控件上
     pub is_hovered: bool,
+    /// 填充颜色（可选，支持颜色字符串解析）
+    pub color: Option<String>,
 }
 
 impl Slider {
@@ -55,6 +57,7 @@ impl Slider {
             show_value: true,
             is_pressed: false,
             is_hovered: false,
+            color: None,
         }
     }
 
@@ -285,6 +288,28 @@ impl Widget for Slider {
 
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "value" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.value = v.clamp(self.min_value, self.max_value);
+                }
+            }
+            "min" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.min_value = v;
+                }
+            }
+            "max" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.max_value = v;
+                }
+            }
+            "color" => self.color = Some(value.to_string()),
+            _ => {}
+        }
     }
 }
 

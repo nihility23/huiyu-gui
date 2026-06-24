@@ -198,4 +198,17 @@ impl Widget for Loading {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::widget_trait::parse_color;
+        match attr_name {
+            "text" => self.text = value.to_string(),
+            "color" => {
+                if let Some(c) = parse_color(value) {
+                    self.color = c;
+                }
+            }
+            _ => {}
+        }
+    }
 }

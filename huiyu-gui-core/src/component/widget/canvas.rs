@@ -175,4 +175,13 @@ impl Widget for Canvas {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::widget_trait::parse_color;
+        match attr_name {
+            "background-color" => self.background_color = parse_color(value),
+            "border-color" => self.border_color = parse_color(value),
+            _ => {}
+        }
+    }
 }
