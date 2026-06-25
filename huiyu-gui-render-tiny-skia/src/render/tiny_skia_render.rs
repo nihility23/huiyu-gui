@@ -21,7 +21,7 @@ use huiyu_gui_graphics::layer::Layer;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, Shader, SpreadMode, Transform};
 use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
@@ -333,6 +333,80 @@ impl TinySkiaRender {
     }
 
     /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
+    fn draw_image_shape(&self, img_data: &huiyu_gui_graphics::basic_shape::image_data::ImageData) {
+        // RGBA → 预乘 alpha 转换
+        let mut premultiplied = Vec::with_capacity(img_data.data.len());
+        for chunk in img_data.data.chunks(4) {
+            let r = chunk[0] as u32;
+            let g = chunk[1] as u32;
+            let b = chunk[2] as u32;
+            let a = chunk[3] as u32;
+            premultiplied.push(((r * a + 128) / 255) as u8);
+            premultiplied.push(((g * a + 128) / 255) as u8);
+            premultiplied.push(((b * a + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+
+        if let Some(src_pixmap) = Pixmap::from_vec(premultiplied, tiny_skia::IntSize::from_wh(img_data.width, img_data.height).unwrap()) {
+            if let Ok(mut pixmap) = self.pixmap.write() {
+                // 使用 Pattern + fill_rect 方式渲染图片（与 resvg 一致）
+                let pattern = tiny_skia::Pattern::new(
+                    src_pixmap.as_ref(),
+                    tiny_skia::SpreadMode::Pad,
+                    tiny_skia::FilterQuality::Bicubic,
+                    1.0,
+                    Transform::default(),
+                );
+                let mut paint = Paint::default();
+                paint.shader = pattern;
+
+                // rect 使用源图自然尺寸，Pattern 按 1:1 采样
+                let src_rect = tiny_skia::Rect::from_xywh(
+                    0.0, 0.0,
+                    img_data.width as f32, img_data.height as f32
+                ).unwrap_or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap());
+
+                // 创建裁剪 Mask
+                let clip_mask = if let Some(ref clip) = img_data.clip {
+                    let sf = self.scale_factor;
+                    let cw = clip.get_width() * sf;
+                    let ch = clip.get_height() * sf;
+                    if cw <= 0.0 || ch <= 0.0 {
+                        return;
+                    }
+                    if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
+                        clip.get_x() * sf,
+                        clip.get_y() * sf,
+                        cw,
+                        ch
+                    ) {
+                        let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                        let clip_path = PathBuilder::from_rect(tiny_rect);
+                        mask.fill_path(
+                            &clip_path,
+                            tiny_skia::FillRule::Winding,
+                            true,
+                            Transform::identity()
+                        );
+                        Some(mask)
+                    } else {
+                        return;
+                    }
+                } else {
+                    None
+                };
+
+                // transform = DPI缩放 × 平移到目标位置 × 缩放源图到目标尺寸
+                let scale_x = img_data.dst_w / img_data.width as f32;
+                let scale_y = img_data.dst_h / img_data.height as f32;
+                let transform = Transform::from_translate(img_data.dst_x, img_data.dst_y)
+                    .post_scale(scale_x, scale_y)
+                    .post_concat(self.scale_transform());
+                pixmap.fill_rect(src_rect, &paint, transform, clip_mask.as_ref());
+            }
+        }
+    }
+
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
@@ -608,6 +682,39 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
+        // 从 RGBA 数据创建 tiny-skia Pixmap
+        // tiny-skia 要求预乘 alpha 格式，需要转换
+        let mut premultiplied = Vec::with_capacity(data.len());
+        for chunk in data.chunks(4) {
+            let r = chunk[0] as u32;
+            let g = chunk[1] as u32;
+            let b = chunk[2] as u32;
+            let a = chunk[3] as u32;
+            premultiplied.push(((r * a + 128) / 255) as u8);
+            premultiplied.push(((g * a + 128) / 255) as u8);
+            premultiplied.push(((b * a + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+
+        if let Some(src_pixmap) = Pixmap::from_vec(premultiplied, tiny_skia::IntSize::from_wh(img_width, img_height).unwrap()) {
+            if let Ok(mut pixmap) = self.pixmap.write() {
+                let scale_x = dst_w / img_width as f32;
+                let scale_y = dst_h / img_height as f32;
+                let transform = Transform::from_translate(dst_x * self.scale_factor, dst_y * self.scale_factor)
+                    .post_scale(scale_x * self.scale_factor, scale_y * self.scale_factor);
+                let paint = PixmapPaint::default();
+                pixmap.draw_pixmap(
+                    0, 0,
+                    src_pixmap.as_ref(),
+                    &paint,
+                    transform,
+                    None,
+                );
+            }
+        }
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         if self.width == width && self.height == height {
             return;
@@ -677,6 +784,7 @@ impl Render for TinySkiaRender {
                         Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                         Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
                         Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                        Shape::Image(img_data) => self.draw_image_shape(img_data),
                     }
                 }
             }
@@ -732,6 +840,7 @@ impl Render for TinySkiaRender {
                             Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                             Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
                             Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                            Shape::Image(img_data) => self.draw_image_shape(img_data),
                         }
                     }
                 }

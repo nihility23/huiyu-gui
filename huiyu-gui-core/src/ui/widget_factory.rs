@@ -76,7 +76,7 @@ pub struct ViewInfo {
 }
 
 impl ViewInfo {
-    /// 创建新的视图信息（基础版本，不包含视图引用）
+    /// 创建新的视图信息（基础版本）
     pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
         Self {
             id,
@@ -100,74 +100,14 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: Some(view_ref),
-            callback_handlers,
-            bindings,
-            options_bindings,
-            attr_bindings,
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
-    }
-
-    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: None,
-            callback_handlers,
-            bindings,
-            options_bindings,
-            attr_bindings,
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
-    }
-
-    /// 创建仅包含绑定信息的视图信息
-    pub fn with_bindings(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: None,
-            callback_handlers,
-            bindings,
-            options_bindings: HashMap::new(),
-            attr_bindings: HashMap::new(),
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
+    /// 设置视图引用和绑定信息（builder 风格）
+    pub fn with_view_data(mut self, view_ref: Option<ViewRef>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
+        self.view_ref = view_ref;
+        self.callback_handlers = callback_handlers;
+        self.bindings = bindings;
+        self.options_bindings = options_bindings;
+        self.attr_bindings = attr_bindings;
+        self
     }
 
     pub fn get_id(&self) -> ViewId {
@@ -517,7 +457,8 @@ impl WidgetFactory {
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings);
+        let view_info = ViewInfo::new(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry)
+            .with_view_data(Some(view_ref.clone()), callback_handlers, bindings, options_bindings, attr_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -780,11 +721,8 @@ impl WidgetFactory {
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = if let Some(ref vr) = view_ref {
-            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr.clone(), callback_handlers, bindings, options_bindings, attr_bindings)
-        } else {
-            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers, bindings, options_bindings, attr_bindings)
-        };
+        let view_info = ViewInfo::new(view_id, view_name, ui_name, components, layout_results, widget_registry)
+            .with_view_data(view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -1312,14 +1250,15 @@ impl WidgetFactory {
                 let new_view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
                 let view_name = ui_name.to_string();
                 
-                let view_info = ViewInfo::with_view(
+                let view_info = ViewInfo::new(
                     new_view_id,
                     view_name.clone(),
                     ui_name.to_string(),
                     components,
                     layout_results,
-                    widget_registry,
-                    view_ref.clone(),
+                    widget_registry
+                ).with_view_data(
+                    Some(view_ref.clone()),
                     callback_handlers,
                     bindings,
                     options_bindings,

@@ -125,6 +125,25 @@ Window {
             }
         }
 
+        # Row 5: Image
+        HLayout {
+            width: match_parent
+            height: 120px
+            space: 8px
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: contain
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/b.png"
+                fit: cover
+            }
+        }
+
         # Horizontal Divider
         Divider {
             width: match_parent

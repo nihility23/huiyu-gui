@@ -2,6 +2,7 @@ use crate::attr::DrawAttr;
 use crate::basic_shape::arc::Arc;
 use crate::basic_shape::circle::Circle;
 use crate::basic_shape::ellipse::{Ellipse, EllipseA};
+use crate::basic_shape::image_data::ImageData;
 use crate::basic_shape::line::Line;
 use crate::basic_shape::polygon::Polygon;
 use crate::basic_shape::rectangle::Rectangle;
@@ -22,6 +23,7 @@ pub enum Shape{
     Polygon(ShapeAttr<Polygon>),
     Sector(ShapeAttr<Sector>),
     Text(ShapeAttr<Text>),
+    Image(ImageData),
 }
 
 impl Shape {
@@ -38,6 +40,7 @@ impl Shape {
             Shape::Polygon(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Polygon(attr) }
             Shape::Sector(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Sector(attr) }
             Shape::Text(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Text(attr) }
+            Shape::Image(mut img) => { img.clip = Some(clip); Shape::Image(img) }
         }
     }
 }

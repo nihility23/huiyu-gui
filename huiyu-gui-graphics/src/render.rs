@@ -5,6 +5,11 @@ pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
     fn draw_shape(&mut self, shape: Shape);
 
+    /// 绘制图像数据到指定矩形区域
+    /// `data` 为解码后的 RGBA 像素数据，`img_width`/`img_height` 为图像原始尺寸
+    /// `dst_x`/`dst_y`/`dst_w`/`dst_h` 为目标绘制区域（逻辑像素）
+    fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32);
+
     /// 调整渲染区域尺寸
     fn resize(&mut self, width: u32, height: u32);
 

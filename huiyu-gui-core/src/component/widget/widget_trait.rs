@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui_ui::style::color::Color;
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
@@ -226,9 +227,23 @@ pub trait Widget: Send {
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
 
     /// 根据属性名设置属性值（用于 {{}} 绑定）
-    /// 默认实现支持常见属性，各组件可覆盖以支持更多属性
+    /// 默认实现支持 width/height，各组件可覆盖以支持更多属性
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        let _ = (attr_name, value);
+        match attr_name {
+            "width" => {
+                if let Ok(w) = value.parse::<f32>() {
+                    let (_, h) = self.get_size();
+                    self.set_size(w, h);
+                }
+            }
+            "height" => {
+                if let Ok(h) = value.parse::<f32>() {
+                    let (w, _) = self.get_size();
+                    self.set_size(w, h);
+                }
+            }
+            _ => { let _ = value; }
+        }
     }
 }
 
@@ -2888,9 +2903,31 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
         }
         "Image" => {
-            let image = crate::component::widget::image::Image::new(
+            let mut image = crate::component::widget::image::Image::new(
                 layout.x, layout.y, layout.width, layout.height
             );
+            if let Some(src) = get_attr_string(component, "src") {
+                image.set_src(&src);
+            }
+            if let Some(fit) = get_attr_string(component, "fit") {
+                image.set_fit(match fit.as_str() {
+                    "cover" | "Cover" => crate::component::widget::image::ImageFit::Cover,
+                    "fill" | "Fill" => crate::component::widget::image::ImageFit::Fill,
+                    "none" | "None" => crate::component::widget::image::ImageFit::None,
+                    _ => crate::component::widget::image::ImageFit::Contain,
+                });
+            }
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                image.set_border_radius(radius);
+            }
+            if let Some(bg) = get_attr_string(component, "background-color") {
+                if let Ok(c) = Color::parse(&bg) {
+                    image.background_color = Some(c);
+                }
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                image.border_color = Some(bc);
+            }
             
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
