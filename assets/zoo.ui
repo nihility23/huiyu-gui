@@ -125,11 +125,17 @@ Window {
             }
         }
 
-        # Row 5: Image
+        # Row 5: Image - all fit modes
         HLayout {
             width: match_parent
             height: 120px
             space: 8px
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fill
+            }
             Image {
                 width: 160px
                 height: 120px
@@ -139,9 +145,28 @@ Window {
             Image {
                 width: 160px
                 height: 120px
-                src: "assets/b.png"
+                src: "assets/a.jpg"
                 fit: cover
             }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-width
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-height
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: scale-down
+            }
+
         }
 
         # Horizontal Divider

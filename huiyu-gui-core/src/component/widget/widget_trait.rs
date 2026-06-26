@@ -2911,10 +2911,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(fit) = get_attr_string(component, "fit") {
                 image.set_fit(match fit.as_str() {
+                    "contain" | "Contain" => crate::component::widget::image::ImageFit::Contain,
                     "cover" | "Cover" => crate::component::widget::image::ImageFit::Cover,
                     "fill" | "Fill" => crate::component::widget::image::ImageFit::Fill,
+                    "fit-width" | "FitWidth" => crate::component::widget::image::ImageFit::FitWidth,
+                    "fit-height" | "FitHeight" => crate::component::widget::image::ImageFit::FitHeight,
+                    "scale-down" | "ScaleDown" => crate::component::widget::image::ImageFit::ScaleDown,
                     "none" | "None" => crate::component::widget::image::ImageFit::None,
-                    _ => crate::component::widget::image::ImageFit::Contain,
+                    _ => crate::component::widget::image::ImageFit::Fill,
                 });
             }
             if let Some(radius) = get_attr_float(component, "border-radius") {

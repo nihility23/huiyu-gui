@@ -353,16 +353,16 @@ impl TinySkiaRender {
                 let img_w = img_data.width as f32;
                 let img_h = img_data.height as f32;
 
-                // 创建裁剪 Mask
-                let clip_mask = if let Some(ref clip) = img_data.clip {
-                    let cw = clip.get_width() * sf;
-                    let ch = clip.get_height() * sf;
+                // 创建裁剪 Mask（与 draw_path 逻辑一致）
+                let clip = if let Some(ref clip_rect) = img_data.clip {
+                    let cw = clip_rect.get_width() * sf;
+                    let ch = clip_rect.get_height() * sf;
                     if cw <= 0.0 || ch <= 0.0 {
                         return;
                     }
                     if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
-                        clip.get_x() * sf,
-                        clip.get_y() * sf,
+                        clip_rect.get_x() * sf,
+                        clip_rect.get_y() * sf,
                         cw,
                         ch
                     ) {
@@ -382,20 +382,35 @@ impl TinySkiaRender {
                     None
                 };
 
-                // 直接构造变换矩阵，避免 from_translate + post_scale 导致平移分量被缩放：
-                //   | sx  0  tx |    sx = dst_w * sf / img_w
-                //   | 0  sy  ty |    sy = dst_h * sf / img_h
-                //   | 0   0   1 |    tx = dst_x * sf, ty = dst_y * sf
-                // 映射: 源图(0,0)→(dst_x*sf, dst_y*sf), 源图(img_w,img_h)→((dst_x+dst_w)*sf, (dst_y+dst_h)*sf)
-                let scale_x = img_data.dst_w * sf / img_w;
-                let scale_y = img_data.dst_h * sf / img_h;
-                let transform = Transform::from_row(
-                    scale_x, 0.0, 0.0, scale_y,
-                    img_data.dst_x * sf, img_data.dst_y * sf,
+                // 目标矩形（逻辑像素）
+                let dst_rect = tiny_skia::Rect::from_xywh(
+                    img_data.dst_x, img_data.dst_y,
+                    img_data.dst_w, img_data.dst_h
+                ).unwrap_or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap());
+
+                // Pattern transform: 将源图像素映射到逻辑坐标
+                //   源图(0,0) → 逻辑(dst_x, dst_y)
+                //   源图(img_w, img_h) → 逻辑(dst_x+dst_w, dst_y+dst_h)
+                // 矩阵 = | dst_w/img_w  0  dst_x |
+                //         | 0  dst_h/img_h  dst_y |
+                //         | 0  0  1 |
+                let pattern_transform = Transform::from_row(
+                    img_data.dst_w / img_w, 0.0, 0.0, img_data.dst_h / img_h,
+                    img_data.dst_x, img_data.dst_y,
+                );
+                let pattern = tiny_skia::Pattern::new(
+                    src_pixmap.as_ref(),
+                    tiny_skia::SpreadMode::Pad,
+                    tiny_skia::FilterQuality::Bicubic,
+                    1.0,
+                    pattern_transform,
                 );
 
-                let paint = PixmapPaint::default();
-                pixmap.draw_pixmap(0, 0, src_pixmap.as_ref(), &paint, transform, clip_mask.as_ref());
+                let mut paint = Paint::default();
+                paint.shader = pattern;
+
+                // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致
+                pixmap.fill_rect(dst_rect, &paint, self.scale_transform(), clip.as_ref());
             }
         }
     }

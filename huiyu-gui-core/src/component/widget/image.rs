@@ -16,14 +16,20 @@ use std::sync::Arc;
 /// 图像适配模式枚举
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ImageFit {
-    /// 保持比例完整显示图像，可能有留白
+    /// 保持比例完整显示图像，可能有留白（取宽高比中较小的缩放比）
     Contain,
-    /// 保持比例填满显示区域，可能裁剪
+    /// 保持比例填满显示区域，可能裁剪（取宽高比中较大的缩放比）
     Cover,
-    /// 拉伸图像以完全填充显示区域
+    /// 拉伸图像以完全填充显示区域（不保持比例）
     Fill,
-    /// 使用图像原始尺寸
+    /// 按高等比例缩放，高度填满显示区域，宽度按比例计算
+    FitHeight,
+    /// 按宽等比例缩放，宽度填满显示区域，高度按比例计算
+    FitWidth,
+    /// 使用图像原始尺寸，居中显示
     None,
+    /// 按原始比例缩放，取较短边填满，等比缩放（与Contain相同）
+    ScaleDown,
 }
 
 /// 解码后的图像数据
@@ -162,7 +168,7 @@ impl Image {
 
         match self.fit {
             ImageFit::Fill => (self.x, self.y, area_w, area_h),
-            ImageFit::Contain => {
+            ImageFit::Contain | ImageFit::ScaleDown => {
                 let scale = (area_w / img_w).min(area_h / img_h);
                 let draw_w = img_w * scale;
                 let draw_h = img_h * scale;
@@ -176,6 +182,22 @@ impl Image {
                 let draw_h = img_h * scale;
                 let dx = self.x + (area_w - draw_w) / 2.0;
                 let dy = self.y + (area_h - draw_h) / 2.0;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::FitWidth => {
+                let scale = area_w / img_w;
+                let draw_w = area_w;
+                let draw_h = img_h * scale;
+                let dx = self.x;
+                let dy = self.y + (area_h - draw_h) / 2.0;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::FitHeight => {
+                let scale = area_h / img_h;
+                let draw_w = img_w * scale;
+                let draw_h = area_h;
+                let dx = self.x + (area_w - draw_w) / 2.0;
+                let dy = self.y;
                 (dx, dy, draw_w, draw_h)
             }
             ImageFit::None => {
@@ -200,8 +222,9 @@ impl Widget for Image {
             // 计算绘制区域
             let (dx, dy, dw, dh) = self.calc_draw_rect(decoded.width as f32, decoded.height as f32);
 
-            // 如果是 Cover 模式，需要裁剪到显示区域
-            if self.fit == ImageFit::Cover {
+            // Cover/FitWidth/FitHeight 可能超出显示区域，需要裁剪
+            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight);
+            if need_clip {
                 render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
             }
 
@@ -213,7 +236,7 @@ impl Widget for Image {
             );
             render.draw_shape(Shape::Image(img_data));
 
-            if self.fit == ImageFit::Cover {
+            if need_clip {
                 render.pop_clip();
             }
         } else if self.load_error {
@@ -288,8 +311,12 @@ impl Widget for Image {
             "border-color" => self.border_color = Some(value.to_string()),
             "fit" => {
                 self.fit = match value {
+                    "contain" | "Contain" => ImageFit::Contain,
                     "cover" | "Cover" => ImageFit::Cover,
                     "fill" | "Fill" => ImageFit::Fill,
+                    "fit-width" | "FitWidth" => ImageFit::FitWidth,
+                    "fit-height" | "FitHeight" => ImageFit::FitHeight,
+                    "scale-down" | "ScaleDown" => ImageFit::ScaleDown,
                     "none" | "None" => ImageFit::None,
                     _ => ImageFit::Fill,
                 };
