@@ -992,7 +992,9 @@ impl WidgetRegistry {
 
                 if clicked {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                        if input.is_clear_button_clicked(x, y) {
+                        if input.is_disabled {
+                            // disabled 时不响应点击
+                        } else if input.is_clear_button_clicked(x, y) {
                             input.clear_text();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Clear, *id));
@@ -1349,7 +1351,7 @@ impl WidgetRegistry {
                     }
                     // Input
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                        if input.is_dragging {
+                        if input.is_dragging && !input.is_disabled {
                             any_dragging = true;
                             if input.update_drag_selection(x, render) {
                                 self.dirty_widgets.insert(drag_id);
@@ -1698,8 +1700,8 @@ impl WidgetRegistry {
                     let was_hovered = input.is_hovered;
                     let (wx, wy) = (input.x, input.y);
                     let (ww, wh) = (input.width, input.height);
-                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
-                    
+                    let is_hovered = !input.is_disabled && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+
                     if was_hovered != is_hovered {
                         input.is_hovered = is_hovered;
                         self.dirty_widgets.insert(*id);
@@ -1883,7 +1885,7 @@ impl WidgetRegistry {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                    if input.is_focused && !input.is_readonly && !input.is_disabled {
                         input.insert_char(c);
                         self.dirty_widgets.insert(*id);
                         let value = input.text.clone();
@@ -1932,7 +1934,7 @@ impl WidgetRegistry {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                    if input.is_focused && !input.is_readonly && !input.is_disabled {
                         let handled = match key {
                             "Backspace" => {
                                 input.backspace();
@@ -2014,7 +2016,7 @@ impl WidgetRegistry {
         for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                    if input.is_focused && !input.is_disabled {
                         input.update_scroll_offset(render);
                     }
                 }
@@ -2095,7 +2097,7 @@ impl WidgetRegistry {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                    if input.is_focused && !input.is_disabled {
                         input.set_ime_preedit(text.clone());
                         self.dirty_widgets.insert(*id);
                     }
@@ -2123,7 +2125,7 @@ impl WidgetRegistry {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                    if input.is_focused && !input.is_readonly && !input.is_disabled {
                         input.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
                         let value = input.text.clone();
@@ -2834,7 +2836,22 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(readonly) = get_attr_bool(component, "readonly") {
                 input.is_readonly = readonly;
             }
-            
+            if let Some(disabled) = get_attr_bool(component, "disabled") {
+                input.is_disabled = disabled;
+            }
+            if let Some(password) = get_attr_bool(component, "password") {
+                input.is_password = password;
+            }
+            if let Some(show_password) = get_attr_bool(component, "show-password") {
+                input.show_password = show_password;
+            }
+            if let Some(maxlength) = get_attr_float(component, "maxlength") {
+                input.maxlength = Some(maxlength as usize);
+            }
+            if let Some(minlength) = get_attr_float(component, "minlength") {
+                input.minlength = Some(minlength as usize);
+            }
+
             if let Some(border_width) = get_attr_float(component, "border-width") {
                 input.border_width = Some(border_width);
             }

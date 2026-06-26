@@ -95,6 +95,14 @@ pub struct Theme {
     pub input_clear_button_bg: Color,
     /// 输入框清除按钮图标（×）颜色
     pub input_clear_x_color: Color,
+    /// 输入框禁用状态背景色
+    pub input_bg_disabled: Color,
+    /// 输入框禁用状态边框颜色
+    pub input_border_disabled: Color,
+    /// 输入框禁用状态前景（文字）颜色
+    pub input_fg_disabled: Color,
+    /// 输入框校验错误状态边框颜色（minlength 不满足时）
+    pub input_border_error: Color,
 
     // ====== Select 选择器 ======
     /// 下拉面板背景色
@@ -203,6 +211,10 @@ pub fn light_theme() -> Theme {
         input_border_focused: Color::rgb(66, 133, 244),
         input_clear_button_bg: Color::rgba(180, 180, 190, 200),
         input_clear_x_color: Color::rgb(100, 100, 110),
+        input_bg_disabled: Color::rgb(240, 240, 240),
+        input_border_disabled: Color::rgb(220, 220, 220),
+        input_fg_disabled: Color::rgb(170, 170, 170),
+        input_border_error: Color::rgb(220, 80, 60),
 
         select_dropdown_bg: Color::rgb(255, 255, 255),
         select_option_bg_normal: Color::rgb(255, 255, 255),
@@ -273,6 +285,10 @@ pub fn gray_theme() -> Theme {
         input_border_focused: Color::rgb(80, 130, 220),
         input_clear_button_bg: Color::rgba(170, 170, 180, 200),
         input_clear_x_color: Color::rgb(110, 110, 118),
+        input_bg_disabled: Color::rgb(210, 210, 215),
+        input_border_disabled: Color::rgb(195, 195, 200),
+        input_fg_disabled: Color::rgb(150, 150, 155),
+        input_border_error: Color::rgb(200, 70, 50),
 
         select_dropdown_bg: Color::rgb(225, 225, 232),
         select_option_bg_normal: Color::rgb(220, 220, 228),
@@ -343,6 +359,10 @@ pub fn dark_gray_theme() -> Theme {
         input_border_focused: Color::rgb(100, 150, 250),
         input_clear_button_bg: Color::rgba(100, 100, 110, 200),
         input_clear_x_color: Color::rgb(200, 200, 200),
+        input_bg_disabled: Color::rgb(45, 45, 48),
+        input_border_disabled: Color::rgb(65, 65, 72),
+        input_fg_disabled: Color::rgb(100, 100, 105),
+        input_border_error: Color::rgb(200, 70, 50),
 
         select_dropdown_bg: Color::rgb(45, 45, 50),
         select_option_bg_normal: Color::rgb(60, 60, 70),

@@ -120,6 +120,16 @@ pub struct Input {
     pub hover_bg_color: Option<String>,
     /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
+    /// 是否为密码模式（文本渲染为圆点）
+    pub is_password: bool,
+    /// 密码模式下是否显示明文
+    pub show_password: bool,
+    /// 是否禁用（不可聚焦、不可输入、外观变暗）
+    pub is_disabled: bool,
+    /// 最大字符数限制
+    pub maxlength: Option<usize>,
+    /// 最小字符数（校验指示）
+    pub minlength: Option<usize>,
 }
 
 /// 文本对齐方式枚举
@@ -190,6 +200,11 @@ impl Default for Input {
             border_radius: 0.0,
             hover_bg_color: None,
             hover_border_color: None,
+            is_password: false,
+            show_password: false,
+            is_disabled: false,
+            maxlength: None,
+            minlength: None,
         }
     }
 }
@@ -200,8 +215,14 @@ impl Input {
     }
 
     pub fn set_text(&mut self, text: &str) {
-        self.text = text.to_string();
-        self.cursor = text.chars().count();
+        if let Some(max) = self.maxlength {
+            let truncated: String = text.chars().take(max).collect();
+            self.text = truncated;
+            self.cursor = self.text.chars().count();
+        } else {
+            self.text = text.to_string();
+            self.cursor = text.chars().count();
+        }
         self.selection_start = None;
         self.selection_end = None;
     }
@@ -210,11 +231,17 @@ impl Input {
         if self.is_readonly {
             return;
         }
-        
+
         if self.selection_start.is_some() && self.selection_end.is_some() {
             self.delete_selection();
         }
-        
+
+        if let Some(max) = self.maxlength {
+            if self.text.chars().count() >= max {
+                return;
+            }
+        }
+
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
         self.cursor += 1;
@@ -480,7 +507,9 @@ impl Input {
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
 
-        let bg_color = if self.is_hovered {
+        let bg_color = if self.is_disabled {
+            Color::rgba(theme.input_bg_disabled.red, theme.input_bg_disabled.green, theme.input_bg_disabled.blue, self.opacity)
+        } else if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
             } else if let Some(color) = self.background_color {
@@ -498,8 +527,12 @@ impl Input {
 
         if actual_border_width > 0.0 {
             // 统一使用外层+内层矩形方案，避免整数截断和 stroke 毛边问题
-            let border_color = if let Some(ref color) = self.border_color {
+            let border_color = if self.is_disabled {
+                theme.input_border_disabled
+            } else if let Some(ref color) = self.border_color {
                 parse_color(color).unwrap_or(theme.input_border_normal)
+            } else if self.minlength.map_or(false, |min| self.text.chars().count() < min) {
+                theme.input_border_error
             } else if self.is_focused {
                 theme.input_border_focused
             } else if self.is_hovered {
@@ -623,10 +656,20 @@ impl Input {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
             let font = Font::new(self.font_family.clone(), self.font_size);
-            let mut text = Text::new(text_x as i32, text_y as i32, self.text.clone());
+            let display_text = if self.is_password && !self.show_password {
+                "\u{2022}".repeat(self.text.chars().count())
+            } else {
+                self.text.clone()
+            };
+            let fg_color = if self.is_disabled {
+                theme.input_fg_disabled
+            } else {
+                self.foreground_color
+            };
+            let mut text = Text::new(text_x as i32, text_y as i32, display_text);
             text.font = font.clone();
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg_color)))
                 .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             
@@ -647,7 +690,7 @@ impl Input {
     }
     
     fn render_clear_button(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        if !self.is_clearable || !self.is_hovered || self.text.is_empty() {
+        if !self.is_clearable || self.is_disabled || !self.is_hovered || self.text.is_empty() {
             return;
         }
 
@@ -729,7 +772,7 @@ impl Input {
     }
     
     pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        if !self.is_focused {
+        if !self.is_focused || self.is_disabled {
             return;
         }
 
@@ -784,7 +827,7 @@ impl Input {
     /// 帧同步驱动光标闪烁，由 tick_loading_widgets 每帧调用
     /// 返回 true 表示光标可见性发生了变化
     pub fn tick_cursor(&self) -> bool {
-        if !self.is_focused {
+        if !self.is_focused || self.is_disabled {
             return false;
         }
         let count = self.cursor_blink_counter.get() + 1;
@@ -862,6 +905,26 @@ impl Widget for Input {
             "font-size" => {
                 if let Ok(v) = value.parse::<f32>() {
                     self.font_size = v;
+                }
+            }
+            "password" => self.is_password = value == "true",
+            "show-password" => self.show_password = value == "true",
+            "disabled" => {
+                self.is_disabled = value == "true";
+                if self.is_disabled {
+                    self.is_focused = false;
+                    self.is_hovered = false;
+                    self.is_pressed = false;
+                }
+            }
+            "maxlength" => {
+                if let Ok(v) = value.parse::<usize>() {
+                    self.maxlength = Some(v);
+                }
+            }
+            "minlength" => {
+                if let Ok(v) = value.parse::<usize>() {
+                    self.minlength = Some(v);
                 }
             }
             _ => {}
