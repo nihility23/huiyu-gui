@@ -349,26 +349,12 @@ impl TinySkiaRender {
 
         if let Some(src_pixmap) = Pixmap::from_vec(premultiplied, tiny_skia::IntSize::from_wh(img_data.width, img_data.height).unwrap()) {
             if let Ok(mut pixmap) = self.pixmap.write() {
-                // 使用 Pattern + fill_rect 方式渲染图片（与 resvg 一致）
-                let pattern = tiny_skia::Pattern::new(
-                    src_pixmap.as_ref(),
-                    tiny_skia::SpreadMode::Pad,
-                    tiny_skia::FilterQuality::Bicubic,
-                    1.0,
-                    Transform::default(),
-                );
-                let mut paint = Paint::default();
-                paint.shader = pattern;
-
-                // rect 使用源图自然尺寸，Pattern 按 1:1 采样
-                let src_rect = tiny_skia::Rect::from_xywh(
-                    0.0, 0.0,
-                    img_data.width as f32, img_data.height as f32
-                ).unwrap_or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap());
+                let sf = self.scale_factor;
+                let img_w = img_data.width as f32;
+                let img_h = img_data.height as f32;
 
                 // 创建裁剪 Mask
                 let clip_mask = if let Some(ref clip) = img_data.clip {
-                    let sf = self.scale_factor;
                     let cw = clip.get_width() * sf;
                     let ch = clip.get_height() * sf;
                     if cw <= 0.0 || ch <= 0.0 {
@@ -396,13 +382,20 @@ impl TinySkiaRender {
                     None
                 };
 
-                // transform = DPI缩放 × 平移到目标位置 × 缩放源图到目标尺寸
-                let scale_x = img_data.dst_w / img_data.width as f32;
-                let scale_y = img_data.dst_h / img_data.height as f32;
-                let transform = Transform::from_translate(img_data.dst_x, img_data.dst_y)
-                    .post_scale(scale_x, scale_y)
-                    .post_concat(self.scale_transform());
-                pixmap.fill_rect(src_rect, &paint, transform, clip_mask.as_ref());
+                // 直接构造变换矩阵，避免 from_translate + post_scale 导致平移分量被缩放：
+                //   | sx  0  tx |    sx = dst_w * sf / img_w
+                //   | 0  sy  ty |    sy = dst_h * sf / img_h
+                //   | 0   0   1 |    tx = dst_x * sf, ty = dst_y * sf
+                // 映射: 源图(0,0)→(dst_x*sf, dst_y*sf), 源图(img_w,img_h)→((dst_x+dst_w)*sf, (dst_y+dst_h)*sf)
+                let scale_x = img_data.dst_w * sf / img_w;
+                let scale_y = img_data.dst_h * sf / img_h;
+                let transform = Transform::from_row(
+                    scale_x, 0.0, 0.0, scale_y,
+                    img_data.dst_x * sf, img_data.dst_y * sf,
+                );
+
+                let paint = PixmapPaint::default();
+                pixmap.draw_pixmap(0, 0, src_pixmap.as_ref(), &paint, transform, clip_mask.as_ref());
             }
         }
     }
