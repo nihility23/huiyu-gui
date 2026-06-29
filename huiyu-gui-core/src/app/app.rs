@@ -820,6 +820,8 @@ impl Application {
                                             }
                                         }
                                     }
+                                    // 处理 Select filterable 模式下的 overlay 重注册
+                                    registry.process_overlay_reregister();
                                 }
                                 
                                 WidgetFactory::sync_bindings_to_view(view_id).await;

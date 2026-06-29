@@ -117,6 +117,8 @@ pub enum EventType {
     Select,
     /// 帧同步触发事件（FrameAnimation onTriggered）
     Triggered,
+    /// 过滤事件（Select filterable 模式，filter_text 变化时触发）
+    Filter,
 }
 
 impl EventType {
@@ -137,6 +139,7 @@ impl EventType {
             "clear" => Some(EventType::Clear),
             "select" => Some(EventType::Select),
             "triggered" => Some(EventType::Triggered),
+            "filter" => Some(EventType::Filter),
             _ => None,
         }
     }

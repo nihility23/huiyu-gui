@@ -1375,7 +1375,19 @@ impl WidgetFactory {
             for (attr_name, attr_value) in &component.attributes {
                 if attr_name.starts_with('@') {
                     let event_name = &attr_name[1..];
-                    if let Some(event_type) = EventType::from_str(event_name) {
+                    // 特殊处理 @filter-method：映射为 EventType::Filter 回调
+                    if event_name == "filter-method" {
+                        if let AttrValue::String(handler) = attr_value {
+                            callback_handlers.insert((layout.id, EventType::Filter), handler.clone());
+                            tracing::debug!("Registered Filter handler for widget id={}: {}", layout.id, handler);
+                            // 同时在 Select 上设置 filter_method 字段
+                            if let Some(widget_ptr) = registry.get(layout.id) {
+                                if let Ok(mut w) = widget_ptr.lock() {
+                                    w.set_attr("filter-method", handler);
+                                }
+                            }
+                        }
+                    } else if let Some(event_type) = EventType::from_str(event_name) {
                         if let AttrValue::String(handler) = attr_value {
                             callback_handlers.insert((layout.id, event_type), handler.clone());
                             tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, layout.id, handler);

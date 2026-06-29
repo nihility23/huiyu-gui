@@ -151,6 +151,12 @@ pub struct Theme {
     pub checkbox_check_mark_color: Color,
     /// 复选框文字颜色
     pub checkbox_text_color: Color,
+    /// 禁用状态背景色
+    pub checkbox_bg_disabled: Color,
+    /// 禁用状态边框颜色
+    pub checkbox_border_disabled: Color,
+    /// 禁用状态文字颜色
+    pub checkbox_text_disabled: Color,
 
     // ====== Radio 单选框 ======
     /// 选中圆点颜色
@@ -239,6 +245,9 @@ pub fn light_theme() -> Theme {
         checkbox_border_hover: Color::rgb(150, 150, 170),
         checkbox_check_mark_color: Color::rgb(255, 255, 255),
         checkbox_text_color: Color::rgb(33, 33, 33),
+        checkbox_bg_disabled: Color::rgb(240, 240, 240),
+        checkbox_border_disabled: Color::rgb(220, 220, 220),
+        checkbox_text_disabled: Color::rgb(170, 170, 170),
 
         radio_selected_dot: Color::rgb(66, 133, 244),
         radio_unselected_bg: Color::rgb(255, 255, 255),
@@ -313,6 +322,9 @@ pub fn gray_theme() -> Theme {
         checkbox_border_hover: Color::rgb(130, 138, 158),
         checkbox_check_mark_color: Color::rgb(255, 255, 255),
         checkbox_text_color: Color::rgb(40, 40, 45),
+        checkbox_bg_disabled: Color::rgb(210, 210, 215),
+        checkbox_border_disabled: Color::rgb(195, 195, 200),
+        checkbox_text_disabled: Color::rgb(150, 150, 155),
 
         radio_selected_dot: Color::rgb(80, 130, 220),
         radio_unselected_bg: Color::rgb(215, 215, 223),
@@ -387,6 +399,9 @@ pub fn dark_gray_theme() -> Theme {
         checkbox_border_hover: Color::rgb(100, 150, 250),
         checkbox_check_mark_color: Color::rgb(255, 255, 255),
         checkbox_text_color: Color::rgb(220, 220, 220),
+        checkbox_bg_disabled: Color::rgb(45, 45, 48),
+        checkbox_border_disabled: Color::rgb(65, 65, 72),
+        checkbox_text_disabled: Color::rgb(100, 100, 105),
 
         radio_selected_dot: Color::rgb(64, 158, 255),
         radio_unselected_bg: Color::rgb(55, 55, 65),

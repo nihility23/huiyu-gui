@@ -286,6 +286,8 @@ pub struct WidgetRegistry {
     /// 动画组件 ID 集合（Loading/SpriteAnimation/FrameAnimation/PropertyAnimation），
     /// tick_loading_widgets 时只遍历这些组件，避免遍历所有 widgets
     anim_widget_ids: HashSet<u64>,
+    /// 需要重注册 overlay 的 widget ID（Select filterable 模式下 filter_text 变化时设置）
+    pending_overlay_reregister: HashSet<u64>,
 }
 
 impl WidgetRegistry {
@@ -308,6 +310,7 @@ impl WidgetRegistry {
             window_width: 800.0,
             window_height: 600.0,
             anim_widget_ids: HashSet::new(),
+            pending_overlay_reregister: HashSet::new(),
         }
     }
 
@@ -652,6 +655,65 @@ impl WidgetRegistry {
 
     pub fn was_select_just_collapsed(&self) -> bool {
         self.select_just_collapsed
+    }
+
+    /// 标记需要重注册 overlay 的 widget（Select filterable 模式下 filter_text 变化时调用）
+    pub fn mark_overlay_reregister(&mut self, widget_id: u64) {
+        self.pending_overlay_reregister.insert(widget_id);
+    }
+
+    /// 取出并清空需要重注册 overlay 的 widget ID 集合
+    pub fn take_overlay_reregister(&mut self) -> HashSet<u64> {
+        std::mem::take(&mut self.pending_overlay_reregister)
+    }
+
+    /// 设置 Select 的过滤后选项索引（供 View 层通过 filter-method 回调后调用）
+    pub fn set_filtered_options(&mut self, widget_id: u64, indices: Vec<usize>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    select.set_filtered_options(indices);
+                    self.dirty_widgets.insert(widget_id);
+                    // 如果当前展开，需要重注册 overlay
+                    if select.is_expanded {
+                        self.pending_overlay_reregister.insert(widget_id);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 处理 pending overlay 重注册（在 render 之前调用）
+    pub fn process_overlay_reregister(&mut self) {
+        let reregister_ids = std::mem::take(&mut self.pending_overlay_reregister);
+        for id in reregister_ids {
+            self.unregister_overlay(id);
+            // 先收集需要创建 overlay 的信息，避免借用冲突
+            let overlay_to_register = {
+                if let Some(widget_ptr) = self.widgets.get(&id) {
+                    if let Ok(w) = widget_ptr.lock() {
+                        if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                            if select.is_expanded {
+                                Some(select.create_overlay_entry(id))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(overlay) = overlay_to_register {
+                self.register_overlay(overlay);
+            }
+        }
     }
 
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
@@ -1068,12 +1130,14 @@ impl WidgetRegistry {
                             }
                         }
                         if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
-                            let old_checked = checkbox.checked;
-                            checkbox.toggle();
-                            let new_checked = checkbox.checked;
-                            self.dirty_widgets.insert(*id);
-                            if old_checked != new_checked {
-                                events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                            if !checkbox.is_disabled {
+                                let old_checked = checkbox.checked;
+                                checkbox.toggle();
+                                let new_checked = checkbox.checked;
+                                self.dirty_widgets.insert(*id);
+                                if old_checked != new_checked {
+                                    events.push(Event::new(EventType::Change, *id).with_value(new_checked));
+                                }
                             }
                         }
                         if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
@@ -1797,7 +1861,7 @@ impl WidgetRegistry {
                     let was_hovered = checkbox.is_hovered;
                     let (wx, wy) = (checkbox.x, checkbox.y);
                     let (ww, wh) = (checkbox.width, checkbox.height);
-                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    let is_hovered = !checkbox.is_disabled && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
 
                     if was_hovered != is_hovered {
                         checkbox.is_hovered = is_hovered;
@@ -1882,8 +1946,46 @@ impl WidgetRegistry {
 
     pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
         let mut events = Vec::new();
+
+        // 优先检查展开的 filterable Select，截获键盘输入
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_expanded && select.is_filterable {
+                        let byte_idx = select.filter_text.char_indices()
+                            .nth(select.filter_cursor)
+                            .map(|(i, _)| i)
+                            .unwrap_or(select.filter_text.len());
+                        select.filter_text.insert(byte_idx, c);
+                        select.filter_cursor += 1;
+                        select.update_filtered_indices();
+                        self.dirty_widgets.insert(*id);
+                        self.pending_overlay_reregister.insert(*id);
+                        events.push(Event::new(EventType::Input, *id).with_value(select.filter_text.clone()));
+                        // 如果有 filter_method，额外发出 Filter 事件
+                        if select.filter_method.is_some() {
+                            events.push(Event::new(EventType::Filter, *id).with_value(select.filter_text.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
+                let has_filterable_select = self.widgets.values().any(|ptr| {
+                    if let Ok(ww) = ptr.lock() {
+                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                            return s.is_expanded && s.is_filterable;
+                        }
+                    }
+                    false
+                });
+                if has_filterable_select {
+                    continue;
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly && !input.is_disabled {
                         input.insert_char(c);
@@ -1931,8 +2033,115 @@ impl WidgetRegistry {
         use winit::keyboard::NamedKey;
         
         let mut events = Vec::new();
+
+        // 优先检查展开的 filterable Select，截获键盘输入
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_expanded && select.is_filterable {
+                        let handled = match key {
+                            "Backspace" => {
+                                if select.filter_cursor > 0 {
+                                    select.filter_cursor -= 1;
+                                    let byte_idx = select.filter_text.char_indices()
+                                        .nth(select.filter_cursor)
+                                        .map(|(i, _)| i)
+                                        .unwrap_or(select.filter_text.len());
+                                    select.filter_text.remove(byte_idx);
+                                    select.update_filtered_indices();
+                                    true
+                                } else { false }
+                            }
+                            "Escape" => {
+                                select.is_expanded = false;
+                                select.is_focused = false;
+                                select.reset_filter_state();
+                                // 需要注销 overlay（通过 mark_overlay_reregister 会在 process 中发现 is_expanded=false 跳过注册）
+                                // 直接标记 select_just_collapsed 让调用方处理 overlay 注销
+                                self.select_just_collapsed = true;
+                                true
+                            }
+                            "Enter" => {
+                                // 选中当前 hover 的选项或第一个过滤选项
+                                let target_idx = select.hovered_index
+                                    .or(select.filtered_indices.first().copied());
+                                if let Some(orig_idx) = target_idx {
+                                    if select.filtered_indices.contains(&orig_idx) {
+                                        let old_index = select.selected_index;
+                                        select.selected_index = orig_idx;
+                                        select.is_expanded = false;
+                                        select.reset_filter_state();
+                                        self.select_just_collapsed = true;
+                                        if old_index != orig_idx {
+                                            events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                        }
+                                    }
+                                } else {
+                                    // 没有匹配选项，收起
+                                    select.is_expanded = false;
+                                    select.reset_filter_state();
+                                    self.select_just_collapsed = true;
+                                }
+                                true
+                            }
+                            "ArrowUp" => {
+                                // 在过滤选项中向上移动 hover
+                                let current_display = select.hovered_index
+                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
+                                if let Some(pos) = current_display {
+                                    if pos > 0 {
+                                        let new_orig = select.filtered_indices[pos - 1];
+                                        select.set_hovered_index(Some(new_orig));
+                                    }
+                                } else if !select.filtered_indices.is_empty() {
+                                    select.set_hovered_index(Some(select.filtered_indices[0]));
+                                }
+                                true
+                            }
+                            "ArrowDown" => {
+                                // 在过滤选项中向下移动 hover
+                                let current_display = select.hovered_index
+                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
+                                if let Some(pos) = current_display {
+                                    if pos + 1 < select.filtered_indices.len() {
+                                        let new_orig = select.filtered_indices[pos + 1];
+                                        select.set_hovered_index(Some(new_orig));
+                                    }
+                                } else if !select.filtered_indices.is_empty() {
+                                    select.set_hovered_index(Some(select.filtered_indices[0]));
+                                }
+                                true
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            self.dirty_widgets.insert(*id);
+                            self.pending_overlay_reregister.insert(*id);
+                            events.push(Event::new(EventType::Input, *id).with_value(select.filter_text.clone()));
+                            if select.filter_method.is_some() && key != "Escape" && key != "Enter" && key != "ArrowUp" && key != "ArrowDown" {
+                                events.push(Event::new(EventType::Filter, *id).with_value(select.filter_text.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
+                let has_filterable_select = self.widgets.values().any(|ptr| {
+                    if let Ok(ww) = ptr.lock() {
+                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                            return s.is_expanded && s.is_filterable;
+                        }
+                    }
+                    false
+                });
+                if has_filterable_select {
+                    continue;
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly && !input.is_disabled {
                         let handled = match key {
@@ -3538,6 +3747,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
             let border_radius = get_attr_float(component, "border-radius");
+            let disabled = get_attr_bool(component, "disabled").unwrap_or(false);
             
             let mut checkbox = crate::component::widget::check_box::CheckBox::with_size(
                 layout.x, layout.y, layout.width, layout.height, &text
@@ -3550,9 +3760,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             checkbox.border_width = border_width;
             checkbox.border_color = border_color;
             checkbox.border_radius = border_radius.unwrap_or(0.0);
+            checkbox.is_disabled = disabled;
             
-            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, border_width={:?}, border_radius={}",
-                text, checked, font_size, size_str, border_width, checkbox.border_radius);
+            tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, disabled={}, border_width={:?}, border_radius={}",
+                text, checked, font_size, size_str, disabled, border_width, checkbox.border_radius);
             Some(Arc::new(Mutex::new(Box::new(checkbox) as Box<dyn Widget>)))
         }
         "Switch" => {
@@ -3607,6 +3818,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 select.border_radius = border_radius;
+            }
+            if let Some(filterable) = get_attr_bool(component, "filterable") {
+                select.is_filterable = filterable;
             }
 
             if !component.hover_attributes.is_empty() {

@@ -56,7 +56,7 @@ pub struct Select {
     pub is_expanded: bool,
     pub is_focused: bool,
     pub is_hovered: bool,
-    hovered_index: Option<usize>,
+    pub hovered_index: Option<usize>,
     /// 与 overlay render_fn 共享的 hovered_index（-1 表示 None）
     hovered_index_shared: Arc<AtomicI32>,
     is_pressed: bool,
@@ -70,6 +70,17 @@ pub struct Select {
     pub placeholder: String,
     /// 文本颜色（可选，支持颜色字符串解析）
     pub color: Option<String>,
+    /// 是否可过滤（展开时显示搜索输入框）
+    pub is_filterable: bool,
+    /// 过滤文本（搜索输入框中的文字）
+    pub filter_text: String,
+    /// 过滤方法回调名（通过 @filter-method 设置，为 None 时使用默认过滤）
+    pub filter_method: Option<String>,
+    /// 过滤后的原始索引列表
+    /// filtered_indices[display_index] 表示第 display_index 个显示选项在原始 options 中的索引
+    pub filtered_indices: Vec<usize>,
+    /// 过滤输入框中的光标位置（字符索引）
+    pub filter_cursor: usize,
 }
 
 impl Select {
@@ -95,6 +106,11 @@ impl Select {
             font_size: Self::FONT_SIZE,
             placeholder: String::new(),
             color: None,
+            is_filterable: false,
+            filter_text: String::new(),
+            filter_method: None,
+            filtered_indices: Vec::new(),
+            filter_cursor: 0,
         }
     }
 
@@ -156,12 +172,14 @@ impl Select {
         if self.selected_index >= self.options.len() {
             self.selected_index = 0;
         }
+        self.update_filtered_indices();
     }
 
     pub fn set_options_from_pairs(&mut self, options: Vec<(String, String)>) {
         self.options = options.into_iter()
             .map(|(label, value)| SelectOption::new(&label, &value))
             .collect();
+        self.update_filtered_indices();
     }
 
     pub fn get_hovered_index(&self) -> Option<usize> {
@@ -169,12 +187,49 @@ impl Select {
     }
 
     /// 设置 hovered_index，同时更新共享的原子值供 overlay render_fn 读取
-    fn set_hovered_index(&mut self, index: Option<usize>) {
+    pub fn set_hovered_index(&mut self, index: Option<usize>) {
         self.hovered_index = index;
         self.hovered_index_shared.store(
             index.map_or(-1, |i| i as i32),
             Ordering::Relaxed,
         );
+    }
+
+    /// 根据当前 filter_text 重新计算 filtered_indices
+    /// 当 filter_method 为 None 时使用默认过滤（大小写不敏感的 label 包含匹配）
+    /// 当 filter_method 为 Some 且 filter_text 不为空时，不做本地过滤（由 View 层通过 set_filtered_options 更新）
+    /// 当 filter_text 为空时，无论是否有 filter_method，都显示全部选项
+    pub fn update_filtered_indices(&mut self) {
+        if self.filter_method.is_some() && !self.filter_text.is_empty() {
+            // 有自定义过滤方法且过滤文本不为空时，不做本地过滤，等待外部通过 set_filtered_options 更新
+            return;
+        }
+        if self.filter_text.is_empty() {
+            self.filtered_indices = (0..self.options.len()).collect();
+        } else {
+            let query = self.filter_text.to_lowercase();
+            self.filtered_indices = self.options.iter().enumerate()
+                .filter(|(_, opt)| opt.label.to_lowercase().contains(&query))
+                .map(|(i, _)| i)
+                .collect();
+        }
+    }
+
+    /// 设置过滤后的选项索引（由 View 层通过 filter-method 回调后调用）
+    pub fn set_filtered_options(&mut self, indices: Vec<usize>) {
+        self.filtered_indices = indices;
+    }
+
+    /// 获取当前应显示的选项数量
+    pub fn visible_option_count(&self) -> usize {
+        self.filtered_indices.len()
+    }
+
+    /// 重置过滤状态（展开/收起时调用）
+    pub fn reset_filter_state(&mut self) {
+        self.filter_text.clear();
+        self.filter_cursor = 0;
+        self.update_filtered_indices();
     }
 }
 
@@ -189,8 +244,13 @@ impl Clickable for Select {
 
         if in_main {
             self.is_focused = true;
+            let was_expanded = self.is_expanded;
             self.is_expanded = !self.is_expanded;
             self.is_pressed = true;
+            // 展开时初始化过滤状态（确保 filtered_indices 被填充）
+            if !was_expanded && self.is_expanded {
+                self.reset_filter_state();
+            }
             tracing::debug!("Select toggled: is_expanded={}, options_count={}", self.is_expanded, self.options.len());
             return true;
         }
@@ -198,15 +258,18 @@ impl Clickable for Select {
         if self.is_expanded {
             let item_h = self.dropdown_item_height();
             let list_y = self.y + display_h;
-            let list_height = (self.options.len() as f32) * item_h;
+            let visible_count = self.visible_option_count();
+            let list_height = (visible_count as f32) * item_h;
 
             if mx >= self.x && mx <= self.x + self.width
                 && my >= list_y && my <= list_y + list_height {
-                let clicked_index = ((my - list_y) / item_h) as usize;
-                if clicked_index < self.options.len() {
-                    self.selected_index = clicked_index;
+                let clicked_display_index = ((my - list_y) / item_h) as usize;
+                if clicked_display_index < visible_count {
+                    // 通过 filtered_indices 映射回原始索引
+                    self.selected_index = self.filtered_indices[clicked_display_index];
                     self.is_expanded = false;
                     self.is_pressed = true;
+                    self.reset_filter_state();
                     return true;
                 }
             }
@@ -215,6 +278,7 @@ impl Clickable for Select {
         if self.is_expanded || self.is_focused {
             self.is_expanded = false;
             self.is_focused = false;
+            self.reset_filter_state();
         }
 
         false
@@ -237,7 +301,8 @@ impl Hoverable for Select {
 
         let item_h = self.dropdown_item_height();
         let list_y = self.y + display_h;
-        let list_height = (self.options.len() as f32) * item_h;
+        let visible_count = self.visible_option_count();
+        let list_height = (visible_count as f32) * item_h;
 
         // 更新主体 hover 状态
         self.is_hovered = in_main || (self.is_expanded && {
@@ -252,9 +317,12 @@ impl Hoverable for Select {
 
         if mx >= self.x && mx <= self.x + self.width
             && my >= list_y && my <= list_y + list_height {
-            let hovered_idx = ((my - list_y) / item_h) as usize;
-            if hovered_idx < self.options.len() {
-                self.set_hovered_index(Some(hovered_idx));
+            let hovered_display_idx = ((my - list_y) / item_h) as usize;
+            if hovered_display_idx < visible_count {
+                // 通过 filtered_indices 映射回原始索引
+                self.set_hovered_index(Some(self.filtered_indices[hovered_display_idx]));
+            } else {
+                self.set_hovered_index(None);
             }
         } else {
             self.set_hovered_index(None);
@@ -306,6 +374,8 @@ impl Widget for Select {
             "placeholder" => self.placeholder = value.to_string(),
             "color" => self.color = Some(value.to_string()),
             "border-color" => self.border_color = Some(value.to_string()),
+            "filterable" => self.is_filterable = value == "true" || value == "1",
+            "filter-method" => self.filter_method = Some(value.to_string()),
             _ => {}
         }
     }
@@ -411,11 +481,46 @@ impl Select {
             }
         }
 
-        // 选中项文本
-        if !self.options.is_empty() {
+        // 主体文本区域
+        let text_x = self.x + 8.0;
+        let text_y = self.y + (display_h - self.font_size) / 2.0;
+
+        if self.is_expanded && self.is_filterable {
+            // 展开且可过滤时，主体变为搜索输入框
+            if self.filter_text.is_empty() {
+                // 显示 placeholder
+                let ph_text = if self.placeholder.is_empty() { "搜索..." } else { &self.placeholder };
+                let text = Text::new(text_x as i32, text_y as i32, ph_text.to_string())
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_placeholder_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            } else {
+                // 显示 filter_text + 光标
+                let text = Text::new(text_x as i32, text_y as i32, self.filter_text.clone())
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+                // 渲染光标线
+                let text_before_cursor: String = self.filter_text.chars().take(self.filter_cursor).collect();
+                let cursor_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
+                let cursor_y1 = self.y + 4.0;
+                let cursor_y2 = self.y + display_h - 4.0;
+                let cursor_line = Line {
+                    p1: Point::new(cursor_x as i32, cursor_y1 as i32),
+                    p2: Point::new(cursor_x as i32, cursor_y2 as i32),
+                    width: 1.0,
+                    color: theme.input_cursor_color,
+                };
+                let cursor_draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_cursor_color)));
+                render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
+            }
+        } else if !self.options.is_empty() {
+            // 非过滤模式：显示选中项文本
             let text = Text::new(
-                (self.x + 8.0) as i32,
-                (self.y + (display_h - self.font_size) / 2.0) as i32,
+                text_x as i32,
+                text_y as i32,
                 self.options[self.selected_index].label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
@@ -479,7 +584,8 @@ impl Select {
         let display_h = self.wrap_content_height();
         let item_h = self.dropdown_item_height();
         let list_y = self.y + display_h;
-        let list_height = (self.options.len() as f32) * item_h;
+        let visible_count = self.visible_option_count();
+        let list_height = (visible_count as f32) * item_h;
 
         // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
         let border_color = theme.border_color;
@@ -498,11 +604,12 @@ impl Select {
             render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
         }
 
-        // 选项列表
-        for (i, option) in self.options.iter().enumerate() {
-            let option_y = list_y + (i as f32) * item_h;
+        // 选项列表 - 使用 filtered_indices 映射
+        for (display_idx, &orig_idx) in self.filtered_indices.iter().enumerate() {
+            let option_y = list_y + (display_idx as f32) * item_h;
+            let option = &self.options[orig_idx];
 
-            if Some(i) == self.hovered_index || i == self.selected_index {
+            if Some(orig_idx) == self.hovered_index || orig_idx == self.selected_index {
                 let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
@@ -525,7 +632,8 @@ impl Select {
     pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
         let display_h = self.wrap_content_height();
         let item_h = self.dropdown_item_height();
-        let list_height = (self.options.len() as f32) * item_h;
+        let visible_count = self.visible_option_count();
+        let list_height = (visible_count as f32) * item_h;
         // bounds 包含主体区域和下拉列表区域，确保点击主体时也能被 overlay 检测到
         let bounds = (self.x, self.y, self.width, display_h + list_height);
 
@@ -538,6 +646,7 @@ impl Select {
         let hovered_index_shared = Arc::clone(&self.hovered_index_shared);
         let font_size = self.font_size;
         let is_expanded = self.is_expanded;
+        let filtered_indices = self.filtered_indices.clone();
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
@@ -549,7 +658,7 @@ impl Select {
                 let display_h = font_size + Self::VERTICAL_PADDING * 2.0;
                 let item_h_val = display_h * 0.8;
                 let list_y = y + display_h;
-                let list_height = (options.len() as f32) * item_h_val;
+                let list_height = (filtered_indices.len() as f32) * item_h_val;
 
                 // 从共享原子读取当前 hovered_index
                 let hovered_index = {
@@ -574,11 +683,12 @@ impl Select {
                     render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
                 }
 
-                // 选项列表
-                for (i, option) in options.iter().enumerate() {
-                    let option_y = list_y + (i as f32) * item_h_val;
+                // 选项列表 - 使用 filtered_indices 映射
+                for (display_idx, &orig_idx) in filtered_indices.iter().enumerate() {
+                    let option_y = list_y + (display_idx as f32) * item_h_val;
+                    let option = &options[orig_idx];
 
-                    if Some(i) == hovered_index || i == selected_index {
+                    if Some(orig_idx) == hovered_index || orig_idx == selected_index {
                         let option_rect = Rectangle::new(x as i32, option_y as i32, width as i32, item_h_val as i32);
                         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                         render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
@@ -598,7 +708,7 @@ impl Select {
         let click_x = self.x;
         let click_y = self.y;
         let click_width = self.width;
-        let click_options_count = self.options.len();
+        let click_visible_count = visible_count;
         let click_display_h = display_h;
         let click_item_h = item_h;
 
@@ -606,7 +716,7 @@ impl Select {
             Box::new(move |mx: f32, my: f32| -> bool {
                 // 检测主体区域和下拉列表区域
                 let list_y = click_y + click_display_h;
-                let list_height = (click_options_count as f32) * click_item_h;
+                let list_height = (click_visible_count as f32) * click_item_h;
                 mx >= click_x && mx <= click_x + click_width
                     && my >= click_y && my <= list_y + list_height
             });
