@@ -864,16 +864,14 @@ impl Render for TinySkiaRender {
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
             let len = buffer.len().min(pixmap_data.len() / 4);
-            let src_ptr = pixmap_data.as_ptr();
-            let dst_ptr = buffer.as_mut_ptr();
-            unsafe {
-                for i in 0..len {
-                    let src_offset = i * 4;
-                    let b = *src_ptr.add(src_offset);
-                    let g = *src_ptr.add(src_offset + 1);
-                    let r = *src_ptr.add(src_offset + 2);
-                    *dst_ptr.add(i) = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
-                }
+            let src = &pixmap_data[..len * 4];
+            let dst = &mut buffer[..len];
+            // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
+            // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
+            for (i, rgba) in src.chunks_exact(4).enumerate() {
+                dst[i] = (rgba[2] as u32)          // R
+                    | ((rgba[1] as u32) << 8)      // G
+                    | ((rgba[0] as u32) << 16);    // B
             }
         } else {
             tracing::error!("Failed to read pixmap");

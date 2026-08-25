@@ -21,7 +21,7 @@ use crate::component::widget::{WidgetRegistry, create_widget};
 use crate::ui::view::View;
 use crate::event::{EventType, Event};
 use tokio::sync::Mutex as AsyncMutex;
-use tracing::{debug, info};
+// [未使用] use tracing::{debug, info};
 
 /// 视图 ID 计数器（全局原子计数器）
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -637,9 +637,9 @@ impl WidgetFactory {
         };
 
         if let Some(vr) = view_ref {
-            let mut v = vr.lock().await;
+            let v = vr.lock().await;
             for (field_name, widget_id) in &options_bindings {
-                if let Some(items) = v.get_field_as_any_vec(field_name) {
+                if let Some(_items) = v.get_field_as_any_vec(field_name) {
                     // 先尝试同步到 List
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
                     let registry = VIEW_REGISTRY.read().unwrap();
@@ -666,10 +666,10 @@ impl WidgetFactory {
                     } else {
                         // 尝试同步到 Tree
                         let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
-                        // 用于 set_tree_data_any
-                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
-                            .map(|item| item.clone_any())
-                            .collect();
+                        // [未使用] 用于 set_tree_data_any
+                        // let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                        //     .map(|item| item.clone_any())
+                        //     .collect();
                         // 缓存：从原始 ListItemData 包装为 Arc<dyn TreeItemData>
                         let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = items_for_tree.iter()
                             .map(|item| std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(item.clone_any())) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>)
@@ -746,7 +746,7 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
                     tracing::debug!("Synced options for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
-                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                } else if let Some(_items) = v.get_field_as_any_vec(field_name) {
                     // 先尝试 List
                     let mut reg = widget_registry.lock().unwrap();
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
@@ -1223,10 +1223,10 @@ impl WidgetFactory {
         } else {
             Self::on_view_leave(current_view_id).await;
             
-            let window_view_id = {
-                let registry = VIEW_REGISTRY.read().unwrap();
-                registry.get(current_view_id).map(|v| v.id)
-            };
+            // [未使用] let window_view_id = {
+            //     let registry = VIEW_REGISTRY.read().unwrap();
+            //     registry.get(current_view_id).map(|v| v.id)
+            // };
             
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
@@ -1304,14 +1304,15 @@ impl WidgetFactory {
         None
     }
 
-    pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        if let Some(_view_info) = registry.get(new_view_id) {
-            true
-        } else {
-            false
-        }
-    }
+    // [未使用] 整个工作区中无调用者
+    // pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
+    //     let registry = VIEW_REGISTRY.read().unwrap();
+    //     if let Some(_view_info) = registry.get(new_view_id) {
+    //         true
+    //     } else {
+    //         false
+    //     }
+    // }
 
     fn build_widgets_recursive(
         components: &[Component], 
@@ -1412,6 +1413,16 @@ impl WidgetFactory {
             if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
             }
+
+            // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，
+            // 但仍需注册 TabPage 内部子组件的数据绑定（data/options 等）
+            if component.tag == "Tab" && !component.children.is_empty() {
+                for tab_page in &component.children {
+                    if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
+                        Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
+                    }
+                }
+            }
         }
     }
 
@@ -1435,11 +1446,9 @@ impl WidgetFactory {
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
                         options_bindings.insert(field_name.clone(), component.id);
-                        tracing::debug!("Registered tab inner options binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
-                        tracing::debug!("Registered tab inner binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
                     }
                 }
             }
@@ -1596,14 +1605,15 @@ impl WidgetFactory {
         None
     }
 
-    fn get_attr_string(component: &Component, key: &str) -> Option<String> {
-        match component.attributes.get(key) {
-            Some(AttrValue::String(s)) => Some(s.clone()),
-            Some(AttrValue::Color(c)) => Some(c.clone()),
-            Some(AttrValue::Url(u)) => Some(u.clone()),
-            _ => None,
-        }
-    }
+    // [未使用] 无调用者（builder.rs / widget_trait.rs 中已有同名独立函数）
+    // fn get_attr_string(component: &Component, key: &str) -> Option<String> {
+    //     match component.attributes.get(key) {
+    //         Some(AttrValue::String(s)) => Some(s.clone()),
+    //         Some(AttrValue::Color(c)) => Some(c.clone()),
+    //         Some(AttrValue::Url(u)) => Some(u.clone()),
+    //         _ => None,
+    //     }
+    // }
 
     fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
         match component.attributes.get(key) {

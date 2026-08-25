@@ -256,8 +256,12 @@ impl Application {
 
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 快速检查：无动画组件时跳过锁与遍历，避免 30fps 空转
                             let (has_loading, anim_events) = {
                                 let mut registry = widget_registry.lock().unwrap();
+                                if !registry.has_animation_widgets() {
+                                    continue;
+                                }
                                 let result = registry.tick_loading_widgets();
                                 drop(registry);
                                 result
@@ -1078,6 +1082,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 },
                 root: LayoutNode::None,
                 view_id: Some(view_id),
+                needs_full_redraw: true,
             };
             
             let window_id: u64 = arc_win.id().into();
@@ -1178,7 +1183,15 @@ impl ApplicationHandler<UserEvent> for Application {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&window_id) {
                         let mut win = window.lock().unwrap();
-                        win.draw();
+                        // 仅在首次创建/resize/DPI 变化等需要全量重绘时走昂贵的 draw() 路径；
+                        // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
+                        if win.needs_full_redraw {
+                            win.draw();
+                        } else {
+                            drop(win);
+                            drop(windows);
+                            let _ = Self::render_dirty_window(&self.windows, window_id).await;
+                        }
                     }
                 });
             }
@@ -1492,6 +1505,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         },
                         root: LayoutNode::None,
                         view_id: Some(view_id),
+                        needs_full_redraw: true,
                     };
                     
                     let window_id: u64 = arc_win.id().into();

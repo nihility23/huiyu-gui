@@ -460,6 +460,12 @@ impl WidgetRegistry {
         self.notification_dirty
     }
 
+    /// 是否注册了动画组件（Loading/SpriteAnimation/FrameAnimation/PropertyAnimation）
+    /// 用于 LoadingTick 在无动画时跳过锁与遍历，避免空转
+    pub fn has_animation_widgets(&self) -> bool {
+        !self.anim_widget_ids.is_empty()
+    }
+
     /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
     /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为动画触发的事件
     /// 优化：只遍历 anim_widget_ids 中的组件，避免遍历所有 widgets
@@ -1262,6 +1268,8 @@ impl WidgetRegistry {
                             if let Some(_clicked_index) = tab.handle_mouse_pressed(x, y) {
                                 if tab.selected_index != old_index {
                                     self.dirty_widgets.insert(*id);
+                                    // Tab 切换页面需要全量渲染，清除前一页的残留内容
+                                    self.needs_full_render = true;
                                     let title = tab.get_selected_title().unwrap_or_default();
                                     events.push(Event::new(EventType::Change, *id)
                                         .with_item(tab.selected_index, title));
@@ -2510,6 +2518,7 @@ impl WidgetRegistry {
 
     /// 从 Box<dyn TreeItemData> 列表设置 Tree 数据（推荐，能正确递归构建子树）
     pub fn set_tree_data_from_items(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::tree::TreeItemData>>) -> bool {
+        tracing::debug!("[TREE_DATA] set_tree_data_from_items called: widget_id={}, items_count={}", widget_id, items.len());
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -2519,22 +2528,28 @@ impl WidgetRegistry {
                     if was_empty && tree.root_count() > 0 {
                         self.needs_full_render = true;
                     }
+                    tracing::debug!("[TREE_DATA] Set directly on Tree widget, root_count={}", tree.root_count());
                     return true;
                 }
             }
         }
+        tracing::debug!("[TREE_DATA] Widget not found in top-level, searching TabControl caches...");
         // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
         for (_, widget_ptr) in self.widgets.iter() {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
                     if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        tracing::debug!("[TREE_DATA] Found widget_id={} in TabControl", widget_id);
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                                 let was_empty = tree.root_count() == 0;
                                 tree.set_data_from_items(items);
                                 self.needs_full_render = true;
+                                tracing::debug!("[TREE_DATA] Set on Tree in TabControl, root_count={}", tree.root_count());
                                 return true;
+                            } else {
+                                tracing::debug!("[TREE_DATA] Widget found but not a Tree!");
                             }
                         }
                         return false;
@@ -2542,6 +2557,7 @@ impl WidgetRegistry {
                 }
             }
         }
+        tracing::debug!("[TREE_DATA] Could not find widget_id={} in any TabControl", widget_id);
         false
     }
 
@@ -3186,6 +3202,35 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(show_value) = get_attr_bool(component, "show-value") {
                 slider.show_value = show_value;
+            }
+            // 图标切换（正常/悬停/拖拽三种状态，绘制在手柄上）
+            if let Some(icon) = get_attr_string(component, "icon") {
+                slider.set_icon(&icon);
+            }
+            if let Some(icon) = get_attr_string(component, "hover-icon") {
+                slider.set_hover_icon(&icon);
+            }
+            if let Some(icon) = get_attr_string(component, "active-icon") {
+                slider.set_active_icon(&icon);
+            }
+            // 滑轨样式设置
+            if let Some(color) = get_attr_string(component, "track-color") {
+                slider.set_attr("track-color", &color);
+            }
+            if let Some(color) = get_attr_string(component, "fill-color") {
+                slider.set_attr("fill-color", &color);
+            }
+            if let Some(color) = get_attr_string(component, "handle-color") {
+                slider.set_attr("handle-color", &color);
+            }
+            if let Some(v) = get_attr_float(component, "handle-width") {
+                slider.handle_width = v;
+            }
+            if let Some(v) = get_attr_float(component, "handle-height") {
+                slider.handle_height = v;
+            }
+            if let Some(v) = get_attr_float(component, "track-thickness") {
+                slider.track_thickness = v;
             }
 
             tracing::debug!("Created Slider at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",

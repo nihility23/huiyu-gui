@@ -557,10 +557,25 @@ impl TabControl {
             }
         } else if template.tag == "VLayout" {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let mut total_weight = 0.0f32;
+            let mut fixed_height = 0.0f32;
+            let mut match_parent_h_count = 0usize;
+            for child in &template.children {
+                if self.is_match_parent(child, "height") {
+                    match_parent_h_count += 1;
+                } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                    total_weight += w;
+                } else {
+                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                }
+            }
+            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
                 let child_h = if self.is_match_parent(child, "height") {
                     height
+                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
                 } else {
                     self.get_attr_px(child, "height").unwrap_or(height)
                 };
@@ -608,10 +623,25 @@ impl TabControl {
             }
         } else if template.tag == "VLayout" {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let mut total_weight = 0.0f32;
+            let mut fixed_height = 0.0f32;
+            let mut match_parent_h_count = 0usize;
+            for child in &template.children {
+                if self.is_match_parent(child, "height") {
+                    match_parent_h_count += 1;
+                } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                    total_weight += w;
+                } else {
+                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                }
+            }
+            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
                 let child_h = if self.is_match_parent(child, "height") {
                     height
+                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
                 } else {
                     self.get_attr_px(child, "height").unwrap_or(height)
                 };
@@ -660,7 +690,7 @@ impl TabControl {
         // 先尝试查找
         {
             let pages = self.pages.borrow();
-            for page in pages.iter() {
+            for (page_idx, page) in pages.iter().enumerate() {
                 if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
                     return Some(widget_ptr.clone());
                 }
@@ -832,6 +862,14 @@ impl TabControl {
                         switch.toggle();
                         return Some(String::new());
                     }
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        list.handle_mouse_pressed(mx, adjusted_y);
+                        return Some(String::new());
+                    }
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        tree.handle_mouse_pressed(mx, adjusted_y);
+                        return Some(String::new());
+                    }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         btn.is_pressed = true;
                         let handler = self.find_click_handler_for_button(btn);
@@ -919,7 +957,8 @@ impl TabControl {
             if let Ok(mut w) = widget_ptr.lock() {
                 let (wx, wy) = w.get_position();
                 let (ww, wh) = w.get_size();
-                if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                let in_bounds = mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh;
+                if in_bounds {
                     if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                         use crate::operation::hoverable::Hoverable;
                         let was_hovered = splitter.is_hovered;
@@ -958,6 +997,22 @@ impl TabControl {
                             changed = true;
                         }
                     }
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = list.is_hovered();
+                        list.handle_mouse_move(mx, adjusted_y);
+                        if was_hovered != list.is_hovered() {
+                            changed = true;
+                        }
+                    }
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = tree.is_hovered();
+                        tree.handle_mouse_move(mx, adjusted_y);
+                        if was_hovered != tree.is_hovered() {
+                            changed = true;
+                        }
+                    }
                 } else {
                     // 鼠标不在该组件上，取消 hover 和 pressed
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -965,6 +1020,18 @@ impl TabControl {
                         btn.is_hovered = false;
                         btn.is_pressed = false;
                         if was_hovered {
+                            changed = true;
+                        }
+                    }
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        if list.is_hovered() {
+                            list.clear_hover();
+                            changed = true;
+                        }
+                    }
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        if tree.is_hovered() {
+                            tree.clear_hover();
                             changed = true;
                         }
                     }
@@ -1012,6 +1079,13 @@ impl TabControl {
         matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
     }
 
+    fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Weight(n) => Some(*n as f32),
+            _ => None,
+        })
+    }
+
     /// 计算 HLayout 中每个子组件的水平位置和宽度
     fn calc_hlayout_child_positions<'a>(
         &self,
@@ -1025,10 +1099,13 @@ impl TabControl {
         let mut positions = Vec::new();
         let mut x_offset = 0.0f32;
         let mut match_parent_count = 0usize;
+        let mut total_weight = 0.0f32;
 
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                total_weight += weight;
             } else {
                 let w = self.get_attr_px(child, "width").unwrap_or(80.0);
                 x_offset += w;
@@ -1046,6 +1123,8 @@ impl TabControl {
         for child in &layout.children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
@@ -1179,10 +1258,25 @@ impl TabControl {
             }
         } else if template.tag == "VLayout" {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let mut total_weight = 0.0f32;
+            let mut fixed_height = 0.0f32;
+            let mut match_parent_h_count = 0usize;
+            for child in &template.children {
+                if self.is_match_parent(child, "height") {
+                    match_parent_h_count += 1;
+                } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                    total_weight += w;
+                } else {
+                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                }
+            }
+            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
                 let child_h = if self.is_match_parent(child, "height") {
                     height
+                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
                 } else {
                     self.get_attr_px(child, "height").unwrap_or(height)
                 };

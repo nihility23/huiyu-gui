@@ -738,6 +738,10 @@ impl Tree {
         self.hovered_row_index
     }
 
+    pub fn clear_hover(&mut self) {
+        self.hovered_row_index = None;
+    }
+
     /// 从 Box<dyn Any> 列表设置树的数据（用于 set_tree_data_any 内部调用）
     /// 注意：此方法尝试 downcast 为具体类型以正确提取子节点
     /// 如果 downcast 失败，则使用 AnyTreeItemData 包装（子节点为空）
@@ -1082,6 +1086,13 @@ impl Tree {
         matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
     }
 
+    fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Weight(n) => Some(*n as f32),
+            _ => None,
+        })
+    }
+
     /// 解析模板文本中的变量插值：
     /// - $index / {{index}} → 当前项索引
     /// - $key / {{key}} → 当前节点 key
@@ -1141,10 +1152,13 @@ impl Tree {
         let mut positions = Vec::new();
         let mut x_offset = 0.0f32;
         let mut match_parent_count = 0usize;
+        let mut total_weight = 0.0f32;
 
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                total_weight += weight;
             } else {
                 let w = self.get_attr_px(child, "width").unwrap_or(80.0);
                 x_offset += w;
@@ -1162,6 +1176,8 @@ impl Tree {
         for child in &layout.children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
@@ -1176,6 +1192,7 @@ impl Tree {
         }
         positions
     }
+
 
     // ========== 模板渲染方法 ==========
 

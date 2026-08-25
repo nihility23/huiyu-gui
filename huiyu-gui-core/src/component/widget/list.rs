@@ -281,6 +281,13 @@ impl List {
         matches!(component.attributes.get(key), Some(AttrValue::WrapContent))
     }
 
+    fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Weight(n) => Some(*n as f32),
+            _ => None,
+        })
+    }
+
     pub fn set_item_layout_template(&mut self, template: Component) {
         self.item_layout_template = Some(template);
     }
@@ -301,6 +308,12 @@ impl List {
         // 替换索引变量
         result = result.replace("$index", &index.to_string());
         result = result.replace("{{index}}", &index.to_string());
+        // 替换显示值变量
+        if !self.data.is_empty() && index < self.data.len() {
+            let display = self.data[index].display_value();
+            result = result.replace("$name", &display);
+            result = result.replace("{{name}}", &display);
+        }
         // 替换数据字段 {{field_name}}
         if !self.data.is_empty() {
             result = Self::resolve_field_vars(&result, index, &self.data);
@@ -358,11 +371,14 @@ impl List {
         let total_width = self.width;
         let mut x_offset = 0.0f32;
         let mut match_parent_count = 0usize;
+        let mut total_weight = 0.0f32;
 
-        // 第一遍：统计固定宽度和match_parent数量
+        // 第一遍：统计固定宽度、match_parent数量和weight总和
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                total_weight += weight;
             } else {
                 let w = self.get_attr_px(child, "width").unwrap_or(80.0);
                 x_offset += w;
@@ -380,10 +396,12 @@ impl List {
         // 第二遍：计算每个子组件的位置
         let mut x_offset = 0.0f32;
         for child in &layout.children {
-            let (w, h) = if self.is_match_parent(child, "width") {
-                (match_parent_width, item_height)
+            let w = if self.is_match_parent(child, "width") {
+                match_parent_width
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                (self.get_attr_px(child, "width").unwrap_or(80.0), item_height)
+                self.get_attr_px(child, "width").unwrap_or(80.0)
             };
 
             let h = if self.is_match_parent(child, "height") {
@@ -397,6 +415,7 @@ impl List {
         }
         positions
     }
+
 
     fn render_hlayout_item(&self, render: &mut dyn Render, layout: &Component, item_y: f32, index: usize) {
         let item_height = self.get_attr_px(layout, "height").unwrap_or(self.item_height);
@@ -931,5 +950,10 @@ impl Hoverable for List {
 impl List {
     pub fn get_hovered_index(&self) -> Option<usize> {
         self.hovered_index
+    }
+
+    /// 清除悬停状态
+    pub fn clear_hover(&mut self) {
+        self.hovered_index = None;
     }
 }

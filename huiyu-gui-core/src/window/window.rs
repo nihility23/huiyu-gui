@@ -134,6 +134,9 @@ pub struct Window{
     pub view_id: Option<ViewId>,
     /// 缩放因子（DPI 缩放）
     pub scale_factor: f32,
+    /// 是否需要全量重绘（首次创建、resize、DPI 变化等场景置位，
+    /// 由 RedrawRequested 消费后清零，避免每帧走昂贵的全量重建路径）
+    pub needs_full_redraw: bool,
 }
 
 impl Window {
@@ -168,6 +171,8 @@ impl Window {
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
         }
         self.present();
+        // 全量重绘完成，后续 OS 自发重绘请求走增量脏渲染路径
+        self.needs_full_redraw = false;
     }
 
     /// 呈现渲染缓冲区到屏幕
