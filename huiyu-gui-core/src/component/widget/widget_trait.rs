@@ -1468,6 +1468,14 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
+                    // TabControl 滚动条 thumb 拖拽
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        if tab.is_thumb_dragging {
+                            any_dragging = true;
+                            tab.handle_thumb_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
                 }
             }
             // 如果拖拽已结束，清除缓存
@@ -1541,6 +1549,15 @@ impl WidgetRegistry {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
                         splitter.handle_mouse_move(x, y);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.is_thumb_dragging {
+                        any_dragging = true;
+                        tab.handle_thumb_drag(y);
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
                     }
@@ -2280,8 +2297,9 @@ impl WidgetRegistry {
                     let (wx, wy) = (tab.x, tab.y + tab.tab_height);
                     let (ww, wh) = (tab.width, tab.height - tab.tab_height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        tab.handle_scroll(-delta_y * 30.0);
-                        self.dirty_widgets.insert(*id);
+                        if tab.handle_content_wheel(x, y, delta_y) {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {

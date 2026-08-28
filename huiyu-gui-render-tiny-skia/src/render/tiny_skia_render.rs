@@ -49,6 +49,11 @@ pub struct TinySkiaRender {
     clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
+    /// 裁剪 Mask 缓存（避免每次带 clip 绘制分配全屏 mask 内存）
+    clip_mask: Mutex<Option<tiny_skia::Mask>>,
+    /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
+    /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
+    text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
 }
 
 impl TinySkiaRender {
@@ -83,6 +88,8 @@ impl TinySkiaRender {
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
             clip_stack: RwLock::new(vec![]),
             saved_background: RwLock::new(None),
+            clip_mask: Mutex::new(None),
+            text_width_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -526,7 +533,13 @@ impl TinySkiaRender {
                 cw,
                 ch
             ) {
-                let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                // 复用缓存的 Mask，避免每次带 clip 的绘制都分配全屏 mask 内存
+                let mut mask = if let Some(m) = self.clip_mask.lock().unwrap().take() {
+                    m
+                } else {
+                    tiny_skia::Mask::new(self.width, self.height).unwrap()
+                };
+                mask.clear();
                 let clip_path = PathBuilder::from_rect(tiny_rect);
                 mask.fill_path(
                     &clip_path,
@@ -547,6 +560,11 @@ impl TinySkiaRender {
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
+        }
+
+        // 归还 mask 到缓存，避免下次重复分配全屏内存
+        if let Some(mask) = clip {
+            *self.clip_mask.lock().unwrap() = Some(mask);
         }
     }
 
@@ -732,10 +750,19 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             *pixmap = Pixmap::new(width, height).unwrap();
         }
+        // 尺寸变化，丢弃旧尺寸的 mask 缓存
+        *self.clip_mask.lock().unwrap() = None;
+        // DPI/尺寸变化时文本宽度缓存失效
+        self.text_width_cache.lock().unwrap().clear();
     }
 
     fn set_scale_factor(&mut self, scale_factor: f32) {
+        let changed = (self.scale_factor - scale_factor).abs() > 1e-6;
         self.scale_factor = scale_factor;
+        if changed {
+            // scale_factor 变化时文本宽度缓存失效
+            self.text_width_cache.lock().unwrap().clear();
+        }
     }
 
     fn clear(&mut self) {
@@ -805,7 +832,14 @@ impl Render for TinySkiaRender {
     }
 
     /// 计算文本宽度（返回逻辑像素值）
+    /// 使用缓存避免每次都做完整的 cosmic-text shaping（HarfBuzz 复杂文字布局，极昂贵）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
+        // 缓存命中检查
+        let cache_key = (text.to_string(), font_size.to_bits());
+        if let Some(&w) = self.text_width_cache.lock().unwrap().get(&cache_key) {
+            return w;
+        }
+
         // font_size是逻辑像素，需要转为物理像素给cosmic-text
         let physical_font_size = font_size * self.scale_factor;
         let line_height = physical_font_size * 1.2;
@@ -829,7 +863,10 @@ impl Render for TinySkiaRender {
         }
         // 返回逻辑像素宽度
         let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
-        logical_width / self.scale_factor
+        let result = logical_width / self.scale_factor;
+        // 写入缓存
+        self.text_width_cache.lock().unwrap().insert(cache_key, result);
+        result
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {

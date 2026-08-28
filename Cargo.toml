@@ -18,6 +18,18 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# dev 模式默认 opt-level=0 导致渲染热路径（像素拷贝、字体 shaping、矢量光栅化）
+# 完全未优化，大屏高分下极卡。启用 opt-level=2 并对依赖库加速优化，
+# 仅牺牲少量重编译时间换取显著渲染性能提升。
+[profile.dev]
+opt-level = 2
+debug = 1
+
+# 依赖库（tiny-skia/cosmic-text/rayon 等）在 dev 下也走 release 优化，
+# 这些库重编译频率低，优化它们不影响日常迭代速度但大幅提升运行性能。
+[profile.dev.package."*"]
+opt-level = 3
+
 
 [workspace.package]
 version = "0.1.0"
