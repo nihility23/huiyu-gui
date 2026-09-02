@@ -762,6 +762,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -785,6 +790,11 @@ impl WidgetRegistry {
                     }
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.tick_cursor() {
                         changed = true;
                         self.dirty_widgets.insert(*id);
                     }
@@ -860,6 +870,11 @@ impl WidgetRegistry {
                     }
                     // 清除 Tab 内部 Input/TextArea 的焦点
                     if tab.clear_input_focus() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.clear_input_focus() {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -1287,6 +1302,19 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        // ScrollView handling: 转发点击到内容组件
+                        if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                            if scroll.is_inside(x, y) {
+                                if let Some(handler_name) = scroll.handle_content_click(x, y) {
+                                    self.dirty_widgets.insert(*id);
+                                    if !handler_name.is_empty() {
+                                        let mut event = Event::new(EventType::Click, *id)
+                                            .with_value(handler_name);
+                                        events.push(event);
+                                    }
+                                }
+                            }
+                        }
                         // Dialog handling
                         if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                             if dialog.is_visible {
@@ -1394,6 +1422,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_mouse_release() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         events
@@ -1468,11 +1502,11 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
-                    // TabControl 滚动条 thumb 拖拽
-                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                        if tab.is_thumb_dragging {
+                    // ScrollView: 滑块拖拽
+                    if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        if scroll.is_thumb_dragging {
                             any_dragging = true;
-                            tab.handle_thumb_drag(y);
+                            scroll.handle_thumb_drag(y);
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
@@ -1553,11 +1587,11 @@ impl WidgetRegistry {
                         self.dragging_widget_id = Some(*id);
                     }
                 }
-
-                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.is_thumb_dragging {
+                // ScrollView: 滑块拖拽
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.is_thumb_dragging {
                         any_dragging = true;
-                        tab.handle_thumb_drag(y);
+                        scroll.handle_thumb_drag(y);
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
                     }
@@ -1959,6 +1993,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // ScrollView: 转发鼠标移动到内容组件（hover + 拖拽中的 Splitter/Slider）
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_content_mouse_move(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_move(x, y);
                 }
@@ -2038,6 +2078,13 @@ impl WidgetRegistry {
                     if tab.handle_char_input(c) {
                         self.dirty_widgets.insert(*id);
                         // 获取内容组件的值作为事件值
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // ScrollView: 转发字符输入到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_char_input(c) {
+                        self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
                     }
                 }
@@ -2233,6 +2280,13 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Input, *id));
                     }
                 }
+                // ScrollView: 转发按键事件到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_key_event(key) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
                 // Table: 编辑模式下的键盘处理
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
@@ -2267,6 +2321,10 @@ impl WidgetRegistry {
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     tab.update_scroll_offsets(render);
                 }
+                // ScrollView: 转发滚动偏移更新到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.update_scroll_offsets(render);
+                }
             }
         }
     }
@@ -2297,9 +2355,17 @@ impl WidgetRegistry {
                     let (wx, wy) = (tab.x, tab.y + tab.tab_height);
                     let (ww, wh) = (tab.width, tab.height - tab.tab_height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        if tab.handle_content_wheel(x, y, delta_y) {
-                            self.dirty_widgets.insert(*id);
-                        }
+                        tab.handle_scroll(-delta_y * 30.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    let (wx, wy) = (scroll.x, scroll.y);
+                    let (ww, wh) = (scroll.width, scroll.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        // 优先转发给内部可滚动组件，否则自身滚动
+                        scroll.handle_content_wheel(x, y, -delta_y * 30.0);
+                        self.dirty_widgets.insert(*id);
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -2351,6 +2417,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // ScrollView: 转发 IME 预编辑到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(ref t) = text {
+                        if scroll.handle_ime_preedit(t) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2380,6 +2454,13 @@ impl WidgetRegistry {
                 // TabControl: 转发 IME 提交到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.handle_ime_commit(text) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Input, *id));
+                    }
+                }
+                // ScrollView: 转发 IME 提交到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_ime_commit(text) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
                     }
@@ -2483,6 +2564,20 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // 也在 ScrollView 的缓存 widget 中查找
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_data_boxed(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         false
@@ -2520,9 +2615,21 @@ impl WidgetRegistry {
                                 let was_empty = tree.root_count() == 0;
                                 tree.set_data_any(items);
                                 self.needs_full_render = true;
-                                if was_empty && tree.root_count() > 0 {
-                                    // Tree 从无数据变为有数据时，需要全量渲染
-                                }
+                                let _ = was_empty;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // 也在 ScrollView 的缓存 widget 中查找
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_any(items);
+                                self.needs_full_render = true;
                                 return true;
                             }
                         }
@@ -2573,6 +2680,21 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // 也在 ScrollView 的缓存 widget 中查找
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                tracing::debug!("[TREE_DATA] Set on Tree in ScrollView, root_count={}", tree.root_count());
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         tracing::debug!("[TREE_DATA] Could not find widget_id={} in any TabControl", widget_id);
@@ -2603,6 +2725,20 @@ impl WidgetRegistry {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
                     if let Some(inner_widget) = tab.find_widget_by_id(id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                                table.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // 也在 ScrollView 的缓存 widget 中查找
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -4232,6 +4368,41 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
                 layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
             Some(Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)))
+        }
+        "ScrollView" => {
+            use huiyu_gui_ui::tree::tokenizer::Component as Cmp;
+            let mut scroll = crate::component::widget::scrollview::ScrollView::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                scroll.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                scroll.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                scroll.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                scroll.border_radius = border_radius;
+            }
+
+            // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），
+            // 复用 ScrollView 内部的 VLayout 布局机制进行垂直堆叠
+            if !component.children.is_empty() {
+                let space = get_attr_float(component, "space").unwrap_or(0.0);
+                let mut vlayout = Cmp::new("VLayout".to_string());
+                vlayout.children = component.children.clone();
+                if space > 0.0 {
+                    vlayout.attributes.insert("space".to_string(), AttrValue::Number(space, None));
+                }
+                scroll.set_content_template(Some(vlayout));
+            }
+
+            tracing::debug!("Created ScrollView at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(scroll) as Box<dyn Widget>)))
         }
         "Canvas" => {
             let mut canvas = crate::component::widget::canvas::Canvas::new(

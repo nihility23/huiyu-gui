@@ -197,304 +197,167 @@ Window {
             style: solid
         }
 
-        # Tab area
-        Tab {
+        # Scroll area: all component sections stacked vertically, scroll when too tall
+        ScrollView {
             width: match_parent
             height: 0
             weight: 1
-            TabPage {
-                title: "Collapse"
-                Collapse {
-                    width: match_parent
-                    height: match_parent
-                    mode: accordion
-                    CollapseItem {
-                        title: "Panel 1 - Introduction"
-                        content: "This is the content of panel 1. It demonstrates the collapse component."
-                        expanded: true
-                    }
-                    CollapseItem {
-                        title: "Panel 2 - Features"
-                        content: "Supports accordion mode and multiple mode. With arrow indicators."
-                    }
-                    CollapseItem {
-                        title: "Panel 3 - Usage"
-                        content: "Click the header to expand or collapse the panel."
-                    }
+            space: 16px
+
+            # Section: Collapse
+            Collapse {
+                width: match_parent
+                mode: accordion
+                CollapseItem {
+                    title: "Panel 1 - Introduction"
+                    content: "This is the content of panel 1. It demonstrates the collapse component."
+                    expanded: true
+                }
+                CollapseItem {
+                    title: "Panel 2 - Features"
+                    content: "Supports accordion mode and multiple mode. With arrow indicators."
+                }
+                CollapseItem {
+                    title: "Panel 3 - Usage"
+                    content: "Click the header to expand or collapse the panel."
                 }
             }
-            TabPage {
-                title: "List"
-                VLayout {
+
+            # Section: List
+            VLayout {
+                width: match_parent
+                space: 4px
+                Label {
+                    text: "List Component"
+                    font-size: 14px
+                    color: #9095a2
+                    height: 24px
                     width: match_parent
-                    height: match_parent
-                    space: 4px
-                    Label {
-                        text: "List Component"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 24px
-                        width: match_parent
-                    }
-                    List {
-                        width: match_parent
-                        height: 0
-                        weight: 1
-                        data: {{data}}
-                        ListItemLayout {
-                            HLayout {
-                                height: 40px
-                                width: match_parent
-                                space: 8px
-                                Label {
-                                    text: $index
-                                    height: match_parent
-                                    width: 30px
-                                    color: #9095a2
-                                    h-align: center
-                                    v-align: center
-                                }
-                                Label {
-                                    text: $name
-                                    height: match_parent
-                                    width: 0
-                                    weight: 1
-                                    v-align: center
-                                }
-                                Button {
-                                    text: "View"
-                                    height: 28px
-                                    width: 60px
-                                    @click: "click_list_item"
-                                }
+                }
+                List {
+                    width: match_parent
+                    height: 260px
+                    data: {{data}}
+                    ListItemLayout {
+                        HLayout {
+                            height: 40px
+                            width: match_parent
+                            space: 8px
+                            Label {
+                                text: $index
+                                height: match_parent
+                                width: 30px
+                                color: #9095a2
+                                h-align: center
+                                v-align: center
+                            }
+                            Label {
+                                text: $name
+                                height: match_parent
+                                width: 0
+                                weight: 1
+                                v-align: center
+                            }
+                            Button {
+                                text: "View"
+                                height: 28px
+                                width: 60px
+                                @click: "click_list_item"
                             }
                         }
                     }
                 }
             }
-            TabPage {
-                title: "Tree"
-                VLayout {
+
+            # Section: Tree
+            VLayout {
+                width: match_parent
+                space: 4px
+                Label {
+                    text: "Tree Component (Checkable)"
+                    font-size: 14px
+                    color: #9095a2
+                    height: 24px
                     width: match_parent
-                    height: match_parent
-                    space: 4px
-                    Label {
-                        text: "Tree Component (Checkable)"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 24px
-                        width: match_parent
-                    }
-                    Tree {
-                        width: match_parent
-                        height: 0
-                        weight: 1
-                        checkable: true
-                        data: {{tree_data}}
-                        @click: "click_tree_item"
-                    }
+                }
+                Tree {
+                    width: match_parent
+                    height: 220px
+                    checkable: true
+                    data: {{tree_data}}
+                    @click: "click_tree_item"
                 }
             }
-            TabPage {
-                title: "Notification"
-                VLayout {
+
+            # Section: Notification
+            VLayout {
+                width: match_parent
+                space: 8px
+                HLayout {
                     width: match_parent
-                    height: match_parent
+                    height: wrap_content
                     space: 8px
-                    HLayout {
-                        width: match_parent
-                        height: wrap_content
-                        space: 8px
-                        Button {
-                            text: "Info"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_info"
-                        }
-                        Button {
-                            text: "Warning"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_warning"
-                        }
-                        Button {
-                            text: "Error"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_error"
-                        }
-                        Button {
-                            text: "Success"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_success"
-                        }
+                    Button {
+                        text: "Info"
+                        width: 80px
+                        height: 36px
+                        @click: "notify_info"
+                    }
+                    Button {
+                        text: "Warning"
+                        width: 80px
+                        height: 36px
+                        @click: "notify_warning"
+                    }
+                    Button {
+                        text: "Error"
+                        width: 80px
+                        height: 36px
+                        @click: "notify_error"
+                    }
+                    Button {
+                        text: "Success"
+                        width: 80px
+                        height: 36px
+                        @click: "notify_success"
                     }
                 }
             }
-            TabPage {
-                title: "Splitter"
-                Splitter {
-                    width: match_parent
-                    height: match_parent
-                    split-ratio: 0.5
-                    orientation: horizontal
-                }
+
+            # Section: Splitter
+            Splitter {
+                width: match_parent
+                height: 160px
+                split-ratio: 0.5
+                orientation: horizontal
             }
-            TabPage {
-                title: "Calendar"
-                VLayout {
-                    width: match_parent
-                    height: match_parent
-                    space: 8px
-                    Calendar {
-                        width: 300px
-                        height: 280px
-                    }
-                }
+
+            # Section: Calendar
+            Calendar {
+                width: 300px
+                height: 280px
             }
-            TabPage {
-                title: "Scroll"
-                VLayout {
-                    width: match_parent
-                    height: match_parent
-                    space: 4px
-                    Label {
-                        text: "Scroll Demo Row 01 - wheel / thumb drag / track click"
-                        font-size: 14px
-                        color: #e0e0e0
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 02"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 03"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 04"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 05"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 06"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 07"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 08"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 09"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 10"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 11"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 12"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 13"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 14"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 15"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
-                    Label {
-                        text: "Scroll Demo Row 16 - end of tall page"
-                        font-size: 14px
-                        color: #9095a2
-                        height: 44px
-                        width: match_parent
-                    }
+
+            # Section: Table
+            Table {
+                width: match_parent
+                height: 240px
+                Column {
+                    field: "name"
+                    title: "Name"
+                    width: 150
                 }
-            }
-            TabPage {
-                title: "Table"
-                Table {
-                    width: match_parent
-                    height: match_parent
-                    Column {
-                        field: "name"
-                        title: "Name"
-                        width: 150
-                    }
-                    Column {
-                        field: "age"
-                        title: "Age"
-                        width: 80
-                    }
-                    Column {
-                        field: "city"
-                        title: "City"
-                        width: 200
-                    }
-                    data: {{table_data}}
+                Column {
+                    field: "age"
+                    title: "Age"
+                    width: 80
                 }
+                Column {
+                    field: "city"
+                    title: "City"
+                    width: 200
+                }
+                data: {{table_data}}
             }
         }
 

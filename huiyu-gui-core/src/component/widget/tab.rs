@@ -15,7 +15,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr};
 use crate::operation::hoverable::Hoverable;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -124,28 +124,8 @@ pub struct TabControl {
     pub border_radius: f32,
     /// 内容区域滚动偏移
     pub scroll_offset: f32,
-    /// 内容实际高度（用于判断是否需要滚动条，渲染时更新）
-    pub content_total_height: Cell<f32>,
-    /// 是否正在拖拽滚动条 thumb
-    pub is_thumb_dragging: bool,
-    /// 拖拽 thumb 时鼠标相对 thumb 顶部的偏移
-    thumb_drag_grab_offset: f32,
-}
-
-/// 滚动条几何信息
-struct ScrollbarGeom {
-    /// 轨道顶部 y
-    track_y: f32,
-    /// 轨道高度
-    track_h: f32,
-    /// thumb 高度
-    thumb_h: f32,
-    /// thumb 顶部 y
-    thumb_y: f32,
-    /// thumb 可移动范围（轨道高度 - thumb 高度）
-    track_range: f32,
-    /// 最大滚动偏移
-    max_scroll: f32,
+    /// 内容实际高度（用于判断是否需要滚动条）
+    pub content_total_height: f32,
 }
 
 impl TabControl {
@@ -164,9 +144,7 @@ impl TabControl {
             border_width: None,
             border_radius: 0.0,
             scroll_offset: 0.0,
-            content_total_height: Cell::new(0.0),
-            is_thumb_dragging: false,
-            thumb_drag_grab_offset: 0.0,
+            content_total_height: 0.0,
         }
     }
 
@@ -192,8 +170,6 @@ impl TabControl {
     pub fn select_page(&mut self, index: usize) {
         if index < self.pages.borrow().len() && index != self.selected_index {
             self.selected_index = index;
-            // 切换页面时重置滚动偏移（不同页面内容高度不同）
-            self.scroll_offset = 0.0;
         }
     }
 
@@ -232,8 +208,6 @@ impl TabControl {
     pub fn handle_mouse_release(&mut self) -> bool {
         let was_pressed = self.is_pressed;
         self.is_pressed = false;
-        let was_thumb_dragging = self.is_thumb_dragging;
-        self.is_thumb_dragging = false;
 
         let mut any_released = false;
 
@@ -259,7 +233,7 @@ impl TabControl {
             }
         }
 
-        was_pressed || was_thumb_dragging || any_released
+        was_pressed || any_released
     }
 
     /// 转发字符输入到内容组件（Input/TextArea 等）
@@ -838,23 +812,6 @@ impl TabControl {
             return None;
         }
 
-        // 滚动条命中优先：thumb 按下开始拖拽 / 点击轨道空白处跳转
-        if let Some(geom) = self.scrollbar_geometry() {
-            let sb_x = self.x + self.width - 8.0;
-            if mx >= sb_x && mx <= sb_x + 6.0 && my >= geom.track_y && my <= geom.track_y + geom.track_h {
-                if my >= geom.thumb_y && my <= geom.thumb_y + geom.thumb_h {
-                    // 按下 thumb 开始拖拽
-                    self.is_thumb_dragging = true;
-                    self.thumb_drag_grab_offset = my - geom.thumb_y;
-                } else {
-                    // 点击轨道空白处：thumb 中心跳到点击位置
-                    let target = (my - geom.track_y - geom.thumb_h / 2.0).clamp(0.0, geom.track_range);
-                    self.scroll_offset = target / geom.track_range * geom.max_scroll;
-                }
-                return Some(String::new());
-            }
-        }
-
         self.ensure_content_widgets();
 
         if self.selected_index >= self.pages.borrow().len() {
@@ -1087,92 +1044,8 @@ impl TabControl {
     /// 处理滚动
     pub fn handle_scroll(&mut self, delta: f32) {
         let content_h = self.height - self.tab_height;
-        let max_scroll = (self.content_total_height.get() - content_h).max(0.0);
+        let max_scroll = (self.content_total_height - content_h).max(0.0);
         self.scroll_offset = (self.scroll_offset + delta).clamp(0.0, max_scroll);
-    }
-
-    /// 计算滚动条几何信息（内容不溢出时返回 None）
-    fn scrollbar_geometry(&self) -> Option<ScrollbarGeom> {
-        let content_y = self.y + self.tab_height;
-        let content_h = self.height - self.tab_height;
-        let total = self.content_total_height.get();
-        if total <= content_h || content_h <= 0.0 {
-            return None;
-        }
-        let max_scroll = total - content_h;
-        let track_h = content_h - 4.0;
-        let thumb_h = (content_h / total * track_h).max(20.0);
-        let track_range = track_h - thumb_h;
-        if track_range <= 0.0 || max_scroll <= 0.0 {
-            return None;
-        }
-        let track_y = content_y + 2.0;
-        let thumb_y = track_y + (self.scroll_offset / max_scroll) * track_range;
-        Some(ScrollbarGeom { track_y, track_h, thumb_h, thumb_y, track_range, max_scroll })
-    }
-
-    /// 处理内容区域滚轮：优先让内部可滚动组件（List/Tree/Table/TextArea）消费，
-    /// 内部组件无法继续滚动时滚动 Tab 内容本身。
-    /// 返回 true 表示有滚动变化需要重绘。
-    pub fn handle_content_wheel(&mut self, mx: f32, my: f32, delta_y: f32) -> bool {
-        if self.forward_wheel_to_inner(mx, my, delta_y) {
-            return true;
-        }
-        let old = self.scroll_offset;
-        self.handle_scroll(-delta_y * 30.0);
-        (self.scroll_offset - old).abs() > 0.01
-    }
-
-    /// 将滚轮转发给鼠标下方的内部可滚动组件
-    /// 返回 true 表示内部组件消费了滚轮（产生了实际滚动）
-    fn forward_wheel_to_inner(&mut self, mx: f32, my: f32, delta_y: f32) -> bool {
-        if self.selected_index >= self.pages.borrow().len() {
-            return false;
-        }
-        self.ensure_content_widgets();
-        let adjusted_y = my + self.scroll_offset;
-        let interactive = self.find_interactive_widgets();
-        for widget_ptr in &interactive {
-            if let Ok(mut w) = widget_ptr.lock() {
-                let (wx, wy) = w.get_position();
-                let (ww, wh) = w.get_size();
-                if !(mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh) {
-                    continue;
-                }
-                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    let before = list.scroll_offset;
-                    list.scroll_by(delta_y);
-                    return (list.scroll_offset - before).abs() > 0.01;
-                }
-                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    let before = tree.scroll_offset;
-                    tree.scroll_by(delta_y);
-                    return (tree.scroll_offset - before).abs() > 0.01;
-                }
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    let before = table.scroll_offset_y;
-                    table.scroll_by(-delta_y * 30.0);
-                    return (table.scroll_offset_y - before).abs() > 0.01;
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    let before = textarea.scroll_y;
-                    textarea.scroll_y = (textarea.scroll_y - delta_y * 30.0).max(0.0);
-                    return (textarea.scroll_y - before).abs() > 0.01;
-                }
-            }
-        }
-        false
-    }
-
-    /// 拖拽滚动条 thumb
-    pub fn handle_thumb_drag(&mut self, my: f32) {
-        if !self.is_thumb_dragging {
-            return;
-        }
-        if let Some(geom) = self.scrollbar_geometry() {
-            let target = (my - self.thumb_drag_grab_offset - geom.track_y).clamp(0.0, geom.track_range);
-            self.scroll_offset = target / geom.track_range * geom.max_scroll;
-        }
     }
 
     /// 获取选中标签页的克隆数据（用于事件回调）
@@ -1342,10 +1215,8 @@ impl TabControl {
         if self.selected_index >= pages.len() {
             return;
         }
-        let mut max_bottom = content_y;
         if let Some(ref layout) = pages[self.selected_index].cached_layout {
             for &(x, y, w, h, comp_id) in &layout.positions {
-                max_bottom = max_bottom.max(y + h);
                 // 通过 comp_id 查找缓存 widget
                 if let Some(widget_ptr) = pages[self.selected_index].cached_widget_map.get(&comp_id) {
                     if let Ok(mut widget) = widget_ptr.lock() {
@@ -1356,25 +1227,19 @@ impl TabControl {
                             widget.set_position(x, y);
                             widget.set_size(w, h);
                         }
-                        // 应用滚动偏移渲染（渲染后恢复，保持逻辑坐标不变）
-                        let (_, wy_now) = widget.get_position();
-                        widget.set_position(x, wy_now - self.scroll_offset);
                         widget.render(render);
-                        widget.set_position(x, wy_now);
                     }
                 } else {
                     // 没有缓存 widget，使用 render_child_component 回退
                     // 需要从模板中找到对应 component
                     if let Some(comp) = self.find_component_by_id(template, comp_id) {
                         drop(pages);
-                        self.render_child_component(render, comp, x, y - self.scroll_offset, w, h);
+                        self.render_child_component(render, comp, x, y, w, h);
                         return;
                     }
                 }
             }
         }
-        // 更新内容实际高度（底部留 8px padding）
-        self.content_total_height.set(max_bottom - content_y + 8.0);
     }
 
     /// 计算模板中所有叶子组件的布局位置
@@ -1714,26 +1579,20 @@ impl Widget for TabControl {
 
             match info {
                 ContentInfo::Widgets(widgets) => {
-                    let mut max_bottom = content_y;
                     for widget_ptr in &widgets {
                         if let Ok(mut w) = widget_ptr.lock() {
-                            let (wx, wy) = w.get_position();
-                            let (_, wh) = w.get_size();
-                            max_bottom = max_bottom.max(wy + wh);
                             // 应用滚动偏移
+                            let (wx, wy) = w.get_position();
                             w.set_position(wx, wy - self.scroll_offset);
                             w.render(render);
                             w.set_position(wx, wy);
                         }
                     }
-                    // 更新内容实际高度（底部留 8px padding）
-                    self.content_total_height.set(max_bottom - content_y + 8.0);
                 }
                 ContentInfo::Template(template) => {
                     self.render_template_content(render, &template, content_y, content_h);
                 }
                 ContentInfo::Title(title) => {
-                    self.content_total_height.set(0.0);
                     let content_text = Text::new((self.x + 16.0) as i32, (content_y + 16.0) as i32, title)
                         .with_font(Font::new(theme.font_family.clone(), 14.0));
                     render.draw_shape(Shape::Text(ShapeAttr(content_text,
@@ -1745,24 +1604,23 @@ impl Widget for TabControl {
             render.pop_clip();
 
             // 绘制滚动条
-            if let Some(geom) = self.scrollbar_geometry() {
+            if self.content_total_height > content_h {
                 let scrollbar_width = 6.0;
                 let scrollbar_x = self.x + self.width - scrollbar_width - 2.0;
+                let scrollbar_track_h = content_h - 4.0;
+                let scrollbar_thumb_h = (content_h / self.content_total_height * scrollbar_track_h).max(20.0);
+                let max_scroll = self.content_total_height - content_h;
+                let scrollbar_thumb_y = content_y + 2.0 + (self.scroll_offset / max_scroll * (scrollbar_track_h - scrollbar_thumb_h));
 
                 // 滚动条轨道
-                let track_rect = Rectangle::new(scrollbar_x as i32, geom.track_y as i32, scrollbar_width as i32, geom.track_h as i32);
+                let track_rect = Rectangle::new(scrollbar_x as i32, (content_y + 2.0) as i32, scrollbar_width as i32, scrollbar_track_h as i32);
                 render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
 
-                // 滚动条滑块（拖拽时高亮）
-                let thumb_color = if self.is_thumb_dragging {
-                    Color::rgb(150, 150, 160)
-                } else {
-                    Color::rgb(120, 120, 130)
-                };
-                let thumb_rect = Rectangle::new(scrollbar_x as i32, geom.thumb_y as i32, scrollbar_width as i32, geom.thumb_h as i32);
+                // 滚动条滑块
+                let thumb_rect = Rectangle::new(scrollbar_x as i32, scrollbar_thumb_y as i32, scrollbar_width as i32, scrollbar_thumb_h as i32);
                 render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(thumb_color))))));
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
             }
         }
     }

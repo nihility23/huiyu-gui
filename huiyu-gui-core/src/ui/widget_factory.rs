@@ -1410,7 +1410,12 @@ impl WidgetFactory {
                 }
             }
             
-            if !component.children.is_empty() && !layout.children.is_empty() {
+            if component.tag == "ScrollView" {
+                // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
+                if !component.children.is_empty() {
+                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                }
+            } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
             }
 
@@ -1460,6 +1465,40 @@ impl WidgetFactory {
         }
     }
 
+    /// 递归注册 ScrollView 内部子组件的绑定信息
+    /// ScrollView 的子组件由其内部模板延迟创建（CachedWidget），不走 WidgetRegistry，
+    /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标
+    fn register_scrollview_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+    ) {
+        for component in components {
+            // 跳过不需要处理的标签
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+                continue;
+            }
+
+            // 注册绑定
+            for (attr_name, attr_value) in &component.attributes {
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                    }
+                }
+            }
+
+            // 递归处理子组件
+            if !component.children.is_empty() {
+                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+            }
+        }
+    }
+
     fn render_widgets_recursive(
         render: &mut dyn Render,
         components: &[Component],
@@ -1487,7 +1526,10 @@ impl WidgetFactory {
                 Self::render_layout_component(render, component, layout);
             }
 
-            if !component.children.is_empty() && !layout.children.is_empty() {
+            if component.tag == "ScrollView" {
+                // ScrollView 内部自行渲染其 content template 子组件，避免双重渲染
+                // （不在此处递归渲染子组件）
+            } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }

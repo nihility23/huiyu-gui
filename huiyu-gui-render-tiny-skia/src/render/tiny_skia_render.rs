@@ -54,7 +54,23 @@ pub struct TinySkiaRender {
     /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
+    /// 文本光栅化位图缓存：(文本内容, 字号 bits, 颜色 u32) → 已光栅化的 RGBA8 位图
+    /// 滚动时同一行文本只是 y 坐标变化，字形位图完全相同，命中缓存可直接 blit，
+    /// 跳过 font_system/shaping/swash 等极昂贵的逐字形光栅化过程，显著提升滚动流畅度。
+    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32), CachedTextBitmap>>,
 }
+
+/// 缓存的单行文本光栅化结果（物理像素 RGBA8，premultiplied 前的普通 RGBA）
+struct CachedTextBitmap {
+    w: u32,
+    h: u32,
+    /// 行内像素数据，长度 = w * h * 4
+    data: Vec<u8>,
+}
+
+/// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
+/// 避免最后一个字或字符边缘被裁切。光栅化与 blit 必须共用同一值（blit 时目标坐标减 PAD）。
+const TEXT_CACHE_PAD: i32 = 8;
 
 impl TinySkiaRender {
     /// 创建新的 TinySkia 渲染器实例
@@ -90,6 +106,7 @@ impl TinySkiaRender {
             saved_background: RwLock::new(None),
             clip_mask: Mutex::new(None),
             text_width_cache: Mutex::new(std::collections::HashMap::new()),
+            text_bitmap_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -430,6 +447,10 @@ impl TinySkiaRender {
             },
             None => CosmicColor::rgb(0, 0, 0),
         };
+        let color_bits = {
+            let (r, g, b, a) = color.as_rgba_tuple();
+            ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32)
+        };
 
         // 将逻辑像素的clip_rect转为物理像素
         let clip_rect = draw_attr.clip_mask.as_ref().map(|rect| {
@@ -439,7 +460,29 @@ impl TinySkiaRender {
              ((rect.get_y() + rect.get_height()) * sf) as i32)
         });
 
-        // 字体大小乘以scale_factor转为物理像素
+        // 文本位置转为物理像素
+        let physical_x = (text.x as f32 * self.scale_factor) as i32;
+        let physical_y = (text.y as f32 * self.scale_factor) as i32;
+
+        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色。必须包含字体族，否则不同组件
+        // （如 collapse 用 "Microsoft YaHei"、label 用 theme.font_family）若文本/字号/颜色
+        // 相同会复用错误的字形位图，导致 tree/collapse 等文本渲染不正确。
+        let cache_key = (
+            text.content.clone(),
+            text.font.family.clone(),
+            text.font.size.to_bits(),
+            color_bits,
+        );
+
+        // 尝试命中文本位图缓存：命中则直接 blit 缓存位图到目标位置，跳过昂贵的 shaping/光栅化
+        if let Some(cached) = self.text_bitmap_cache.lock().unwrap().get(&cache_key) {
+            self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
+            return;
+        }
+
+        // 未命中：执行真实的字形光栅化
+        // 缓存位图四周预留 TEXT_CACHE_PAD 像素，用于容纳字形的 side bearing /
+        // 上下伸部（如 g、y、p 的下沉），避免最后一个字或字符边缘被裁切。
         let physical_font_size = text.font.size * self.scale_factor;
         let line_height = physical_font_size * 1.2;
         let metrics = Metrics::new(physical_font_size, line_height);
@@ -457,64 +500,107 @@ impl TinySkiaRender {
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
-        // 文本位置转为物理像素
-        let physical_x = (text.x as f32 * self.scale_factor) as i32;
-        let physical_y = (text.y as f32 * self.scale_factor) as i32;
+        // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确物理行宽，
+        // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
+        // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
+        let mut text_line_w = 0.0f32;
+        for run in buffer.layout_runs() {
+            if run.line_w > text_line_w {
+                text_line_w = run.line_w;
+            }
+        }
 
+        // 位图尺寸 = 文本物理尺寸 + 两侧各 TEXT_CACHE_PAD 余量
+        let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let bmp_h = ((line_height.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let mut bmp_data = vec![0u8; (bmp_w * bmp_h * 4) as usize];
+
+        let mut swash_cache = self.swash_cache.lock().unwrap();
+
+        // 光栅化到 bmp_data（相对原点 (PAD,PAD)），而非直接写 pixmap。
+        // 注意：blit 时目标坐标需减去该 PAD，最终像素落点与原直接绘制路径完全一致。
+        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
+            let (cr, cg, cb, ca) = color.as_rgba_tuple();
+            if ca == 0 {
+                return;
+            }
+            let bx = x + TEXT_CACHE_PAD;
+            let by = y + TEXT_CACHE_PAD;
+            let inv_a = 255u16.saturating_sub(ca as u16);
+            for row in 0..h as i32 {
+                let py = by + row;
+                if py < 0 || py as u32 >= bmp_h {
+                    continue;
+                }
+                let row_start = (py as usize) * (bmp_w as usize);
+                for col in 0..w as i32 {
+                    let px = bx + col;
+                    if px < 0 || px as u32 >= bmp_w {
+                        continue;
+                    }
+                    let dst_idx = (row_start + px as usize) * 4;
+                    bmp_data[dst_idx]     = ((inv_a as u32 * bmp_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 1] = ((inv_a as u32 * bmp_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 2] = ((inv_a as u32 * bmp_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 3] = ((inv_a as u32 * bmp_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                }
+            }
+        });
+
+        let cached = CachedTextBitmap { w: bmp_w, h: bmp_h, data: bmp_data };
+        // 先 blit 到目标（带 clip），再存入缓存供后续复用
+        self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
+        self.text_bitmap_cache.lock().unwrap().insert(cache_key, cached);
+    }
+
+    /// 将缓存的文本位图 blit 到 pixmap 的目标物理坐标，并应用 clip 裁剪
+    fn blit_cached_text(&self, cached: &CachedTextBitmap, physical_x: i32, physical_y: i32, clip_rect: &Option<(i32, i32, i32, i32)>) {
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
         let pixmap_height = pixmap.height();
         let pixmap_data = pixmap.data_mut();
+        let bmp_w = cached.w as i32;
+        let bmp_h = cached.h as i32;
+        // 缓存内字形原点相对 (TEXT_CACHE_PAD, TEXT_CACHE_PAD)，blit 时目标坐标需减去该 padding
+        let origin_x = physical_x - TEXT_CACHE_PAD;
+        let origin_y = physical_y - TEXT_CACHE_PAD;
 
-        let mut swash_cache = self.swash_cache.lock().unwrap();
-
-        // 使用 buffer.draw() 方法进行渲染
-        // 回调签名: FnMut(x: i32, y: i32, w: u32, h: u32, color: cosmic_text::Color)
-        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
-            let base_x = physical_x + x;
-            let base_y = physical_y + y;
-            let (cr, cg, cb, ca) = color.as_rgba_tuple();
-
-            if ca == 0 {
-                return;
+        for by in 0..bmp_h {
+            let draw_y = origin_y + by;
+            if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+                continue;
             }
-
-            // 预计算整数 alpha 混合因子，避免每像素浮点除法
-            let inv_a = 255u16.saturating_sub(ca as u16);
-            let dst_data = &mut pixmap_data[..];
-
-            for row in 0..h as i32 {
-                let draw_y = base_y + row;
-                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+            if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                if draw_y < *clip_y1 || draw_y >= *clip_y2 {
                     continue;
                 }
-                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                    if draw_y < clip_y1 || draw_y >= clip_y2 {
-                        continue;
-                    }
-                }
-
-                let row_start = (draw_y as usize) * (pixmap_width as usize);
-                for col in 0..w as i32 {
-                    let draw_x = base_x + col;
-                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
-                        continue;
-                    }
-                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                        if draw_x < clip_x1 || draw_x >= clip_x2 {
-                            continue;
-                        }
-                    }
-
-                    let dst_idx = (row_start + (draw_x as usize)) * 4;
-                    // 整数 alpha 混合：用查表法替代 f32 运算，约快 3-5 倍
-                    dst_data[dst_idx]     = ((inv_a as u32 * dst_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
-                    dst_data[dst_idx + 1] = ((inv_a as u32 * dst_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
-                    dst_data[dst_idx + 2] = ((inv_a as u32 * dst_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
-                    dst_data[dst_idx + 3] = ((inv_a as u32 * dst_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
-                }
             }
-        });
+            let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
+            let src_row_start = (by as usize) * (bmp_w as usize);
+            for bx in 0..bmp_w {
+                let draw_x = origin_x + bx;
+                if draw_x < 0 || (draw_x as u32) >= pixmap_width {
+                    continue;
+                }
+                if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                    if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                        continue;
+                    }
+                }
+                let src_idx = (src_row_start + bx as usize) * 4;
+                let sa = cached.data[src_idx + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let dst_idx = (dst_row_start + draw_x as usize) * 4;
+                let inv_a = 255u16.saturating_sub(sa as u16);
+                let (sr, sg, sb) = (cached.data[src_idx] as u32, cached.data[src_idx + 1] as u32, cached.data[src_idx + 2] as u32);
+                pixmap_data[dst_idx]     = ((inv_a as u32 * pixmap_data[dst_idx]     as u32 + sa as u32 * sr) >> 8) as u8;
+                pixmap_data[dst_idx + 1] = ((inv_a as u32 * pixmap_data[dst_idx + 1] as u32 + sa as u32 * sg) >> 8) as u8;
+                pixmap_data[dst_idx + 2] = ((inv_a as u32 * pixmap_data[dst_idx + 2] as u32 + sa as u32 * sb) >> 8) as u8;
+                pixmap_data[dst_idx + 3] = ((inv_a as u32 * pixmap_data[dst_idx + 3] as u32 + sa as u32 * sa as u32) >> 8) as u8;
+            }
+        }
     }
 
     /// 绘制通用路径（支持填充和描边）
@@ -692,8 +778,24 @@ impl Render for TinySkiaRender {
     fn draw_shape(&mut self, mut shape: Shape) {
         // 将当前全局裁剪区域烘焙到该 shape 的 DrawAttr.clip_mask 中
         // 因为渲染是缓冲式的（先收集后批量绘制），运行时 clip 状态在绘制时已失效
+        // 注意：clip 栈上所有矩形取**交集**（而非仅栈顶），确保嵌套容器
+        // （如 ScrollView 内的 List）的子组件绘制始终受父容器视口约束，
+        // 不会因子组件内部 push 自身 clip 而"逃逸"父容器、覆盖视口外内容。
         let clip_rect = self.clip_stack.read().ok().and_then(|s| {
-            s.last().map(|&(cx, cy, cw, ch)| (cx, cy, cw, ch))
+            if s.is_empty() {
+                return None;
+            }
+            let mut acc = s[0];
+            for &(cx, cy, cw, ch) in s.iter().skip(1) {
+                let x1 = acc.0.max(cx);
+                let y1 = acc.1.max(cy);
+                let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
+                let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                let w = (x2 - x1).max(0) as u32;
+                let h = (y2 - y1).max(0) as u32;
+                acc = (x1, y1, w, h);
+            }
+            Some(acc)
         });
         if let Some((cx, cy, cw, ch)) = clip_rect {
             use huiyu_gui_graphics::rect::Rect;
@@ -760,8 +862,9 @@ impl Render for TinySkiaRender {
         let changed = (self.scale_factor - scale_factor).abs() > 1e-6;
         self.scale_factor = scale_factor;
         if changed {
-            // scale_factor 变化时文本宽度缓存失效
+            // scale_factor 变化时文本缓存失效
             self.text_width_cache.lock().unwrap().clear();
+            self.text_bitmap_cache.lock().unwrap().clear();
         }
     }
 
@@ -777,10 +880,45 @@ impl Render for TinySkiaRender {
     }
 
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
-        let sx = (x as f32 * self.scale_factor) as u32;
-        let sy = (y as f32 * self.scale_factor) as u32;
-        let sw = (width as f32 * self.scale_factor) as u32;
-        let sh = (height as f32 * self.scale_factor) as u32;
+        let mut sx = (x as f32 * self.scale_factor) as i32;
+        let mut sy = (y as f32 * self.scale_factor) as i32;
+        let mut sw = (width as f32 * self.scale_factor) as i32;
+        let mut sh = (height as f32 * self.scale_factor) as i32;
+        // 将清除范围约束在 clip 栈交集内，避免嵌套容器（如 ScrollView 内再嵌 ScrollView）
+        // 在被滚动偏移定位后，clear_rect 越界清除父视口外像素、覆盖不该覆盖的内容。
+        if let Ok(stack) = self.clip_stack.read() {
+            if !stack.is_empty() {
+                let mut acc = stack[0];
+                for &(cx, cy, cw, ch) in stack.iter().skip(1) {
+                    let x1 = acc.0.max(cx);
+                    let y1 = acc.1.max(cy);
+                    let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
+                    let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                    let w = (x2 - x1).max(0);
+                    let h = (y2 - y1).max(0);
+                    acc = (x1, y1, w as u32, h as u32);
+                }
+                let (cx, cy, cw, ch) = acc;
+                let scale = self.scale_factor;
+                let csx = (cx as f32 * scale) as i32;
+                let csy = (cy as f32 * scale) as i32;
+                let csw = (cw as f32 * scale) as i32;
+                let csh = (ch as f32 * scale) as i32;
+                // 与 clip 交集
+                let ix1 = sx.max(csx);
+                let iy1 = sy.max(csy);
+                let ix2 = (sx + sw).min(csx + csw);
+                let iy2 = (sy + sh).min(csy + csh);
+                sx = ix1;
+                sy = iy1;
+                sw = (ix2 - ix1).max(0);
+                sh = (iy2 - iy1).max(0);
+            }
+        }
+        let sx = sx as u32;
+        let sy = sy as u32;
+        let sw = sw as u32;
+        let sh = sh as u32;
         if let Ok(mut guard) = self.pixmap.write() {
             let pixmap: &mut Pixmap = &mut guard;
             let pw = pixmap.width();
