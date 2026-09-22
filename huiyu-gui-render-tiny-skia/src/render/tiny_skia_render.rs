@@ -58,10 +58,10 @@ pub struct TinySkiaRender {
     /// 滚动时同一行文本只是 y 坐标变化，字形位图完全相同，命中缓存可直接 blit，
     /// 跳过 font_system/shaping/swash 等极昂贵的逐字形光栅化过程，显著提升滚动流畅度。
     text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32), CachedTextBitmap>>,
-    /// 双缓冲：前台缓冲，保存"上一帧已完成"的画面（物理像素）。
-    /// 与 pixmap（当前帧绘制目标，即后台缓冲）配合，滚动时可直接从前台缓冲
-    /// 平移复用上一帧已光栅化的像素，避免全量重绘。
-    front_buffer: RwLock<Option<Pixmap>>,
+    /// 当前 pixmap 是否仍完整保留着上一帧已呈现的画面。
+    /// pixmap 是持久画布：呈现后不清空、不交换，增量渲染直接在上一帧画面上覆盖绘制，
+    /// ScrollView 滚动也直接在其上原地平移像素。`clear()`/`resize()` 后置 false，呈现后置 true。
+    frame_reusable: bool,
 }
 
 /// 缓存的单行文本光栅化结果（物理像素 RGBA8，premultiplied 前的普通 RGBA）
@@ -111,7 +111,7 @@ impl TinySkiaRender {
             clip_mask: Mutex::new(None),
             text_width_cache: Mutex::new(std::collections::HashMap::new()),
             text_bitmap_cache: Mutex::new(std::collections::HashMap::new()),
-            front_buffer: RwLock::new(None),
+            frame_reusable: false,
         }
     }
 
@@ -867,10 +867,8 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             *pixmap = Pixmap::new(width, height).unwrap();
         }
-        // 尺寸变化，前台缓冲（上一帧画面）尺寸不再匹配，必须失效，否则滚动复用会取到错误像素
-        if let Ok(mut front) = self.front_buffer.write() {
-            *front = None;
-        }
+        // 尺寸变化，画面已重建，上一帧像素不可再复用
+        self.frame_reusable = false;
         // 尺寸变化，丢弃旧尺寸的 mask 缓存
         *self.clip_mask.lock().unwrap() = None;
         // DPI/尺寸变化时文本宽度缓存失效
@@ -896,6 +894,8 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             pixmap.fill(tiny_skia::Color::from_rgba8(30, 30, 35, 255));
         }
+        // 整幅清空后上一帧画面不存在，直到下次呈现前都不可复用
+        self.frame_reusable = false;
     }
 
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
@@ -934,6 +934,12 @@ impl Render for TinySkiaRender {
                 sh = (iy2 - iy1).max(0);
             }
         }
+        // 负坐标以 0 为起点（相应缩短宽高），避免转 u32 时回绕
+        if sx < 0 { sw += sx; sx = 0; }
+        if sy < 0 { sh += sy; sy = 0; }
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
         let sx = sx as u32;
         let sy = sy as u32;
         let sw = sw as u32;
@@ -942,27 +948,43 @@ impl Render for TinySkiaRender {
             let pixmap: &mut Pixmap = &mut guard;
             let pw = pixmap.width();
             let ph = pixmap.height();
+            let col_end = sx.saturating_add(sw).min(pw);
+            let row_end = sy.saturating_add(sh).min(ph);
+            if sx >= col_end || sy >= row_end {
+                return;
+            }
             // 背景色 BGRA: (30, 30, 35, 255) → little-endian u32: 0xFF231E1E
             let bg_pixel: u32 = 0xFF231E1E;
-            let data = pixmap.data_mut();
             let bpp = 4; // bytes per pixel
-            for row in sy..sy.saturating_add(sh).min(ph) {
-                let row_start = row as usize * pw as usize * bpp;
-                for col in sx..sx.saturating_add(sw).min(pw) {
-                    let offset = row_start + col as usize * bpp;
-                    let pixel_bytes = bg_pixel.to_le_bytes();
-                    data[offset] = pixel_bytes[0];
-                    data[offset + 1] = pixel_bytes[1];
-                    data[offset + 2] = pixel_bytes[2];
-                    data[offset + 3] = pixel_bytes[3];
-                }
+            // 先凑出一行背景像素，再逐行整块拷贝：相比逐像素写 4 字节，
+            // 大面积清除（如 ScrollView 全量重绘前清空内容区）开销降低一个量级。
+            let row_len = (col_end - sx) as usize * bpp;
+            let mut row_pixels = vec![0u8; row_len];
+            for px in row_pixels.chunks_exact_mut(bpp) {
+                px.copy_from_slice(&bg_pixel.to_le_bytes());
+            }
+            let stride = pw as usize * bpp;
+            let data = pixmap.data_mut();
+            for row in sy..row_end {
+                let offset = row as usize * stride + sx as usize * bpp;
+                data[offset..offset + row_len].copy_from_slice(&row_pixels);
             }
         }
     }
 
-    /// 双缓冲滚动复用：从前台缓冲（上一帧画面）取区域，按 (dx, dy) 平移写入当前绘制目标。
-    /// 参数均为逻辑像素，内部按 scale_factor 转换为物理像素后按行 memcpy。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32, from_front: bool) -> bool {
+    fn can_reuse_frame(&self) -> bool {
+        self.frame_reusable
+    }
+
+    /// 滚动复用：在持久 pixmap 上把 (x, y, w, h) 区域按 (dx, dy) 原地平移。
+    /// 参数均为逻辑像素，内部按 scale_factor 转换为物理像素后逐行 memmove。
+    /// 源与目标是同一块缓冲区：纵向平移时按与位移相反的行序拷贝，行内用 copy_within，
+    /// 保证重叠区域不会在读取前被覆盖。顶层与嵌套 ScrollView 共用同一逻辑：嵌套时
+    /// 父已先把包含本组件的像素平移到位，在当前画面上继续自我平移即可。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+        if !self.frame_reusable {
+            return false;
+        }
         let sf = self.scale_factor;
         let px = (x as f32 * sf) as i32;
         let py = (y as f32 * sf) as i32;
@@ -970,104 +992,51 @@ impl Render for TinySkiaRender {
         let ph = (h as f32 * sf) as i32;
         let pdx = (dx as f32 * sf) as i32;
         let pdy = (dy as f32 * sf) as i32;
-
-        if from_front {
-            // 顶层 ScrollView：从整页上一帧（front_buffer）平移复用已光栅化像素
-            let front = match self.front_buffer.read() {
-                Ok(g) => g,
-                Err(_) => return false,
-            };
-            let src = match &*front {
-                Some(p) => p,
-                None => return false,
-            };
-            let mut dst = match self.pixmap.write() {
-                Ok(g) => g,
-                Err(_) => return false,
-            };
-            let src_w = src.width() as i32;
-            let src_h = src.height() as i32;
-            let dst_w = dst.width() as i32;
-            let dst_h = dst.height() as i32;
-            // 尺寸不一致（如刚 resize）时无法安全复用
-            if src_w != dst_w || src_h != dst_h {
-                return false;
-            }
-            let src_data = src.data();
-            let dst_data = dst.data_mut();
-            let stride = dst_w as usize * 4;
-            macro_rules! copy_rows {
-                ($rows:expr) => {
-                    for row in $rows {
-                        let sy = py + row;
-                        let dy2 = sy + pdy;
-                        if sy < 0 || sy >= src_h || dy2 < 0 || dy2 >= dst_h {
-                            continue;
-                        }
-                        let sxs = px.max(0);
-                        let sxe = (px + pw).min(src_w);
-                        let dxs = (px + pdx).max(0);
-                        let dxe = (px + pdx + pw).min(dst_w);
-                        let count = (sxe - sxs).min(dxe - dxs);
-                        if count <= 0 {
-                            continue;
-                        }
-                        let s_off = (sy as usize * stride) + (sxs as usize * 4);
-                        let d_off = (dy2 as usize * stride) + (dxs as usize * 4);
-                        let len = count as usize * 4;
-                        // 跨缓冲的行拷贝
-                        dst_data[d_off..d_off + len].copy_from_slice(&src_data[s_off..s_off + len]);
-                    }
-                };
-            }
-            if pdy > 0 {
-                copy_rows!((0..ph).rev());
-            } else {
-                copy_rows!(0..ph);
-            }
-            true
-        } else {
-            // 嵌套 ScrollView：从"当前主缓冲区"自我平移。此时本组件被包含在父 ScrollView
-            // 的滚动内容中，父已把包含本组件的像素平移到正确位置，故直接从当前主 pixmap
-            // 平移即可，避免从整页上一帧复制而被父滚动的像素覆盖（否则会"钉"在原位、不
-            // 随父滚动移动）。源与目标为同一 pixmap，需用 copy_within（memmove 语义）防止重叠覆盖。
-            let mut dst = match self.pixmap.write() {
-                Ok(g) => g,
-                Err(_) => return false,
-            };
-            let dw = dst.width() as i32;
-            let dh = dst.height() as i32;
-            let stride = dw as usize * 4;
-            macro_rules! copy_rows_self {
-                ($rows:expr) => {
-                    for row in $rows {
-                        let sy = py + row;
-                        let dy2 = sy + pdy;
-                        if sy < 0 || sy >= dh || dy2 < 0 || dy2 >= dh {
-                            continue;
-                        }
-                        let sxs = px.max(0);
-                        let sxe = (px + pw).min(dw);
-                        let dxs = (px + pdx).max(0);
-                        let dxe = (px + pdx + pw).min(dw);
-                        let count = (sxe - sxs).min(dxe - dxs);
-                        if count <= 0 {
-                            continue;
-                        }
-                        let s_off = (sy as usize * stride) + (sxs as usize * 4);
-                        let d_off = (dy2 as usize * stride) + (dxs as usize * 4);
-                        let len = count as usize * 4;
-                        dst.data_mut()[d_off..d_off + len].copy_within(s_off..s_off + len, d_off);
-                    }
-                };
-            }
-            if pdy > 0 {
-                copy_rows_self!((0..ph).rev());
-            } else {
-                copy_rows_self!(0..ph);
-            }
-            true
+        if pdx == 0 && pdy == 0 {
+            return true;
         }
+        if px < 0 || py < 0 || pw <= 0 || ph <= 0 {
+            return false;
+        }
+
+        let mut dst = match self.pixmap.write() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        let dw = dst.width() as i32;
+        let dh = dst.height() as i32;
+        let stride = dw as usize * 4;
+        let data = dst.data_mut();
+        // 源/目标列范围均限制在区域与画布内，不向区域外溢出像素
+        let dxs = (px + pdx).max(px);
+        let dxe = (px + pdx + pw).min(px + pw).min(dw).min(dw + pdx);
+        let count = dxe - dxs;
+        if count <= 0 {
+            return true;
+        }
+        let len = count as usize * 4;
+        macro_rules! copy_rows {
+            ($rows:expr) => {
+                for row in $rows {
+                    // 目标行与源行都必须落在区域内：移出区域的行丢弃，避免覆盖区域外邻居像素
+                    let dst_row = py + row;
+                    let src_row = dst_row - pdy;
+                    if src_row < py || src_row >= py + ph || dst_row < 0 || dst_row >= dh || src_row >= dh {
+                        continue;
+                    }
+                    let s_off = (src_row as usize * stride) + ((dxs - pdx) as usize * 4);
+                    let d_off = (dst_row as usize * stride) + (dxs as usize * 4);
+                    data.copy_within(s_off..s_off + len, d_off);
+                }
+            };
+        }
+        // 内容下移（pdy>0）时从底部行往上拷，上移时从顶部行往下拷，避免覆盖尚未读取的源行
+        if pdy > 0 {
+            copy_rows!((0..ph).rev());
+        } else {
+            copy_rows!(0..ph);
+        }
+        true
     }
 
     fn flush_shapes(&mut self) {
@@ -1181,41 +1150,11 @@ impl Render for TinySkiaRender {
             tracing::error!("Failed to read pixmap");
         }
 
-        // 双缓冲交换：present 后把"当前帧画面"与"上一帧画面"两块缓冲区互换。
-        // 仅交换内部缓冲区（O(1) 指针交换，零拷贝），因此维护上一帧画面不带来每帧开销，
-        // 下一帧的 clear() 只需覆盖即将重绘的那块缓冲即可。
-        {
-            let pix_guard = match self.pixmap.write() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let mut front_guard = match self.front_buffer.write() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let mut pix_guard = pix_guard;
-            match &mut *front_guard {
-                Some(front)
-                    if front.width() == pix_guard.width()
-                        && front.height() == pix_guard.height() =>
-                {
-                    std::mem::swap(&mut *pix_guard, front);
-                }
-                _ => {
-                    // 首帧或尺寸刚变化：尚未建立前台缓冲，无法交换。
-                    // 分配同尺寸缓冲并拷贝一次（仅此一次，非常驻开销）。
-                    match Pixmap::new(pix_guard.width(), pix_guard.height()) {
-                        Some(mut new_front) => {
-                            new_front.data_mut().copy_from_slice(pix_guard.data());
-                            *front_guard = Some(new_front);
-                        }
-                        None => {
-                            *front_guard = None;
-                        }
-                    }
-                }
-            }
-        }
+        // 呈现完成后 pixmap 就是"上一帧画面"，保持原样不清空、不交换：
+        // 下一帧增量渲染只需在其上覆盖重绘发生变化的组件，滚动也直接原地平移像素。
+        // （此前采用前后缓冲交换：交换后绘制目标里是"上上一帧"，上一帧中变化但本帧未重绘的
+        // 组件会隔帧回退，表现为滚动/悬停状态闪烁，且每帧多一次整幅拷贝。）
+        self.frame_reusable = true;
     }
 
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {

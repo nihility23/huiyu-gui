@@ -22,16 +22,23 @@ pub trait Render: Send + Sync {
     /// 清除指定矩形区域的渲染内容（用背景色填充）
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
 
-    /// 双缓冲滚动复用：从"上一帧已完成画面"（后台缓冲）中取出 (x, y, w, h) 区域，
-    /// 按 (dx, dy) 平移后贴到当前帧的绘制目标上。
+    /// 当前像素缓冲区是否仍完整保留着"上一帧已呈现的画面"。
+    ///
+    /// 增量渲染依赖该前提：只重绘发生变化的组件，其余像素直接沿用。首帧、`clear()`
+    /// 或尺寸变化之后画面已被清空，返回 false，调用方必须全量重绘。
+    fn can_reuse_frame(&self) -> bool {
+        false
+    }
+
+    /// 滚动复用：把当前缓冲区中 (x, y, w, h) 区域的像素按 (dx, dy) 原地平移。
     ///
     /// 用于 ScrollView 滚动：内容本身没有变化、只是整体位移时，直接复用上一帧已光栅化
-    /// 的像素（一次 memcpy），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
+    /// 的像素（一次 memmove），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
     ///
-    /// 参数均为**逻辑像素**。后台缓冲尚不可用时（首帧/尺寸刚变化）返回 false，
+    /// 参数均为**逻辑像素**。上一帧画面不可复用时（见 `can_reuse_frame`）返回 false，
     /// 调用方应回退为全量重绘。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32, from_front: bool) -> bool {
-        let _ = (x, y, w, h, dx, dy, from_front);
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+        let _ = (x, y, w, h, dx, dy);
         false
     }
 

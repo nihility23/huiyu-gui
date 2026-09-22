@@ -2,405 +2,399 @@ Window {
     title: "Huiyu GUI Zoo - All Components"
     width: 1000px
     height: 800px
-    VLayout {
+
+    # 整页滚动容器：直接置于 Window 下并铺满窗口，
+    # 顶部各 Row、各组件 section、底部按钮行全部纳入，
+    # 滚动条由最外层统一管理（外挂窗口最右边缘）。
+    ScrollView {
         width: match_parent
         height: match_parent
-        padding: 10px
-        background-color: #1e1e23
         space: 8px
+        background-color: #1e1e23
 
-        # 整页滚动容器：顶部各 Row、各组件 section、底部按钮行全部纳入，
-        # 滚动条由最外层统一管理（外挂窗口最右边缘）。
-        ScrollView {
+        # Row 1: Button / Label / Input / TextArea
+        HLayout {
             width: match_parent
-            height: 0
-            weight: 1
+            height: wrap_content
             space: 8px
+            Button {
+                text: "Button"
+                width: 100px
+                height: 36px
+                @click: "on_button_click"
+            }
+            Label {
+                text: "Label Label"
+                font-size: 14px
+                color: #e0e0e0
+                width: 120px
+                height: 36px
+                h-align: center
+                v-align: center
+            }
+            Input {
+                width: 200px
+                height: 36px
+                font-size: 14px
+                placeholder: "Input placeholder"
+                @change: "on_input_change"
+            }
+            TextArea {
+                width: 200px
+                rows: 3
+                font-size: 14px
+                placeholder: "TextArea placeholder"
+            }
+        }
 
-            # Row 1: Button / Label / Input / TextArea
-            HLayout {
-                width: match_parent
-                height: wrap_content
-                space: 8px
-                Button {
-                    text: "Button"
-                    width: 100px
-                    height: 36px
-                    @click: "on_button_click"
+        # Row 2: CheckBox / Switch / Radio
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            CheckBox {
+                text: "CheckBox"
+                width: 120px
+                height: 36px
+                @change: "on_checkbox_change"
+            }
+            Switch {
+                width: 60px
+                height: 36px
+                @change: "on_switch_change"
+            }
+            RadioGroup {
+                width: 200px
+                height: 36px
+                spacing: 20px
+                Radio {
+                    label: "Option A"
+                    value: 1
                 }
-                Label {
-                    text: "Label Label"
-                    font-size: 14px
-                    color: #e0e0e0
-                    width: 120px
-                    height: 36px
-                    h-align: center
-                    v-align: center
-                }
-                Input {
-                    width: 200px
-                    height: 36px
-                    font-size: 14px
-                    placeholder: "Input placeholder"
-                    @change: "on_input_change"
-                }
-                TextArea {
-                    width: 200px
-                    rows: 3
-                    font-size: 14px
-                    placeholder: "TextArea placeholder"
+                Radio {
+                    label: "Option B"
+                    value: 2
                 }
             }
+        }
 
-            # Row 2: CheckBox / Switch / Radio
-            HLayout {
-                width: match_parent
-                height: wrap_content
-                space: 8px
-                CheckBox {
-                    text: "CheckBox"
-                    width: 120px
-                    height: 36px
-                    @change: "on_checkbox_change"
-                }
-                Switch {
-                    width: 60px
-                    height: 36px
-                    @change: "on_switch_change"
-                }
-                RadioGroup {
-                    width: 200px
-                    height: 36px
-                    spacing: 20px
-                    Radio {
-                        label: "Option A"
-                        value: 1
-                    }
-                    Radio {
-                        label: "Option B"
-                        value: 2
-                    }
-                }
+        # Row 3: Slider / Progress / Loading
+        HLayout {
+            width: match_parent
+            height: 50px
+            space: 8px
+            Slider {
+                width: 200px
+                height: 40px
+                min: 0
+                max: 100
+                value: 50
+                show-value: true
+                @change: "on_slider_change"
             }
-
-            # Row 3: Slider / Progress / Loading
-            HLayout {
-                width: match_parent
-                height: 50px
-                space: 8px
-                Slider {
-                    width: 200px
-                    height: 40px
-                    min: 0
-                    max: 100
-                    value: 50
-                    show-value: true
-                    @change: "on_slider_change"
-                }
-                # Dynamic Slider: {{field}} bindings for initial styles + @change runtime switching
-                # <33: blue theme / 33-66: orange theme / >66: green theme (icon & colors switch)
-                Slider {
-                    width: 200px
-                    height: 40px
-                    min: 0
-                    max: 100
-                    value: 70
-                    show-value: true
-                    icon: {{slider_icon}}
-                    hover-icon: "assets/a.jpg"
-                    active-icon: "assets/b.png"
-                    track-color: {{slider_track_color}}
-                    fill-color: {{slider_fill_color}}
-                    handle-color: {{slider_handle_color}}
-                    handle-width: 24
-                    handle-height: 24
-                    track-thickness: 5
-                    @change: "on_dynamic_slider_change"
-                }
-                Progress {
-                    width: 200px
-                    height: 20px
-                    value: 60
-                    min: 0
-                    max: 100
-                    show-percentage: true
-                }
-                Loading {
-                    width: 60px
-                    height: 50px
-                    size: medium
-                    show-text: false
-                }
+            # Dynamic Slider: {{field}} bindings for initial styles + @change runtime switching
+            # <33: blue theme / 33-66: orange theme / >66: green theme (icon & colors switch)
+            Slider {
+                width: 200px
+                height: 40px
+                min: 0
+                max: 100
+                value: 70
+                show-value: true
+                icon: {{slider_icon}}
+                hover-icon: "assets/a.jpg"
+                active-icon: "assets/b.png"
+                track-color: {{slider_track_color}}
+                fill-color: {{slider_fill_color}}
+                handle-color: {{slider_handle_color}}
+                handle-width: 24
+                handle-height: 24
+                track-thickness: 5
+                @change: "on_dynamic_slider_change"
             }
-
-            # Row 4: Select / Divider(horizontal)
-            HLayout {
-                width: match_parent
-                height: wrap_content
-                space: 8px
-                Select {
-                    width: 180px
-                    height: 36px
-                    font-size: 14px
-                    options: {{options}}
-                    @change: "on_select_change"
-                }
-                Divider {
-                    width: 200px
-                    height: 20px
-                    orientation: vertical
-                    style: dashed
-                }
-            }
-
-            # Row 5: Image - all fit modes
-            HLayout {
-                width: match_parent
-                height: 120px
-                space: 8px
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: fill
-                }
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: contain
-                }
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: cover
-                }
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: fit-width
-                }
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: fit-height
-                }
-                Image {
-                    width: 160px
-                    height: 120px
-                    src: "assets/a.jpg"
-                    fit: scale-down
-                }
-
-            }
-
-            # Horizontal Divider
-            Divider {
-                width: match_parent
+            Progress {
+                width: 200px
                 height: 20px
-                orientation: horizontal
-                style: solid
+                value: 60
+                min: 0
+                max: 100
+                show-percentage: true
+            }
+            Loading {
+                width: 60px
+                height: 50px
+                size: medium
+                show-text: false
+            }
+        }
+
+        # Row 4: Select / Divider(horizontal)
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            Select {
+                width: 180px
+                height: 36px
+                font-size: 14px
+                options: {{options}}
+                @change: "on_select_change"
+            }
+            Divider {
+                width: 200px
+                height: 20px
+                orientation: vertical
+                style: dashed
+            }
+        }
+
+        # Row 5: Image - all fit modes
+        HLayout {
+            width: match_parent
+            height: 120px
+            space: 8px
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fill
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: contain
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: cover
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-width
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-height
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: scale-down
             }
 
-            # Section: Collapse
-            Collapse {
-                width: match_parent
-                mode: accordion
-                CollapseItem {
-                    title: "Panel 1 - Introduction"
-                    content: "This is the content of panel 1. It demonstrates the collapse component."
-                    expanded: true
-                }
-                CollapseItem {
-                    title: "Panel 2 - Features"
-                    content: "Supports accordion mode and multiple mode. With arrow indicators."
-                }
-                CollapseItem {
-                    title: "Panel 3 - Usage"
-                    content: "Click the header to expand or collapse the panel."
-                }
-            }
+        }
 
-            # Section: List
-            VLayout {
+        # Horizontal Divider
+        Divider {
+            width: match_parent
+            height: 20px
+            orientation: horizontal
+            style: solid
+        }
+
+        # Section: Collapse
+        Collapse {
+            width: match_parent
+            mode: accordion
+            CollapseItem {
+                title: "Panel 1 - Introduction"
+                content: "This is the content of panel 1. It demonstrates the collapse component."
+                expanded: true
+            }
+            CollapseItem {
+                title: "Panel 2 - Features"
+                content: "Supports accordion mode and multiple mode. With arrow indicators."
+            }
+            CollapseItem {
+                title: "Panel 3 - Usage"
+                content: "Click the header to expand or collapse the panel."
+            }
+        }
+
+        # Section: List
+        VLayout {
+            width: match_parent
+            space: 4px
+            Label {
+                text: "List Component"
+                font-size: 14px
+                color: #9095a2
+                height: 24px
                 width: match_parent
-                space: 4px
-                Label {
-                    text: "List Component"
-                    font-size: 14px
-                    color: #9095a2
-                    height: 24px
-                    width: match_parent
-                }
-                List {
-                    width: match_parent
-                    height: 260px
-                    data: {{data}}
-                    ListItemLayout {
-                        HLayout {
-                            height: 40px
-                            width: match_parent
-                            space: 8px
-                            Label {
-                                text: $index
-                                height: match_parent
-                                width: 30px
-                                color: #9095a2
-                                h-align: center
-                                v-align: center
-                            }
-                            Label {
-                                text: $name
-                                height: match_parent
-                                width: 0
-                                weight: 1
-                                v-align: center
-                            }
-                            Button {
-                                text: "View"
-                                height: 28px
-                                width: 60px
-                                @click: "click_list_item"
-                            }
+            }
+            List {
+                width: match_parent
+                height: 260px
+                data: {{data}}
+                ListItemLayout {
+                    HLayout {
+                        height: 40px
+                        width: match_parent
+                        space: 8px
+                        Label {
+                            text: $index
+                            height: match_parent
+                            width: 30px
+                            color: #9095a2
+                            h-align: center
+                            v-align: center
+                        }
+                        Label {
+                            text: $name
+                            height: match_parent
+                            width: 0
+                            weight: 1
+                            v-align: center
+                        }
+                        Button {
+                            text: "View"
+                            height: 28px
+                            width: 60px
+                            @click: "click_list_item"
                         }
                     }
                 }
             }
+        }
 
-            # Section: Tree
-            VLayout {
+        # Section: Tree
+        VLayout {
+            width: match_parent
+            space: 4px
+            Label {
+                text: "Tree Component (Checkable)"
+                font-size: 14px
+                color: #9095a2
+                height: 24px
                 width: match_parent
-                space: 4px
-                Label {
-                    text: "Tree Component (Checkable)"
-                    font-size: 14px
-                    color: #9095a2
-                    height: 24px
-                    width: match_parent
-                }
-                Tree {
-                    width: match_parent
-                    height: 220px
-                    checkable: true
-                    data: {{tree_data}}
-                    @click: "click_tree_item"
-                }
             }
-
-            # Section: Notification
-            VLayout {
+            Tree {
                 width: match_parent
-                space: 8px
-                HLayout {
-                    width: match_parent
-                    height: wrap_content
-                    space: 8px
-                    Button {
-                        text: "Info"
-                        width: 80px
-                        height: 36px
-                        @click: "notify_info"
-                    }
-                    Button {
-                        text: "Warning"
-                        width: 80px
-                        height: 36px
-                        @click: "notify_warning"
-                    }
-                    Button {
-                        text: "Error"
-                        width: 80px
-                        height: 36px
-                        @click: "notify_error"
-                    }
-                    Button {
-                        text: "Success"
-                        width: 80px
-                        height: 36px
-                        @click: "notify_success"
-                    }
-                }
+                height: 220px
+                checkable: true
+                data: {{tree_data}}
+                @click: "click_tree_item"
             }
+        }
 
-            # Section: Splitter
-            Splitter {
-                width: match_parent
-                height: 160px
-                split-ratio: 0.5
-                orientation: horizontal
-            }
-
-            # Section: Calendar
-            Calendar {
-                width: 300px
-                height: 280px
-            }
-
-            # Section: Table
-            Table {
-                width: match_parent
-                height: 240px
-                Column {
-                    field: "name"
-                    title: "Name"
-                    width: 150
-                }
-                Column {
-                    field: "age"
-                    title: "Age"
-                    width: 80
-                }
-                Column {
-                    field: "city"
-                    title: "City"
-                    width: 200
-                }
-                data: {{table_data}}
-            }
-
-            # Bottom: Dialog / Popup
+        # Section: Notification
+        VLayout {
+            width: match_parent
+            space: 8px
             HLayout {
                 width: match_parent
                 height: wrap_content
                 space: 8px
                 Button {
-                    text: "Show Dialog"
-                    width: 120px
+                    text: "Info"
+                    width: 80px
                     height: 36px
-                    @click: "show_dialog"
+                    @click: "notify_info"
                 }
                 Button {
-                    text: "Show Popup"
-                    width: 120px
+                    text: "Warning"
+                    width: 80px
                     height: 36px
-                    @click: "show_popup"
+                    @click: "notify_warning"
+                }
+                Button {
+                    text: "Error"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_error"
+                }
+                Button {
+                    text: "Success"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_success"
                 }
             }
         }
 
-        # 浮层不随滚动偏移，保留在 VLayout 下、ScrollView 之外
-        Popup {
-            x: 300
-            y: 200
-            width: 280
-            height: 160
-            content: "This is a popup panel. Click outside to close."
-            shadow: true
-            close-on-click-outside: true
-            visible: false
+        # Section: Splitter
+        Splitter {
+            width: match_parent
+            height: 160px
+            split-ratio: 0.5
+            orientation: horizontal
         }
-        Dialog {
-            x: 300
-            y: 200
-            width: 360
-            height: 240
-            title: "Dialog Title"
-            content: "This is a modal dialog with all components demo."
-            modal: true
-            visible: false
+
+        # Section: Calendar
+        Calendar {
+            width: 300px
+            height: 280px
         }
+
+        # Section: Table
+        Table {
+            width: match_parent
+            height: 240px
+            Column {
+                field: "name"
+                title: "Name"
+                width: 150
+            }
+            Column {
+                field: "age"
+                title: "Age"
+                width: 80
+            }
+            Column {
+                field: "city"
+                title: "City"
+                width: 200
+            }
+            data: {{table_data}}
+        }
+
+        # Bottom: Dialog / Popup
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            Button {
+                text: "Show Dialog"
+                width: 120px
+                height: 36px
+                @click: "show_dialog"
+            }
+            Button {
+                text: "Show Popup"
+                width: 120px
+                height: 36px
+                @click: "show_popup"
+            }
+        }
+    }
+
+    # 浮层不随滚动偏移，保留在 Window 下、ScrollView 之外（Overlay 层渲染）
+    Popup {
+        x: 300
+        y: 200
+        width: 280
+        height: 160
+        content: "This is a popup panel. Click outside to close."
+        shadow: true
+        close-on-click-outside: true
+        visible: false
+    }
+    Dialog {
+        x: 300
+        y: 200
+        width: 360
+        height: 240
+        title: "Dialog Title"
+        content: "This is a modal dialog with all components demo."
+        modal: true
+        visible: false
     }
 }

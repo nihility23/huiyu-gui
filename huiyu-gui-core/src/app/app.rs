@@ -25,7 +25,6 @@ use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
@@ -76,8 +75,6 @@ pub struct Application {
     window_definitions: Vec<WindowDefinition>,
     /// 待创建窗口的视图 ID 队列，用于动态窗口创建
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
-    /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
-    last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
     /// 通知定时器是否激活
     notification_timer_active: Arc<AtomicBool>,
 }
@@ -96,7 +93,6 @@ impl Application {
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
-            last_render_time: Arc::new(Mutex::new(HashMap::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -140,10 +136,20 @@ impl Application {
         let windows = self.windows.clone();
         
         self.runtime.spawn(async move {
+            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
             loop {
-                while let Some(msg) = ui_receiver.recv().await {
-                    Self::handle_ui_message(&windows, msg).await;
-                }
+                let msg = match pending.pop_front() {
+                    Some(m) => m,
+                    None => match ui_receiver.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    },
+                };
+                // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
+                // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
+                // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
+                let msg = Self::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                Self::handle_ui_message(&windows, msg).await;
             }
         });
 
@@ -173,6 +179,72 @@ impl Application {
         
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
+    }
+
+    /// 鼠标移动/滚轮事件合并：排空队列中与首事件同类且同窗口的连续高频事件。
+    /// 移动事件只保留最新位置；滚轮事件累计增量、位置取最新。
+    /// 不可合并的事件（点击/键盘等）放入 pending，保持 FIFO 处理顺序。
+    fn coalesce_mouse_events(
+        receiver: &mut mpsc::UnboundedReceiver<UiMessage>,
+        pending: &mut std::collections::VecDeque<UiMessage>,
+        mut msg: UiMessage,
+    ) -> UiMessage {
+        let mergeable = |m: &UiMessage| {
+            matches!(
+                m,
+                UiMessage::InnerEvent(_, InnerEvent::MouseMoveEvent(_, _))
+                    | UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(_, _, _, _, _))
+            )
+        };
+        if !mergeable(&msg) {
+            return msg;
+        }
+        loop {
+            let next = match receiver.try_recv() {
+                Ok(n) => n,
+                Err(_) => return msg,
+            };
+            if !mergeable(&next) {
+                // 不可合并事件不能丢弃，暂存后按序处理
+                pending.push_back(next);
+                return msg;
+            }
+            let (w1, e1, w2, e2) = match (msg, next) {
+                (UiMessage::InnerEvent(w1, e1), UiMessage::InnerEvent(w2, e2)) => (w1, e1, w2, e2),
+                other => {
+                    // 理论不可达：mergeable 已过滤 RenderRequest
+                    let (m, n) = other;
+                    pending.push_back(n);
+                    msg = m;
+                    return msg;
+                }
+            };
+            if w1 != w2 {
+                // 不同窗口的事件不合并，稍后处理
+                pending.push_back(UiMessage::InnerEvent(w2, e2));
+                msg = UiMessage::InnerEvent(w1, e1);
+                return msg;
+            }
+            msg = match (e1, e2) {
+                // 移动 + 移动：仅保留最新位置
+                (InnerEvent::MouseMoveEvent(_, _), InnerEvent::MouseMoveEvent(_, pos2)) => {
+                    UiMessage::InnerEvent(w1, InnerEvent::MouseMoveEvent(w1, pos2))
+                }
+                // 滚轮 + 滚轮：累计增量，位置取最新
+                (
+                    InnerEvent::MouseWheelEvent(_, _, _, dx1, dy1),
+                    InnerEvent::MouseWheelEvent(_, x2, y2, dx2, dy2),
+                ) => UiMessage::InnerEvent(
+                    w1,
+                    InnerEvent::MouseWheelEvent(w1, x2, y2, dx1 + dx2, dy1 + dy2),
+                ),
+                // 类型不同（移动 vs 滚轮）不合并，稍后处理后者
+                (e1, e2) => {
+                    pending.push_back(UiMessage::InnerEvent(w1, e2));
+                    UiMessage::InnerEvent(w1, e1)
+                }
+            };
+        }
     }
 
     /// 异步处理 UI 消息，分发到对应的处理逻辑
@@ -808,20 +880,9 @@ impl Application {
                         }
                     }
 
-                    // 渲染节流：限制渲染频率避免卡顿（8ms ≈ 120fps 上限，保证跟手性）
-                    const RENDER_INTERVAL_MS: u64 = 8;
-                    let should_render = {
-                        let lrt = Self::get_instance().last_render_time.lock().unwrap();
-                        lrt.get(&window_id)
-                            .map(|t| t.elapsed().as_millis() >= RENDER_INTERVAL_MS as u128)
-                            .unwrap_or(true)
-                    };
-                    if should_render {
-                        Self::render_dirty_window(windows, window_id).await;
-                        if let Ok(mut lrt) = Self::get_instance().last_render_time.lock() {
-                            lrt.insert(window_id, Instant::now());
-                        }
-                    }
+                    // 渲染不做时间节流：render_dirty_window 内部本就按脏标记短路，
+                    // 无变化时零开销返回；节流反而会在高频事件期间跳过渲染造成丢帧。
+                    Self::render_dirty_window(windows, window_id).await;
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {

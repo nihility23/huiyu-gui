@@ -463,13 +463,18 @@ impl ScrollView {
         Some((scrollbar_x, thumb_y, thumb_h, track_h))
     }
 
+    /// 设置滚动偏移：钳制到 [0, max_scroll] 并取整。
+    /// 取整是为了让「像素平移复用」路径始终可用——亚像素偏移会导致 blit 的整数位移
+    /// 与子组件的小数绘制位置错开一行，产生接缝，或因 |dy|<1 而退化为整页全量重绘。
+    fn set_scroll_offset(&mut self, offset: f32) {
+        let max_scroll = (self.content_total_height.get() - self.height).max(0.0);
+        self.scroll_offset = offset.clamp(0.0, max_scroll).round();
+    }
+
     /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）
     pub fn handle_scroll(&mut self, delta: f32) {
         self.prepare_layout();
-        let content_h = self.height;
-        let total = self.content_total_height.get();
-        let max_scroll = (total - content_h).max(0.0);
-        self.scroll_offset = (self.scroll_offset + delta).clamp(0.0, max_scroll);
+        self.set_scroll_offset(self.scroll_offset + delta);
     }
 
     /// 处理滚轮，优先转发给内部 List/Tree/Table/TextArea，否则自身滚动
@@ -526,7 +531,7 @@ impl ScrollView {
             let track_y = self.y + 2.0;
             let usable = (track_h - thumb_h).max(1.0);
             let ratio = ((my - track_y - thumb_h / 2.0) / usable).clamp(0.0, 1.0);
-            self.scroll_offset = ratio * max_scroll;
+            self.set_scroll_offset(ratio * max_scroll);
         }
     }
 
@@ -542,7 +547,7 @@ impl ScrollView {
             let track_y = self.y + 2.0;
             let usable = (track_h - thumb_h).max(1.0);
             let ratio = ((my - track_y - self.thumb_drag_grab_offset) / usable).clamp(0.0, 1.0);
-            self.scroll_offset = ratio * max_scroll;
+            self.set_scroll_offset(ratio * max_scroll);
         }
     }
 
@@ -560,10 +565,7 @@ impl ScrollView {
         // 滚动条交互优先（命中整个滚动条独占列，体验更宽松）
         let sb_col_x = self.scrollbar_base_x() - SCROLLBAR_W;
         if mx >= sb_col_x && mx <= sb_col_x + SCROLLBAR_W {
-            if let Some((sb_x, _thumb_y, _thumb_h, _track_h)) = self.scrollbar_geometry() {
-                let _ = sb_x;
-                let thumb_y = scrollbar_thumb_y(self);
-                let thumb_h = scrollbar_thumb_h(self);
+            if let Some((_sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
                 if my >= thumb_y && my <= thumb_y + thumb_h {
                     // 点击滑块 -> 开始拖拽
                     self.is_thumb_dragging = true;
@@ -1346,7 +1348,7 @@ impl ScrollView {
                         widget.set_position(x, y);
                         render.pop_clip();
                         // 恢复父条带裁剪，供后续同级子组件继续条带重绘
-                        render.push_clip(d_top as i32, self.x as i32, inner_w as u32, (d_bottom - d_top) as u32);
+                        render.push_clip(self.x as i32, d_top as i32, inner_w as u32, (d_bottom - d_top) as u32);
                         continue;
                     }
                     // 应用滚动偏移渲染到 y - scroll_offset，渲染完成后恢复到布局位置
@@ -1390,23 +1392,40 @@ impl Widget for ScrollView {
 
         self.ensure_content_widgets();
 
-        // 嵌套判定：本组件若正处于某祖先 ScrollView 的渲染过程中，则被包含在父滚动
-        // 内容内，必须「从当前主缓冲区（已由父滚动平移）自我平移」，而非从整页上一帧
-        // （front_buffer）复制——否则会被父滚动的像素覆盖而钉在原位、不随父滚动移动。
-        // 线程局部在 render 期间由外层 ScrollView 置位，自动支持多层嵌套。
+        // 嵌套判定：本组件若正处于某祖先 ScrollView 的渲染过程中，则父可能刚清空
+        // （全量路径）或正在条带重绘本组件所在区域，此时不能早退、也不能只重绘脏
+        // 子组件，必须完整重绘自身。线程局部在 render 期间由外层 ScrollView 置位，
+        // 自动支持多层嵌套。
         let _nest_guard = ScrollNestGuard(IN_SCROLLVIEW.with(|c| c.replace(true)));
         let nested = _nest_guard.0;
 
-        // ============ 双缓冲：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
-        // 判定条件：视口尺寸未变、滚动偏移发生变化、且位移量小于视口高
-        // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
         let last_off = self.last_render_offset.get();
         let size_ok = (self.last_render_w.get() - inner_w).abs() < 1.0
             && (self.last_render_h.get() - self.height).abs() < 1.0;
         let dy = last_off - self.scroll_offset;
+
+        // ============ 无变化早退：偏移未变且无脏子组件时跳过内容重绘 ============
+        // 滚动偏移、视口尺寸、脏子组件均未变化时，内容区像素与上一帧一致，无需
+        // 清空+全量重绘；只复绘廉价的边框与滚动条（覆盖焦点态等状态驱动视觉）。
+        // 前提：上一帧画面仍完整保留（frame_reusable，整幅 clear/resize 后为 false，
+        // 必须走全量路径）；嵌套内层不可早退（父可能刚清空其区域，见上）。
+        if !nested && size_ok && dy.abs() < 1.0
+            && self.dirty_children.borrow().is_empty()
+            && render.can_reuse_frame() {
+            self.draw_border(render);
+            self.render_scrollbar(render);
+            return;
+        }
+
+        // ============ 条带复用：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
+        // 判定条件：视口尺寸未变、滚动偏移发生变化、且位移量小于视口高
+        // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
         if !nested && size_ok && dy.abs() >= 1.0 && dy.abs() < self.height {
-            // from_front=false 时从当前主缓冲区自我平移（嵌套内层跟随父滚动）；
-            // from_front=true 时从整页上一帧（front_buffer）平移（顶层直接复用）。
+            tracing::info!("[SVD] render BAND path: offset={} last_off={} dy={} view=({},{} {}x{}) total={}",
+                self.scroll_offset, last_off, dy, self.x, self.y, self.width, self.height,
+                self.content_total_height.get());
+            // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
+            // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
             let reused = render.blit_scroll(
                 self.x as i32,
                 self.y as i32,
@@ -1414,7 +1433,6 @@ impl Widget for ScrollView {
                 self.height as u32,
                 0,
                 dy as i32,
-                !nested,
             );
             if reused {
                 // 新露出的条带：dy<0 表示内容上移（底部露出），dy>0 表示内容下移（顶部露出）
@@ -1463,15 +1481,11 @@ impl Widget for ScrollView {
         // （图片、表格、树等），造成明显卡顿。这里复用上一帧内容区，只重绘脏子组件。
         let dirty_children = self.dirty_children.borrow();
         if !nested && size_ok && dy.abs() < 1.0 && !dirty_children.is_empty() {
-            let reused = render.blit_scroll(
-                self.x as i32,
-                self.y as i32,
-                inner_w as u32,
-                self.height as u32,
-                0,
-                0,
-                !nested,
-            );
+            tracing::info!("[SVD] render DIRTY path: offset={} dirty_count={}",
+                self.scroll_offset, dirty_children.len());
+            // 免 blit：持久画布上滚动偏移未变，无需任何像素搬运；脏子组件会完整
+            // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
+            let reused = render.can_reuse_frame();
             if reused {
                 let bg = if let Some(ref bg) = self.background_color {
                     *bg
@@ -1523,6 +1537,10 @@ impl Widget for ScrollView {
         self.dirty_children.borrow_mut().clear();
 
         // ============ 全量重绘路径（首帧 / 尺寸变化 / 无滚动 / 无法复用）============
+        tracing::info!("[SVD] render FULL path: offset={} last_off={} size_ok={} dy={} view=({},{} {}x{}) total={} positions={:?}",
+            self.scroll_offset, last_off, size_ok, dy, self.x, self.y, self.width, self.height,
+            self.content_total_height.get(),
+            self.cached_layout.borrow().as_ref().map(|l| l.positions.len()).unwrap_or(0));
         // 仅清空内容区，滚动条列在 render_scrollbar 内单独局部清除
         render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
 
@@ -1599,22 +1617,4 @@ impl Clickable for ScrollView {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
-}
-
-// ====================== Helpers（避免借用冲突） ======================
-
-/// 读取当前滚动条滑块 y（在 scrollbar_geometry 之外使用）
-fn scrollbar_thumb_y(owner: &ScrollView) -> f32 {
-    match owner.scrollbar_geometry() {
-        Some((_x, thumb_y, _thumb_h, _track_h)) => thumb_y,
-        None => owner.y,
-    }
-}
-
-/// 读取当前滚动条滑块高度
-fn scrollbar_thumb_h(owner: &ScrollView) -> f32 {
-    match owner.scrollbar_geometry() {
-        Some((_x, _thumb_y, thumb_h, _track_h)) => thumb_h,
-        None => 0.0,
-    }
 }
