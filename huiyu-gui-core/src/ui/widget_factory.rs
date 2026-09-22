@@ -1519,7 +1519,11 @@ impl WidgetFactory {
             }
 
             if let Some(widget_ptr) = registry.get(layout.id) {
-                if let Ok(widget) = widget_ptr.lock() {
+                if let Ok(mut widget) = widget_ptr.lock() {
+                    // 滚动条"外挂"窗口最右边缘：主渲染循环渲染前把视口宽度告知 ScrollView
+                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.viewport_width = registry.window_width;
+                    }
                     widget.render(render);
                 }
             } else {

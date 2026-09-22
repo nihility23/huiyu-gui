@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
@@ -218,6 +219,10 @@ impl NotificationOverlay {
 
 pub trait Widget: Send {
     fn render(&self, render: &mut dyn Render);
+    /// 是否为 ScrollView 容器。嵌套渲染时用于决定裁剪/重绘策略：父 ScrollView 在
+    /// 「条带重绘」场景下对 ScrollView 子组件改用完整内容区裁剪，避免内层只重绘条带
+    /// 而沿用父平移的旧像素导致错位。默认 false。
+    fn is_scroll_view(&self) -> bool { false }
     fn set_position(&mut self, x: f32, y: f32);
     fn set_size(&mut self, width: f32, height: f32);
     fn get_position(&self) -> (f32, f32);
@@ -288,6 +293,11 @@ pub struct WidgetRegistry {
     anim_widget_ids: HashSet<u64>,
     /// 需要重注册 overlay 的 widget ID（Select filterable 模式下 filter_text 变化时设置）
     pending_overlay_reregister: HashSet<u64>,
+    /// 需要处理鼠标移动的 widget id 列表（懒缓存，见 mouse_handled_ids）。
+    /// handle_mouse_move 原本遍历全部 self.widgets 并对每个做一长串 downcast，
+    /// 对 Image/Divider 等无鼠标逻辑的组件纯属浪费；这里只缓存实现了 hover/点击逻辑的类型，
+    /// 把每次鼠标移动的遍历与 downcast 开销从 O(全部widget) 降到 O(可交互widget)。
+    mouse_ids: RefCell<Option<Vec<u64>>>,
 }
 
 impl WidgetRegistry {
@@ -311,6 +321,7 @@ impl WidgetRegistry {
             window_height: 600.0,
             anim_widget_ids: HashSet::new(),
             pending_overlay_reregister: HashSet::new(),
+            mouse_ids: RefCell::new(None),
         }
     }
 
@@ -339,6 +350,8 @@ impl WidgetRegistry {
             }
         }
         self.widgets.insert(id, widget);
+        // 组件集合变化，鼠标处理缓存失效（下次 handle_mouse_move 重建）
+        *self.mouse_ids.borrow_mut() = None;
     }
 
     pub fn get(&self, id: u64) -> Option<WidgetPtr> {
@@ -354,6 +367,50 @@ impl WidgetRegistry {
         self.dirty_widgets.clear();
         self.reverse_bindings.clear();
         self.overlay_entries.clear();
+        self.mouse_ids = RefCell::new(None);
+    }
+
+    /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
+    ///
+    /// 仅包含实现了 hover/拖拽/点击等鼠标逻辑的组件类型，过滤掉 Image/Divider 等
+    /// 不参与鼠标事件的组件。`handle_mouse_move` 用此列表替代对全部 `self.widgets` 的遍历，
+    /// 显著降低每次鼠标移动时的遍历与 downcast 开销（从 O(全部widget) 降到 O(可交互widget)）。
+    fn mouse_handled_ids(&self) -> Vec<u64> {
+        if let Some(ids) = &*self.mouse_ids.borrow() {
+            return ids.clone();
+        }
+        let mut ids = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                let any = w.as_any();
+                if any.downcast_ref::<crate::component::widget::input::Input>().is_some()
+                    || any.downcast_ref::<crate::component::widget::textarea::TextArea>().is_some()
+                    || any.downcast_ref::<crate::component::widget::slider::Slider>().is_some()
+                    || any.downcast_ref::<crate::component::widget::splitter::Splitter>().is_some()
+                    || any.downcast_ref::<crate::component::widget::calendar::Calendar>().is_some()
+                    || any.downcast_ref::<crate::component::widget::carousel::Carousel>().is_some()
+                    || any.downcast_ref::<crate::component::widget::date_picker::DatePicker>().is_some()
+                    || any.downcast_ref::<crate::component::widget::collapse::Collapse>().is_some()
+                    || any.downcast_ref::<crate::component::widget::button::Button>().is_some()
+                    || any.downcast_ref::<crate::component::widget::label::Label>().is_some()
+                    || any.downcast_ref::<crate::component::widget::check_box::CheckBox>().is_some()
+                    || any.downcast_ref::<crate::component::widget::switch::Switch>().is_some()
+                    || any.downcast_ref::<crate::component::widget::select::Select>().is_some()
+                    || any.downcast_ref::<crate::component::widget::radio::RadioGroup>().is_some()
+                    || any.downcast_ref::<crate::component::widget::list::List>().is_some()
+                    || any.downcast_ref::<crate::component::widget::tree::Tree>().is_some()
+                    || any.downcast_ref::<crate::component::widget::table::Table>().is_some()
+                    || any.downcast_ref::<crate::component::widget::tab::TabControl>().is_some()
+                    || any.downcast_ref::<crate::component::widget::scrollview::ScrollView>().is_some()
+                    || any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
+                    || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
+                {
+                    ids.push(*id);
+                }
+            }
+        }
+        *self.mouse_ids.borrow_mut() = Some(ids.clone());
+        ids
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -598,8 +655,8 @@ impl WidgetRegistry {
             }
         }
 
-        // 驱动光标闪烁（Input/TextArea 自带定时器，获取焦点时驱动）
-        self.tick_cursor_blink();
+        // 注：光标闪烁由 app 的 LoadingTick 分支单独驱动（registry.tick_cursor_blink），
+        // 此处不再调用，避免动画存在时被重复驱动导致闪烁频率翻倍。
 
         (has_anim, events)
     }
@@ -726,7 +783,11 @@ impl WidgetRegistry {
         // 渲染脏 widgets（不渲染 overlay，由调用方负责）
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
-                if let Ok(widget) = widget_ptr.lock() {
+                if let Ok(mut widget) = widget_ptr.lock() {
+                    // 滚动条"外挂"窗口最右边缘：渲染前把视口宽度告知 ScrollView
+                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.viewport_width = self.window_width;
+                    }
                     widget.render(render);
                 }
             }
@@ -737,7 +798,10 @@ impl WidgetRegistry {
     pub fn render_dirty_widgets_only(&self, render: &mut dyn Render) {
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
-                if let Ok(widget) = widget_ptr.lock() {
+                if let Ok(mut widget) = widget_ptr.lock() {
+                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.viewport_width = self.window_width;
+                    }
                     widget.render(render);
                 }
             }
@@ -1303,9 +1367,11 @@ impl WidgetRegistry {
                             }
                         }
                         // ScrollView handling: 转发点击到内容组件
+                        // 滚动条"外挂"窗口最右边缘，命中范围扩展到滚动条带
                         if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                            if scroll.is_inside(x, y) {
-                                if let Some(handler_name) = scroll.handle_content_click(x, y) {
+                            scroll.viewport_width = self.window_width;
+                            if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
+                                if let Some(handler_name) = scroll.handle_content_click(x, y, render) {
                                     self.dirty_widgets.insert(*id);
                                     if !handler_name.is_empty() {
                                         let mut event = Event::new(EventType::Click, *id)
@@ -1424,6 +1490,7 @@ impl WidgetRegistry {
                 }
                 // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.viewport_width = self.window_width;
                     if scroll.handle_mouse_release() {
                         self.dirty_widgets.insert(*id);
                     }
@@ -1817,7 +1884,11 @@ impl WidgetRegistry {
             return;
         }
 
-        for (id, widget) in self.widgets.iter() {
+        // 仅遍历"需要处理鼠标事件"的组件（懒缓存），跳过 Image/Divider 等无鼠标逻辑的组件，
+        // 将每次鼠标移动的遍历与 downcast 开销从 O(全部widget) 降到 O(可交互widget)。
+        let mouse_ids = self.mouse_handled_ids();
+        for id in &mouse_ids {
+            if let Some(widget) = self.widgets.get(id) {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     let was_hovered = input.is_hovered;
@@ -1995,6 +2066,7 @@ impl WidgetRegistry {
                 }
                 // ScrollView: 转发鼠标移动到内容组件（hover + 拖拽中的 Splitter/Slider）
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.viewport_width = self.window_width;
                     if scroll.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
@@ -2005,6 +2077,7 @@ impl WidgetRegistry {
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
+            }
             }
         }
     }
@@ -2360,9 +2433,8 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                    let (wx, wy) = (scroll.x, scroll.y);
-                    let (ww, wh) = (scroll.width, scroll.height);
-                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                    scroll.viewport_width = self.window_width;
+                    if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
                         // 优先转发给内部可滚动组件，否则自身滚动
                         scroll.handle_content_wheel(x, y, -delta_y * 30.0);
                         self.dirty_widgets.insert(*id);

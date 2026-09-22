@@ -256,17 +256,24 @@ impl Application {
 
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            // 快速检查：无动画组件时跳过锁与遍历，避免 30fps 空转
-                            let (has_loading, anim_events) = {
+                            // 光标闪烁独立于动画组件：只要存在聚焦的输入控件就驱动，
+                            // 且其状态变化必须触发一次重绘，否则光标不会闪烁。
+                            let (has_loading, anim_events, cursor_changed) = {
                                 let mut registry = widget_registry.lock().unwrap();
+                                let cursor_changed = if registry.has_focused_input() {
+                                    registry.tick_cursor_blink()
+                                } else {
+                                    false
+                                };
+                                // 快速检查：无动画组件时跳过动画遍历，避免 30fps 空转
                                 if !registry.has_animation_widgets() {
-                                    continue;
+                                    (false, Vec::new(), cursor_changed)
+                                } else {
+                                    let (hl, ev) = registry.tick_loading_widgets();
+                                    (hl, ev, cursor_changed)
                                 }
-                                let result = registry.tick_loading_widgets();
-                                drop(registry);
-                                result
                             };
-                            if has_loading {
+                            if has_loading || cursor_changed {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件
@@ -414,10 +421,12 @@ impl Application {
 
                     if needs_full_render {
                         // 需要全量渲染
+                        let t0 = std::time::Instant::now();
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                        let t1 = std::time::Instant::now();
                         if has_overlay {
                             let mut registry = widget_registry.lock().unwrap();
                             win.render.save_background();
@@ -428,7 +437,16 @@ impl Application {
                             let registry = widget_registry.lock().unwrap();
                             registry.render_notifications(win.render.as_mut());
                         }
+                        let t2 = std::time::Instant::now();
                         win.present();
+                        let t3 = std::time::Instant::now();
+                        tracing::info!(
+                            "[PERF] full: draw_tree={}us overlay={}us present={}us total={}us",
+                            (t1 - t0).as_micros(),
+                            (t2 - t1).as_micros(),
+                            (t3 - t2).as_micros(),
+                            (t3 - t0).as_micros()
+                        );
                     } else if overlay_just_removed {
                         // Overlay 移除 → 恢复背景 + 渲染脏组件（不含 overlay）
                         let mut win = window.lock().unwrap();
@@ -492,14 +510,25 @@ impl Application {
                         win.present();
                     } else {
                         // 无 Overlay → 增量渲染
+                        let t0 = std::time::Instant::now();
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
+                        let t1 = std::time::Instant::now();
                         registry.render_dirty_widgets(win.render.as_mut());
+                        let t2 = std::time::Instant::now();
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
                         win.present();
+                        let t3 = std::time::Instant::now();
+                        tracing::info!(
+                            "[PERF] incr: scroll_offset={}us draw={}us present={}us total={}us",
+                            (t1 - t0).as_micros(),
+                            (t2 - t1).as_micros(),
+                            (t3 - t2).as_micros(),
+                            (t3 - t0).as_micros()
+                        );
                     }
                     
                     {

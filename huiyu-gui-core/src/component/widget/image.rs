@@ -11,6 +11,7 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// 图像适配模式枚举
@@ -33,9 +34,12 @@ pub enum ImageFit {
 }
 
 /// 解码后的图像数据
+///
+/// 像素数据以 `Arc<Vec<u8>>` 持有：加载/解码只发生一次，后续每次 render
+/// 仅做引用计数克隆（零拷贝），避免滚动重绘时反复深拷贝整张位图。
 struct DecodedImage {
-    /// RGBA 像素数据
-    data: Vec<u8>,
+    /// RGBA 像素数据（共享，渲染时零拷贝复用）
+    data: Arc<Vec<u8>>,
     /// 图像宽度
     width: u32,
     /// 图像高度
@@ -66,6 +70,22 @@ pub struct Image {
     pub background_color: Option<Color>,
     /// 边框颜色
     pub border_color: Option<String>,
+    /// 按当前显示尺寸缩放并预乘后的位图缓存。
+    ///
+    /// 图片缩放重采样与 RGBA→预乘转换都只取决于「源像素 + 目标尺寸」，
+    /// 与绘制位置无关。缓存后每帧只需一次 1:1 blit，避免滚动/重绘时
+    /// 反复对整张图做重采样与逐像素乘除（这是此前滚动卡顿的主要来源）。
+    scaled_cache: RefCell<Option<ScaledCache>>,
+}
+
+/// 缩放 + 预乘后的图片位图缓存
+struct ScaledCache {
+    /// 缓存对应的目标宽度（逻辑像素取整）
+    dst_w: u32,
+    /// 缓存对应的目标高度（逻辑像素取整）
+    dst_h: u32,
+    /// 预乘 alpha 后的像素数据
+    data: Arc<Vec<u8>>,
 }
 
 impl Image {
@@ -79,6 +99,7 @@ impl Image {
             load_error: false,
             background_color: None,
             border_color: None,
+            scaled_cache: RefCell::new(None),
         }
     }
 
@@ -124,11 +145,12 @@ impl Image {
             match result {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
-                    tracing::info!("Loaded image '{}': {}x{} pixels", path, rgba.width(), rgba.height());
+                    let (w, h) = (rgba.width(), rgba.height());
+                    tracing::info!("Loaded image '{}': {}x{} pixels", path, w, h);
                     self.decoded = Some(DecodedImage {
-                        data: rgba.as_raw().clone(),
-                        width: rgba.width(),
-                        height: rgba.height(),
+                        data: Arc::new(rgba.into_raw()),
+                        width: w,
+                        height: h,
                     });
                     self.load_error = false;
                 }
@@ -146,10 +168,11 @@ impl Image {
         match image::load_from_memory(&data) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
                 self.decoded = Some(DecodedImage {
-                    data: rgba.as_raw().clone(),
-                    width: rgba.width(),
-                    height: rgba.height(),
+                    data: Arc::new(rgba.into_raw()),
+                    width: w,
+                    height: h,
                 });
                 self.load_error = false;
             }
@@ -207,6 +230,51 @@ impl Image {
             }
         }
     }
+
+    /// 取得"按目标尺寸缩放 + 已预乘"的位图（命中缓存则直接复用）。
+    ///
+    /// 返回的位图尺寸即 (dst_w, dst_h)，调用方以 1:1 方式绘制，
+    /// 渲染后端无需再做缩放重采样与预乘转换。
+    fn get_scaled_premultiplied(
+        &self,
+        decoded: &DecodedImage,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> Option<Arc<Vec<u8>>> {
+        let tw = dst_w.round().max(1.0) as u32;
+        let th = dst_h.round().max(1.0) as u32;
+
+        if let Some(cached) = self.scaled_cache.borrow().as_ref() {
+            if cached.dst_w == tw && cached.dst_h == th {
+                return Some(Arc::clone(&cached.data));
+            }
+        }
+
+        // 未命中：执行缩放重采样 + 预乘（仅在尺寸变化时发生，非常驻开销）
+        let src = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.data.as_ref().clone())?;
+        // 原图与目标尺寸一致时跳过重采样
+        let resized: image::RgbaImage = if decoded.width == tw && decoded.height == th {
+            src
+        } else {
+            image::imageops::resize(&src, tw, th, image::imageops::FilterType::Triangle)
+        };
+
+        let raw = resized.as_raw();
+        let mut premultiplied = Vec::with_capacity(raw.len());
+        for chunk in raw.chunks(4) {
+            let r = chunk[0] as u32;
+            let g = chunk[1] as u32;
+            let b = chunk[2] as u32;
+            let a = chunk[3] as u32;
+            premultiplied.push(((r * a + 128) / 255) as u8);
+            premultiplied.push(((g * a + 128) / 255) as u8);
+            premultiplied.push(((b * a + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+        let data = Arc::new(premultiplied);
+        *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
+        Some(data)
+    }
 }
 
 impl Widget for Image {
@@ -228,12 +296,23 @@ impl Widget for Image {
                 render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
             }
 
-            // 使用 Shape::Image 纳入 Shape 渲染管线，避免被后续 flush 覆盖
-            let img_data = ImageData::new(
-                Arc::new(decoded.data.clone()),
-                decoded.width, decoded.height,
-                dx, dy, dw, dh,
-            );
+            // 使用 Shape::Image 纳入 Shape 渲染管线，避免被后续 flush 覆盖。
+            // 优先使用"按目标尺寸缩放 + 已预乘"的缓存位图：以 1:1 绘制，
+            // 渲染后端无需每帧重采样与逐像素预乘（滚动/重绘时的主要开销）。
+            let cached = self.get_scaled_premultiplied(decoded, dw, dh);
+            let img_data = match cached {
+                Some(data) => ImageData::new_premultiplied(
+                    data,
+                    dw.round().max(1.0) as u32,
+                    dh.round().max(1.0) as u32,
+                    dx, dy, dw, dh,
+                ),
+                None => ImageData::new(
+                    Arc::clone(&decoded.data),
+                    decoded.width, decoded.height,
+                    dx, dy, dw, dh,
+                ),
+            };
             render.draw_shape(Shape::Image(img_data));
 
             if need_clip {

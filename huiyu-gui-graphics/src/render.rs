@@ -22,6 +22,19 @@ pub trait Render: Send + Sync {
     /// 清除指定矩形区域的渲染内容（用背景色填充）
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
 
+    /// 双缓冲滚动复用：从"上一帧已完成画面"（后台缓冲）中取出 (x, y, w, h) 区域，
+    /// 按 (dx, dy) 平移后贴到当前帧的绘制目标上。
+    ///
+    /// 用于 ScrollView 滚动：内容本身没有变化、只是整体位移时，直接复用上一帧已光栅化
+    /// 的像素（一次 memcpy），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
+    ///
+    /// 参数均为**逻辑像素**。后台缓冲尚不可用时（首帧/尺寸刚变化）返回 false，
+    /// 调用方应回退为全量重绘。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32, from_front: bool) -> bool {
+        let _ = (x, y, w, h, dx, dy, from_front);
+        false
+    }
+
     /// 将缓冲的图层形状渲染到像素缓冲区（不清除图层，不输出到屏幕）
     /// 用于在 save_background 前确保脏组件已渲染到 pixmap
     fn flush_shapes(&mut self);
