@@ -21,7 +21,7 @@ use huiyu_gui_graphics::layer::Layer;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, Shader, SpreadMode, Transform};
 use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
@@ -49,7 +49,32 @@ pub struct TinySkiaRender {
     clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
+    /// 裁剪 Mask 缓存（避免每次带 clip 绘制分配全屏 mask 内存）
+    clip_mask: Mutex<Option<tiny_skia::Mask>>,
+    /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
+    /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
+    text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
+    /// 文本光栅化位图缓存：(文本内容, 字号 bits, 颜色 u32) → 已光栅化的 RGBA8 位图
+    /// 滚动时同一行文本只是 y 坐标变化，字形位图完全相同，命中缓存可直接 blit，
+    /// 跳过 font_system/shaping/swash 等极昂贵的逐字形光栅化过程，显著提升滚动流畅度。
+    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32), CachedTextBitmap>>,
+    /// 当前 pixmap 是否仍完整保留着上一帧已呈现的画面。
+    /// pixmap 是持久画布：呈现后不清空、不交换，增量渲染直接在上一帧画面上覆盖绘制，
+    /// ScrollView 滚动也直接在其上原地平移像素。`clear()`/`resize()` 后置 false，呈现后置 true。
+    frame_reusable: bool,
 }
+
+/// 缓存的单行文本光栅化结果（物理像素 RGBA8，premultiplied 前的普通 RGBA）
+struct CachedTextBitmap {
+    w: u32,
+    h: u32,
+    /// 行内像素数据，长度 = w * h * 4
+    data: Vec<u8>,
+}
+
+/// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
+/// 避免最后一个字或字符边缘被裁切。光栅化与 blit 必须共用同一值（blit 时目标坐标减 PAD）。
+const TEXT_CACHE_PAD: i32 = 8;
 
 impl TinySkiaRender {
     /// 创建新的 TinySkia 渲染器实例
@@ -83,6 +108,10 @@ impl TinySkiaRender {
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
             clip_stack: RwLock::new(vec![]),
             saved_background: RwLock::new(None),
+            clip_mask: Mutex::new(None),
+            text_width_cache: Mutex::new(std::collections::HashMap::new()),
+            text_bitmap_cache: Mutex::new(std::collections::HashMap::new()),
+            frame_reusable: false,
         }
     }
 
@@ -333,6 +362,98 @@ impl TinySkiaRender {
     }
 
     /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
+    fn draw_image_shape(&self, img_data: &huiyu_gui_graphics::basic_shape::image_data::ImageData) {
+        // RGBA → 预乘 alpha 转换。
+        // 该转换只取决于像素数据本身（与目标位置/尺寸无关），因此当调用方已提供
+        // 预乘数据（如 Image 控件缓存的缩放位图）时直接跳过，避免每次重绘都做
+        // 整图的逐像素乘除运算与整块内存分配。
+        let owned_premultiplied;
+        let pixels: &[u8] = if img_data.premultiplied {
+            &img_data.data
+        } else {
+            let mut premultiplied = Vec::with_capacity(img_data.data.len());
+            for chunk in img_data.data.chunks(4) {
+                let r = chunk[0] as u32;
+                let g = chunk[1] as u32;
+                let b = chunk[2] as u32;
+                let a = chunk[3] as u32;
+                premultiplied.push(((r * a + 128) / 255) as u8);
+                premultiplied.push(((g * a + 128) / 255) as u8);
+                premultiplied.push(((b * a + 128) / 255) as u8);
+                premultiplied.push(chunk[3]);
+            }
+            owned_premultiplied = premultiplied;
+            &owned_premultiplied
+        };
+
+        if let Some(src_pixmap) = Pixmap::from_vec(pixels.to_vec(), tiny_skia::IntSize::from_wh(img_data.width, img_data.height).unwrap()) {
+            if let Ok(mut pixmap) = self.pixmap.write() {
+                let sf = self.scale_factor;
+                let img_w = img_data.width as f32;
+                let img_h = img_data.height as f32;
+
+                // 创建裁剪 Mask（与 draw_path 逻辑一致）
+                let clip = if let Some(ref clip_rect) = img_data.clip {
+                    let cw = clip_rect.get_width() * sf;
+                    let ch = clip_rect.get_height() * sf;
+                    if cw <= 0.0 || ch <= 0.0 {
+                        return;
+                    }
+                    if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
+                        clip_rect.get_x() * sf,
+                        clip_rect.get_y() * sf,
+                        cw,
+                        ch
+                    ) {
+                        let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                        let clip_path = PathBuilder::from_rect(tiny_rect);
+                        mask.fill_path(
+                            &clip_path,
+                            tiny_skia::FillRule::Winding,
+                            true,
+                            Transform::identity()
+                        );
+                        Some(mask)
+                    } else {
+                        return;
+                    }
+                } else {
+                    None
+                };
+
+                // 目标矩形（逻辑像素）
+                let dst_rect = tiny_skia::Rect::from_xywh(
+                    img_data.dst_x, img_data.dst_y,
+                    img_data.dst_w, img_data.dst_h
+                ).unwrap_or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap());
+
+                // Pattern transform: 将源图像素映射到逻辑坐标
+                //   源图(0,0) → 逻辑(dst_x, dst_y)
+                //   源图(img_w, img_h) → 逻辑(dst_x+dst_w, dst_y+dst_h)
+                // 矩阵 = | dst_w/img_w  0  dst_x |
+                //         | 0  dst_h/img_h  dst_y |
+                //         | 0  0  1 |
+                let pattern_transform = Transform::from_row(
+                    img_data.dst_w / img_w, 0.0, 0.0, img_data.dst_h / img_h,
+                    img_data.dst_x, img_data.dst_y,
+                );
+                let pattern = tiny_skia::Pattern::new(
+                    src_pixmap.as_ref(),
+                    tiny_skia::SpreadMode::Pad,
+                    tiny_skia::FilterQuality::Bicubic,
+                    1.0,
+                    pattern_transform,
+                );
+
+                let mut paint = Paint::default();
+                paint.shader = pattern;
+
+                // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致
+                pixmap.fill_rect(dst_rect, &paint, self.scale_transform(), clip.as_ref());
+            }
+        }
+    }
+
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         let color = match &draw_attr.fill_attr {
             Some(fill_attr) => match &fill_attr.color_style {
@@ -340,6 +461,10 @@ impl TinySkiaRender {
                 _ => CosmicColor::rgb(0, 0, 0),
             },
             None => CosmicColor::rgb(0, 0, 0),
+        };
+        let color_bits = {
+            let (r, g, b, a) = color.as_rgba_tuple();
+            ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32)
         };
 
         // 将逻辑像素的clip_rect转为物理像素
@@ -350,7 +475,29 @@ impl TinySkiaRender {
              ((rect.get_y() + rect.get_height()) * sf) as i32)
         });
 
-        // 字体大小乘以scale_factor转为物理像素
+        // 文本位置转为物理像素
+        let physical_x = (text.x as f32 * self.scale_factor) as i32;
+        let physical_y = (text.y as f32 * self.scale_factor) as i32;
+
+        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色。必须包含字体族，否则不同组件
+        // （如 collapse 用 "Microsoft YaHei"、label 用 theme.font_family）若文本/字号/颜色
+        // 相同会复用错误的字形位图，导致 tree/collapse 等文本渲染不正确。
+        let cache_key = (
+            text.content.clone(),
+            text.font.family.clone(),
+            text.font.size.to_bits(),
+            color_bits,
+        );
+
+        // 尝试命中文本位图缓存：命中则直接 blit 缓存位图到目标位置，跳过昂贵的 shaping/光栅化
+        if let Some(cached) = self.text_bitmap_cache.lock().unwrap().get(&cache_key) {
+            self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
+            return;
+        }
+
+        // 未命中：执行真实的字形光栅化
+        // 缓存位图四周预留 TEXT_CACHE_PAD 像素，用于容纳字形的 side bearing /
+        // 上下伸部（如 g、y、p 的下沉），避免最后一个字或字符边缘被裁切。
         let physical_font_size = text.font.size * self.scale_factor;
         let line_height = physical_font_size * 1.2;
         let metrics = Metrics::new(physical_font_size, line_height);
@@ -368,64 +515,107 @@ impl TinySkiaRender {
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
-        // 文本位置转为物理像素
-        let physical_x = (text.x as f32 * self.scale_factor) as i32;
-        let physical_y = (text.y as f32 * self.scale_factor) as i32;
+        // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确物理行宽，
+        // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
+        // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
+        let mut text_line_w = 0.0f32;
+        for run in buffer.layout_runs() {
+            if run.line_w > text_line_w {
+                text_line_w = run.line_w;
+            }
+        }
 
+        // 位图尺寸 = 文本物理尺寸 + 两侧各 TEXT_CACHE_PAD 余量
+        let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let bmp_h = ((line_height.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let mut bmp_data = vec![0u8; (bmp_w * bmp_h * 4) as usize];
+
+        let mut swash_cache = self.swash_cache.lock().unwrap();
+
+        // 光栅化到 bmp_data（相对原点 (PAD,PAD)），而非直接写 pixmap。
+        // 注意：blit 时目标坐标需减去该 PAD，最终像素落点与原直接绘制路径完全一致。
+        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
+            let (cr, cg, cb, ca) = color.as_rgba_tuple();
+            if ca == 0 {
+                return;
+            }
+            let bx = x + TEXT_CACHE_PAD;
+            let by = y + TEXT_CACHE_PAD;
+            let inv_a = 255u16.saturating_sub(ca as u16);
+            for row in 0..h as i32 {
+                let py = by + row;
+                if py < 0 || py as u32 >= bmp_h {
+                    continue;
+                }
+                let row_start = (py as usize) * (bmp_w as usize);
+                for col in 0..w as i32 {
+                    let px = bx + col;
+                    if px < 0 || px as u32 >= bmp_w {
+                        continue;
+                    }
+                    let dst_idx = (row_start + px as usize) * 4;
+                    bmp_data[dst_idx]     = ((inv_a as u32 * bmp_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 1] = ((inv_a as u32 * bmp_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 2] = ((inv_a as u32 * bmp_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                    bmp_data[dst_idx + 3] = ((inv_a as u32 * bmp_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                }
+            }
+        });
+
+        let cached = CachedTextBitmap { w: bmp_w, h: bmp_h, data: bmp_data };
+        // 先 blit 到目标（带 clip），再存入缓存供后续复用
+        self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
+        self.text_bitmap_cache.lock().unwrap().insert(cache_key, cached);
+    }
+
+    /// 将缓存的文本位图 blit 到 pixmap 的目标物理坐标，并应用 clip 裁剪
+    fn blit_cached_text(&self, cached: &CachedTextBitmap, physical_x: i32, physical_y: i32, clip_rect: &Option<(i32, i32, i32, i32)>) {
         let mut pixmap = self.pixmap.write().unwrap();
         let pixmap_width = pixmap.width();
         let pixmap_height = pixmap.height();
         let pixmap_data = pixmap.data_mut();
+        let bmp_w = cached.w as i32;
+        let bmp_h = cached.h as i32;
+        // 缓存内字形原点相对 (TEXT_CACHE_PAD, TEXT_CACHE_PAD)，blit 时目标坐标需减去该 padding
+        let origin_x = physical_x - TEXT_CACHE_PAD;
+        let origin_y = physical_y - TEXT_CACHE_PAD;
 
-        let mut swash_cache = self.swash_cache.lock().unwrap();
-
-        // 使用 buffer.draw() 方法进行渲染
-        // 回调签名: FnMut(x: i32, y: i32, w: u32, h: u32, color: cosmic_text::Color)
-        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
-            let base_x = physical_x + x;
-            let base_y = physical_y + y;
-            let (cr, cg, cb, ca) = color.as_rgba_tuple();
-
-            if ca == 0 {
-                return;
+        for by in 0..bmp_h {
+            let draw_y = origin_y + by;
+            if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+                continue;
             }
-
-            // 预计算整数 alpha 混合因子，避免每像素浮点除法
-            let inv_a = 255u16.saturating_sub(ca as u16);
-            let dst_data = &mut pixmap_data[..];
-
-            for row in 0..h as i32 {
-                let draw_y = base_y + row;
-                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+            if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                if draw_y < *clip_y1 || draw_y >= *clip_y2 {
                     continue;
                 }
-                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                    if draw_y < clip_y1 || draw_y >= clip_y2 {
-                        continue;
-                    }
-                }
-
-                let row_start = (draw_y as usize) * (pixmap_width as usize);
-                for col in 0..w as i32 {
-                    let draw_x = base_x + col;
-                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
-                        continue;
-                    }
-                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                        if draw_x < clip_x1 || draw_x >= clip_x2 {
-                            continue;
-                        }
-                    }
-
-                    let dst_idx = (row_start + (draw_x as usize)) * 4;
-                    // 整数 alpha 混合：用查表法替代 f32 运算，约快 3-5 倍
-                    dst_data[dst_idx]     = ((inv_a as u32 * dst_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
-                    dst_data[dst_idx + 1] = ((inv_a as u32 * dst_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
-                    dst_data[dst_idx + 2] = ((inv_a as u32 * dst_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
-                    dst_data[dst_idx + 3] = ((inv_a as u32 * dst_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
-                }
             }
-        });
+            let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
+            let src_row_start = (by as usize) * (bmp_w as usize);
+            for bx in 0..bmp_w {
+                let draw_x = origin_x + bx;
+                if draw_x < 0 || (draw_x as u32) >= pixmap_width {
+                    continue;
+                }
+                if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                    if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                        continue;
+                    }
+                }
+                let src_idx = (src_row_start + bx as usize) * 4;
+                let sa = cached.data[src_idx + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let dst_idx = (dst_row_start + draw_x as usize) * 4;
+                let inv_a = 255u16.saturating_sub(sa as u16);
+                let (sr, sg, sb) = (cached.data[src_idx] as u32, cached.data[src_idx + 1] as u32, cached.data[src_idx + 2] as u32);
+                pixmap_data[dst_idx]     = ((inv_a as u32 * pixmap_data[dst_idx]     as u32 + sa as u32 * sr) >> 8) as u8;
+                pixmap_data[dst_idx + 1] = ((inv_a as u32 * pixmap_data[dst_idx + 1] as u32 + sa as u32 * sg) >> 8) as u8;
+                pixmap_data[dst_idx + 2] = ((inv_a as u32 * pixmap_data[dst_idx + 2] as u32 + sa as u32 * sb) >> 8) as u8;
+                pixmap_data[dst_idx + 3] = ((inv_a as u32 * pixmap_data[dst_idx + 3] as u32 + sa as u32 * sa as u32) >> 8) as u8;
+            }
+        }
     }
 
     /// 绘制通用路径（支持填充和描边）
@@ -444,7 +634,13 @@ impl TinySkiaRender {
                 cw,
                 ch
             ) {
-                let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                // 复用缓存的 Mask，避免每次带 clip 的绘制都分配全屏 mask 内存
+                let mut mask = if let Some(m) = self.clip_mask.lock().unwrap().take() {
+                    m
+                } else {
+                    tiny_skia::Mask::new(self.width, self.height).unwrap()
+                };
+                mask.clear();
                 let clip_path = PathBuilder::from_rect(tiny_rect);
                 mask.fill_path(
                     &clip_path,
@@ -465,6 +661,11 @@ impl TinySkiaRender {
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
+        }
+
+        // 归还 mask 到缓存，避免下次重复分配全屏内存
+        if let Some(mask) = clip {
+            *self.clip_mask.lock().unwrap() = Some(mask);
         }
     }
 
@@ -592,8 +793,24 @@ impl Render for TinySkiaRender {
     fn draw_shape(&mut self, mut shape: Shape) {
         // 将当前全局裁剪区域烘焙到该 shape 的 DrawAttr.clip_mask 中
         // 因为渲染是缓冲式的（先收集后批量绘制），运行时 clip 状态在绘制时已失效
+        // 注意：clip 栈上所有矩形取**交集**（而非仅栈顶），确保嵌套容器
+        // （如 ScrollView 内的 List）的子组件绘制始终受父容器视口约束，
+        // 不会因子组件内部 push 自身 clip 而"逃逸"父容器、覆盖视口外内容。
         let clip_rect = self.clip_stack.read().ok().and_then(|s| {
-            s.last().map(|&(cx, cy, cw, ch)| (cx, cy, cw, ch))
+            if s.is_empty() {
+                return None;
+            }
+            let mut acc = s[0];
+            for &(cx, cy, cw, ch) in s.iter().skip(1) {
+                let x1 = acc.0.max(cx);
+                let y1 = acc.1.max(cy);
+                let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
+                let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                let w = (x2 - x1).max(0) as u32;
+                let h = (y2 - y1).max(0) as u32;
+                acc = (x1, y1, w, h);
+            }
+            Some(acc)
         });
         if let Some((cx, cy, cw, ch)) = clip_rect {
             use huiyu_gui_graphics::rect::Rect;
@@ -608,6 +825,39 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
+        // 从 RGBA 数据创建 tiny-skia Pixmap
+        // tiny-skia 要求预乘 alpha 格式，需要转换
+        let mut premultiplied = Vec::with_capacity(data.len());
+        for chunk in data.chunks(4) {
+            let r = chunk[0] as u32;
+            let g = chunk[1] as u32;
+            let b = chunk[2] as u32;
+            let a = chunk[3] as u32;
+            premultiplied.push(((r * a + 128) / 255) as u8);
+            premultiplied.push(((g * a + 128) / 255) as u8);
+            premultiplied.push(((b * a + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+
+        if let Some(src_pixmap) = Pixmap::from_vec(premultiplied, tiny_skia::IntSize::from_wh(img_width, img_height).unwrap()) {
+            if let Ok(mut pixmap) = self.pixmap.write() {
+                let scale_x = dst_w / img_width as f32;
+                let scale_y = dst_h / img_height as f32;
+                let transform = Transform::from_translate(dst_x * self.scale_factor, dst_y * self.scale_factor)
+                    .post_scale(scale_x * self.scale_factor, scale_y * self.scale_factor);
+                let paint = PixmapPaint::default();
+                pixmap.draw_pixmap(
+                    0, 0,
+                    src_pixmap.as_ref(),
+                    &paint,
+                    transform,
+                    None,
+                );
+            }
+        }
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         if self.width == width && self.height == height {
             return;
@@ -617,10 +867,22 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             *pixmap = Pixmap::new(width, height).unwrap();
         }
+        // 尺寸变化，画面已重建，上一帧像素不可再复用
+        self.frame_reusable = false;
+        // 尺寸变化，丢弃旧尺寸的 mask 缓存
+        *self.clip_mask.lock().unwrap() = None;
+        // DPI/尺寸变化时文本宽度缓存失效
+        self.text_width_cache.lock().unwrap().clear();
     }
 
     fn set_scale_factor(&mut self, scale_factor: f32) {
+        let changed = (self.scale_factor - scale_factor).abs() > 1e-6;
         self.scale_factor = scale_factor;
+        if changed {
+            // scale_factor 变化时文本缓存失效
+            self.text_width_cache.lock().unwrap().clear();
+            self.text_bitmap_cache.lock().unwrap().clear();
+        }
     }
 
     fn clear(&mut self) {
@@ -632,33 +894,149 @@ impl Render for TinySkiaRender {
         if let Ok(mut pixmap) = self.pixmap.write() {
             pixmap.fill(tiny_skia::Color::from_rgba8(30, 30, 35, 255));
         }
+        // 整幅清空后上一帧画面不存在，直到下次呈现前都不可复用
+        self.frame_reusable = false;
     }
 
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
-        let sx = (x as f32 * self.scale_factor) as u32;
-        let sy = (y as f32 * self.scale_factor) as u32;
-        let sw = (width as f32 * self.scale_factor) as u32;
-        let sh = (height as f32 * self.scale_factor) as u32;
+        let mut sx = (x as f32 * self.scale_factor) as i32;
+        let mut sy = (y as f32 * self.scale_factor) as i32;
+        let mut sw = (width as f32 * self.scale_factor) as i32;
+        let mut sh = (height as f32 * self.scale_factor) as i32;
+        // 将清除范围约束在 clip 栈交集内，避免嵌套容器（如 ScrollView 内再嵌 ScrollView）
+        // 在被滚动偏移定位后，clear_rect 越界清除父视口外像素、覆盖不该覆盖的内容。
+        if let Ok(stack) = self.clip_stack.read() {
+            if !stack.is_empty() {
+                let mut acc = stack[0];
+                for &(cx, cy, cw, ch) in stack.iter().skip(1) {
+                    let x1 = acc.0.max(cx);
+                    let y1 = acc.1.max(cy);
+                    let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
+                    let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                    let w = (x2 - x1).max(0);
+                    let h = (y2 - y1).max(0);
+                    acc = (x1, y1, w as u32, h as u32);
+                }
+                let (cx, cy, cw, ch) = acc;
+                let scale = self.scale_factor;
+                let csx = (cx as f32 * scale) as i32;
+                let csy = (cy as f32 * scale) as i32;
+                let csw = (cw as f32 * scale) as i32;
+                let csh = (ch as f32 * scale) as i32;
+                // 与 clip 交集
+                let ix1 = sx.max(csx);
+                let iy1 = sy.max(csy);
+                let ix2 = (sx + sw).min(csx + csw);
+                let iy2 = (sy + sh).min(csy + csh);
+                sx = ix1;
+                sy = iy1;
+                sw = (ix2 - ix1).max(0);
+                sh = (iy2 - iy1).max(0);
+            }
+        }
+        // 负坐标以 0 为起点（相应缩短宽高），避免转 u32 时回绕
+        if sx < 0 { sw += sx; sx = 0; }
+        if sy < 0 { sh += sy; sy = 0; }
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let sx = sx as u32;
+        let sy = sy as u32;
+        let sw = sw as u32;
+        let sh = sh as u32;
         if let Ok(mut guard) = self.pixmap.write() {
             let pixmap: &mut Pixmap = &mut guard;
             let pw = pixmap.width();
             let ph = pixmap.height();
+            let col_end = sx.saturating_add(sw).min(pw);
+            let row_end = sy.saturating_add(sh).min(ph);
+            if sx >= col_end || sy >= row_end {
+                return;
+            }
             // 背景色 BGRA: (30, 30, 35, 255) → little-endian u32: 0xFF231E1E
             let bg_pixel: u32 = 0xFF231E1E;
-            let data = pixmap.data_mut();
             let bpp = 4; // bytes per pixel
-            for row in sy..sy.saturating_add(sh).min(ph) {
-                let row_start = row as usize * pw as usize * bpp;
-                for col in sx..sx.saturating_add(sw).min(pw) {
-                    let offset = row_start + col as usize * bpp;
-                    let pixel_bytes = bg_pixel.to_le_bytes();
-                    data[offset] = pixel_bytes[0];
-                    data[offset + 1] = pixel_bytes[1];
-                    data[offset + 2] = pixel_bytes[2];
-                    data[offset + 3] = pixel_bytes[3];
-                }
+            // 先凑出一行背景像素，再逐行整块拷贝：相比逐像素写 4 字节，
+            // 大面积清除（如 ScrollView 全量重绘前清空内容区）开销降低一个量级。
+            let row_len = (col_end - sx) as usize * bpp;
+            let mut row_pixels = vec![0u8; row_len];
+            for px in row_pixels.chunks_exact_mut(bpp) {
+                px.copy_from_slice(&bg_pixel.to_le_bytes());
+            }
+            let stride = pw as usize * bpp;
+            let data = pixmap.data_mut();
+            for row in sy..row_end {
+                let offset = row as usize * stride + sx as usize * bpp;
+                data[offset..offset + row_len].copy_from_slice(&row_pixels);
             }
         }
+    }
+
+    fn can_reuse_frame(&self) -> bool {
+        self.frame_reusable
+    }
+
+    /// 滚动复用：在持久 pixmap 上把 (x, y, w, h) 区域按 (dx, dy) 原地平移。
+    /// 参数均为逻辑像素，内部按 scale_factor 转换为物理像素后逐行 memmove。
+    /// 源与目标是同一块缓冲区：纵向平移时按与位移相反的行序拷贝，行内用 copy_within，
+    /// 保证重叠区域不会在读取前被覆盖。顶层与嵌套 ScrollView 共用同一逻辑：嵌套时
+    /// 父已先把包含本组件的像素平移到位，在当前画面上继续自我平移即可。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+        if !self.frame_reusable {
+            return false;
+        }
+        let sf = self.scale_factor;
+        let px = (x as f32 * sf) as i32;
+        let py = (y as f32 * sf) as i32;
+        let pw = (w as f32 * sf) as i32;
+        let ph = (h as f32 * sf) as i32;
+        let pdx = (dx as f32 * sf) as i32;
+        let pdy = (dy as f32 * sf) as i32;
+        if pdx == 0 && pdy == 0 {
+            return true;
+        }
+        if px < 0 || py < 0 || pw <= 0 || ph <= 0 {
+            return false;
+        }
+
+        let mut dst = match self.pixmap.write() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        let dw = dst.width() as i32;
+        let dh = dst.height() as i32;
+        let stride = dw as usize * 4;
+        let data = dst.data_mut();
+        // 源/目标列范围均限制在区域与画布内，不向区域外溢出像素
+        let dxs = (px + pdx).max(px);
+        let dxe = (px + pdx + pw).min(px + pw).min(dw).min(dw + pdx);
+        let count = dxe - dxs;
+        if count <= 0 {
+            return true;
+        }
+        let len = count as usize * 4;
+        macro_rules! copy_rows {
+            ($rows:expr) => {
+                for row in $rows {
+                    // 目标行与源行都必须落在区域内：移出区域的行丢弃，避免覆盖区域外邻居像素
+                    let dst_row = py + row;
+                    let src_row = dst_row - pdy;
+                    if src_row < py || src_row >= py + ph || dst_row < 0 || dst_row >= dh || src_row >= dh {
+                        continue;
+                    }
+                    let s_off = (src_row as usize * stride) + ((dxs - pdx) as usize * 4);
+                    let d_off = (dst_row as usize * stride) + (dxs as usize * 4);
+                    data.copy_within(s_off..s_off + len, d_off);
+                }
+            };
+        }
+        // 内容下移（pdy>0）时从底部行往上拷，上移时从顶部行往下拷，避免覆盖尚未读取的源行
+        if pdy > 0 {
+            copy_rows!((0..ph).rev());
+        } else {
+            copy_rows!(0..ph);
+        }
+        true
     }
 
     fn flush_shapes(&mut self) {
@@ -677,6 +1055,7 @@ impl Render for TinySkiaRender {
                         Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                         Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
                         Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                        Shape::Image(img_data) => self.draw_image_shape(img_data),
                     }
                 }
             }
@@ -689,7 +1068,14 @@ impl Render for TinySkiaRender {
     }
 
     /// 计算文本宽度（返回逻辑像素值）
+    /// 使用缓存避免每次都做完整的 cosmic-text shaping（HarfBuzz 复杂文字布局，极昂贵）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
+        // 缓存命中检查
+        let cache_key = (text.to_string(), font_size.to_bits());
+        if let Some(&w) = self.text_width_cache.lock().unwrap().get(&cache_key) {
+            return w;
+        }
+
         // font_size是逻辑像素，需要转为物理像素给cosmic-text
         let physical_font_size = font_size * self.scale_factor;
         let line_height = physical_font_size * 1.2;
@@ -713,7 +1099,10 @@ impl Render for TinySkiaRender {
         }
         // 返回逻辑像素宽度
         let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
-        logical_width / self.scale_factor
+        let result = logical_width / self.scale_factor;
+        // 写入缓存
+        self.text_width_cache.lock().unwrap().insert(cache_key, result);
+        result
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
@@ -732,6 +1121,7 @@ impl Render for TinySkiaRender {
                             Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
                             Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
                             Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                            Shape::Image(img_data) => self.draw_image_shape(img_data),
                         }
                     }
                 }
@@ -747,20 +1137,24 @@ impl Render for TinySkiaRender {
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
             let len = buffer.len().min(pixmap_data.len() / 4);
-            let src_ptr = pixmap_data.as_ptr();
-            let dst_ptr = buffer.as_mut_ptr();
-            unsafe {
-                for i in 0..len {
-                    let src_offset = i * 4;
-                    let b = *src_ptr.add(src_offset);
-                    let g = *src_ptr.add(src_offset + 1);
-                    let r = *src_ptr.add(src_offset + 2);
-                    *dst_ptr.add(i) = (r as u32) | ((g as u32) << 8) | ((b as u32) << 16);
-                }
+            let src = &pixmap_data[..len * 4];
+            let dst = &mut buffer[..len];
+            // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
+            // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
+            for (i, rgba) in src.chunks_exact(4).enumerate() {
+                dst[i] = (rgba[2] as u32)          // R
+                    | ((rgba[1] as u32) << 8)      // G
+                    | ((rgba[0] as u32) << 16);    // B
             }
         } else {
             tracing::error!("Failed to read pixmap");
         }
+
+        // 呈现完成后 pixmap 就是"上一帧画面"，保持原样不清空、不交换：
+        // 下一帧增量渲染只需在其上覆盖重绘发生变化的组件，滚动也直接原地平移像素。
+        // （此前采用前后缓冲交换：交换后绘制目标里是"上上一帧"，上一帧中变化但本帧未重绘的
+        // 组件会隔帧回退，表现为滚动/悬停状态闪烁，且每帧多一次整幅拷贝。）
+        self.frame_reusable = true;
     }
 
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {

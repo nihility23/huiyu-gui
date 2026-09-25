@@ -109,6 +109,14 @@ pub struct ZooModel {
     pub tree_data: ZooTreeData,
     /// 表格数据
     pub table_data: Vec<ZooTableData>,
+    /// 动态滑块：默认图标（{{field}} 绑定初始值，@change 时动态切换）
+    pub slider_icon: String,
+    /// 动态滑块：滑轨颜色
+    pub slider_track_color: String,
+    /// 动态滑块：填充颜色
+    pub slider_fill_color: String,
+    /// 动态滑块：手柄颜色
+    pub slider_handle_color: String,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -123,19 +131,43 @@ impl ZooModel {
         self.options.push(ZooOption::new("3", "Option C"));
 
         // 初始化列表数据
-        for i in 1..=6 {
-            self.data.push(ZooData::new(i, &format!("Item {}", i)));
-        }
+        self.data.push(ZooData::new(1, "Apple"));
+        self.data.push(ZooData::new(2, "Banana"));
+        self.data.push(ZooData::new(3, "Cherry"));
+        self.data.push(ZooData::new(4, "Date"));
+        self.data.push(ZooData::new(5, "Elderberry"));
+        self.data.push(ZooData::new(6, "Fig"));
+        self.data.push(ZooData::new(7, "Grape"));
+        self.data.push(ZooData::new(8, "Honeydew"));
 
-        // 初始化树形数据
-        let root = ZooTreeData::new(1, "Root")
+        // 初始化树形数据 - 文件系统示例
+        let root = ZooTreeData::new(1, "Documents")
             .with_children(vec![
-                ZooTreeData::new(2, "Child 1"),
-                ZooTreeData::new(3, "Child 2")
+                ZooTreeData::new(2, "Work")
                     .with_children(vec![
-                        ZooTreeData::new(4, "Grandchild 1"),
-                        ZooTreeData::new(5, "Grandchild 2"),
+                        ZooTreeData::new(3, "Reports")
+                            .with_children(vec![
+                                ZooTreeData::new(4, "Q1 Report.docx"),
+                                ZooTreeData::new(5, "Q2 Report.docx"),
+                            ]),
+                        ZooTreeData::new(6, "Presentations")
+                            .with_children(vec![
+                                ZooTreeData::new(7, "Pitch Deck.pptx"),
+                                ZooTreeData::new(8, "Team Update.pptx"),
+                            ]),
+                        ZooTreeData::new(9, "meeting-notes.txt"),
                     ]),
+                ZooTreeData::new(10, "Personal")
+                    .with_children(vec![
+                        ZooTreeData::new(11, "Resume.pdf"),
+                        ZooTreeData::new(12, "Cover Letter.docx"),
+                        ZooTreeData::new(13, "Photos")
+                            .with_children(vec![
+                                ZooTreeData::new(14, "vacation.jpg"),
+                                ZooTreeData::new(15, "family.png"),
+                            ]),
+                    ]),
+                ZooTreeData::new(16, "readme.txt"),
             ]);
         self.tree_data = root;
 
@@ -144,6 +176,12 @@ impl ZooModel {
         self.table_data.push(ZooTableData::new("Bob", 35, "Shanghai"));
         self.table_data.push(ZooTableData::new("Charlie", 22, "Guangzhou"));
         self.table_data.push(ZooTableData::new("Diana", 30, "Shenzhen"));
+
+        // 初始化动态滑块样式（初始主题：绿色系，{{field}} 绑定推送到组件）
+        self.slider_icon = "assets/b.png".to_string();
+        self.slider_track_color = "#3a3a44".to_string();
+        self.slider_fill_color = "#4caf7d".to_string();
+        self.slider_handle_color = "#e0e0e0".to_string();
 
         info!("[Zoo] Data initialized: {} options, {} list items, tree ready, {} table rows",
             self.options.len(), self.data.len(), self.table_data.len());
@@ -177,6 +215,53 @@ impl ZooModel {
     #[callback]
     async fn on_slider_change(&mut self, _event: &Event) {
         info!("[Zoo] Slider value changed");
+    }
+
+    /// 动态滑块回调：根据数值区间切换图标与配色主题
+    /// 低（<33）→ 蓝色系 / 中（33-66）→ 橙色系 / 高（>66）→ 绿色系
+    /// 验证 set_widget_attr 运行时动态更新组件属性（图标 + 颜色 + 尺寸）
+    #[callback]
+    async fn on_dynamic_slider_change(&mut self, event: &Event) {
+        let value = event.value.as_ref()
+            .and_then(|v| v.as_f32())
+            .unwrap_or(0.0);
+        let widget_id = event.widget_id;
+
+        // 根据数值区间选择主题：图标 + 滑轨/填充/手柄颜色
+        let (icon, track, fill, handle, thickness, handle_w) = if value < 33.0 {
+            ("assets/b.png", "#1e293b", "#3b82f6", "#93c5fd", "3", "16")
+        } else if value < 66.0 {
+            ("assets/a.jpg", "#451a03", "#f59e0b", "#fcd34d", "5", "24")
+        } else {
+            ("assets/b.png", "#14351f", "#4caf7d", "#a7f3d0", "8", "32")
+        };
+
+        // 同步更新模型字段（视图重建时保持当前主题）
+        self.slider_icon = icon.to_string();
+        self.slider_track_color = track.to_string();
+        self.slider_fill_color = fill.to_string();
+        self.slider_handle_color = handle.to_string();
+
+        info!("[Zoo] Dynamic slider: value={} → icon={}, fill={}, handle={}", value, icon, fill, handle);
+
+        // 通过视图注册表定位当前视图，动态更新该 Slider 的属性并标记脏（触发增量重渲染）
+        let view_registry = huiyu_gui_core::ui::widget_factory::WidgetFactory::get_view_registry();
+        let registry = view_registry.lock().await;
+        if let Some(view_info) = registry.get_by_ui_name("zoo.ui") {
+            let widget_registry = view_info.get_widget_registry();
+            drop(registry);
+            if let Ok(mut reg) = widget_registry.lock() {
+                reg.set_widget_attr(widget_id, "icon", icon);
+                reg.set_widget_attr(widget_id, "track-color", track);
+                reg.set_widget_attr(widget_id, "fill-color", fill);
+                reg.set_widget_attr(widget_id, "handle-color", handle);
+                reg.set_widget_attr(widget_id, "track-thickness", thickness);
+                reg.set_widget_attr(widget_id, "handle-width", handle_w);
+                info!("[Zoo] Applied dynamic attrs to widget {}", widget_id);
+            }
+        } else {
+            info!("[Zoo] WARNING: view 'zoo.ui' not found in registry");
+        }
     }
 
     // ===== Select 回调 =====

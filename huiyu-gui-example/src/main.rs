@@ -17,12 +17,9 @@ use huiyu_gui_core::app::app::Application;
 /// 负责初始化日志系统、创建应用实例并启动运行循环。
 /// 程序启动后会显示 labelw 视图作为初始界面。
 fn main() {
-    {
-        use tracing_subscriber::EnvFilter;
-        tracing_subscriber::fmt()
-            .with_env_filter(EnvFilter::from_default_env().add_directive("debug".parse().unwrap()))
-            .init();
-    }
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
 
     tracing::info!("Starting Huiyu GUI Example");
     

@@ -97,6 +97,10 @@ pub struct CheckBox {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    /// 文本颜色（可选，支持颜色字符串解析）
+    pub color: Option<String>,
+    /// 是否禁用（禁用时不可交互、外观变暗）
+    pub is_disabled: bool,
 }
 
 impl CheckBox {
@@ -118,9 +122,11 @@ impl CheckBox {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            color: None,
+            is_disabled: false,
         }
     }
-    
+
     pub fn with_size(x: f32, y: f32, width: f32, height: f32, label: &str) -> Self {
         Self {
             id: 0,
@@ -138,6 +144,8 @@ impl CheckBox {
             border_width: None,
             border_color: None,
             border_radius: 0.0,
+            color: None,
+            is_disabled: false,
         }
     }
 
@@ -176,7 +184,9 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
 
-        let bg_color = if self.checked {
+        let bg_color = if self.is_disabled {
+            theme.checkbox_bg_disabled
+        } else if self.checked {
             theme.primary_color
         } else if self.is_hovered {
             theme.checkbox_hover_bg
@@ -191,8 +201,10 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         let box_y = self.y + (self.height - box_size) / 2.0;
         let radius = self.border_radius.min(box_size / 2.0);
 
-        // 边框颜色：选中时与填充色一致，hover 时用主题色，否则用普通边框色
-        let border_color = if self.checked {
+        // 边框颜色：禁用时用禁用边框色，选中时与填充色一致，hover 时用主题色，否则用普通边框色
+        let border_color = if self.is_disabled {
+            theme.checkbox_border_disabled
+        } else if self.checked {
             theme.primary_color
         } else if self.is_hovered {
             theme.checkbox_border_hover
@@ -271,7 +283,11 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             use huiyu_gui_graphics::attr::StrokeAttr;
             use huiyu_gui_ui::style::font::{Font, FontWeight};
 
-            let check_color = theme.checkbox_check_mark_color;
+            let check_color = if self.is_disabled {
+                theme.checkbox_text_disabled
+            } else {
+                theme.checkbox_check_mark_color
+            };
             let line_width = box_size * 0.08;
 
             let padding = box_size * 0.22;
@@ -312,7 +328,11 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             let font_size = self.font_size;
             let box_center_y = box_y + box_size / 2.0;
             let text_y = box_center_y - font_size / 2.0;
-            let text_color = theme.checkbox_text_color;
+            let text_color = if self.is_disabled {
+                theme.checkbox_text_disabled
+            } else {
+                theme.checkbox_text_color
+            };
 
             let weight = match self.font_weight.to_lowercase().as_str() {
                 "bold" => FontWeight::Bold,
@@ -364,6 +384,30 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
     
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "text" => self.label = value.to_string(),
+            "color" => self.color = Some(value.to_string()),
+            "font-size" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.font_size = v;
+                }
+            }
+            "checked" => self.checked = value == "true" || value == "1",
+            "disabled" => {
+                let was_disabled = self.is_disabled;
+                self.is_disabled = value == "true" || value == "1";
+                // 切换为 disabled 时主动清除 focus/hover/pressed 状态
+                if self.is_disabled && !was_disabled {
+                    self.is_focused = false;
+                    self.is_hovered = false;
+                    self.is_pressed = false;
+                }
+            }
+            _ => {}
+        }
     }
 }
 

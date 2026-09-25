@@ -289,4 +289,18 @@ impl Widget for Progress {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::widget_trait::parse_color;
+        match attr_name {
+            "value" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.value = v.clamp(self.min_value, self.max_value);
+                }
+            }
+            "color" => self.fill_color = parse_color(value),
+            "background-color" => self.track_color = parse_color(value),
+            _ => {}
+        }
+    }
 }

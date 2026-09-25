@@ -477,4 +477,23 @@ impl Widget for Label {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "text" => self.text = value.to_string(),
+            "color" => {
+                if let Some(c) = parse_color(value) {
+                    self.color = c;
+                }
+            }
+            "font-size" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.font_size = v;
+                }
+            }
+            "background-color" => self.background_color = parse_color(value),
+            "border-color" => self.border_color = Some(value.to_string()),
+            _ => {}
+        }
+    }
 }

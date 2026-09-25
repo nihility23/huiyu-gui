@@ -2,12 +2,15 @@ Window {
     title: "Huiyu GUI Zoo - All Components"
     width: 1000px
     height: 800px
-    VLayout {
+
+    # 整页滚动容器：直接置于 Window 下并铺满窗口，
+    # 顶部各 Row、各组件 section、底部按钮行全部纳入，
+    # 滚动条由最外层统一管理（外挂窗口最右边缘）。
+    ScrollView {
         width: match_parent
         height: match_parent
-        padding: 10px
-        background-color: #1e1e23
         space: 8px
+        background-color: #1e1e23
 
         # Row 1: Button / Label / Input / TextArea
         HLayout {
@@ -89,6 +92,26 @@ Window {
                 show-value: true
                 @change: "on_slider_change"
             }
+            # Dynamic Slider: {{field}} bindings for initial styles + @change runtime switching
+            # <33: blue theme / 33-66: orange theme / >66: green theme (icon & colors switch)
+            Slider {
+                width: 200px
+                height: 40px
+                min: 0
+                max: 100
+                value: 70
+                show-value: true
+                icon: {{slider_icon}}
+                hover-icon: "assets/a.jpg"
+                active-icon: "assets/b.png"
+                track-color: {{slider_track_color}}
+                fill-color: {{slider_fill_color}}
+                handle-color: {{slider_handle_color}}
+                handle-width: 24
+                handle-height: 24
+                track-thickness: 5
+                @change: "on_dynamic_slider_change"
+            }
             Progress {
                 width: 200px
                 height: 20px
@@ -125,6 +148,50 @@ Window {
             }
         }
 
+        # Row 5: Image - all fit modes
+        HLayout {
+            width: match_parent
+            height: 120px
+            space: 8px
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fill
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: contain
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: cover
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-width
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: fit-height
+            }
+            Image {
+                width: 160px
+                height: 120px
+                src: "assets/a.jpg"
+                fit: scale-down
+            }
+
+        }
+
         # Horizontal Divider
         Divider {
             width: match_parent
@@ -133,151 +200,154 @@ Window {
             style: solid
         }
 
-        # Tab area
-        Tab {
+        # Section: Collapse
+        Collapse {
             width: match_parent
-            height: 0
-            weight: 1
-            TabPage {
-                title: "Collapse"
-                Collapse {
-                    width: match_parent
-                    height: match_parent
-                    mode: accordion
-                    CollapseItem {
-                        title: "Panel 1 - Introduction"
-                        content: "This is the content of panel 1. It demonstrates the collapse component."
-                        expanded: true
-                    }
-                    CollapseItem {
-                        title: "Panel 2 - Features"
-                        content: "Supports accordion mode and multiple mode. With arrow indicators."
-                    }
-                    CollapseItem {
-                        title: "Panel 3 - Usage"
-                        content: "Click the header to expand or collapse the panel."
-                    }
-                }
+            mode: accordion
+            CollapseItem {
+                title: "Panel 1 - Introduction"
+                content: "This is the content of panel 1. It demonstrates the collapse component."
+                expanded: true
             }
-            TabPage {
-                title: "List & Tree"
-                HLayout {
-                    width: match_parent
-                    height: match_parent
-                    List {
-                        width: 0
-                        height: match_parent
-                        weight: 1
-                        data: {{data}}
-                        ListItemLayout {
-                            HLayout {
-                                height: 40px
-                                width: match_parent
-                                Label {
-                                    text: $index
-                                    height: match_parent
-                                    width: 60px
-                                }
-                                Button {
-                                    text: "Click"
-                                    height: match_parent
-                                    width: match_parent
-                                    @click: "click_list_item"
-                                }
-                            }
-                        }
-                    }
-                    Tree {
-                        width: 0
-                        height: match_parent
-                        weight: 1
-                        checkable: true
-                        data: {{tree_data}}
-                        @click: "click_tree_item"
-                    }
-                }
+            CollapseItem {
+                title: "Panel 2 - Features"
+                content: "Supports accordion mode and multiple mode. With arrow indicators."
             }
-            TabPage {
-                title: "Notification"
-                VLayout {
-                    width: match_parent
-                    height: match_parent
-                    space: 8px
+            CollapseItem {
+                title: "Panel 3 - Usage"
+                content: "Click the header to expand or collapse the panel."
+            }
+        }
+
+        # Section: List
+        VLayout {
+            width: match_parent
+            space: 4px
+            Label {
+                text: "List Component"
+                font-size: 14px
+                color: #9095a2
+                height: 24px
+                width: match_parent
+            }
+            List {
+                width: match_parent
+                height: 260px
+                data: {{data}}
+                ListItemLayout {
                     HLayout {
+                        height: 40px
                         width: match_parent
-                        height: wrap_content
                         space: 8px
-                        Button {
-                            text: "Info"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_info"
+                        Label {
+                            text: $index
+                            height: match_parent
+                            width: 30px
+                            color: #9095a2
+                            h-align: center
+                            v-align: center
+                        }
+                        Label {
+                            text: $name
+                            height: match_parent
+                            width: 0
+                            weight: 1
+                            v-align: center
                         }
                         Button {
-                            text: "Warning"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_warning"
-                        }
-                        Button {
-                            text: "Error"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_error"
-                        }
-                        Button {
-                            text: "Success"
-                            width: 80px
-                            height: 36px
-                            @click: "notify_success"
+                            text: "View"
+                            height: 28px
+                            width: 60px
+                            @click: "click_list_item"
                         }
                     }
                 }
             }
-            TabPage {
-                title: "Splitter"
-                Splitter {
-                    width: match_parent
-                    height: match_parent
-                    split-ratio: 0.5
-                    orientation: horizontal
+        }
+
+        # Section: Tree
+        VLayout {
+            width: match_parent
+            space: 4px
+            Label {
+                text: "Tree Component (Checkable)"
+                font-size: 14px
+                color: #9095a2
+                height: 24px
+                width: match_parent
+            }
+            Tree {
+                width: match_parent
+                height: 220px
+                checkable: true
+                data: {{tree_data}}
+                @click: "click_tree_item"
+            }
+        }
+
+        # Section: Notification
+        VLayout {
+            width: match_parent
+            space: 8px
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 8px
+                Button {
+                    text: "Info"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_info"
+                }
+                Button {
+                    text: "Warning"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_warning"
+                }
+                Button {
+                    text: "Error"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_error"
+                }
+                Button {
+                    text: "Success"
+                    width: 80px
+                    height: 36px
+                    @click: "notify_success"
                 }
             }
-            TabPage {
-                title: "Calendar"
-                VLayout {
-                    width: match_parent
-                    height: match_parent
-                    space: 8px
-                    Calendar {
-                        width: 300px
-                        height: 280px
-                    }
-                }
+        }
+
+        # Section: Splitter
+        Splitter {
+            width: match_parent
+            height: 160px
+            split-ratio: 0.5
+            orientation: horizontal
+        }
+
+        # Section: Table
+        Table {
+            width: match_parent
+            height: 240px
+            Column {
+                field: "name"
+                title: "Name"
+                width: 150
             }
-            TabPage {
-                title: "Table"
-                Table {
-                    width: match_parent
-                    height: match_parent
-                    Column {
-                        field: "name"
-                        title: "Name"
-                        width: 150
-                    }
-                    Column {
-                        field: "age"
-                        title: "Age"
-                        width: 80
-                    }
-                    Column {
-                        field: "city"
-                        title: "City"
-                        width: 200
-                    }
-                    data: {{table_data}}
-                }
+            Column {
+                field: "age"
+                title: "Age"
+                width: 80
             }
+            Column {
+                field: "city"
+                title: "City"
+                width: 200
+            }
+            data: {{table_data}}
         }
 
         # Bottom: Dialog / Popup
@@ -298,26 +368,27 @@ Window {
                 @click: "show_popup"
             }
         }
+    }
 
-        Popup {
-            x: 300
-            y: 200
-            width: 280
-            height: 160
-            content: "This is a popup panel. Click outside to close."
-            shadow: true
-            close-on-click-outside: true
-            visible: false
-        }
-        Dialog {
-            x: 300
-            y: 200
-            width: 360
-            height: 240
-            title: "Dialog Title"
-            content: "This is a modal dialog with all components demo."
-            modal: true
-            visible: false
-        }
+    # 浮层不随滚动偏移，保留在 Window 下、ScrollView 之外（Overlay 层渲染）
+    Popup {
+        x: 300
+        y: 200
+        width: 280
+        height: 160
+        content: "This is a popup panel. Click outside to close."
+        shadow: true
+        close-on-click-outside: true
+        visible: false
+    }
+    Dialog {
+        x: 300
+        y: 200
+        width: 360
+        height: 240
+        title: "Dialog Title"
+        content: "This is a modal dialog with all components demo."
+        modal: true
+        visible: false
     }
 }

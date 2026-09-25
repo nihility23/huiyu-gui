@@ -1,32 +1,52 @@
 //! 图像控件模块
-//! 提供图像显示组件，支持多种适配模式和加载状态管理
+//! 提供图像显示组件，支持多种适配模式和文件加载
 
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
+use std::cell::RefCell;
+use std::sync::Arc;
 
 /// 图像适配模式枚举
-/// 定义图像在显示区域中的适配方式
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ImageFit {
-    /// 包含模式：保持比例完整显示图像，可能有留白
+    /// 保持比例完整显示图像，可能有留白（取宽高比中较小的缩放比）
     Contain,
-    /// 覆盖模式：保持比例填满显示区域，可能裁剪部分图像
+    /// 保持比例填满显示区域，可能裁剪（取宽高比中较大的缩放比）
     Cover,
-    /// 填充模式：拉伸图像以完全填充显示区域
+    /// 拉伸图像以完全填充显示区域（不保持比例）
     Fill,
-    /// 无适配：使用图像原始尺寸
+    /// 按高等比例缩放，高度填满显示区域，宽度按比例计算
+    FitHeight,
+    /// 按宽等比例缩放，宽度填满显示区域，高度按比例计算
+    FitWidth,
+    /// 使用图像原始尺寸，居中显示
     None,
+    /// 按原始比例缩放，取较短边填满，等比缩放（与Contain相同）
+    ScaleDown,
+}
+
+/// 解码后的图像数据
+///
+/// 像素数据以 `Arc<Vec<u8>>` 持有：加载/解码只发生一次，后续每次 render
+/// 仅做引用计数克隆（零拷贝），避免滚动重绘时反复深拷贝整张位图。
+struct DecodedImage {
+    /// RGBA 像素数据（共享，渲染时零拷贝复用）
+    data: Arc<Vec<u8>>,
+    /// 图像宽度
+    width: u32,
+    /// 图像高度
+    height: u32,
 }
 
 /// 图像控件结构体
-/// 用于显示图片的UI组件，支持加载状态管理和多种显示模式
 pub struct Image {
     /// 控件的x坐标位置
     pub x: f32,
@@ -36,27 +56,50 @@ pub struct Image {
     pub width: f32,
     /// 显示区域的高度
     pub height: f32,
-    /// 图像数据（字节向量，可选）
-    pub data: Option<Vec<u8>>,
     /// 图像适配模式
     pub fit: ImageFit,
     /// 边框圆角半径
     pub border_radius: f32,
-    /// 是否正在加载图像
-    pub is_loading: bool,
+    /// 图像源路径
+    pub src: Option<String>,
+    /// 解码后的图像数据
+    decoded: Option<DecodedImage>,
     /// 图像加载是否出错
-    pub load_error: bool,
+    load_error: bool,
+    /// 背景颜色
+    pub background_color: Option<Color>,
+    /// 边框颜色
+    pub border_color: Option<String>,
+    /// 按当前显示尺寸缩放并预乘后的位图缓存。
+    ///
+    /// 图片缩放重采样与 RGBA→预乘转换都只取决于「源像素 + 目标尺寸」，
+    /// 与绘制位置无关。缓存后每帧只需一次 1:1 blit，避免滚动/重绘时
+    /// 反复对整张图做重采样与逐像素乘除（这是此前滚动卡顿的主要来源）。
+    scaled_cache: RefCell<Option<ScaledCache>>,
+}
+
+/// 缩放 + 预乘后的图片位图缓存
+struct ScaledCache {
+    /// 缓存对应的目标宽度（逻辑像素取整）
+    dst_w: u32,
+    /// 缓存对应的目标高度（逻辑像素取整）
+    dst_h: u32,
+    /// 预乘 alpha 后的像素数据
+    data: Arc<Vec<u8>>,
 }
 
 impl Image {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
-            data: None,
-            fit: ImageFit::Contain,
+            fit: ImageFit::Fill,
             border_radius: 0.0,
-            is_loading: false,
+            src: None,
+            decoded: None,
             load_error: false,
+            background_color: None,
+            border_color: None,
+            scaled_cache: RefCell::new(None),
         }
     }
 
@@ -68,78 +111,246 @@ impl Image {
         self.border_radius = radius;
     }
 
-    pub fn load_from_bytes(&mut self, data: Vec<u8>) {
-        self.data = Some(data);
-        self.is_loading = false;
+    /// 设置图片源路径并加载
+    pub fn set_src(&mut self, path: &str) {
+        self.src = Some(path.to_string());
         self.load_error = false;
+        self.decoded = None;
+        self.load_image();
     }
-}
 
-impl Image {
-    pub fn render(&self, render: &mut dyn Render) {
-        let draw_rect = |render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, color: Color| {
-            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
-        };
-
-        let draw_text = |render: &mut dyn Render, text: &str, x: f32, y: f32, font_size: f32, color: Color| {
-            let text_shape = Text::new(x as i32, y as i32, text.to_string())
-                .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text_shape, draw_attr)));
-        };
-
-        if self.is_loading {
-            draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(60, 60, 65));
-            draw_text(render, "⏳ Loading...", self.x + self.width/2.0 - 40.0, self.y + self.height/2.0 + 5.0, 14.0,
-                      Color::rgb(150, 150, 160));
-        } else if self.load_error {
-            draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(80, 60, 60));
-            draw_text(render, "✗ Load failed", self.x + self.width/2.0 - 40.0, self.y + self.height/2.0 + 5.0, 14.0,
-                      Color::rgb(200, 100, 100));
-        } else if let Some(_data) = &self.data {
-            draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(70, 70, 80));
-
-            let color = Color::rgba(100, 150, 250, 200);
-            match self.fit {
-                ImageFit::Contain => {
-                    let size = self.width.min(self.height);
-                    draw_rect(render,
-                        self.x + (self.width - size)/2.0,
-                        self.y + (self.height - size)/2.0,
-                        size, size,
-                        color);
+    /// 从文件加载图片
+    fn load_image(&mut self) {
+        if let Some(ref path) = self.src {
+            // 尝试直接路径和相对于 assets 目录的路径
+            let result = image::open(path)
+                .or_else(|_| {
+                    let abs_path = std::path::Path::new(path);
+                    if !abs_path.is_absolute() {
+                        // 尝试从可执行文件所在目录查找
+                        if let Ok(exe_dir) = std::env::current_exe() {
+                            if let Some(parent) = exe_dir.parent() {
+                                let full_path = parent.join(path);
+                                image::open(&full_path)
+                            } else {
+                                Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no parent dir")))
+                            }
+                        } else {
+                            Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no exe dir")))
+                        }
+                    } else {
+                        Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")))
+                    }
+                });
+            match result {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = (rgba.width(), rgba.height());
+                    tracing::info!("Loaded image '{}': {}x{} pixels", path, w, h);
+                    self.decoded = Some(DecodedImage {
+                        data: Arc::new(rgba.into_raw()),
+                        width: w,
+                        height: h,
+                    });
+                    self.load_error = false;
                 }
-                ImageFit::Cover => {
-                    draw_rect(render, self.x, self.y, self.width, self.height, color);
-                }
-                _ => {
-                    draw_rect(render, self.x, self.y, self.width, self.height, color);
+                Err(e) => {
+                    tracing::warn!("Failed to load image '{}': {}", path, e);
+                    self.load_error = true;
+                    self.decoded = None;
                 }
             }
-            draw_text(render, "🖼️", self.x + self.width/2.0 - 8.0, self.y + self.height/2.0 + 8.0, 16.0,
-                      Color::rgb(255, 255, 255));
-        } else {
-            draw_rect(render, self.x, self.y, self.width, self.height, Color::rgb(60, 60, 65));
-            draw_text(render, "🖼️ No image", self.x + self.width/2.0 - 40.0, self.y + self.height/2.0 + 5.0, 14.0,
-                      Color::rgb(150, 150, 160));
+        }
+    }
+
+    /// 从字节数据加载图片
+    pub fn load_from_bytes(&mut self, data: Vec<u8>) {
+        match image::load_from_memory(&data) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                self.decoded = Some(DecodedImage {
+                    data: Arc::new(rgba.into_raw()),
+                    width: w,
+                    height: h,
+                });
+                self.load_error = false;
+            }
+            Err(e) => {
+                tracing::warn!("Failed to decode image from bytes: {}", e);
+                self.load_error = true;
+                self.decoded = None;
+            }
+        }
+    }
+
+    /// 根据 fit 模式计算实际绘制区域
+    fn calc_draw_rect(&self, img_w: f32, img_h: f32) -> (f32, f32, f32, f32) {
+        let area_w = self.width;
+        let area_h = self.height;
+
+        match self.fit {
+            ImageFit::Fill => (self.x, self.y, area_w, area_h),
+            ImageFit::Contain | ImageFit::ScaleDown => {
+                let scale = (area_w / img_w).min(area_h / img_h);
+                let draw_w = img_w * scale;
+                let draw_h = img_h * scale;
+                let dx = self.x + (area_w - draw_w) / 2.0;
+                let dy = self.y + (area_h - draw_h) / 2.0;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::Cover => {
+                let scale = (area_w / img_w).max(area_h / img_h);
+                let draw_w = img_w * scale;
+                let draw_h = img_h * scale;
+                let dx = self.x + (area_w - draw_w) / 2.0;
+                let dy = self.y + (area_h - draw_h) / 2.0;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::FitWidth => {
+                let scale = area_w / img_w;
+                let draw_w = area_w;
+                let draw_h = img_h * scale;
+                let dx = self.x;
+                let dy = self.y + (area_h - draw_h) / 2.0;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::FitHeight => {
+                let scale = area_h / img_h;
+                let draw_w = img_w * scale;
+                let draw_h = area_h;
+                let dx = self.x + (area_w - draw_w) / 2.0;
+                let dy = self.y;
+                (dx, dy, draw_w, draw_h)
+            }
+            ImageFit::None => {
+                let dx = self.x + (area_w - img_w) / 2.0;
+                let dy = self.y + (area_h - img_h) / 2.0;
+                (dx, dy, img_w, img_h)
+            }
+        }
+    }
+
+    /// 取得"按目标尺寸缩放 + 已预乘"的位图（命中缓存则直接复用）。
+    ///
+    /// 返回的位图尺寸即 (dst_w, dst_h)，调用方以 1:1 方式绘制，
+    /// 渲染后端无需再做缩放重采样与预乘转换。
+    fn get_scaled_premultiplied(
+        &self,
+        decoded: &DecodedImage,
+        dst_w: f32,
+        dst_h: f32,
+    ) -> Option<Arc<Vec<u8>>> {
+        let tw = dst_w.round().max(1.0) as u32;
+        let th = dst_h.round().max(1.0) as u32;
+
+        if let Some(cached) = self.scaled_cache.borrow().as_ref() {
+            if cached.dst_w == tw && cached.dst_h == th {
+                return Some(Arc::clone(&cached.data));
+            }
         }
 
-        let border_width = 1.0;
-        let border_color = Color::rgb(100, 100, 110);
-        draw_rect(render, self.x, self.y, self.width, border_width, border_color);
-        draw_rect(render, self.x, self.y + self.height - border_width, self.width, border_width, border_color);
-        draw_rect(render, self.x, self.y, border_width, self.height, border_color);
-        draw_rect(render, self.x + self.width - border_width, self.y, border_width, self.height, border_color);
+        // 未命中：执行缩放重采样 + 预乘（仅在尺寸变化时发生，非常驻开销）
+        let src = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.data.as_ref().clone())?;
+        // 原图与目标尺寸一致时跳过重采样
+        let resized: image::RgbaImage = if decoded.width == tw && decoded.height == th {
+            src
+        } else {
+            image::imageops::resize(&src, tw, th, image::imageops::FilterType::Triangle)
+        };
+
+        let raw = resized.as_raw();
+        let mut premultiplied = Vec::with_capacity(raw.len());
+        for chunk in raw.chunks(4) {
+            let r = chunk[0] as u32;
+            let g = chunk[1] as u32;
+            let b = chunk[2] as u32;
+            let a = chunk[3] as u32;
+            premultiplied.push(((r * a + 128) / 255) as u8);
+            premultiplied.push(((g * a + 128) / 255) as u8);
+            premultiplied.push(((b * a + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+        let data = Arc::new(premultiplied);
+        *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
+        Some(data)
     }
 }
 
 impl Widget for Image {
     fn render(&self, render: &mut dyn Render) {
-        Image::render(self, render);
+        // 绘制背景
+        let bg_color = self.background_color.unwrap_or(Color::rgb(45, 45, 50));
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        if let Some(ref decoded) = self.decoded {
+            // 计算绘制区域
+            let (dx, dy, dw, dh) = self.calc_draw_rect(decoded.width as f32, decoded.height as f32);
+
+            // Cover/FitWidth/FitHeight 可能超出显示区域，需要裁剪
+            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight);
+            if need_clip {
+                render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+            }
+
+            // 使用 Shape::Image 纳入 Shape 渲染管线，避免被后续 flush 覆盖。
+            // 优先使用"按目标尺寸缩放 + 已预乘"的缓存位图：以 1:1 绘制，
+            // 渲染后端无需每帧重采样与逐像素预乘（滚动/重绘时的主要开销）。
+            let cached = self.get_scaled_premultiplied(decoded, dw, dh);
+            let img_data = match cached {
+                Some(data) => ImageData::new_premultiplied(
+                    data,
+                    dw.round().max(1.0) as u32,
+                    dh.round().max(1.0) as u32,
+                    dx, dy, dw, dh,
+                ),
+                None => ImageData::new(
+                    Arc::clone(&decoded.data),
+                    decoded.width, decoded.height,
+                    dx, dy, dw, dh,
+                ),
+            };
+            render.draw_shape(Shape::Image(img_data));
+
+            if need_clip {
+                render.pop_clip();
+            }
+        } else if self.load_error {
+            // 加载失败：显示错误提示
+            let text_shape = Text::new(
+                (self.x + 4.0) as i32,
+                (self.y + self.height / 2.0 + 5.0) as i32,
+                "Load failed".to_string(),
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 100, 100))));
+            render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
+        } else if self.src.is_some() {
+            // 有路径但未加载
+            let text_shape = Text::new(
+                (self.x + 4.0) as i32,
+                (self.y + self.height / 2.0 + 5.0) as i32,
+                "Loading...".to_string(),
+            ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+            let text_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 160))));
+            render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
+        }
+
+        // 绘制边框
+        if let Some(ref border_color) = self.border_color {
+            let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            if let Ok(color) = Color::parse(border_color) {
+                let draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new()
+                        .line_width(1)
+                        .color_style(ColorStyle::Color(color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, draw_attr)));
+            }
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -166,5 +377,35 @@ impl Widget for Image {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "src" => self.set_src(value),
+            "background-color" => {
+                if let Ok(c) = Color::parse(value) {
+                    self.background_color = Some(c);
+                }
+            }
+            "border-color" => self.border_color = Some(value.to_string()),
+            "fit" => {
+                self.fit = match value {
+                    "contain" | "Contain" => ImageFit::Contain,
+                    "cover" | "Cover" => ImageFit::Cover,
+                    "fill" | "Fill" => ImageFit::Fill,
+                    "fit-width" | "FitWidth" => ImageFit::FitWidth,
+                    "fit-height" | "FitHeight" => ImageFit::FitHeight,
+                    "scale-down" | "ScaleDown" => ImageFit::ScaleDown,
+                    "none" | "None" => ImageFit::None,
+                    _ => ImageFit::Fill,
+                };
+            }
+            "border-radius" => {
+                if let Ok(r) = value.parse::<f32>() {
+                    self.border_radius = r;
+                }
+            }
+            _ => {}
+        }
     }
 }

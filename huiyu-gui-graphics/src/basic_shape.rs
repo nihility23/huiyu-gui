@@ -15,6 +15,7 @@ pub mod arc;
 pub mod point;
 pub mod ellipse;
 pub mod text;
+pub mod image_data;
 
 
 

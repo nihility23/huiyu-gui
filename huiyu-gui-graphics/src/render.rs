@@ -5,6 +5,11 @@ pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
     fn draw_shape(&mut self, shape: Shape);
 
+    /// 绘制图像数据到指定矩形区域
+    /// `data` 为解码后的 RGBA 像素数据，`img_width`/`img_height` 为图像原始尺寸
+    /// `dst_x`/`dst_y`/`dst_w`/`dst_h` 为目标绘制区域（逻辑像素）
+    fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32);
+
     /// 调整渲染区域尺寸
     fn resize(&mut self, width: u32, height: u32);
 
@@ -16,6 +21,26 @@ pub trait Render: Send + Sync {
 
     /// 清除指定矩形区域的渲染内容（用背景色填充）
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
+
+    /// 当前像素缓冲区是否仍完整保留着"上一帧已呈现的画面"。
+    ///
+    /// 增量渲染依赖该前提：只重绘发生变化的组件，其余像素直接沿用。首帧、`clear()`
+    /// 或尺寸变化之后画面已被清空，返回 false，调用方必须全量重绘。
+    fn can_reuse_frame(&self) -> bool {
+        false
+    }
+
+    /// 滚动复用：把当前缓冲区中 (x, y, w, h) 区域的像素按 (dx, dy) 原地平移。
+    ///
+    /// 用于 ScrollView 滚动：内容本身没有变化、只是整体位移时，直接复用上一帧已光栅化
+    /// 的像素（一次 memmove），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
+    ///
+    /// 参数均为**逻辑像素**。上一帧画面不可复用时（见 `can_reuse_frame`）返回 false，
+    /// 调用方应回退为全量重绘。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+        let _ = (x, y, w, h, dx, dy);
+        false
+    }
 
     /// 将缓冲的图层形状渲染到像素缓冲区（不清除图层，不输出到屏幕）
     /// 用于在 save_background 前确保脏组件已渲染到 pixmap

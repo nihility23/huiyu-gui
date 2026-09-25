@@ -1,0 +1,1701 @@
+//! ScrollView 滚动容器组件模块
+//! 支持将内容模板（单页）垂直排布，当内容高度超过容器时显示垂直滚动条，
+//! 并提供滚轮滚动、滑块拖拽、轨道点击跳转等交互。
+//! 实现复用了 TabControl 的模板布局 / 内容缓存 / 交互转发机制。
+
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// 滚动条独占列宽（像素）。滚动条绘制在该独立列内，不再覆盖内容。
+const SCROLLBAR_W: f32 = 10.0;
+/// 滚动条列与内容区之间的内边距
+const SCROLLBAR_PAD: f32 = 2.0;
+
+/// 缓存的布局位置信息
+struct CachedLayout {
+    /// 计算布局时的容器宽度（用于判断是否需要重新计算）
+    width: f32,
+    /// 计算布局时的容器高度
+    height: f32,
+    /// 每个子组件的 (x, y, width, height, component_id)
+    positions: Vec<(f32, f32, f32, f32, u64)>,
+}
+
+/// 缓存的子组件信息
+#[derive(Clone)]
+struct CachedWidget {
+    /// 组件在模板中的 id（用于匹配）
+    template_id: u64,
+    /// 组件 tag
+    tag: String,
+    /// widget 实例
+    widget: WidgetPtr,
+    /// @click 回调 handler 名称
+    click_handler: Option<String>,
+    /// 缓存的 x 坐标
+    x: f32,
+    /// 缓存的 y 坐标
+    y: f32,
+    /// 缓存的宽度
+    width: f32,
+    /// 缓存的高度
+    height: f32,
+}
+
+/// 嵌套判定线程局部：进入某个 ScrollView 的 `render` 时置位，退出时恢复。
+/// 用于区分「顶层 ScrollView」（用整页上一帧 front_buffer 平移复用）与
+/// 「嵌套在祖先 ScrollView 内的 ScrollView」（必须用当前主缓冲区自我平移，
+/// 否则会被父滚动的像素覆盖而钉在原位）。线程局部在渲染调用栈中自动递归生效。
+thread_local! {
+    static IN_SCROLLVIEW: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// RAII 守卫：drop 时恢复 `IN_SCROLLVIEW` 进入前的值，保证 early-return 也安全。
+struct ScrollNestGuard(bool);
+impl Drop for ScrollNestGuard {
+    fn drop(&mut self) {
+        IN_SCROLLVIEW.with(|c| c.set(self.0));
+    }
+}
+
+/// ScrollView 滚动容器组件
+/// 将内容模板垂直堆叠，超出容器高度时显示垂直滚动条并支持滚动
+pub struct ScrollView {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+
+    /// 垂直滚动偏移
+    pub scroll_offset: f32,
+    /// 内容实际总高度（用于判断是否需要滚动条及计算滚动范围）
+    pub content_total_height: Cell<f32>,
+    /// 是否正在拖拽滚动条滑块
+    pub is_thumb_dragging: bool,
+    /// 滑块拖拽抓取偏移（鼠标按下处距离滑块顶部的距离）
+    pub thumb_drag_grab_offset: f32,
+
+    /// 背景颜色
+    pub background_color: Option<Color>,
+    /// 边框颜色
+    pub border_color: Option<String>,
+    /// 边框宽度
+    pub border_width: Option<f32>,
+    /// 边框圆角
+    pub border_radius: f32,
+    /// 是否获得焦点
+    pub is_focused: bool,
+
+    /// 滚动条"外挂"宿主视口宽度。由 WidgetRegistry 在事件分发/渲染时设为窗口宽度，
+    /// 使滚动条绘制/命中统一使用窗口最右边缘（整页最外层统一管理），置 0 时回退到
+    /// 组件自身右边缘（兼容嵌套/非最外层场景）。
+    pub viewport_width: f32,
+
+    /// 拖拽候选（Splitter/Slider）缓存。拖拽处理需要每次鼠标移动都找出"正在拖拽的
+    /// 组件"，而候选通常只有 0~2 个；缓存后无需遍历全部交互组件逐个 downcast。
+    drag_candidates: RefCell<Option<Vec<WidgetPtr>>>,
+    /// 局部重绘：仅这些子组件需要重绘（非空时，内容区其余像素由上一帧平移复用），
+    /// 避免点击/光标闪烁等小改动触发整页内容的全量光栅化。
+    dirty_children: RefCell<Vec<WidgetPtr>>,
+
+    /// 双缓冲复用状态：上一次渲染完成时的滚动偏移/内容区尺寸（尺寸变化则不可复用）
+    last_render_offset: Cell<f32>,
+    last_render_w: Cell<f32>,
+    last_render_h: Cell<f32>,
+
+    /// 内容模板（来自 UI 文件中的子组件，会被包装成 VLayout 以复用布局机制）
+    content_template: RefCell<Option<Component>>,
+    /// 缓存的子组件列表（交互+非交互），避免每帧 create_widget
+    cached_widgets: RefCell<Vec<CachedWidget>>,
+    /// 按 template_id 索引的缓存 map，加速查找
+    cached_widget_map: RefCell<HashMap<u64, WidgetPtr>>,
+    /// 缓存的布局位置（避免每帧重新计算）
+    cached_layout: RefCell<Option<CachedLayout>>,
+    /// 当前 hover 的交互组件缓存。鼠标移动时只对"命中组件"和"上一个 hover 组件"
+    /// 加锁处理，避免对全部交互组件逐一 lock() + 多次 downcast（元素多时卡顿主因）。
+    hover_widget: RefCell<Option<WidgetPtr>>,
+    /// 当前聚焦的输入组件（Input/TextArea）缓存。键盘/IME/光标闪烁/滚动偏移转发等路径
+    /// 只为找聚焦组件，原逻辑遍历全部交互组件（O(n) 加锁），用此缓存降到 O(1)。
+    focused_child: RefCell<Option<WidgetPtr>>,
+    /// 仅含可交互组件的缓存列表（cached_widgets 的交互子集，已缓存矩形）。鼠标移动/点击/
+    /// 滚轮的命中检测只遍历它，避免每帧遍历全部 cached_widgets——大列表/表格的每行
+    /// Label、容器等非交互组件会拉高数量，造成命中检测 O(n) 开销（元素多时卡顿主因）。
+    interactive_widgets: RefCell<Vec<CachedWidget>>,
+
+    /// 强制整页重绘标志：仅当内部子组件发生需要重排的布局变化（如 Collapse 展开/收起）
+    /// 时置位，使本帧走全量重绘路径以反映重排后的新布局。下拉 Overlay 不需要（其盖在内容
+    /// 之上，内容靠早退保留即可），故 Select 展开不置此标志，避免触发清屏。
+    needs_full_redraw: Cell<bool>,
+
+    /// ScrollView 内部（不在 registry 顶层 widgets 中）的 Select 展开/收起时，
+    /// 产生的 Overlay 注册/注销请求。由 registry 在派发点击后 drain 并应用到自身。
+    pending_overlay: RefCell<Vec<InnerSelectOverlayReq>>,
+}
+
+/// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
+pub enum InnerSelectOverlayReq {
+    /// 注册下拉 Overlay（entry 已换算为屏幕坐标）
+    Register(OverlayEntry),
+    /// 注销指定 source_id 的下拉 Overlay
+    Unregister(u64),
+}
+
+/// 在模板树中按 id 递归查找组件节点（可变）
+fn find_component_mut<'a>(node: &'a mut Component, id: u64) -> Option<&'a mut Component> {
+    if node.id == id {
+        return Some(node);
+    }
+    for child in node.children.iter_mut() {
+        if let found @ Some(_) = find_component_mut(child, id) {
+            return found;
+        }
+    }
+    None
+}
+
+impl ScrollView {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            scroll_offset: 0.0,
+            content_total_height: Cell::new(0.0),
+            is_thumb_dragging: false,
+            thumb_drag_grab_offset: 0.0,
+            background_color: None,
+            border_color: None,
+            border_width: None,
+            border_radius: 0.0,
+            is_focused: false,
+            viewport_width: 0.0,
+            drag_candidates: RefCell::new(None),
+            dirty_children: RefCell::new(Vec::new()),
+            last_render_offset: Cell::new(0.0),
+            last_render_w: Cell::new(0.0),
+            last_render_h: Cell::new(0.0),
+            content_template: RefCell::new(None),
+            cached_widgets: RefCell::new(Vec::new()),
+            cached_widget_map: RefCell::new(HashMap::new()),
+            cached_layout: RefCell::new(None),
+            hover_widget: RefCell::new(None),
+            focused_child: RefCell::new(None),
+            interactive_widgets: RefCell::new(Vec::new()),
+            needs_full_redraw: Cell::new(false),
+            pending_overlay: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// 设置内容模板
+    pub fn set_content_template(&mut self, template: Option<Component>) {
+        *self.content_template.borrow_mut() = template;
+        self.cached_layout.replace(None);
+        // 模板变化时清空缓存，下次渲染重新创建
+        self.cached_widgets.borrow_mut().clear();
+        self.cached_widget_map.borrow_mut().clear();
+        // 子控件将重建，旧的待重绘指针已失效，必须清空
+        *self.dirty_children.borrow_mut() = Vec::new();
+    }
+
+    /// 内容区宽度（不含最右侧滚动条独占列）
+    fn inner_width(&self) -> f32 {
+        (self.width - SCROLLBAR_W).max(0.0)
+    }
+
+    /// 检查光标是否在容器范围内（含滚动条列，确保点击滚动条能响应）
+    pub fn is_inside(&self, mx: f32, my: f32) -> bool {
+        mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height
+    }
+
+    /// 确保内容 widget 已创建（缓存，避免每帧重建）
+    pub fn ensure_content_widgets(&self) {
+        if !self.cached_widgets.borrow().is_empty() {
+            return;
+        }
+        let template = match self.content_template.borrow().clone() {
+            Some(t) => t,
+            None => return,
+        };
+        let cached = self.collect_all_widgets(&template, self.x, self.y, self.width, self.height);
+        let mut map = HashMap::new();
+        for c in &cached {
+            map.insert(c.template_id, c.widget.clone());
+        }
+        // 交互子集缓存：仅保留可交互组件（含矩形），命中检测只遍历它
+        let interactive: Vec<CachedWidget> = cached.iter()
+            .filter(|c| self.is_interactive_tag(&c.tag))
+            .cloned()
+            .collect();
+        *self.cached_widgets.borrow_mut() = cached;
+        *self.cached_widget_map.borrow_mut() = map;
+        *self.interactive_widgets.borrow_mut() = interactive;
+        // 子控件集合已重建，拖拽候选缓存需失效
+        *self.drag_candidates.borrow_mut() = None;
+        *self.dirty_children.borrow_mut() = Vec::new();
+        *self.hover_widget.borrow_mut() = None;
+        *self.focused_child.borrow_mut() = None;
+    }
+
+    /// 计算/刷新布局（并更新 content_total_height），尺寸变化时自动重算
+    fn prepare_layout(&self) {
+        // 先判断是否需要重算，再克隆模板树：滚动时该方法会被反复调用，
+        // 若每次都深克隆整棵内容组件树（含全部属性与子节点），会带来显著开销。
+        let need_recalc = match &*self.cached_layout.borrow() {
+            Some(layout) => {
+                (layout.width - self.width).abs() > 1.0
+                    || (layout.height - self.height).abs() > 1.0
+            }
+            None => true,
+        };
+        if !need_recalc {
+            return;
+        }
+        let template = match self.content_template.borrow().clone() {
+            Some(t) => t,
+            None => return,
+        };
+        {
+            let positions = self.calc_layout_positions(&template);
+            // 计算内容总高度 = 最底部叶子底部 - 容器顶部
+            let mut max_bottom = self.y;
+            for &(_x, y, _w, h, _id) in &positions {
+                let bottom = y + h;
+                if bottom > max_bottom {
+                    max_bottom = bottom;
+                }
+            }
+            let total = (max_bottom - self.y).max(0.0);
+            self.content_total_height.set(total);
+            *self.cached_layout.borrow_mut() = Some(CachedLayout {
+                width: self.width,
+                height: self.height,
+                positions,
+            });
+            // 注：scroll_offset 的收紧在 &mut 方法（handle_scroll/handle_thumb_drag/track_click）中处理
+        }
+    }
+
+    /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
+    fn collect_all_widgets(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<CachedWidget> {
+        let mut widgets = Vec::new();
+
+        if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
+            for (child_x, child_w, child_h, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
+            }
+        } else if template.tag == "VLayout" {
+            let mut child_y = y;
+            let mut fixed_height = 0.0f32;
+            let mut total_weight = 0.0f32;
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            for child in &template.children {
+                if self.is_match_parent(child, "height") {
+                } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                    total_weight += w;
+                } else {
+                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                }
+            }
+            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
+            for (i, child) in template.children.iter().enumerate() {
+                let child_w = if self.is_match_parent(child, "width") {
+                    width
+                } else {
+                    self.get_attr_px(child, "width").unwrap_or(width)
+                };
+                let child_h = if self.is_match_parent(child, "height") {
+                    height
+                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
+                } else {
+                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
+                    self.compute_natural_height(child, child_w)
+                };
+                widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
+                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            }
+        } else {
+            // 叶子组件：创建并缓存
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                let click_handler = template.attributes.get("@click")
+                    .and_then(|v| match v {
+                        AttrValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                    click_handler,
+                    x, y, width, height,
+                });
+            }
+        }
+
+        widgets
+    }
+
+    /// 计算模板中所有叶子组件的布局位置
+    fn calc_layout_positions(&self, template: &Component) -> Vec<(f32, f32, f32, f32, u64)> {
+        let mut positions = Vec::new();
+        self.collect_layout_positions(template, self.x, self.y, self.inner_width(), self.height, &mut positions);
+        positions
+    }
+
+    /// 递归收集布局位置
+    fn collect_layout_positions(&self, template: &Component, x: f32, y: f32, width: f32, height: f32, positions: &mut Vec<(f32, f32, f32, f32, u64)>) {
+        if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
+            for (child_x, child_w, child_h, child) in child_positions {
+                self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
+            }
+        } else if template.tag == "VLayout" {
+            let mut child_y = y;
+            let mut fixed_height = 0.0f32;
+            let mut total_weight = 0.0f32;
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            for child in &template.children {
+                if self.is_match_parent(child, "height") {
+                    // match_parent 高度不占固定空间
+                } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                    total_weight += w;
+                } else {
+                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                }
+            }
+            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
+            for (i, child) in template.children.iter().enumerate() {
+                let child_w = if self.is_match_parent(child, "width") {
+                    width
+                } else {
+                    self.get_attr_px(child, "width").unwrap_or(width)
+                };
+                let child_h = if self.is_match_parent(child, "height") {
+                    height
+                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
+                } else {
+                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
+                    self.compute_natural_height(child, child_w)
+                };
+                self.collect_layout_positions(child, x, child_y, child_w, child_h, positions);
+                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            }
+        } else {
+            // 叶子组件
+            positions.push((x, y, width, height, template.id));
+        }
+    }
+
+    /// 创建单个 widget
+    fn create_single_widget(&self, component: &Component, x: f32, y: f32, width: f32, height: f32) -> Option<WidgetPtr> {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        let layout = LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x, y, width, height,
+            children: Vec::new(),
+        };
+        create_widget(component, &layout, 1.0)
+    }
+
+    /// 通过 component id 在缓存中查找 widget 实例
+    /// 用于外部（如数据绑定）查找 ScrollView 内部的 List/Tree/Table 等组件
+    pub fn find_widget_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        if let Some(widget_ptr) = self.cached_widget_map.borrow().get(&widget_id) {
+            return Some(widget_ptr.clone());
+        }
+        // 缓存为空，先创建再查找
+        self.ensure_content_widgets();
+        self.cached_widget_map.borrow().get(&widget_id).cloned()
+    }
+
+    /// 查找拖拽候选（Splitter / Slider），结果缓存。
+    ///
+    /// 拖拽处理每次鼠标移动都要确认"是否有组件正在拖拽"，若遍历全部交互组件
+    /// 逐个 downcast，在整页内容较多时开销明显；候选通常只有 0~2 个。
+    fn find_drag_candidates(&self) -> Vec<WidgetPtr> {
+        if let Some(cached) = self.drag_candidates.borrow().as_ref() {
+            return cached.clone();
+        }
+        let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider")
+            .map(|c| c.widget.clone())
+            .collect();
+        *self.drag_candidates.borrow_mut() = Some(candidates.clone());
+        candidates
+    }
+
+    fn is_interactive_tag(&self, tag: &str) -> bool {
+        matches!(tag,
+            "Splitter" | "Slider" | "Calendar" | "Collapse" |
+            "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button"
+        )
+    }
+
+    // ======================== 滚动条 ========================
+
+    /// 滚动条宿主右边缘 x：viewport_width > 0 时取窗口最右边缘（整页最外层统一管理），
+    /// 否则回退到组件自身右边缘（兼容嵌套/非最外层场景）。
+    fn scrollbar_base_x(&self) -> f32 {
+        if self.viewport_width > 0.0 {
+            self.viewport_width
+        } else {
+            self.x + self.width
+        }
+    }
+
+    /// 判断坐标是否落在"外挂"到窗口最右边缘的滚动条带上
+    /// （用于事件路由，使拖拽/点击命中扩展到组件右边界之外的最外层滚动条）。
+    pub fn is_in_scrollbar_zone(&self, x: f32, y: f32) -> bool {
+        // 先用最廉价的坐标判断早退（鼠标事件高频调用），命中滚动条带后再确认是否存在滚动条
+        let bx = self.scrollbar_base_x();
+        if !(x >= bx - SCROLLBAR_W && x <= bx && y >= self.y && y <= self.y + self.height) {
+            return false;
+        }
+        // 内容未溢出时没有滚动条，不占用滚动条带
+        self.content_total_height.get() > self.height && self.height > 0.0
+    }
+
+    /// 计算滚动条几何信息
+    /// 返回 (scrollbar_x, thumb_y, thumb_h, track_h)
+    /// 内容未溢出时返回 None
+    fn scrollbar_geometry(&self) -> Option<(f32, f32, f32, f32)> {
+        let content_h = self.height;
+        let total = self.content_total_height.get();
+        if total <= content_h || content_h <= 0.0 {
+            return None;
+        }
+        // 滚动条"外挂"到窗口最右边缘（viewport_width>0 时），否则回退组件右边缘。
+        // 使用独立列宽，不覆盖内容。
+        let scrollbar_x = self.scrollbar_base_x() - SCROLLBAR_W + SCROLLBAR_PAD;
+        let scrollbar_width = SCROLLBAR_W - SCROLLBAR_PAD * 2.0;
+        let track_y = self.y + 2.0;
+        let track_h = content_h - 4.0;
+        let thumb_h = (content_h / total * track_h).max(20.0);
+        let max_scroll = (total - content_h).max(0.0);
+        let thumb_y = track_y + if max_scroll > 0.0 {
+            (self.scroll_offset / max_scroll) * (track_h - thumb_h)
+        } else {
+            0.0
+        };
+        Some((scrollbar_x, thumb_y, thumb_h, track_h))
+    }
+
+    /// 设置滚动偏移：钳制到 [0, max_scroll] 并取整。
+    /// 取整是为了让「像素平移复用」路径始终可用——亚像素偏移会导致 blit 的整数位移
+    /// 与子组件的小数绘制位置错开一行，产生接缝，或因 |dy|<1 而退化为整页全量重绘。
+    fn set_scroll_offset(&mut self, offset: f32) {
+        let max_scroll = (self.content_total_height.get() - self.height).max(0.0);
+        self.scroll_offset = offset.clamp(0.0, max_scroll).round();
+    }
+
+    /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）
+    pub fn handle_scroll(&mut self, delta: f32) {
+        self.prepare_layout();
+        self.set_scroll_offset(self.scroll_offset + delta);
+    }
+
+    /// 处理滚轮，优先转发给内部 List/Tree/Table/TextArea，否则自身滚动
+    /// delta 为已由上层缩放好的滚动量
+    pub fn handle_content_wheel(&mut self, mx: f32, my: f32, delta: f32) -> bool {
+        self.prepare_layout();
+        if self.forward_wheel_to_inner(mx, my, delta) {
+            return true;
+        }
+        self.handle_scroll(delta);
+        true
+    }
+
+    /// 将滚轮事件转发给光标所在位置的内部可滚动组件
+    fn forward_wheel_to_inner(&mut self, mx: f32, my: f32, delta: f32) -> bool {
+        // 优化：先用缓存矩形（免锁）定位命中组件，再只对命中组件加锁做 downcast 分发。
+        let matched: Option<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().find(|c| {
+                self.is_interactive_tag(&c.tag)
+                    && mx >= c.x && mx <= c.x + c.width
+                    && my >= c.y && my <= c.y + c.height
+            }).map(|c| c.widget.clone())
+        };
+        if let Some(widget_ptr) = matched {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.scroll_by(delta);
+                    return true;
+                }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.scroll_by(delta);
+                    return true;
+                }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.scroll_by(delta);
+                    return true;
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    textarea.scroll_y = (textarea.scroll_y - delta).max(0.0);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 点击空轨道：滑块中心跳到光标处
+    fn handle_track_click(&mut self, my: f32) {
+        if let Some((_x, _thumb_y, thumb_h, track_h)) = self.scrollbar_geometry() {
+            let content_h = self.height;
+            let total = self.content_total_height.get();
+            let max_scroll = (total - content_h).max(0.0);
+            let track_y = self.y + 2.0;
+            let usable = (track_h - thumb_h).max(1.0);
+            let ratio = ((my - track_y - thumb_h / 2.0) / usable).clamp(0.0, 1.0);
+            self.set_scroll_offset(ratio * max_scroll);
+        }
+    }
+
+    /// 滑块拖拽：根据鼠标 y 更新滚动偏移
+    pub fn handle_thumb_drag(&mut self, my: f32) {
+        if !self.is_thumb_dragging {
+            return;
+        }
+        if let Some((_x, _thumb_y, thumb_h, track_h)) = self.scrollbar_geometry() {
+            let content_h = self.height;
+            let total = self.content_total_height.get();
+            let max_scroll = (total - content_h).max(0.0);
+            let track_y = self.y + 2.0;
+            let usable = (track_h - thumb_h).max(1.0);
+            let ratio = ((my - track_y - self.thumb_drag_grab_offset) / usable).clamp(0.0, 1.0);
+            self.set_scroll_offset(ratio * max_scroll);
+        }
+    }
+
+    // ======================== 交互转发 ========================
+
+    /// 处理内容区域的鼠标点击
+    /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
+    /// `render` 用于 Input/TextArea 根据点击位置测量文本宽度以定位光标
+    pub fn handle_content_click(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> Option<String> {
+        // 滚动条"外挂"窗口最右边缘：命中滚动条带时无需在内容区内
+        if !self.is_inside(mx, my) && !self.is_in_scrollbar_zone(mx, my) {
+            return None;
+        }
+
+        // 滚动条交互优先（命中整个滚动条独占列，体验更宽松）
+        let sb_col_x = self.scrollbar_base_x() - SCROLLBAR_W;
+        if mx >= sb_col_x && mx <= sb_col_x + SCROLLBAR_W {
+            if let Some((_sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
+                if my >= thumb_y && my <= thumb_y + thumb_h {
+                    // 点击滑块 -> 开始拖拽
+                    self.is_thumb_dragging = true;
+                    self.thumb_drag_grab_offset = my - thumb_y;
+                    return Some(String::new());
+                } else {
+                    // 点击空轨道 -> 滑块中心跳到光标处
+                    self.handle_track_click(my);
+                    return Some(String::new());
+                }
+            }
+        }
+
+        self.ensure_content_widgets();
+        let adjusted_y = my + self.scroll_offset;
+
+        // 优化：先用缓存矩形（免锁）定位命中组件，再只对命中组件加锁做 downcast 分发，
+        // 避免对全部交互组件逐一 lock() + 多次 downcast（元素多时点击延迟明显）。
+        let matched: Option<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().find(|c| {
+                self.is_interactive_tag(&c.tag)
+                    && mx >= c.x && mx <= c.x + c.width
+                    && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+            }).map(|c| c.widget.clone())
+        };
+        if let Some(widget_ptr) = matched {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    use crate::operation::clickable::Clickable;
+                    if splitter.handle_mouse_click(mx, adjusted_y) {
+                        return Some(String::new());
+                    }
+                }
+                if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
+                    if calendar.handle_click(mx, adjusted_y).is_some() {
+                        return Some(String::new());
+                    }
+                }
+                if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
+                    if collapse.handle_click(mx, adjusted_y).is_some() {
+                        // 展开/收起改变布局：同步模板 expanded、失效缓存布局、强制整页重绘，
+                        // 否则仅 mark_child_dirty 无法让邻项重排（下方内容需重排）。
+                        self.sync_collapse_expanded(&widget_ptr, &*collapse);
+                        self.cached_layout.take();
+                        self.needs_full_redraw.set(true);
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
+                if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    checkbox.toggle();
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
+                }
+                if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                    use crate::operation::clickable::Clickable;
+                    radio.handle_mouse_click(mx, adjusted_y);
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    use crate::operation::clickable::Clickable;
+                    if slider.handle_mouse_click(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
+                if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                    switch.toggle();
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
+                }
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.handle_mouse_pressed(mx, adjusted_y);
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
+                }
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.handle_mouse_pressed(mx, adjusted_y);
+                    return Some(String::new());
+                }
+                // Input：设置焦点并根据点击位置定位光标（内容被包进 ScrollView 后，
+                // 事件由 ScrollView 转发，在此处理 focus/光标，否则点击无法聚焦、没有光标）
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if !input.is_disabled {
+                        if input.is_clear_button_clicked(mx, adjusted_y) {
+                            input.clear_text();
+                        } else {
+                            input.set_focused(true);
+                            input.set_cursor_from_click(mx, render);
+                            input.start_drag_selection(render);
+                            input.clear_selection();
+                            // 同一时刻只应有一个输入控件处于聚焦态
+                            self.clear_other_input_focus(&widget_ptr);
+                            *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                        }
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
+                // TextArea：同上，设置焦点并定位光标
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if !textarea.is_readonly {
+                        textarea.set_focused(true);
+                        textarea.set_cursor_from_click(mx, adjusted_y, render);
+                        textarea.clear_selection();
+                        self.clear_other_input_focus(&widget_ptr);
+                        *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    btn.is_pressed = true;
+                    let handler = self.find_click_handler_for_button(btn);
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(handler.unwrap_or_default());
+                }
+                // 内部 Select：点击切换展开，下拉 Overlay 由 ScrollView 冒泡给 registry 处理。
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    use crate::operation::clickable::Clickable;
+                    select.scroll_offset = self.scroll_offset;
+                    if select.handle_mouse_click(mx, adjusted_y) {
+                        // 展开 -> 注册下拉 Overlay（已换算为屏幕坐标）；收起/选择 -> 注销。
+                        // 注意：此处不置 needs_full_redraw / needs_full_render，下拉是 Overlay
+                        // 盖在内容之上，内容靠早退保留即可（否则触发清屏）。
+                        let tid = self.template_id_of(&widget_ptr);
+                        if select.is_expanded {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(select.create_overlay_entry(tid)));
+                        } else {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                        }
+                        return Some(String::new());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 在 cached_widgets 中查找 Button 的 @click handler（不加锁，使用缓存位置匹配）
+    fn find_click_handler_for_button(&self, btn: &crate::component::widget::button::Button) -> Option<String> {
+        let (bx, by) = btn.get_position();
+        let (bw, bh) = btn.get_size();
+        for cw in self.cached_widgets.borrow().iter() {
+            if cw.tag != "Button" {
+                continue;
+            }
+            if (cw.x - bx).abs() < 1.0 && (cw.y - by).abs() < 1.0 && (cw.width - bw).abs() < 1.0 && (cw.height - bh).abs() < 1.0 {
+                return cw.click_handler.clone();
+            }
+        }
+        None
+    }
+
+    /// 处理内容区域的鼠标移动，返回是否有状态变化需要重绘
+    /// 包含：拖拽中（Splitter/Slider）直接转发 + 普通 hover 处理
+    pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
+        if !self.is_inside(mx, my) {
+            return false;
+        }
+
+        let adjusted_y = my + self.scroll_offset;
+        let mut changed = false;
+
+        // 1. 先检查是否有正在拖拽的组件（Splitter/Slider），拖拽时不做 bounds 检查。
+        //    只遍历拖拽候选（数量极少），避免对全部交互组件逐个 downcast。
+        let drag_candidates = self.find_drag_candidates();
+        for widget_ptr in &drag_candidates {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        use crate::operation::hoverable::Hoverable;
+                        let old_ratio = splitter.split_ratio;
+                        splitter.handle_mouse_move(mx, adjusted_y);
+                        if (old_ratio - splitter.split_ratio).abs() > 0.001 {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = slider.is_hovered;
+                        slider.handle_mouse_move(mx, adjusted_y);
+                        if was_hovered != slider.is_hovered {
+                            changed = true;
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if changed {
+            return true;
+        }
+
+        // 2. 正常处理 hover
+        // 优化：先以缓存矩形（内容空间坐标，随滚动不变，RefCell 一次免锁读取）做命中检测，
+        // 只对「当前命中组件」与「上一个 hover 组件」加锁处理，避免对全部交互组件逐一
+        // lock() + get_position() + 多次 downcast（元素多时卡顿主因）。
+        let matched: Option<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().find(|c| {
+                self.is_interactive_tag(&c.tag)
+                    && mx >= c.x && mx <= c.x + c.width
+                    && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+            }).map(|c| c.widget.clone())
+        };
+
+        let old_hover = self.hover_widget.borrow().clone();
+
+        // 命中组件与上一个不同：先清除上一个的 hover（按钮/列表/树），只处理 1 个组件
+        if let Some(old) = old_hover.as_ref() {
+            let same = matched.as_ref().map_or(false, |m| std::sync::Arc::ptr_eq(m, old));
+            if !same {
+                if let Ok(mut w) = old.lock() {
+                    if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                        if btn.is_hovered {
+                            btn.is_hovered = false;
+                            btn.is_pressed = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        use crate::operation::hoverable::Hoverable;
+                        if list.is_hovered() {
+                            list.clear_hover();
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                        use crate::operation::hoverable::Hoverable;
+                        if tree.is_hovered() {
+                            tree.clear_hover();
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 处理当前命中组件的 hover（最多 1 个组件加锁）
+        if let Some(m) = matched.as_ref() {
+            if let Ok(mut w) = m.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    use crate::operation::hoverable::Hoverable;
+                    let was_hovered = splitter.is_hovered;
+                    splitter.handle_mouse_move(mx, adjusted_y);
+                    if was_hovered != splitter.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    use crate::operation::hoverable::Hoverable;
+                    let was_hovered = slider.is_hovered;
+                    slider.handle_mouse_move(mx, adjusted_y);
+                    if was_hovered != slider.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    let was_hovered = btn.is_hovered;
+                    btn.is_hovered = true;
+                    btn.is_pressed = false;
+                    if was_hovered != btn.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    use crate::operation::hoverable::Hoverable;
+                    let was_hovered = list.is_hovered();
+                    list.handle_mouse_move(mx, adjusted_y);
+                    if was_hovered != list.is_hovered() {
+                        changed = true;
+                    }
+                } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    use crate::operation::hoverable::Hoverable;
+                    let was_hovered = tree.is_hovered();
+                    tree.handle_mouse_move(mx, adjusted_y);
+                    if was_hovered != tree.is_hovered() {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        *self.hover_widget.borrow_mut() = matched.clone();
+        changed
+    }
+
+    /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider）
+    pub fn handle_mouse_release(&mut self) -> bool {
+        let was_dragging = self.is_thumb_dragging;
+        self.is_thumb_dragging = false;
+
+        let mut any_released = was_dragging;
+        // 优化：只遍历拖拽候选（Splitter/Slider，通常 0~2 个），避免对全部交互组件加锁遍历
+        let candidates = self.find_drag_candidates();
+        for widget_ptr in &candidates {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        use crate::operation::clickable::Clickable;
+                        splitter.handle_mouse_release();
+                        any_released = true;
+                    }
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        use crate::operation::clickable::Clickable;
+                        slider.handle_mouse_release();
+                        any_released = true;
+                    }
+                }
+            }
+        }
+        any_released
+    }
+
+    /// 转发字符输入到内容组件（Input/TextArea 等）
+    pub fn handle_char_input(&mut self, c: char) -> bool {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
+        // 打字是高频连续输入，元素多时 O(n) 遍历会造成输入延迟。
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.insert_char(c);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        if c == '\n' || c == '\r' {
+                            textarea.insert_newline();
+                        } else {
+                            textarea.insert_char(c);
+                        }
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发按键事件到内容组件
+    pub fn handle_key_event(&mut self, key: &str) -> bool {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { input.backspace(); true }
+                            "Delete" => { input.delete(); true }
+                            "ArrowLeft" => { input.move_cursor_left(); true }
+                            "ArrowRight" => { input.move_cursor_right(); true }
+                            "Home" => { input.move_cursor_home(); true }
+                            "End" => { input.move_cursor_end(); true }
+                            _ => false,
+                        };
+                        if handled { self.mark_child_dirty(wp); return true; }
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        let handled = match key {
+                            "Backspace" => { textarea.backspace(); true }
+                            "Delete" => { textarea.delete(); true }
+                            "ArrowLeft" => { textarea.move_cursor_left(); true }
+                            "ArrowRight" => { textarea.move_cursor_right(); true }
+                            "ArrowUp" => { textarea.move_cursor_up(); true }
+                            "ArrowDown" => { textarea.move_cursor_down(); true }
+                            "Home" => { textarea.move_cursor_home(); true }
+                            "End" => { textarea.move_cursor_end(); true }
+                            "Enter" => { textarea.insert_newline(); true }
+                            _ => false,
+                        };
+                        if handled { self.mark_child_dirty(wp); return true; }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 预编辑到内容组件
+    pub fn handle_ime_preedit(&mut self, text: &str) -> bool {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_ime_preedit(Some(text.to_string()));
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_ime_preedit(Some(text.to_string()));
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 提交到内容组件
+    pub fn handle_ime_commit(&mut self, text: &str) -> bool {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_readonly {
+                        input.commit_ime_text(text);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && !textarea.is_readonly {
+                        textarea.commit_ime_text(text);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 检查内容组件中是否有聚焦的输入控件
+    pub fn has_focused_input(&self) -> bool {
+        // 优化：只检查当前聚焦组件缓存（O(1)），避免对全部交互组件加锁遍历
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(w) = wp.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    return input.is_focused;
+                } else if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    return textarea.is_focused;
+                }
+            }
+        }
+        false
+    }
+
+    /// 标记某个子组件需要重绘（用于局部重绘：内容区其余像素复用上一帧）
+    pub fn mark_child_dirty(&self, child: &WidgetPtr) {
+        let mut dirty = self.dirty_children.borrow_mut();
+        if !dirty.iter().any(|w| std::sync::Arc::ptr_eq(w, child)) {
+            dirty.push(std::sync::Arc::clone(child));
+        }
+    }
+
+    /// 根据子组件指针找到其在模板中的 id（cached_widgets 中以指针匹配）
+    fn template_id_of(&self, widget_ptr: &WidgetPtr) -> u64 {
+        let cw = self.cached_widgets.borrow();
+        cw.iter()
+            .find(|c| std::sync::Arc::ptr_eq(&c.widget, widget_ptr))
+            .map(|c| c.template_id)
+            .unwrap_or(0)
+    }
+
+    /// 把 Collapse 的运行时展开状态同步回模板 `<item expanded>` 属性，
+    /// 使下次 prepare_layout 按新状态重算自然高度/布局（下方内容随之重排）。
+    fn sync_collapse_expanded(&self, widget_ptr: &WidgetPtr, collapse: &crate::component::widget::collapse::Collapse) {
+        let tid = self.template_id_of(widget_ptr);
+        if tid == 0 {
+            return;
+        }
+        if let Some(template) = self.content_template.borrow_mut().as_mut() {
+            if let Some(node) = find_component_mut(template, tid) {
+                for (i, item) in node.children.iter_mut().enumerate() {
+                    let expanded = collapse.items.get(i).map(|it| it.is_expanded).unwrap_or(false);
+                    item.attributes.insert("expanded".to_string(), AttrValue::Bool(expanded));
+                }
+            }
+        }
+    }
+
+    /// 取出并清空内部 Select 的 Overlay 注册/注销请求（供 registry 派发后消费）
+    pub fn take_pending_overlay(&self) -> Vec<InnerSelectOverlayReq> {
+        std::mem::take(&mut *self.pending_overlay.borrow_mut())
+    }
+
+    /// 清除除 `target` 之外其它输入控件（Input/TextArea）的焦点，
+    /// 保证同一时刻 ScrollView 内只有一个输入控件处于聚焦态。
+    pub fn clear_other_input_focus(&self, target: &WidgetPtr) {
+        for c in self.interactive_widgets.borrow().iter() {
+            if std::sync::Arc::ptr_eq(&c.widget, target) {
+                continue;
+            }
+            if let Ok(mut w) = c.widget.lock() {
+                let mut changed = false;
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.set_focused(false);
+                        changed = true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.set_focused(false);
+                        changed = true;
+                    }
+                }
+                // 失焦后需重绘该组件（边框/光标变化）
+                if changed {
+                    drop(w);
+                    self.mark_child_dirty(&c.widget);
+                }
+            }
+        }
+    }
+
+    /// 清除内容中 Input/TextArea 的焦点和 hover 状态
+    pub fn clear_input_focus(&self) -> bool {
+        let mut any_changed = false;
+        for c in self.interactive_widgets.borrow().iter() {
+            if let Ok(mut w) = c.widget.lock() {
+                let mut changed = false;
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused { input.set_focused(false); changed = true; }
+                    if input.is_hovered { input.is_hovered = false; changed = true; }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused { textarea.set_focused(false); changed = true; }
+                    if textarea.is_hovered { textarea.is_hovered = false; changed = true; }
+                }
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_focused { select.is_focused = false; changed = true; }
+                    if select.is_hovered { select.is_hovered = false; changed = true; }
+                }
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if button.is_hovered { button.is_hovered = false; changed = true; }
+                }
+                // 失焦/失悬停后该组件的边框、光标等视觉需要重绘；ScrollView 增量渲染只重绘
+                // dirty_children，因此必须把发生变化的子组件登记为脏，否则旧焦点边框会残留。
+                if changed {
+                    any_changed = true;
+                    drop(w);
+                    self.mark_child_dirty(&c.widget);
+                }
+            }
+        }
+        // 失焦后聚焦组件缓存失效（下一次点击会重新设置）
+        *self.focused_child.borrow_mut() = None;
+        any_changed
+    }
+
+    /// 转发光标闪烁到内容组件
+    pub fn tick_cursor(&self) -> bool {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(w) = wp.lock() {
+                let mut changed = false;
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.tick_cursor() {
+                        changed = true;
+                    }
+                } else if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.tick_cursor() {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    // 登记为脏子组件，使光标闪烁只重绘该输入控件而非整页内容
+                    drop(w);
+                    self.mark_child_dirty(wp);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发滚动偏移更新到内容组件
+    pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
+        // 滚动条拖拽时每帧都会调用此方法，元素多时 O(n) 遍历是滚动卡顿主因之一。
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        input.update_scroll_offset(render);
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        textarea.scroll_y = textarea.update_scroll(render);
+                    }
+                }
+            }
+        }
+    }
+
+    // ========== 模板辅助方法（与 Tab/List/Tree 一致） ==========
+
+    fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Number(n, unit) => {
+                let unit_str = unit.as_deref();
+                Some(match unit_str {
+                    Some("hx") => *n,
+                    Some("dp") => n * 96.0 / 160.0,
+                    Some("pt") => n * 96.0 / 72.0,
+                    Some("px") => *n,
+                    _ => *n,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn is_match_parent(&self, component: &Component, key: &str) -> bool {
+        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+
+    fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::Weight(n) => Some(*n as f32),
+            _ => None,
+        })
+    }
+
+    /// 计算子组件在滚动容器内的布局宽度（match_parent 填满内容区，否则用显式宽度）
+    fn child_layout_width(&self, child: &Component) -> f32 {
+        if self.is_match_parent(child, "width") {
+            self.inner_width()
+        } else {
+            self.get_attr_px(child, "width").unwrap_or(self.inner_width())
+        }
+    }
+
+    /// 计算组件的自然高度（用于滚动容器内未显式指定高度的子组件）
+    /// 优先级：显式 px 高度 > wrap_content/自动时的内容自然高度
+    /// 递归：VLayout 累加子项高度 + spacing，HLayout/BoxLayout 取子项最大高度
+    fn compute_natural_height(&self, c: &Component, width: f32) -> f32 {
+        // match_parent 高度由调用方分支处理，这里不介入
+        if let Some(h) = self.get_attr_px(c, "height") {
+            return h;
+        }
+        match c.tag.as_str() {
+            "VLayout" => {
+                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
+                let n = c.children.len();
+                let mut total = 0.0f32;
+                for (i, ch) in c.children.iter().enumerate() {
+                    total += self.compute_natural_height(ch, self.child_layout_width(ch));
+                    if i + 1 < n {
+                        total += space;
+                    }
+                }
+                total
+            }
+            "HLayout" | "BoxLayout" => c.children.iter()
+                .map(|ch| self.compute_natural_height(ch, self.child_layout_width(ch)))
+                .fold(0.0f32, f32::max),
+            "Collapse" => {
+                let mut total = 0.0f32;
+                for item in &c.children {
+                    total += self.get_attr_px(item, "height").unwrap_or(36.0);
+                    let open = match item.attributes.get("expanded") {
+                        Some(AttrValue::Bool(b)) => *b,
+                        _ => false,
+                    };
+                    if open {
+                        total += self.get_attr_px(item, "content-height").unwrap_or(64.0);
+                    }
+                }
+                total.max(36.0)
+            }
+            _ => {
+                // 其它叶子控件：若无显式高度，使用一个保守的默认自然高度
+                let _ = width;
+                40.0
+            }
+        }
+    }
+
+    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    fn calc_hlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        item_x: f32,
+        _item_y: f32,
+        item_w: f32,
+        item_h: f32,
+    ) -> Vec<(f32, f32, f32, &'a Component)> {
+        let mut positions = Vec::new();
+        let mut x_offset = 0.0f32;
+        let mut match_parent_count = 0usize;
+        let mut total_weight = 0.0f32;
+
+        for child in &layout.children {
+            if self.is_match_parent(child, "width") {
+                match_parent_count += 1;
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                total_weight += weight;
+            } else {
+                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
+                x_offset += w;
+            }
+        }
+
+        let remaining_width = (item_w - x_offset).max(0.0);
+        let match_parent_width = if match_parent_count > 0 {
+            remaining_width / match_parent_count as f32
+        } else {
+            0.0
+        };
+
+        let mut x_offset = 0.0f32;
+        for child in &layout.children {
+            let w = if self.is_match_parent(child, "width") {
+                match_parent_width
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(80.0)
+            };
+            let h = if self.is_match_parent(child, "height") {
+                item_h
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(item_h)
+            };
+
+            positions.push((item_x + x_offset, w, h, child));
+            x_offset += w;
+        }
+        positions
+    }
+
+    // ========== 渲染辅助方法 ==========
+
+    /// 绘制边框
+    fn draw_border(&self, render: &mut dyn Render) {
+        use crate::component::widget::widget_trait::parse_color;
+        let theme = crate::theme::get_theme();
+
+        let actual_border_width = self.border_width.unwrap_or(1.0);
+        let border_color = if let Some(ref color) = self.border_color {
+            parse_color(color).unwrap_or(theme.border_color)
+        } else if self.is_focused {
+            theme.border_focused_color
+        } else {
+            theme.border_color
+        };
+
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+
+        if radius > 0.0 {
+            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let border_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        } else {
+            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+        }
+    }
+
+    /// 渲染内容模板（使用缓存的布局位置，应用滚动偏移，并在裁剪区内）
+    ///
+    /// `dirty` 为 Some((top, bottom)) 时，只渲染与该纵向区间相交的子组件，
+    /// 用于双缓冲滚动：滚动时只需重绘新露出的窄条，其余像素由上一帧平移复用。
+    fn render_template_content(&self, render: &mut dyn Render, dirty: Option<(f32, f32)>) {
+        self.prepare_layout();
+
+        // 直接借用缓存布局中的 positions 迭代，避免每次滚动克隆整个位置数组
+        let layout_guard = self.cached_layout.borrow();
+        let positions = match &*layout_guard {
+            Some(l) => &l.positions,
+            None => return,
+        };
+        let cached_widget_map = self.cached_widget_map.borrow();
+        // 视口范围（逻辑像素）：仅重绘与视口相交的子组件，避免滚动时
+        // 对视口外（已滚出）的子组件也执行完整 render（含文本光栅化），提升滚动性能。
+        let view_top = self.y;
+        let view_bottom = self.y + self.height;
+        let inner_w = self.inner_width();
+        for &(x, y, w, h, comp_id) in positions {
+            // 子组件经滚动偏移后的实际可见位置
+            let sy = y - self.scroll_offset;
+            // 完全在视口上方或下方则跳过
+            if sy + h < view_top || sy > view_bottom {
+                continue;
+            }
+            // 双缓冲增量重绘：只在与新露出条带相交的子组件上调用 render
+            let in_band = if let Some((d_top, d_bottom)) = dirty {
+                if sy + h < d_top || sy > d_bottom {
+                    continue;
+                }
+                true
+            } else {
+                false
+            };
+            if let Some(widget_ptr) = cached_widget_map.get(&comp_id) {
+                if let Ok(mut widget) = widget_ptr.lock() {
+                    let (ww, wh) = widget.get_size();
+                    let (wx, wy) = widget.get_position();
+                    // 位置/尺寸变化时重置为布局位置
+                    if (wx - x).abs() > 0.5 || (wy - y).abs() > 0.5
+                        || (ww - w).abs() > 1.0 || (wh - h).abs() > 1.0 {
+                        widget.set_position(x, y);
+                        widget.set_size(w, h);
+                    }
+                    // 嵌套内层 ScrollView：父在「条带重绘」时仅用条带裁剪，若内层只按条带
+                    // 重绘，非条带区域会沿用父 blit 的旧像素而复现错位。这里弹出条带裁剪、
+                    // 改用父内容区完整裁剪，让内层一次性完整重绘自身（内层内容通常较少）。
+                    if in_band && widget.is_scroll_view() {
+                        let (d_top, d_bottom) = dirty.unwrap();
+                        render.pop_clip();
+                        render.push_clip(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
+                        widget.set_position(x, y - self.scroll_offset);
+                        widget.render(render);
+                        widget.set_position(x, y);
+                        render.pop_clip();
+                        // 恢复父条带裁剪，供后续同级子组件继续条带重绘
+                        render.push_clip(self.x as i32, d_top as i32, inner_w as u32, (d_bottom - d_top) as u32);
+                        continue;
+                    }
+                    // 应用滚动偏移渲染到 y - scroll_offset，渲染完成后恢复到布局位置
+                    widget.set_position(x, y - self.scroll_offset);
+                    widget.render(render);
+                    widget.set_position(x, y);
+                }
+            }
+        }
+    }
+
+    /// 渲染滚动条（在"外挂"到窗口最右边缘的独占列内局部清除并重绘，不影响内容）
+    fn render_scrollbar(&self, render: &mut dyn Render) {
+        let sb_col_x = (self.scrollbar_base_x() - SCROLLBAR_W) as i32;
+        let sb_col_w = SCROLLBAR_W as u32;
+        // 局部清除滚动条列，避免滚动时整块重绘或污染邻居内容
+        render.clear_rect(sb_col_x, self.y as i32, sb_col_w, self.height as u32);
+
+        if let Some((sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
+            let track_y = (self.y + 2.0) as i32;
+            let track_h = (self.height - 4.0) as i32;
+            let sb_w = (SCROLLBAR_W - SCROLLBAR_PAD * 2.0) as i32;
+            let track_rect = Rectangle::new(sb_x as i32, track_y, sb_w, track_h);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
+            let thumb_rect = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w, thumb_h as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
+        }
+    }
+}
+
+// ======================== Widget trait 实现 ========================
+
+impl Widget for ScrollView {
+    fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
+        // 内容区宽度（不含最右侧滚动条独占列），避免清空/重绘时覆盖不该覆盖的内容
+        let inner_w = self.inner_width();
+
+        self.ensure_content_widgets();
+
+        // 嵌套判定：本组件若正处于某祖先 ScrollView 的渲染过程中，则父可能刚清空
+        // （全量路径）或正在条带重绘本组件所在区域，此时不能早退、也不能只重绘脏
+        // 子组件，必须完整重绘自身。线程局部在 render 期间由外层 ScrollView 置位，
+        // 自动支持多层嵌套。
+        let _nest_guard = ScrollNestGuard(IN_SCROLLVIEW.with(|c| c.replace(true)));
+        let nested = _nest_guard.0;
+
+        let last_off = self.last_render_offset.get();
+        let size_ok = (self.last_render_w.get() - inner_w).abs() < 1.0
+            && (self.last_render_h.get() - self.height).abs() < 1.0;
+        let dy = last_off - self.scroll_offset;
+
+        // ============ 无变化早退：偏移未变且无脏子组件时跳过内容重绘 ============
+        // 滚动偏移、视口尺寸、脏子组件均未变化时，内容区像素与上一帧一致，无需
+        // 清空+全量重绘；只复绘廉价的边框与滚动条（覆盖焦点态等状态驱动视觉）。
+        // 前提：上一帧画面仍完整保留（frame_reusable，整幅 clear/resize 后为 false，
+        // 必须走全量路径）；嵌套内层不可早退（父可能刚清空其区域，见上）。
+        if !nested && size_ok && dy.abs() < 1.0
+            && self.dirty_children.borrow().is_empty()
+            && render.can_reuse_frame()
+            && !self.needs_full_redraw.get() {
+            self.draw_border(render);
+            self.render_scrollbar(render);
+            return;
+        }
+
+        // ============ 条带复用：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
+        // 判定条件：视口尺寸未变、滚动偏移发生变化、且位移量小于视口高
+        // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
+        if !nested && size_ok && dy.abs() >= 1.0 && dy.abs() < self.height {
+            // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
+            // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
+            let reused = render.blit_scroll(
+                self.x as i32,
+                self.y as i32,
+                inner_w as u32,
+                self.height as u32,
+                0,
+                dy as i32,
+            );
+            if reused {
+                // 新露出的条带：dy<0 表示内容上移（底部露出），dy>0 表示内容下移（顶部露出）
+                let band_h = dy.abs().ceil();
+                let band_top = if dy < 0.0 {
+                    self.y + self.height - band_h
+                } else {
+                    self.y
+                };
+
+                // 条带内补绘容器背景（平移不会覆盖该区域，避免残留上一帧背景色）
+                let bg = if let Some(ref bg) = self.background_color {
+                    *bg
+                } else {
+                    theme.surface_color
+                };
+                let band_bg = Rectangle::new(
+                    self.x as i32,
+                    band_top as i32,
+                    inner_w as i32,
+                    band_h as i32,
+                );
+                render.draw_shape(Shape::Rectangle(ShapeAttr(band_bg,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+
+                // 只重绘与新露出条带相交的内容子组件
+                if self.content_template.borrow().is_some() {
+                    render.push_clip(self.x as i32, band_top as i32, inner_w as u32, band_h as u32);
+                    self.render_template_content(render, Some((band_top, band_top + band_h)));
+                    render.pop_clip();
+                }
+
+                self.draw_border(render);
+                // 滚动条始终重绘（不参与平移复用）
+                self.render_scrollbar(render);
+
+                // 滚动后子组件位置已变，旧的待重绘标记失效
+                self.dirty_children.borrow_mut().clear();
+                self.last_render_offset.set(self.scroll_offset);
+                return;
+            }
+        }
+
+        // ============ 局部重绘：仅重绘变化的子组件，其余像素复用 ============
+        // 点击按钮/输入框聚焦/光标闪烁等小改动，若走全量路径会重新光栅化整页内容
+        // （图片、表格、树等），造成明显卡顿。这里复用上一帧内容区，只重绘脏子组件。
+        let dirty_children = self.dirty_children.borrow();
+        if !nested && size_ok && dy.abs() < 1.0 && !dirty_children.is_empty()
+            && !self.needs_full_redraw.get() {
+            // 免 blit：持久画布上滚动偏移未变，无需任何像素搬运；脏子组件会完整
+            // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
+            let reused = render.can_reuse_frame();
+            if reused {
+                let bg = if let Some(ref bg) = self.background_color {
+                    *bg
+                } else {
+                    theme.surface_color
+                };
+                for child in dirty_children.iter() {
+                    if let Ok(mut w) = child.lock() {
+                        let (cx, cy) = w.get_position();
+                        let (cw, ch) = w.get_size();
+                        if cw <= 0.0 || ch <= 0.0 {
+                            continue;
+                        }
+                        // 子组件当前可见位置（已含滚动偏移）
+                        let vy = cy - self.scroll_offset;
+                        // 超出视口则不重绘
+                        if vy + ch < self.y || vy > self.y + self.height {
+                            continue;
+                        }
+                        // 子组件自身会在其边界内完整重绘（含背景），故无需额外铺底；
+                        // 直接用 clip 限制在其矩形内重绘即可（blit 已保留周边像素）。
+                        let clip_top = vy.max(self.y);
+                        let clip_bottom = (vy + ch).min(self.y + self.height);
+                        let clip_h = (clip_bottom - clip_top).max(0.0);
+                        if clip_h <= 0.0 {
+                            continue;
+                        }
+                        // 应用滚动偏移：将 widget 位置临时设为屏幕坐标再渲染，
+                        // 与 render_template_content 保持一致，否则 dirty 子组件
+                        // 会画在内容空间坐标上（不随滚动移动）。
+                        w.set_position(cx, vy);
+                        render.push_clip(cx as i32, clip_top as i32, cw as u32, clip_h as u32);
+                        w.render(render);
+                        render.pop_clip();
+                        w.set_position(cx, cy);
+                    }
+                }
+                drop(dirty_children);
+                self.dirty_children.borrow_mut().clear();
+
+                self.draw_border(render);
+                self.render_scrollbar(render);
+                self.last_render_offset.set(self.scroll_offset);
+                return;
+            }
+        }
+        drop(dirty_children);
+        // 无法局部复用时清空待重绘列表，交由全量重绘统一处理
+        self.dirty_children.borrow_mut().clear();
+
+        // ============ 全量重绘路径（首帧 / 尺寸变化 / 无滚动 / 无法复用）============
+        // 仅清空内容区，滚动条列在 render_scrollbar 内单独局部清除
+        render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
+
+        // 容器背景（限定内容区）
+        let bg = if let Some(ref bg) = self.background_color {
+            *bg
+        } else {
+            theme.surface_color
+        };
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, inner_w as i32, self.height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+
+        self.draw_border(render);
+
+        // 渲染内容模板（裁剪 + 滚动偏移），裁剪区限定在内容区，不越界
+        if self.content_template.borrow().is_some() {
+            render.push_clip(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
+            self.render_template_content(render, None);
+            render.pop_clip();
+        }
+
+        // 绘制滚动条（仅在滚动条独占列内局部更新）
+        self.render_scrollbar(render);
+
+        // 记录本次渲染状态，供下一帧双缓冲复用判定
+        self.last_render_offset.set(self.scroll_offset);
+        self.last_render_w.set(inner_w);
+        self.last_render_h.set(self.height);
+        // 强制整页重绘已消费，复位以便后续无变化的帧可正常早退
+        self.needs_full_redraw.set(false);
+    }
+
+    fn is_scroll_view(&self) -> bool {
+        true
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        if (self.width - width).abs() > 1.0 || (self.height - height).abs() > 1.0 {
+            self.width = width;
+            self.height = height;
+            // 尺寸变化时清除缓存布局，避免使用过时的布局数据
+            self.cached_layout.take();
+        }
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
+}
+
+// ======================== Clickable trait 实现 ========================
+
+impl Clickable for ScrollView {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}

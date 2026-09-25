@@ -43,6 +43,10 @@ pub struct Button {
     pub hover_border_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
     pub hover_text_color: Option<String>,
+    /// 文本颜色（可选，支持颜色字符串解析）
+    pub text_color: Option<String>,
+    /// 背景颜色（可选，支持颜色字符串解析）
+    pub bg_color: Option<String>,
     /// 点击事件回调函数（私有）
     click_callback: Option<ClickCallback>,
 }
@@ -64,6 +68,8 @@ impl Button {
             hover_bg_color: None,
             hover_border_color: None,
             hover_text_color: None,
+            text_color: None,
+            bg_color: None,
             click_callback: None,
         }
     }
@@ -248,6 +254,21 @@ impl Widget for Button {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "text" => self.label = value.to_string(),
+            "color" => self.text_color = Some(value.to_string()),
+            "font-size" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.font_size = v;
+                }
+            }
+            "background-color" => self.bg_color = Some(value.to_string()),
+            "border-color" => self.border_color = Some(value.to_string()),
+            _ => {}
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use std::cell::Cell;
 
 /// 分隔方向
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,6 +40,10 @@ pub struct Splitter {
     pub min_ratio: f32,
     /// 右/下面板最小比例
     pub max_ratio: f32,
+    /// 上一次渲染时的 split_ratio（用于增量渲染优化）
+    prev_split_ratio: Cell<f32>,
+    /// 上一次渲染时的 hover/drag 状态（用于增量渲染优化）
+    prev_was_active: Cell<bool>,
 }
 
 impl Splitter {
@@ -52,6 +57,8 @@ impl Splitter {
             is_hovered: false,
             min_ratio: 0.1,
             max_ratio: 0.9,
+            prev_split_ratio: Cell::new(0.5),
+            prev_was_active: Cell::new(false),
         }
     }
 
@@ -132,6 +139,8 @@ impl Clickable for Splitter {
     fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
         if self.is_on_bar(mx, my) {
             self.is_dragging = true;
+            self.prev_split_ratio.set(self.split_ratio);
+            self.prev_was_active.set(true);
             return true;
         }
         false
@@ -139,6 +148,8 @@ impl Clickable for Splitter {
 
     fn handle_mouse_release(&mut self) {
         self.is_dragging = false;
+        self.prev_split_ratio.set(self.split_ratio);
+        self.prev_was_active.set(self.is_hovered);
     }
 
     fn is_pressed(&self) -> bool {
@@ -151,7 +162,11 @@ impl Hoverable for Splitter {
         if self.is_dragging {
             self.update_ratio_from_position(mx, my);
         }
+        let was_hovered = self.is_hovered;
         self.is_hovered = self.is_on_bar(mx, my);
+        if was_hovered != self.is_hovered {
+            self.prev_was_active.set(self.is_hovered || self.is_dragging);
+        }
     }
 
     fn is_hovered(&self) -> bool {
@@ -159,17 +174,9 @@ impl Hoverable for Splitter {
     }
 }
 
-impl Widget for Splitter {
-    fn render(&self, render: &mut dyn Render) {
-        let theme = crate::theme::get_theme();
-
-        // 清除背景
-        let bg_clear_color = Color::rgba(30, 30, 35, 255);
-        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let clear_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
-
+impl Splitter {
+    /// 完整渲染：绘制两个面板 + 分隔条 + 指示点
+    fn render_full(&self, render: &mut dyn Render, theme: &crate::theme::Theme) {
         // 绘制左/上面板背景
         let (x1, y1, w1, h1) = self.first_panel_rect();
         if w1 > 0.0 && h1 > 0.0 {
@@ -191,6 +198,46 @@ impl Widget for Splitter {
         }
 
         // 绘制分隔条
+        self.render_bar(render, theme);
+    }
+
+    /// 增量渲染：拖拽移动时只重绘分隔条新旧位置之间的区域
+    fn render_drag_delta(&self, render: &mut dyn Render, theme: &crate::theme::Theme) {
+        let panel_color = Color::rgb(42, 42, 48);
+        let old_ratio = self.prev_split_ratio.get();
+        let new_ratio = self.split_ratio;
+
+        match self.direction {
+            SplitDirection::Horizontal => {
+                let old_bar_x = self.x + self.width * old_ratio - self.bar_thickness / 2.0;
+                let new_bar_x = self.x + self.width * new_ratio - self.bar_thickness / 2.0;
+                // 计算需要重绘的区域：从旧位置到新位置
+                let delta_x = old_bar_x.min(new_bar_x);
+                let delta_w = (new_bar_x - old_bar_x).abs() + self.bar_thickness;
+                // 用面板背景色覆盖旧区域
+                let clear_rect = Rectangle::new(delta_x as i32, self.y as i32, delta_w as i32, self.height as i32);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, draw_attr)));
+            }
+            SplitDirection::Vertical => {
+                let old_bar_y = self.y + self.height * old_ratio - self.bar_thickness / 2.0;
+                let new_bar_y = self.y + self.height * new_ratio - self.bar_thickness / 2.0;
+                let delta_y = old_bar_y.min(new_bar_y);
+                let delta_h = (new_bar_y - old_bar_y).abs() + self.bar_thickness;
+                let clear_rect = Rectangle::new(self.x as i32, delta_y as i32, self.width as i32, delta_h as i32);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, draw_attr)));
+            }
+        }
+
+        // 绘制新位置的分隔条
+        self.render_bar(render, theme);
+    }
+
+    /// 绘制分隔条 + 指示点
+    fn render_bar(&self, render: &mut dyn Render, theme: &crate::theme::Theme) {
         let (bx, by, bw, bh) = self.bar_rect();
         let bar_color = if self.is_dragging {
             theme.primary_color
@@ -210,12 +257,13 @@ impl Widget for Splitter {
         } else {
             Color::rgb(120, 120, 130)
         };
+        let dot_cx = bx + bw / 2.0;
+        let dot_cy = by + bh / 2.0;
+        let dot_size = 2.0;
+        let dot_gap = 6.0;
+
         match self.direction {
             SplitDirection::Horizontal => {
-                let dot_cx = bx + bw / 2.0;
-                let dot_cy = by + bh / 2.0;
-                let dot_size = 2.0;
-                let dot_gap = 6.0;
                 for offset in [-dot_gap, 0.0, dot_gap] {
                     let dot_y = dot_cy + offset;
                     let dot_rect = Rectangle::new(
@@ -230,10 +278,6 @@ impl Widget for Splitter {
                 }
             }
             SplitDirection::Vertical => {
-                let dot_cx = bx + bw / 2.0;
-                let dot_cy = by + bh / 2.0;
-                let dot_size = 2.0;
-                let dot_gap = 6.0;
                 for offset in [-dot_gap, 0.0, dot_gap] {
                     let dot_x = dot_cx + offset;
                     let dot_rect = Rectangle::new(
@@ -248,6 +292,29 @@ impl Widget for Splitter {
                 }
             }
         }
+    }
+}
+
+impl Widget for Splitter {
+    fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let is_active = self.is_dragging || self.is_hovered;
+        let prev_ratio = self.prev_split_ratio.get();
+        let prev_active = self.prev_was_active.get();
+        let ratio_changed = (self.split_ratio - prev_ratio).abs() > 0.0001;
+        let state_changed = is_active != prev_active;
+
+        if self.is_dragging && ratio_changed && !state_changed {
+            // 拖拽移动中：增量渲染，只重绘分隔条新旧位置之间的区域
+            self.render_drag_delta(render, &theme);
+        } else {
+            // 状态变化或首次渲染：完整渲染
+            self.render_full(render, &theme);
+        }
+
+        // 更新 prev 值
+        self.prev_split_ratio.set(self.split_ratio);
+        self.prev_was_active.set(is_active);
     }
 
     fn set_position(&mut self, x: f32, y: f32) {

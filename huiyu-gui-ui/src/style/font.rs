@@ -46,6 +46,25 @@ impl Font {
         self.data = Some(Arc::new(data));
         self
     }
+
+    /// 创建宋体字体（正常非加粗）
+    ///
+    /// # 参数
+    /// - `size`: 字号（像素），如 16.0 对应"宋体16号"
+    ///
+    /// # 示例
+    /// ```ignore
+    /// let font = Font::simsun(16.0);
+    /// ```
+    pub fn simsun(size: f32) -> Self {
+        Self {
+            family: "SimSun".to_string(),
+            size,
+            weight: FontWeight::Normal,
+            style: FontStyle::Normal,
+            data: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

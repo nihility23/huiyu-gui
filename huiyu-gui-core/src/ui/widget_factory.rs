@@ -21,7 +21,7 @@ use crate::component::widget::{WidgetRegistry, create_widget};
 use crate::ui::view::View;
 use crate::event::{EventType, Event};
 use tokio::sync::Mutex as AsyncMutex;
-use tracing::{debug, info};
+// [未使用] use tracing::{debug, info};
 
 /// 视图 ID 计数器（全局原子计数器）
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -55,6 +55,9 @@ pub struct ViewInfo {
     pub bindings: HashMap<String, u64>,
     /// 选项绑定映射：字段名 -> 组件 ID（用于 Select/List 组件）
     pub options_bindings: HashMap<String, u64>,
+    /// 属性绑定映射：组件 ID -> [(属性名, 字段名)]
+    /// 记录每个 widget 的哪些属性绑定了哪个字段，用于 View→Widget 数据推送
+    pub attr_bindings: HashMap<u64, Vec<(String, String)>>,
     /// 保存 List 组件的数据（用于 resize 重建后恢复）
     /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
@@ -73,7 +76,7 @@ pub struct ViewInfo {
 }
 
 impl ViewInfo {
-    /// 创建新的视图信息（基础版本，不包含视图引用）
+    /// 创建新的视图信息（基础版本）
     pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
         Self {
             id,
@@ -86,6 +89,7 @@ impl ViewInfo {
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
             options_bindings: HashMap::new(),
+            attr_bindings: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
             table_data_cache: HashMap::new(),
@@ -96,71 +100,14 @@ impl ViewInfo {
         }
     }
 
-    pub fn with_view(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, view_ref: ViewRef, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: Some(view_ref),
-            callback_handlers,
-            bindings,
-            options_bindings,
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
-    }
-
-    pub fn with_components(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: None,
-            callback_handlers,
-            bindings,
-            options_bindings,
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
-    }
-
-    /// 创建仅包含绑定信息的视图信息
-    pub fn with_bindings(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>) -> Self {
-        Self {
-            id,
-            view_name,
-            ui_name,
-            components,
-            layout_results,
-            widget_registry,
-            view_ref: None,
-            callback_handlers,
-            bindings,
-            options_bindings: HashMap::new(),
-            list_data_cache: HashMap::new(),
-            tree_data_cache: HashMap::new(),
-            table_data_cache: HashMap::new(),
-            first_render_done: false,
-            window_width: 800,
-            window_height: 600,
-            dpi: 96.0,
-        }
+    /// 设置视图引用和绑定信息（builder 风格）
+    pub fn with_view_data(mut self, view_ref: Option<ViewRef>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
+        self.view_ref = view_ref;
+        self.callback_handlers = callback_handlers;
+        self.bindings = bindings;
+        self.options_bindings = options_bindings;
+        self.attr_bindings = attr_bindings;
+        self
     }
 
     pub fn get_id(&self) -> ViewId {
@@ -219,6 +166,7 @@ impl Clone for ViewInfo {
             callback_handlers: self.callback_handlers.clone(),
             bindings: self.bindings.clone(),
             options_bindings: self.options_bindings.clone(),
+            attr_bindings: self.attr_bindings.clone(),
             list_data_cache,
             tree_data_cache,
             table_data_cache,
@@ -499,16 +447,18 @@ impl WidgetFactory {
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
         let mut options_bindings = HashMap::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = ViewInfo::with_view(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry, view_ref.clone(), callback_handlers, bindings, options_bindings);
+        let view_info = ViewInfo::new(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry)
+            .with_view_data(Some(view_ref.clone()), callback_handlers, bindings, options_bindings, attr_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -668,7 +618,10 @@ impl WidgetFactory {
             }
         }
         tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
-        
+
+        // 应用属性绑定：从 View 获取绑定字段的初始值，设置到 Widget 属性
+        Self::apply_attr_bindings(view_id).await;
+
         view_id
     }
 
@@ -684,9 +637,9 @@ impl WidgetFactory {
         };
 
         if let Some(vr) = view_ref {
-            let mut v = vr.lock().await;
+            let v = vr.lock().await;
             for (field_name, widget_id) in &options_bindings {
-                if let Some(items) = v.get_field_as_any_vec(field_name) {
+                if let Some(_items) = v.get_field_as_any_vec(field_name) {
                     // 先尝试同步到 List
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
                     let registry = VIEW_REGISTRY.read().unwrap();
@@ -713,10 +666,10 @@ impl WidgetFactory {
                     } else {
                         // 尝试同步到 Tree
                         let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
-                        // 用于 set_tree_data_any
-                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
-                            .map(|item| item.clone_any())
-                            .collect();
+                        // [未使用] 用于 set_tree_data_any
+                        // let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                        //     .map(|item| item.clone_any())
+                        //     .collect();
                         // 缓存：从原始 ListItemData 包装为 Arc<dyn TreeItemData>
                         let tree_cached: Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>> = items_for_tree.iter()
                             .map(|item| std::sync::Arc::new(crate::component::widget::tree::AnyTreeItemData::new(item.clone_any())) as std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>)
@@ -759,19 +712,17 @@ impl WidgetFactory {
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
         let mut options_bindings = HashMap::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let view_info = if let Some(ref vr) = view_ref {
-            ViewInfo::with_view(view_id, view_name, ui_name, components, layout_results, widget_registry, vr.clone(), callback_handlers, bindings, options_bindings)
-        } else {
-            ViewInfo::with_components(view_id, view_name, ui_name, components, layout_results, widget_registry, callback_handlers, bindings, options_bindings)
-        };
+        let view_info = ViewInfo::new(view_id, view_name, ui_name, components, layout_results, widget_registry)
+            .with_view_data(view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -795,7 +746,7 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
                     tracing::debug!("Synced options for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
-                } else if let Some(items) = v.get_field_as_any_vec(field_name) {
+                } else if let Some(_items) = v.get_field_as_any_vec(field_name) {
                     // 先尝试 List
                     let mut reg = widget_registry.lock().unwrap();
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
@@ -878,9 +829,10 @@ impl WidgetFactory {
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
             view_info.options_bindings.clear();
+            view_info.attr_bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, dpi);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi);
             widget_registry.set_reverse_bindings(reverse_bindings);
             
             for (widget_id, selected_index) in select_states {
@@ -1197,6 +1149,33 @@ impl WidgetFactory {
         }
     }
 
+    /// 从 View 获取绑定字段的值，并应用到绑定的 Widget 属性上
+    /// 在 on_create 后调用，实现 View→Widget 的初始数据同步
+    pub async fn apply_attr_bindings(view_id: ViewId) {
+        let (view_ref, attr_bindings, widget_registry) = {
+            let view_registry = VIEW_REGISTRY.read().unwrap();
+            if let Some(view_info) = view_registry.get(view_id) {
+                (view_info.get_view_ref(), view_info.attr_bindings.clone(), view_info.widget_registry.clone())
+            } else {
+                return;
+            }
+        };
+
+        if let Some(view_ref) = view_ref {
+            let v = view_ref.lock().await;
+            let mut reg = widget_registry.lock().unwrap();
+
+            for (widget_id, attr_list) in &attr_bindings {
+                for (attr_name, field_name) in attr_list {
+                    if let Some(value) = v.get_field(field_name) {
+                        reg.set_widget_attr(*widget_id, attr_name, &value);
+                        tracing::debug!("Applied attr binding: widget={} attr={} field={} value={}", widget_id, attr_name, field_name, value);
+                    }
+                }
+            }
+        }
+    }
+
     pub async fn on_view_leave(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -1244,10 +1223,10 @@ impl WidgetFactory {
         } else {
             Self::on_view_leave(current_view_id).await;
             
-            let window_view_id = {
-                let registry = VIEW_REGISTRY.read().unwrap();
-                registry.get(current_view_id).map(|v| v.id)
-            };
+            // [未使用] let window_view_id = {
+            //     let registry = VIEW_REGISTRY.read().unwrap();
+            //     registry.get(current_view_id).map(|v| v.id)
+            // };
             
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
@@ -1259,10 +1238,11 @@ impl WidgetFactory {
                 let mut bindings = HashMap::new();
                 let mut reverse_bindings = HashMap::new();
                 let mut options_bindings = HashMap::new();
+                let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, 96.0);
+                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -1270,17 +1250,19 @@ impl WidgetFactory {
                 let new_view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
                 let view_name = ui_name.to_string();
                 
-                let view_info = ViewInfo::with_view(
+                let view_info = ViewInfo::new(
                     new_view_id,
                     view_name.clone(),
                     ui_name.to_string(),
                     components,
                     layout_results,
-                    widget_registry,
-                    view_ref.clone(),
+                    widget_registry
+                ).with_view_data(
+                    Some(view_ref.clone()),
                     callback_handlers,
                     bindings,
-                    options_bindings
+                    options_bindings,
+                    attr_bindings
                 );
                 
                 {
@@ -1322,14 +1304,15 @@ impl WidgetFactory {
         None
     }
 
-    pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        if let Some(_view_info) = registry.get(new_view_id) {
-            true
-        } else {
-            false
-        }
-    }
+    // [未使用] 整个工作区中无调用者
+    // pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
+    //     let registry = VIEW_REGISTRY.read().unwrap();
+    //     if let Some(_view_info) = registry.get(new_view_id) {
+    //         true
+    //     } else {
+    //         false
+    //     }
+    // }
 
     fn build_widgets_recursive(
         components: &[Component], 
@@ -1339,12 +1322,13 @@ impl WidgetFactory {
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
         options_bindings: &mut HashMap<String, u64>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
                 }
                 continue;
             }
@@ -1392,7 +1376,19 @@ impl WidgetFactory {
             for (attr_name, attr_value) in &component.attributes {
                 if attr_name.starts_with('@') {
                     let event_name = &attr_name[1..];
-                    if let Some(event_type) = EventType::from_str(event_name) {
+                    // 特殊处理 @filter-method：映射为 EventType::Filter 回调
+                    if event_name == "filter-method" {
+                        if let AttrValue::String(handler) = attr_value {
+                            callback_handlers.insert((layout.id, EventType::Filter), handler.clone());
+                            tracing::debug!("Registered Filter handler for widget id={}: {}", layout.id, handler);
+                            // 同时在 Select 上设置 filter_method 字段
+                            if let Some(widget_ptr) = registry.get(layout.id) {
+                                if let Ok(mut w) = widget_ptr.lock() {
+                                    w.set_attr("filter-method", handler);
+                                }
+                            }
+                        }
+                    } else if let Some(event_type) = EventType::from_str(event_name) {
                         if let AttrValue::String(handler) = attr_value {
                             callback_handlers.insert((layout.id, event_type), handler.clone());
                             tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, layout.id, handler);
@@ -1407,13 +1403,30 @@ impl WidgetFactory {
                     } else {
                         bindings.insert(field_name.clone(), layout.id);
                         reverse_bindings.insert(layout.id, field_name.clone());
-                        tracing::debug!("Registered binding: {} -> widget id={}", field_name, layout.id);
+                        // 记录属性绑定：widget_id -> [(attr_name, field_name)]
+                        attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), field_name.clone()));
+                        tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
                     }
                 }
             }
             
-            if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, dpi);
+            if component.tag == "ScrollView" {
+                // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
+                if !component.children.is_empty() {
+                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                }
+            } else if !component.children.is_empty() && !layout.children.is_empty() {
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
+            }
+
+            // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，
+            // 但仍需注册 TabPage 内部子组件的数据绑定（data/options 等）
+            if component.tag == "Tab" && !component.children.is_empty() {
+                for tab_page in &component.children {
+                    if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
+                        Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
+                    }
+                }
             }
         }
     }
@@ -1438,11 +1451,9 @@ impl WidgetFactory {
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
                         options_bindings.insert(field_name.clone(), component.id);
-                        tracing::debug!("Registered tab inner options binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
-                        tracing::debug!("Registered tab inner binding: {} -> component id={} (tag={})", field_name, component.id, component.tag);
                     }
                 }
             }
@@ -1450,6 +1461,40 @@ impl WidgetFactory {
             // 递归处理子组件
             if !component.children.is_empty() {
                 Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+            }
+        }
+    }
+
+    /// 递归注册 ScrollView 内部子组件的绑定信息
+    /// ScrollView 的子组件由其内部模板延迟创建（CachedWidget），不走 WidgetRegistry，
+    /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标
+    fn register_scrollview_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+    ) {
+        for component in components {
+            // 跳过不需要处理的标签
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+                continue;
+            }
+
+            // 注册绑定
+            for (attr_name, attr_value) in &component.attributes {
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                    }
+                }
+            }
+
+            // 递归处理子组件
+            if !component.children.is_empty() {
+                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
             }
         }
     }
@@ -1474,14 +1519,21 @@ impl WidgetFactory {
             }
 
             if let Some(widget_ptr) = registry.get(layout.id) {
-                if let Ok(widget) = widget_ptr.lock() {
+                if let Ok(mut widget) = widget_ptr.lock() {
+                    // 滚动条"外挂"窗口最右边缘：主渲染循环渲染前把视口宽度告知 ScrollView
+                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.viewport_width = registry.window_width;
+                    }
                     widget.render(render);
                 }
             } else {
                 Self::render_layout_component(render, component, layout);
             }
 
-            if !component.children.is_empty() && !layout.children.is_empty() {
+            if component.tag == "ScrollView" {
+                // ScrollView 内部自行渲染其 content template 子组件，避免双重渲染
+                // （不在此处递归渲染子组件）
+            } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
         }
@@ -1599,14 +1651,15 @@ impl WidgetFactory {
         None
     }
 
-    fn get_attr_string(component: &Component, key: &str) -> Option<String> {
-        match component.attributes.get(key) {
-            Some(AttrValue::String(s)) => Some(s.clone()),
-            Some(AttrValue::Color(c)) => Some(c.clone()),
-            Some(AttrValue::Url(u)) => Some(u.clone()),
-            _ => None,
-        }
-    }
+    // [未使用] 无调用者（builder.rs / widget_trait.rs 中已有同名独立函数）
+    // fn get_attr_string(component: &Component, key: &str) -> Option<String> {
+    //     match component.attributes.get(key) {
+    //         Some(AttrValue::String(s)) => Some(s.clone()),
+    //         Some(AttrValue::Color(c)) => Some(c.clone()),
+    //         Some(AttrValue::Url(u)) => Some(u.clone()),
+    //         _ => None,
+    //     }
+    // }
 
     fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
         match component.attributes.get(key) {

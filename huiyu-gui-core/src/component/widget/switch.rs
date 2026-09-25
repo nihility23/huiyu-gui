@@ -164,6 +164,15 @@ impl crate::component::widget::widget_trait::Widget for Switch {
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
     }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::widget_trait::parse_color;
+        match attr_name {
+            "checked" => self.checked = value == "true" || value == "1",
+            "color" => self.active_color = parse_color(value),
+            _ => {}
+        }
+    }
 }
 
 impl crate::component::widget::widget_trait::Clickable for Switch {

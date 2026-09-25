@@ -25,7 +25,6 @@ use softbuffer::Surface;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 use winit::event::MouseScrollDelta;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, RwLock};
@@ -76,8 +75,6 @@ pub struct Application {
     window_definitions: Vec<WindowDefinition>,
     /// 待创建窗口的视图 ID 队列，用于动态窗口创建
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
-    /// 每个窗口上次渲染的时间戳，用于拖拽滚动时渲染节流
-    last_render_time: Arc<Mutex<HashMap<u64, Instant>>>,
     /// 通知定时器是否激活
     notification_timer_active: Arc<AtomicBool>,
 }
@@ -96,7 +93,6 @@ impl Application {
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
-            last_render_time: Arc::new(Mutex::new(HashMap::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -140,10 +136,20 @@ impl Application {
         let windows = self.windows.clone();
         
         self.runtime.spawn(async move {
+            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
             loop {
-                while let Some(msg) = ui_receiver.recv().await {
-                    Self::handle_ui_message(&windows, msg).await;
-                }
+                let msg = match pending.pop_front() {
+                    Some(m) => m,
+                    None => match ui_receiver.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    },
+                };
+                // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
+                // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
+                // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
+                let msg = Self::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                Self::handle_ui_message(&windows, msg).await;
             }
         });
 
@@ -161,10 +167,10 @@ impl Application {
             }
         });
 
-        // Loading 动画定时器（50ms ≈ 20fps，驱动旋转动画）
+        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
         let loading_timer_sender = ui_sender.clone();
         self.runtime.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(50));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
             loop {
                 interval.tick().await;
                 let _ = loading_timer_sender.send(UiMessage::LoadingTick);
@@ -173,6 +179,72 @@ impl Application {
         
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop.run_app(self).unwrap();
+    }
+
+    /// 鼠标移动/滚轮事件合并：排空队列中与首事件同类且同窗口的连续高频事件。
+    /// 移动事件只保留最新位置；滚轮事件累计增量、位置取最新。
+    /// 不可合并的事件（点击/键盘等）放入 pending，保持 FIFO 处理顺序。
+    fn coalesce_mouse_events(
+        receiver: &mut mpsc::UnboundedReceiver<UiMessage>,
+        pending: &mut std::collections::VecDeque<UiMessage>,
+        mut msg: UiMessage,
+    ) -> UiMessage {
+        let mergeable = |m: &UiMessage| {
+            matches!(
+                m,
+                UiMessage::InnerEvent(_, InnerEvent::MouseMoveEvent(_, _))
+                    | UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(_, _, _, _, _))
+            )
+        };
+        if !mergeable(&msg) {
+            return msg;
+        }
+        loop {
+            let next = match receiver.try_recv() {
+                Ok(n) => n,
+                Err(_) => return msg,
+            };
+            if !mergeable(&next) {
+                // 不可合并事件不能丢弃，暂存后按序处理
+                pending.push_back(next);
+                return msg;
+            }
+            let (w1, e1, w2, e2) = match (msg, next) {
+                (UiMessage::InnerEvent(w1, e1), UiMessage::InnerEvent(w2, e2)) => (w1, e1, w2, e2),
+                other => {
+                    // 理论不可达：mergeable 已过滤 RenderRequest
+                    let (m, n) = other;
+                    pending.push_back(n);
+                    msg = m;
+                    return msg;
+                }
+            };
+            if w1 != w2 {
+                // 不同窗口的事件不合并，稍后处理
+                pending.push_back(UiMessage::InnerEvent(w2, e2));
+                msg = UiMessage::InnerEvent(w1, e1);
+                return msg;
+            }
+            msg = match (e1, e2) {
+                // 移动 + 移动：仅保留最新位置
+                (InnerEvent::MouseMoveEvent(_, _), InnerEvent::MouseMoveEvent(_, pos2)) => {
+                    UiMessage::InnerEvent(w1, InnerEvent::MouseMoveEvent(w1, pos2))
+                }
+                // 滚轮 + 滚轮：累计增量，位置取最新
+                (
+                    InnerEvent::MouseWheelEvent(_, _, _, dx1, dy1),
+                    InnerEvent::MouseWheelEvent(_, x2, y2, dx2, dy2),
+                ) => UiMessage::InnerEvent(
+                    w1,
+                    InnerEvent::MouseWheelEvent(w1, x2, y2, dx1 + dx2, dy1 + dy2),
+                ),
+                // 类型不同（移动 vs 滚轮）不合并，稍后处理后者
+                (e1, e2) => {
+                    pending.push_back(UiMessage::InnerEvent(w1, e2));
+                    UiMessage::InnerEvent(w1, e1)
+                }
+            };
+        }
     }
 
     /// 异步处理 UI 消息，分发到对应的处理逻辑
@@ -256,13 +328,24 @@ impl Application {
 
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let (has_loading, anim_events) = {
+                            // 光标闪烁独立于动画组件：只要存在聚焦的输入控件就驱动，
+                            // 且其状态变化必须触发一次重绘，否则光标不会闪烁。
+                            let (has_loading, anim_events, cursor_changed) = {
                                 let mut registry = widget_registry.lock().unwrap();
-                                let result = registry.tick_loading_widgets();
-                                drop(registry);
-                                result
+                                let cursor_changed = if registry.has_focused_input() {
+                                    registry.tick_cursor_blink()
+                                } else {
+                                    false
+                                };
+                                // 快速检查：无动画组件时跳过动画遍历，避免 30fps 空转
+                                if !registry.has_animation_widgets() {
+                                    (false, Vec::new(), cursor_changed)
+                                } else {
+                                    let (hl, ev) = registry.tick_loading_widgets();
+                                    (hl, ev, cursor_changed)
+                                }
                             };
-                            if has_loading {
+                            if has_loading || cursor_changed {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件
@@ -410,10 +493,12 @@ impl Application {
 
                     if needs_full_render {
                         // 需要全量渲染
+                        let t0 = std::time::Instant::now();
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
+                        let t1 = std::time::Instant::now();
                         if has_overlay {
                             let mut registry = widget_registry.lock().unwrap();
                             win.render.save_background();
@@ -424,7 +509,16 @@ impl Application {
                             let registry = widget_registry.lock().unwrap();
                             registry.render_notifications(win.render.as_mut());
                         }
+                        let t2 = std::time::Instant::now();
                         win.present();
+                        let t3 = std::time::Instant::now();
+                        tracing::info!(
+                            "[PERF] full: draw_tree={}us overlay={}us present={}us total={}us",
+                            (t1 - t0).as_micros(),
+                            (t2 - t1).as_micros(),
+                            (t3 - t2).as_micros(),
+                            (t3 - t0).as_micros()
+                        );
                     } else if overlay_just_removed {
                         // Overlay 移除 → 恢复背景 + 渲染脏组件（不含 overlay）
                         let mut win = window.lock().unwrap();
@@ -488,14 +582,25 @@ impl Application {
                         win.present();
                     } else {
                         // 无 Overlay → 增量渲染
+                        let t0 = std::time::Instant::now();
                         let mut registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
+                        let t1 = std::time::Instant::now();
                         registry.render_dirty_widgets(win.render.as_mut());
+                        let t2 = std::time::Instant::now();
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
                         win.present();
+                        let t3 = std::time::Instant::now();
+                        tracing::info!(
+                            "[PERF] incr: scroll_offset={}us draw={}us present={}us total={}us",
+                            (t1 - t0).as_micros(),
+                            (t2 - t1).as_micros(),
+                            (t3 - t2).as_micros(),
+                            (t3 - t0).as_micros()
+                        );
                     }
                     
                     {
@@ -775,20 +880,9 @@ impl Application {
                         }
                     }
 
-                    // 渲染节流：限制渲染频率避免卡顿（8ms ≈ 120fps 上限，保证跟手性）
-                    const RENDER_INTERVAL_MS: u64 = 8;
-                    let should_render = {
-                        let lrt = Self::get_instance().last_render_time.lock().unwrap();
-                        lrt.get(&window_id)
-                            .map(|t| t.elapsed().as_millis() >= RENDER_INTERVAL_MS as u128)
-                            .unwrap_or(true)
-                    };
-                    if should_render {
-                        Self::render_dirty_window(windows, window_id).await;
-                        if let Ok(mut lrt) = Self::get_instance().last_render_time.lock() {
-                            lrt.insert(window_id, Instant::now());
-                        }
-                    }
+                    // 渲染不做时间节流：render_dirty_window 内部本就按脏标记短路，
+                    // 无变化时零开销返回；节流反而会在高频事件期间跳过渲染造成丢帧。
+                    Self::render_dirty_window(windows, window_id).await;
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {
@@ -820,6 +914,8 @@ impl Application {
                                             }
                                         }
                                     }
+                                    // 处理 Select filterable 模式下的 overlay 重注册
+                                    registry.process_overlay_reregister();
                                 }
                                 
                                 WidgetFactory::sync_bindings_to_view(view_id).await;
@@ -1076,6 +1172,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 },
                 root: LayoutNode::None,
                 view_id: Some(view_id),
+                needs_full_redraw: true,
             };
             
             let window_id: u64 = arc_win.id().into();
@@ -1176,7 +1273,15 @@ impl ApplicationHandler<UserEvent> for Application {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&window_id) {
                         let mut win = window.lock().unwrap();
-                        win.draw();
+                        // 仅在首次创建/resize/DPI 变化等需要全量重绘时走昂贵的 draw() 路径；
+                        // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
+                        if win.needs_full_redraw {
+                            win.draw();
+                        } else {
+                            drop(win);
+                            drop(windows);
+                            let _ = Self::render_dirty_window(&self.windows, window_id).await;
+                        }
                     }
                 });
             }
@@ -1490,6 +1595,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         },
                         root: LayoutNode::None,
                         view_id: Some(view_id),
+                        needs_full_redraw: true,
                     };
                     
                     let window_id: u64 = arc_win.id().into();

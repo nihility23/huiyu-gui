@@ -15,6 +15,7 @@ pub mod slider;
 pub mod dialog;
 pub mod list;
 pub mod tab;
+pub mod scrollview;
 pub mod select;
 pub mod common;
 pub mod breadcrumb;
