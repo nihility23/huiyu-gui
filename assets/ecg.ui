@@ -1,0 +1,12 @@
+Window {
+    title: "ECG Viewer"
+    width: 1000px
+    height: 800px
+
+
+    VLayout {
+
+
+
+    }
+}

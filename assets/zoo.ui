@@ -328,12 +328,6 @@ Window {
             orientation: horizontal
         }
 
-        # Section: Calendar
-        Calendar {
-            width: 300px
-            height: 280px
-        }
-
         # Section: Table
         Table {
             width: match_parent

@@ -293,6 +293,10 @@ pub struct WidgetRegistry {
     anim_widget_ids: HashSet<u64>,
     /// 需要重注册 overlay 的 widget ID（Select filterable 模式下 filter_text 变化时设置）
     pending_overlay_reregister: HashSet<u64>,
+    /// ScrollView 内部（不在顶层 widgets 中）已展开 Select 的 widget 指针映射。
+    /// 内部 Select 的 Overlay 由 ScrollView 冒泡注册，命中/外部收起时需通过此表
+    /// 解析到实际 widget（顶层 widgets 查不到）。
+    overlay_inner_sources: HashMap<u64, WidgetPtr>,
     /// 需要处理鼠标移动的 widget id 列表（懒缓存，见 mouse_handled_ids）。
     /// handle_mouse_move 原本遍历全部 self.widgets 并对每个做一长串 downcast，
     /// 对 Image/Divider 等无鼠标逻辑的组件纯属浪费；这里只缓存实现了 hover/点击逻辑的类型，
@@ -321,6 +325,7 @@ impl WidgetRegistry {
             window_height: 600.0,
             anim_widget_ids: HashSet::new(),
             pending_overlay_reregister: HashSet::new(),
+            overlay_inner_sources: HashMap::new(),
             mouse_ids: RefCell::new(None),
         }
     }
@@ -500,6 +505,35 @@ impl WidgetRegistry {
     /// 是否存在任何 Overlay 条目
     pub fn has_overlay(&self) -> bool {
         !self.overlay_entries.is_empty()
+    }
+
+    /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
+    fn resolve_overlay_source(&self, source_id: u64) -> Option<WidgetPtr> {
+        self.widgets.get(&source_id).cloned()
+            .or_else(|| self.overlay_inner_sources.get(&source_id).cloned())
+    }
+
+    /// 查找当前展开的 Select（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_select(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 标记 overlay 层需要重绘（不触发基础层重绘）
@@ -1014,13 +1048,15 @@ impl WidgetRegistry {
         if let Some(hit_source_id) = overlay_hit {
             let mut overlay_action: Option<OverlayAction> = None;
             // Overlay 层被点击，交给对应的源组件处理
-            if let Some(widget) = self.widgets.get(&hit_source_id) {
+            if let Some(widget) = self.resolve_overlay_source(hit_source_id) {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         let was_expanded = select.is_expanded;
                         let old_index = select.selected_index;
+                        // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
+                        let so = select.scroll_offset;
                         use crate::operation::clickable::Clickable;
-                        select.handle_mouse_click(x, y);
+                        select.handle_mouse_click(x, y + so);
                         self.dirty_widgets.insert(hit_source_id);
 
                         if was_expanded && !select.is_expanded {
@@ -1082,27 +1118,19 @@ impl WidgetRegistry {
         }
 
         // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
-        let mut expanded_select_id: Option<u64> = None;
-        for (id, widget) in self.widgets.iter() {
-            if let Ok(w) = widget.lock() {
-                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    if select.is_expanded {
-                        expanded_select_id = Some(*id);
-                        break;
-                    }
-                }
-            }
-        }
+        // 检查是否有展开的 Select（含内部），点击非 Overlay 区域时收起
+        let expanded_select = self.find_expanded_select();
 
-        if let Some(select_id) = expanded_select_id {
+        if let Some((select_id, widget)) = expanded_select {
             let mut overlay_action: Option<OverlayAction> = None;
-            if let Some(widget) = self.widgets.get(&select_id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         let was_expanded = select.is_expanded;
                         let old_index = select.selected_index;
+                        // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
+                        let so = select.scroll_offset;
                         use crate::operation::clickable::Clickable;
-                        select.handle_mouse_click(x, y);
+                        select.handle_mouse_click(x, y + so);
                         self.dirty_widgets.insert(select_id);
 
                         if was_expanded && !select.is_expanded {
@@ -1114,7 +1142,6 @@ impl WidgetRegistry {
                         }
                     }
                 }
-            }
             match overlay_action {
                 Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
@@ -1131,6 +1158,10 @@ impl WidgetRegistry {
 
         // 3. 普通组件点击处理
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
+        // ScrollView 内部 Select 冒泡的 Overlay 请求（循环内只收集，循环后统一应用，
+        // 因为循环持有 self.widgets 的不可变借用，不能在其中调用 self.register_overlay）
+        let mut scroll_inner_regs: Vec<(u64, Option<WidgetPtr>, OverlayEntry)> = Vec::new();
+        let mut scroll_inner_unregs: Vec<u64> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -1379,6 +1410,20 @@ impl WidgetRegistry {
                                         events.push(event);
                                     }
                                 }
+                                // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
+                                // （循环持有 self.widgets 借用，不能在此调用 self.register_overlay）
+                                for req in scroll.take_pending_overlay() {
+                                    match req {
+                                        crate::component::widget::scrollview::InnerSelectOverlayReq::Register(entry) => {
+                                            let sid = entry.source_id;
+                                            let inner = scroll.find_widget_by_id(sid);
+                                            scroll_inner_regs.push((sid, inner, entry));
+                                        }
+                                        crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) => {
+                                            scroll_inner_unregs.push(sid);
+                                        }
+                                    }
+                                }
                             }
                         }
                         // Dialog handling
@@ -1423,6 +1468,17 @@ impl WidgetRegistry {
                 OverlayAction::Register(entry) => self.register_overlay(entry),
                 OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
+        }
+        // 应用 ScrollView 内部 Select 冒泡的 Overlay 注册/注销请求
+        for (sid, inner, entry) in scroll_inner_regs {
+            if let Some(inner) = inner {
+                self.overlay_inner_sources.insert(sid, inner);
+            }
+            self.register_overlay(entry);
+        }
+        for sid in scroll_inner_unregs {
+            self.overlay_inner_sources.remove(&sid);
+            self.unregister_overlay(sid);
         }
 
         events
@@ -1753,35 +1809,23 @@ impl WidgetRegistry {
         });
 
         if mouse_in_overlay {
-            // 鼠标在 overlay 区域内，只处理 overlay 相关组件的 hover
-            let mut expanded_select_id: Option<u64> = None;
-            for (id, widget) in self.widgets.iter() {
-                if let Ok(w) = widget.lock() {
-                    if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                        if select.is_expanded {
-                            expanded_select_id = Some(*id);
-                            break;
+            // 鼠标在 overlay 区域内，只处理 overlay 相关组件的 hover（含内部 Select）
+            if let Some((select_id, widget)) = self.find_expanded_select() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        use crate::operation::hoverable::Hoverable;
+                        let was_hovered = select.is_hovered;
+                        let was_hovered_index = select.get_hovered_index();
+                        // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
+                        let so = select.scroll_offset;
+                        select.handle_mouse_move(x, y + so);
+                        let is_hovered = select.is_hovered;
+                        let is_hovered_index = select.get_hovered_index();
+                        if was_hovered != is_hovered {
+                            self.dirty_widgets.insert(select_id);
                         }
-                    }
-                }
-            }
-
-            if let Some(select_id) = expanded_select_id {
-                if let Some(widget) = self.widgets.get(&select_id) {
-                    if let Ok(mut w) = widget.lock() {
-                        if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                            use crate::operation::hoverable::Hoverable;
-                            let was_hovered = select.is_hovered;
-                            let was_hovered_index = select.get_hovered_index();
-                            select.handle_mouse_move(x, y);
-                            let is_hovered = select.is_hovered;
-                            let is_hovered_index = select.get_hovered_index();
-                            if was_hovered != is_hovered {
-                                self.dirty_widgets.insert(select_id);
-                            }
-                            if was_hovered_index != is_hovered_index {
-                                self.overlay_dirty = true;
-                            }
+                        if was_hovered_index != is_hovered_index {
+                            self.overlay_dirty = true;
                         }
                     }
                 }
@@ -2583,6 +2627,41 @@ impl WidgetRegistry {
                     list.set_item_count(options.len());
                     self.dirty_widgets.insert(widget_id);
                     return true;
+                }
+            }
+        }
+        // 顶层 widgets 中找不到：尝试在 ScrollView 的缓存 widget 中查找
+        // （ScrollView 内部组件不注册到顶层 widgets，与 set_list_data_any 同模式）
+        self.set_select_options_in_scrollview(widget_id, options)
+    }
+
+    /// 在 ScrollView 的缓存 widget 中查找并设置 Select/RadioGroup/List 的 options
+    fn set_select_options_in_scrollview(&mut self, widget_id: u64, options: Vec<crate::component::widget::select::SelectOption>) -> bool {
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            let mut matched = false;
+                            if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                                select.set_options(options.clone());
+                                matched = true;
+                            } else if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                                radio.set_options(options.clone());
+                                matched = true;
+                            } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_item_count(options.len());
+                                matched = true;
+                            }
+                            if matched {
+                                // 标记需要全量渲染以显示新数据（与 set_list_data_any 同模式）
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
                 }
             }
         }

@@ -13,7 +13,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr};
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -132,6 +132,36 @@ pub struct ScrollView {
     /// 滚轮的命中检测只遍历它，避免每帧遍历全部 cached_widgets——大列表/表格的每行
     /// Label、容器等非交互组件会拉高数量，造成命中检测 O(n) 开销（元素多时卡顿主因）。
     interactive_widgets: RefCell<Vec<CachedWidget>>,
+
+    /// 强制整页重绘标志：仅当内部子组件发生需要重排的布局变化（如 Collapse 展开/收起）
+    /// 时置位，使本帧走全量重绘路径以反映重排后的新布局。下拉 Overlay 不需要（其盖在内容
+    /// 之上，内容靠早退保留即可），故 Select 展开不置此标志，避免触发清屏。
+    needs_full_redraw: Cell<bool>,
+
+    /// ScrollView 内部（不在 registry 顶层 widgets 中）的 Select 展开/收起时，
+    /// 产生的 Overlay 注册/注销请求。由 registry 在派发点击后 drain 并应用到自身。
+    pending_overlay: RefCell<Vec<InnerSelectOverlayReq>>,
+}
+
+/// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
+pub enum InnerSelectOverlayReq {
+    /// 注册下拉 Overlay（entry 已换算为屏幕坐标）
+    Register(OverlayEntry),
+    /// 注销指定 source_id 的下拉 Overlay
+    Unregister(u64),
+}
+
+/// 在模板树中按 id 递归查找组件节点（可变）
+fn find_component_mut<'a>(node: &'a mut Component, id: u64) -> Option<&'a mut Component> {
+    if node.id == id {
+        return Some(node);
+    }
+    for child in node.children.iter_mut() {
+        if let found @ Some(_) = find_component_mut(child, id) {
+            return found;
+        }
+    }
+    None
 }
 
 impl ScrollView {
@@ -160,6 +190,8 @@ impl ScrollView {
             hover_widget: RefCell::new(None),
             focused_child: RefCell::new(None),
             interactive_widgets: RefCell::new(Vec::new()),
+            needs_full_redraw: Cell::new(false),
+            pending_overlay: RefCell::new(Vec::new()),
         }
     }
 
@@ -607,6 +639,12 @@ impl ScrollView {
                 }
                 if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
                     if collapse.handle_click(mx, adjusted_y).is_some() {
+                        // 展开/收起改变布局：同步模板 expanded、失效缓存布局、强制整页重绘，
+                        // 否则仅 mark_child_dirty 无法让邻项重排（下方内容需重排）。
+                        self.sync_collapse_expanded(&widget_ptr, &*collapse);
+                        self.cached_layout.take();
+                        self.needs_full_redraw.set(true);
+                        self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
                 }
@@ -678,6 +716,23 @@ impl ScrollView {
                     let handler = self.find_click_handler_for_button(btn);
                     self.mark_child_dirty(&widget_ptr);
                     return Some(handler.unwrap_or_default());
+                }
+                // 内部 Select：点击切换展开，下拉 Overlay 由 ScrollView 冒泡给 registry 处理。
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    use crate::operation::clickable::Clickable;
+                    select.scroll_offset = self.scroll_offset;
+                    if select.handle_mouse_click(mx, adjusted_y) {
+                        // 展开 -> 注册下拉 Overlay（已换算为屏幕坐标）；收起/选择 -> 注销。
+                        // 注意：此处不置 needs_full_redraw / needs_full_render，下拉是 Overlay
+                        // 盖在内容之上，内容靠早退保留即可（否则触发清屏）。
+                        let tid = self.template_id_of(&widget_ptr);
+                        if select.is_expanded {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(select.create_overlay_entry(tid)));
+                        } else {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                        }
+                        return Some(String::new());
+                    }
                 }
             }
         }
@@ -1002,6 +1057,37 @@ impl ScrollView {
         if !dirty.iter().any(|w| std::sync::Arc::ptr_eq(w, child)) {
             dirty.push(std::sync::Arc::clone(child));
         }
+    }
+
+    /// 根据子组件指针找到其在模板中的 id（cached_widgets 中以指针匹配）
+    fn template_id_of(&self, widget_ptr: &WidgetPtr) -> u64 {
+        let cw = self.cached_widgets.borrow();
+        cw.iter()
+            .find(|c| std::sync::Arc::ptr_eq(&c.widget, widget_ptr))
+            .map(|c| c.template_id)
+            .unwrap_or(0)
+    }
+
+    /// 把 Collapse 的运行时展开状态同步回模板 `<item expanded>` 属性，
+    /// 使下次 prepare_layout 按新状态重算自然高度/布局（下方内容随之重排）。
+    fn sync_collapse_expanded(&self, widget_ptr: &WidgetPtr, collapse: &crate::component::widget::collapse::Collapse) {
+        let tid = self.template_id_of(widget_ptr);
+        if tid == 0 {
+            return;
+        }
+        if let Some(template) = self.content_template.borrow_mut().as_mut() {
+            if let Some(node) = find_component_mut(template, tid) {
+                for (i, item) in node.children.iter_mut().enumerate() {
+                    let expanded = collapse.items.get(i).map(|it| it.is_expanded).unwrap_or(false);
+                    item.attributes.insert("expanded".to_string(), AttrValue::Bool(expanded));
+                }
+            }
+        }
+    }
+
+    /// 取出并清空内部 Select 的 Overlay 注册/注销请求（供 registry 派发后消费）
+    pub fn take_pending_overlay(&self) -> Vec<InnerSelectOverlayReq> {
+        std::mem::take(&mut *self.pending_overlay.borrow_mut())
     }
 
     /// 清除除 `target` 之外其它输入控件（Input/TextArea）的焦点，
@@ -1411,7 +1497,8 @@ impl Widget for ScrollView {
         // 必须走全量路径）；嵌套内层不可早退（父可能刚清空其区域，见上）。
         if !nested && size_ok && dy.abs() < 1.0
             && self.dirty_children.borrow().is_empty()
-            && render.can_reuse_frame() {
+            && render.can_reuse_frame()
+            && !self.needs_full_redraw.get() {
             self.draw_border(render);
             self.render_scrollbar(render);
             return;
@@ -1421,9 +1508,6 @@ impl Widget for ScrollView {
         // 判定条件：视口尺寸未变、滚动偏移发生变化、且位移量小于视口高
         // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
         if !nested && size_ok && dy.abs() >= 1.0 && dy.abs() < self.height {
-            tracing::info!("[SVD] render BAND path: offset={} last_off={} dy={} view=({},{} {}x{}) total={}",
-                self.scroll_offset, last_off, dy, self.x, self.y, self.width, self.height,
-                self.content_total_height.get());
             // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
             // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
             let reused = render.blit_scroll(
@@ -1480,9 +1564,8 @@ impl Widget for ScrollView {
         // 点击按钮/输入框聚焦/光标闪烁等小改动，若走全量路径会重新光栅化整页内容
         // （图片、表格、树等），造成明显卡顿。这里复用上一帧内容区，只重绘脏子组件。
         let dirty_children = self.dirty_children.borrow();
-        if !nested && size_ok && dy.abs() < 1.0 && !dirty_children.is_empty() {
-            tracing::info!("[SVD] render DIRTY path: offset={} dirty_count={}",
-                self.scroll_offset, dirty_children.len());
+        if !nested && size_ok && dy.abs() < 1.0 && !dirty_children.is_empty()
+            && !self.needs_full_redraw.get() {
             // 免 blit：持久画布上滚动偏移未变，无需任何像素搬运；脏子组件会完整
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
             let reused = render.can_reuse_frame();
@@ -1537,10 +1620,6 @@ impl Widget for ScrollView {
         self.dirty_children.borrow_mut().clear();
 
         // ============ 全量重绘路径（首帧 / 尺寸变化 / 无滚动 / 无法复用）============
-        tracing::info!("[SVD] render FULL path: offset={} last_off={} size_ok={} dy={} view=({},{} {}x{}) total={} positions={:?}",
-            self.scroll_offset, last_off, size_ok, dy, self.x, self.y, self.width, self.height,
-            self.content_total_height.get(),
-            self.cached_layout.borrow().as_ref().map(|l| l.positions.len()).unwrap_or(0));
         // 仅清空内容区，滚动条列在 render_scrollbar 内单独局部清除
         render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
 
@@ -1570,6 +1649,8 @@ impl Widget for ScrollView {
         self.last_render_offset.set(self.scroll_offset);
         self.last_render_w.set(inner_w);
         self.last_render_h.set(self.height);
+        // 强制整页重绘已消费，复位以便后续无变化的帧可正常早退
+        self.needs_full_redraw.set(false);
     }
 
     fn is_scroll_view(&self) -> bool {

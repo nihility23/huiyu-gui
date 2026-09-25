@@ -54,6 +54,9 @@ pub struct Select {
     pub options: Vec<SelectOption>,
     pub selected_index: usize,
     pub is_expanded: bool,
+    /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击时写入）。Overlay 层以屏幕坐标
+    /// 渲染/命中，故下拉列表的 y 需减去该偏移换算回屏幕坐标。顶层 Select 该值为 0。
+    pub scroll_offset: f32,
     pub is_focused: bool,
     pub is_hovered: bool,
     pub hovered_index: Option<usize>,
@@ -93,6 +96,7 @@ impl Select {
             options: Vec::new(),
             selected_index: 0,
             is_expanded: false,
+            scroll_offset: 0.0,
             is_focused: false,
             is_hovered: false,
             hovered_index: None,
@@ -634,12 +638,15 @@ impl Select {
         let item_h = self.dropdown_item_height();
         let visible_count = self.visible_option_count();
         let list_height = (visible_count as f32) * item_h;
+        // 屏幕坐标：overlay 由 registry 以屏幕坐标渲染/命中，故 y 需减去滚动偏移。
+        // 顶层 Select scroll_offset=0，行为与之前一致。
+        let screen_y = self.y - self.scroll_offset;
         // bounds 包含主体区域和下拉列表区域，确保点击主体时也能被 overlay 检测到
-        let bounds = (self.x, self.y, self.width, display_h + list_height);
+        let bounds = (self.x, screen_y, self.width, display_h + list_height);
 
         // 渲染回调：克隆 Select 的渲染所需数据（hovered_index 通过共享原子读取，无需重新注册）
         let x = self.x;
-        let y = self.y;
+        let y = screen_y;
         let width = self.width;
         let options = self.options.clone();
         let selected_index = self.selected_index;
@@ -706,7 +713,7 @@ impl Select {
 
         // 点击检测回调
         let click_x = self.x;
-        let click_y = self.y;
+        let click_y = self.y - self.scroll_offset;
         let click_width = self.width;
         let click_visible_count = visible_count;
         let click_display_h = display_h;
