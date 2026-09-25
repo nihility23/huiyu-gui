@@ -77,7 +77,12 @@ pub enum Token {
 #[derive(Logos, Debug, PartialEq, Clone)]
 #[logos(skip r"[ \t\n\r,;]+")]
 #[logos(skip r"//[^\n]*")]
-#[logos(skip r"#[^\n]*")]
+// 行注释以 `#` 开头，但颜色字面量也以 `#` 开头（如 #ff00ff）。
+// 若注释规则匹配 `#` 后紧跟十六进制字符的颜色，会将其当作注释整体丢弃，
+// 导致颜色值丢失、解析器错位（表现为 "Expected identifier, got LBrace"）。
+// 因此约定：`#` 后紧跟十六进制字符时视为颜色，不作为注释；
+// 真正的注释要求 `#` 后先出现一个非十六进制、非换行的字符（通常是空格）。
+#[logos(skip r"#[^0-9a-fA-F\n][^\n]*")]
 enum RawToken {
     #[token("{{")]
     InterpolationStart,
