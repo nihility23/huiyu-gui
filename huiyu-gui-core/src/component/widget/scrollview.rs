@@ -141,6 +141,11 @@ pub struct ScrollView {
     /// ScrollView 内部（不在 registry 顶层 widgets 中）的 Select 展开/收起时，
     /// 产生的 Overlay 注册/注销请求。由 registry 在派发点击后 drain 并应用到自身。
     pending_overlay: RefCell<Vec<InnerSelectOverlayReq>>,
+
+    /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress）。
+    /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
+    /// 由 ScrollView 自行持有引用并在每帧推进（见 tick_animations）。
+    anim_children: RefCell<Vec<WidgetPtr>>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -192,6 +197,7 @@ impl ScrollView {
             interactive_widgets: RefCell::new(Vec::new()),
             needs_full_redraw: Cell::new(false),
             pending_overlay: RefCell::new(Vec::new()),
+            anim_children: RefCell::new(Vec::new()),
         }
     }
 
@@ -204,6 +210,8 @@ impl ScrollView {
         self.cached_widget_map.borrow_mut().clear();
         // 子控件将重建，旧的待重绘指针已失效，必须清空
         *self.dirty_children.borrow_mut() = Vec::new();
+        // 动画子组件集合同样随模板重建而失效
+        *self.anim_children.borrow_mut() = Vec::new();
     }
 
     /// 内容区宽度（不含最右侧滚动条独占列）
@@ -225,7 +233,11 @@ impl ScrollView {
             Some(t) => t,
             None => return,
         };
-        let cached = self.collect_all_widgets(&template, self.x, self.y, self.width, self.height);
+        // 命中检测所用几何必须与绘制时一致：render 走 calc_layout_positions，其根宽度
+        // 为 inner_width()（已扣除滚动条独占列）。若这里用 self.width，match_parent 子项
+        // 会按整宽计算，文本换行的自然高度随之改变，越靠下的组件 y 偏移累积越大，
+        // 导致点击落在错误组件上（点击事件传播错乱）。统一使用 inner_width()。
+        let cached = self.collect_all_widgets(&template, self.x, self.y, self.inner_width(), self.height);
         let mut map = HashMap::new();
         for c in &cached {
             map.insert(c.template_id, c.widget.clone());
@@ -235,9 +247,27 @@ impl ScrollView {
             .filter(|c| self.is_interactive_tag(&c.tag))
             .cloned()
             .collect();
+        // 动画子集缓存：抽出 Loading / 不确定态 Progress，供每帧 tick_animations 驱动
+        let anim: Vec<WidgetPtr> = cached.iter()
+            .filter(|c| {
+                if c.tag == "Loading" {
+                    return true;
+                }
+                if c.tag == "Progress" {
+                    if let Ok(w) = c.widget.lock() {
+                        if let Some(p) = w.as_any().downcast_ref::<crate::component::widget::progress::Progress>() {
+                            return p.indeterminate;
+                        }
+                    }
+                }
+                false
+            })
+            .map(|c| c.widget.clone())
+            .collect();
         *self.cached_widgets.borrow_mut() = cached;
         *self.cached_widget_map.borrow_mut() = map;
         *self.interactive_widgets.borrow_mut() = interactive;
+        *self.anim_children.borrow_mut() = anim;
         // 子控件集合已重建，拖拽候选缓存需失效
         *self.drag_candidates.borrow_mut() = None;
         *self.dirty_children.borrow_mut() = Vec::new();
@@ -420,6 +450,14 @@ impl ScrollView {
         // 缓存为空，先创建再查找
         self.ensure_content_widgets();
         self.cached_widget_map.borrow().get(&widget_id).cloned()
+    }
+
+    /// 返回内部所有缓存子组件的 (template_id, widget) 列表。
+    /// 供 registry 在重建（resize/reload）前收集内部 Select/RadioGroup 的选项与状态，
+    /// 否则内部组件不在顶层 widgets 中，其数据绑定会在重建后丢失。
+    pub fn inner_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        self.ensure_content_widgets();
+        self.cached_widget_map.borrow().iter().map(|(id, w)| (*id, w.clone())).collect()
     }
 
     /// 查找拖拽候选（Splitter / Slider），结果缓存。
@@ -678,6 +716,10 @@ impl ScrollView {
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     tree.handle_mouse_pressed(mx, adjusted_y);
+                    // Tree 为定高+内部滚动组件：展开/收起/勾选只改变其自身矩形内的绘制，
+                    // 必须把命中的 Tree 登记为脏子组件，否则 ScrollView 增量渲染会因
+                    // dirty_children 为空而早退，导致点击展开没有任何视觉反馈。
+                    self.mark_child_dirty(&widget_ptr);
                     return Some(String::new());
                 }
                 // Input：设置焦点并根据点击位置定位光标（内容被包进 ScrollView 后，
@@ -1179,6 +1221,40 @@ impl ScrollView {
             }
         }
         false
+    }
+
+    /// 是否含有需要每帧驱动的动画子组件（供 registry 判定是否启用 LoadingTick）。
+    pub fn has_animation(&self) -> bool {
+        !self.anim_children.borrow().is_empty()
+    }
+
+    /// 驱动内容区内部动画（Loading 旋转 / 不确定态 Progress 滑动）。
+    ///
+    /// ScrollView 的子组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets
+    /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
+    /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
+    pub fn tick_animations(&self) -> bool {
+        let mut any = false;
+        for wp in self.anim_children.borrow().iter() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                    loading.tick();
+                    drop(w);
+                    self.mark_child_dirty(wp);
+                    any = true;
+                    continue;
+                }
+                if let Some(progress) = w.as_any_mut().downcast_mut::<crate::component::widget::progress::Progress>() {
+                    if progress.indeterminate {
+                        progress.tick();
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                }
+            }
+        }
+        any
     }
 
     /// 转发滚动偏移更新到内容组件

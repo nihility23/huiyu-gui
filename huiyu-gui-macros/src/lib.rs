@@ -1341,7 +1341,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     } else {
         let fallback = quote! {
             _ => {
-                tracing::info!("Unhandled callback: {}", handler_name);
+                tracing::debug!("Unhandled callback: {}", handler_name);
             }
         };
         quote! {

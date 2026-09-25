@@ -4,7 +4,7 @@
 //! 滑块、进度条、加载指示器、日历、折叠面板、通知等。
 //! 每个组件的交互回调都会打印对应的日志信息。
 
-use tracing::info;
+use tracing::debug;
 use huiyu_gui_common::{value, Value};
 use huiyu_gui_macros::{SelectOption, view};
 use huiyu_gui_core::event::Event;
@@ -123,7 +123,7 @@ pub struct ZooModel {
 impl ZooModel {
     /// 视图创建回调，初始化数据
     async fn on_create(&mut self) {
-        info!("[Zoo] View created, initializing data...");
+        debug!("[Zoo] View created, initializing data...");
 
         // 初始化选择器选项
         self.options.push(ZooOption::new("1", "Option A"));
@@ -183,38 +183,38 @@ impl ZooModel {
         self.slider_fill_color = "#4caf7d".to_string();
         self.slider_handle_color = "#e0e0e0".to_string();
 
-        info!("[Zoo] Data initialized: {} options, {} list items, tree ready, {} table rows",
+        debug!("[Zoo] Data initialized: {} options, {} list items, tree ready, {} table rows",
             self.options.len(), self.data.len(), self.table_data.len());
     }
 
     // ===== Button 回调 =====
     #[callback]
     async fn on_button_click(&mut self) {
-        info!("[Zoo] Button clicked!");
+        debug!("[Zoo] Button clicked!");
     }
 
     // ===== Input 回调 =====
     #[callback]
     async fn on_input_change(&mut self, _event: &Event) {
-        info!("[Zoo] Input changed");
+        debug!("[Zoo] Input changed");
     }
 
     // ===== CheckBox 回调 =====
     #[callback]
     async fn on_checkbox_change(&mut self) {
-        info!("[Zoo] CheckBox changed");
+        debug!("[Zoo] CheckBox changed");
     }
 
     // ===== Switch 回调 =====
     #[callback]
     async fn on_switch_change(&mut self) {
-        info!("[Zoo] Switch toggled");
+        debug!("[Zoo] Switch toggled");
     }
 
     // ===== Slider 回调 =====
     #[callback]
     async fn on_slider_change(&mut self, _event: &Event) {
-        info!("[Zoo] Slider value changed");
+        debug!("[Zoo] Slider value changed");
     }
 
     /// 动态滑块回调：根据数值区间切换图标与配色主题
@@ -242,7 +242,7 @@ impl ZooModel {
         self.slider_fill_color = fill.to_string();
         self.slider_handle_color = handle.to_string();
 
-        info!("[Zoo] Dynamic slider: value={} → icon={}, fill={}, handle={}", value, icon, fill, handle);
+        debug!("[Zoo] Dynamic slider: value={} → icon={}, fill={}, handle={}", value, icon, fill, handle);
 
         // 通过视图注册表定位当前视图，动态更新该 Slider 的属性并标记脏（触发增量重渲染）
         let view_registry = huiyu_gui_core::ui::widget_factory::WidgetFactory::get_view_registry();
@@ -257,35 +257,35 @@ impl ZooModel {
                 reg.set_widget_attr(widget_id, "handle-color", handle);
                 reg.set_widget_attr(widget_id, "track-thickness", thickness);
                 reg.set_widget_attr(widget_id, "handle-width", handle_w);
-                info!("[Zoo] Applied dynamic attrs to widget {}", widget_id);
+                debug!("[Zoo] Applied dynamic attrs to widget {}", widget_id);
             }
         } else {
-            info!("[Zoo] WARNING: view 'zoo.ui' not found in registry");
+            debug!("[Zoo] WARNING: view 'zoo.ui' not found in registry");
         }
     }
 
     // ===== Select 回调 =====
     #[callback]
     async fn on_select_change(&mut self, _event: &Event) {
-        info!("[Zoo] Select option changed");
+        debug!("[Zoo] Select option changed");
     }
 
     // ===== List 点击回调 =====
     #[callback]
     async fn click_list_item(&mut self, index: usize, item_value: value::ItemValue<ZooData>) {
-        info!("[Zoo] List item {} clicked, value: {:?}", index, item_value.as_struct());
+        debug!("[Zoo] List item {} clicked, value: {:?}", index, item_value.as_struct());
     }
 
     // ===== Tree 点击回调 =====
     #[callback]
     async fn click_tree_item(&mut self, key: Value, item_value: value::ItemValue<ZooTreeData>) {
-        info!("[Zoo] Tree item key={:?}, value: {:?}", key, item_value.as_struct());
+        debug!("[Zoo] Tree item key={:?}, value: {:?}", key, item_value.as_struct());
     }
 
     // ===== Notification 回调 =====
     #[callback]
     async fn notify_info(&mut self) {
-        info!("[Zoo] Notify Info button clicked");
+        debug!("[Zoo] Notify Info button clicked");
         huiyu_gui_core::app::app::Application::notification(
             "Info", "This is an info notification",
             huiyu_gui_core::component::widget::common::MessageType::Info, 3000
@@ -294,7 +294,7 @@ impl ZooModel {
 
     #[callback]
     async fn notify_warning(&mut self) {
-        info!("[Zoo] Notify Warning button clicked");
+        debug!("[Zoo] Notify Warning button clicked");
         huiyu_gui_core::app::app::Application::notification(
             "Warning", "This is a warning notification",
             huiyu_gui_core::component::widget::common::MessageType::Warning, 3000
@@ -303,7 +303,7 @@ impl ZooModel {
 
     #[callback]
     async fn notify_error(&mut self) {
-        info!("[Zoo] Notify Error button clicked");
+        debug!("[Zoo] Notify Error button clicked");
         huiyu_gui_core::app::app::Application::notification(
             "Error", "This is an error notification",
             huiyu_gui_core::component::widget::common::MessageType::Error, 5000
@@ -312,7 +312,7 @@ impl ZooModel {
 
     #[callback]
     async fn notify_success(&mut self) {
-        info!("[Zoo] Notify Success button clicked");
+        debug!("[Zoo] Notify Success button clicked");
         huiyu_gui_core::app::app::Application::notification(
             "Success", "This is a success notification",
             huiyu_gui_core::component::widget::common::MessageType::Success, 2000
@@ -322,13 +322,13 @@ impl ZooModel {
     // ===== Dialog / Popup 回调 =====
     #[callback]
     async fn show_dialog(&mut self) {
-        info!("[Zoo] Show Dialog button clicked");
+        debug!("[Zoo] Show Dialog button clicked");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
     }
 
     #[callback]
     async fn show_popup(&mut self) {
-        info!("[Zoo] Show Popup button clicked");
+        debug!("[Zoo] Show Popup button clicked");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_popup_by_ui_name(&self.ui_name);
     }
 }

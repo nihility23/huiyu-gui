@@ -78,4 +78,10 @@ pub trait Render: Send + Sync {
 
     /// 获取渲染器的逻辑尺寸（宽度, 高度）
     fn get_logical_size(&self) -> (f32, f32);
+
+    /// 获取当前 DPI 缩放因子（物理像素 / 逻辑像素）。
+    /// 组件据此把位图按物理分辨率准备，避免后端上采样导致模糊（如 Image）。
+    fn get_scale_factor(&self) -> f32 {
+        1.0
+    }
 }

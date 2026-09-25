@@ -554,7 +554,21 @@ impl WidgetRegistry {
     /// 是否注册了动画组件（Loading/SpriteAnimation/FrameAnimation/PropertyAnimation）
     /// 用于 LoadingTick 在无动画时跳过锁与遍历，避免空转
     pub fn has_animation_widgets(&self) -> bool {
-        !self.anim_widget_ids.is_empty()
+        if !self.anim_widget_ids.is_empty() {
+            return true;
+        }
+        // ScrollView 内部可能含有 Loading / 不确定态 Progress，这些子组件不在顶层
+        // anim_widget_ids 中；若不检查，LoadingTick 会直接跳过、内部动画不会旋转。
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.has_animation() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
@@ -691,6 +705,31 @@ impl WidgetRegistry {
 
         // 注：光标闪烁由 app 的 LoadingTick 分支单独驱动（registry.tick_cursor_blink），
         // 此处不再调用，避免动画存在时被重复驱动导致闪烁频率翻倍。
+
+        // 驱动 ScrollView 内部（非顶层）动画组件：这些子组件不在 anim_widget_ids 中，
+        // 上面的循环触达不到，需单独取出 ScrollView 推进其内部 Loading/Progress。
+        let scroll_entries: Vec<(u64, WidgetPtr)> = self.widgets.iter()
+            .filter_map(|(id, w)| {
+                let is_scroll = w.lock().ok()
+                    .map(|gw| gw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>().is_some())
+                    .unwrap_or(false);
+                if is_scroll { Some((*id, w.clone())) } else { None }
+            })
+            .collect();
+        for (sid, sptr) in scroll_entries {
+            let advanced = if let Ok(w) = sptr.lock() {
+                match w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    Some(scroll) => scroll.tick_animations(),
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if advanced {
+                has_anim = true;
+                self.dirty_widgets.insert(sid);
+            }
+        }
 
         (has_anim, events)
     }
@@ -2949,6 +2988,20 @@ impl WidgetRegistry {
                 if let Some(radio) = w.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
                     result.push((*id, radio.selected_index));
                 }
+                // ScrollView 内部的 Select/RadioGroup 不在顶层 widgets 中，需一并收集，
+                // 否则重建（resize/reload）后其选中状态会丢失。
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(select) = iw.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                result.push((iid, select.selected_index));
+                            }
+                            if let Some(radio) = iw.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
+                                result.push((iid, radio.selected_index));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -2966,6 +3019,24 @@ impl WidgetRegistry {
                 if let Some(radio) = w.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
                     if !radio.options.is_empty() {
                         result.push((*id, radio.options.clone()));
+                    }
+                }
+                // ScrollView 内部的 Select/RadioGroup 不在顶层 widgets 中，需一并收集选项，
+                // 否则重建（resize/reload）后内部 Select 的 {{options}} 绑定会丢失（下拉为空）。
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(select) = iw.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                if !select.options.is_empty() {
+                                    result.push((iid, select.options.clone()));
+                                }
+                            }
+                            if let Some(radio) = iw.as_any().downcast_ref::<crate::component::widget::radio::RadioGroup>() {
+                                if !radio.options.is_empty() {
+                                    result.push((iid, radio.options.clone()));
+                                }
+                            }
+                        }
                     }
                 }
             }

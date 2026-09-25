@@ -4,7 +4,7 @@
 //! 演示如何在视图中使用选择器组件和数据列表组件。
 //! 该视图关联 labelw.ui 布局文件。
 
-use tracing::info;
+use tracing::debug;
 use huiyu_gui_common::{value, Value};
 use huiyu_gui_macros::{SelectOption, view};
 
@@ -121,7 +121,7 @@ impl Label1Model {
     /// 在视图被创建时自动调用，用于初始化数据和状态。
     /// 此处初始化性别选项列表和示例数据列表。
     async fn on_create(&mut self) {
-        info!("Login view created with UI name: {}", self.ui_name);
+        debug!("Login view created with UI name: {}", self.ui_name);
         self.options.push(OptionSel::new("1".to_string(),"男".to_string()));
         self.options.push(OptionSel::new("2".to_string(),"女".to_string()));
         self.data.push(Data::new(1,"男1".to_string()));
@@ -148,25 +148,25 @@ impl Label1Model {
     /// * `item_value` - 被点击项的数据值
     #[callback]
     async fn click_item(&mut self, index: usize,item_value: value::ItemValue<Data>) {
-        info!("Click item {} with value {:?}", index, item_value.as_struct());
+        debug!("Click item {} with value {:?}", index, item_value.as_struct());
     }
 
     #[callback]
     async fn click_tree_item(&mut self, key: Value,item_value: value::ItemValue<TreeData>) {
-        info!("Click tree item {:?} with value {:?}", key, item_value.as_struct());
+        debug!("Click tree item {:?} with value {:?}", key, item_value.as_struct());
     }
 
     /// 显示 Popup 回调
     #[callback]
     async fn show_popup(&mut self) {
-        info!("show_popup called");
+        debug!("show_popup called");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_popup_by_ui_name(&self.ui_name);
     }
 
     /// 显示 Dialog 回调
     #[callback]
     async fn show_dialog(&mut self) {
-        info!("show_dialog called");
+        debug!("show_dialog called");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
     }
 

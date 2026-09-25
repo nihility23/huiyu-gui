@@ -956,16 +956,16 @@ impl WidgetFactory {
                     let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
                     
                     if !update.full_rebuild && update.preserved_ids.len() > 0 {
-                        tracing::info!("Incremental reload for view {}: {} preserved, {} rebuild",
+                        tracing::debug!("Incremental reload for view {}: {} preserved, {} rebuild",
                             view_id, update.preserved_ids.len(), update.rebuild_ids.len());
                     } else {
-                        tracing::info!("Full rebuild for view {} (change ratio too high or first load)", view_id);
+                        tracing::debug!("Full rebuild for view {} (change ratio too high or first load)", view_id);
                     }
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
                 
-                tracing::info!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
+                tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
             }
         }
@@ -1011,16 +1011,16 @@ impl WidgetFactory {
                     let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
                     
                     if !update.full_rebuild && update.preserved_ids.len() > 0 {
-                        tracing::info!("Incremental reload for view {}: {} preserved, {} rebuild",
+                        tracing::debug!("Incremental reload for view {}: {} preserved, {} rebuild",
                             view_id, update.preserved_ids.len(), update.rebuild_ids.len());
                     } else {
-                        tracing::info!("Full rebuild for view {} (change ratio too high or first load)", view_id);
+                        tracing::debug!("Full rebuild for view {} (change ratio too high or first load)", view_id);
                     }
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
                 
-                tracing::info!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
+                tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
             }
         }

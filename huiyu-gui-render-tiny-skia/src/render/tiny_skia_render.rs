@@ -91,7 +91,7 @@ impl TinySkiaRender {
         // 加载自定义字体
         if let Ok(font_data) = load_msyh_font() {
             font_system.db_mut().load_font_data(font_data);
-            tracing::info!("Font loaded successfully with cosmic-text");
+            tracing::debug!("Font loaded successfully with cosmic-text");
         } else {
             tracing::error!("Failed to load font for cosmic-text");
         }
@@ -1216,5 +1216,9 @@ impl Render for TinySkiaRender {
         let logical_w = self.width as f32 / self.scale_factor;
         let logical_h = self.height as f32 / self.scale_factor;
         (logical_w, logical_h)
+    }
+
+    fn get_scale_factor(&self) -> f32 {
+        self.scale_factor
     }
 }

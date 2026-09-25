@@ -245,16 +245,16 @@ pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, heig
 }
 
 pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
-    tracing::info!("=== locate_with_window_config_and_size ===");
-    tracing::info!("Window size: {}x{}", width, height);
+    tracing::debug!("=== locate_with_window_config_and_size ===");
+    tracing::debug!("Window size: {}x{}", width, height);
     
     let mut window_config: Option<WindowConfig> = None;
     let mut results = Vec::new();
     
-    tracing::info!("Root context: width={}, height={}", width, height);
+    tracing::debug!("Root context: width={}, height={}", width, height);
     
     for (i, component) in tree.iter().enumerate() {
-        tracing::info!("Processing root component {}: {}", i, component.tag);
+        tracing::debug!("Processing root component {}: {}", i, component.tag);
         if component.tag == "Window" {
             let mut config = WindowConfig::from_component(component);
             let final_width = if width > 0 { width } else { config.width };
@@ -273,7 +273,7 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                 };
                 let result = locate_component(child, &context, child_idx, 0);
-                tracing::info!("Layout {}: x={}, y={}, width={}, height={}", child.id, result.x, result.y, result.width, result.height);
+                tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", child.id, result.x, result.y, result.width, result.height);
                 children_layouts.push(result);
             }
             
@@ -296,7 +296,7 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
             };
             let result = locate_component(component, &context, i, 0);
-            tracing::info!("Layout {}: x={}, y={}, width={}, height={}", component.id, result.x, result.y, result.width, result.height);
+            tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", component.id, result.x, result.y, result.width, result.height);
             results.push(result);
         }
     }

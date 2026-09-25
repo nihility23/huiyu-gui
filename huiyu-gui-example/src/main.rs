@@ -21,7 +21,7 @@ fn main() {
         .with_max_level(tracing::Level::INFO)
         .init();
 
-    tracing::info!("Starting Huiyu GUI Example");
+    tracing::debug!("Starting Huiyu GUI Example");
     
     let app = Application::new();
     app.set_start_view("zoo");

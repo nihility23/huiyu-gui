@@ -146,7 +146,7 @@ impl Image {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let (w, h) = (rgba.width(), rgba.height());
-                    tracing::info!("Loaded image '{}': {}x{} pixels", path, w, h);
+                    tracing::debug!("Loaded image '{}': {}x{} pixels", path, w, h);
                     self.decoded = Some(DecodedImage {
                         data: Arc::new(rgba.into_raw()),
                         width: w,
@@ -231,19 +231,17 @@ impl Image {
         }
     }
 
-    /// 取得"按目标尺寸缩放 + 已预乘"的位图（命中缓存则直接复用）。
+    /// 取得"按目标物理尺寸缩放 + 已预乘"的位图（命中缓存则直接复用）。
     ///
-    /// 返回的位图尺寸即 (dst_w, dst_h)，调用方以 1:1 方式绘制，
-    /// 渲染后端无需再做缩放重采样与预乘转换。
+    /// `tw`/`th` 为**物理像素**目标尺寸（已乘 DPI 缩放因子）。位图按物理分辨率
+    /// 生成，后端 Pattern 缩放比 dst_w/img_w≈1/sf 再叠加 scale_transform(×sf) 即 1:1
+    /// 落到物理像素，避免"逻辑分辨率位图被上采样"造成的模糊。
     fn get_scaled_premultiplied(
         &self,
         decoded: &DecodedImage,
-        dst_w: f32,
-        dst_h: f32,
+        tw: u32,
+        th: u32,
     ) -> Option<Arc<Vec<u8>>> {
-        let tw = dst_w.round().max(1.0) as u32;
-        let th = dst_h.round().max(1.0) as u32;
-
         if let Some(cached) = self.scaled_cache.borrow().as_ref() {
             if cached.dst_w == tw && cached.dst_h == th {
                 return Some(Arc::clone(&cached.data));
@@ -256,7 +254,7 @@ impl Image {
         let resized: image::RgbaImage = if decoded.width == tw && decoded.height == th {
             src
         } else {
-            image::imageops::resize(&src, tw, th, image::imageops::FilterType::Triangle)
+            image::imageops::resize(&src, tw, th, image::imageops::FilterType::Lanczos3)
         };
 
         let raw = resized.as_raw();
@@ -297,14 +295,16 @@ impl Widget for Image {
             }
 
             // 使用 Shape::Image 纳入 Shape 渲染管线，避免被后续 flush 覆盖。
-            // 优先使用"按目标尺寸缩放 + 已预乘"的缓存位图：以 1:1 绘制，
-            // 渲染后端无需每帧重采样与逐像素预乘（滚动/重绘时的主要开销）。
-            let cached = self.get_scaled_premultiplied(decoded, dw, dh);
+            // 优先使用"按物理尺寸缩放 + 已预乘"的缓存位图：后端 1:1 落到物理像素，
+            // 既避免每帧重采样/预乘开销，又避免逻辑分辨率位图被上采样导致的模糊。
+            let sf = render.get_scale_factor().max(1.0);
+            let tw = (dw * sf).round().max(1.0) as u32;
+            let th = (dh * sf).round().max(1.0) as u32;
+            let cached = self.get_scaled_premultiplied(decoded, tw, th);
             let img_data = match cached {
                 Some(data) => ImageData::new_premultiplied(
                     data,
-                    dw.round().max(1.0) as u32,
-                    dh.round().max(1.0) as u32,
+                    tw, th,
                     dx, dy, dw, dh,
                 ),
                 None => ImageData::new(
