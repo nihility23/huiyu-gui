@@ -154,6 +154,12 @@ pub struct ScrollView {
     /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
     /// 由 ScrollView 自行持有引用并在每帧推进（见 tick_animations）。
     anim_children: RefCell<Vec<WidgetPtr>>,
+
+    /// 上一次实际绘制的边框视觉签名（焦点态/颜色/宽度/圆角/几何）。脏子组件局部重绘
+    /// 与早退路径据此跳过无边框变化的重描，避免动画帧每帧都把边框包围盒登记为脏区。
+    border_sig: RefCell<String>,
+    /// 上一次实际绘制的滚动条视觉签名（是否显示 + 滑块几何）。据此跳过无变化的整列重刷。
+    scrollbar_sig: RefCell<String>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -207,6 +213,8 @@ impl ScrollView {
             needs_full_redraw: Cell::new(false),
             pending_overlay: RefCell::new(Vec::new()),
             anim_children: RefCell::new(Vec::new()),
+            border_sig: RefCell::new(String::new()),
+            scrollbar_sig: RefCell::new(String::new()),
         }
     }
 
@@ -1673,6 +1681,51 @@ impl ScrollView {
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
         }
     }
+
+    /// 边框的视觉状态签名。仅在焦点态、边框色/宽/圆角或容器几何变化时才会改变。
+    fn border_signature(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.x as i32, self.y as i32, self.width as i32, self.height as i32,
+            self.is_focused,
+            self.border_color.clone().unwrap_or_default(),
+            self.border_width.map(|v| v.to_bits()).unwrap_or(0),
+            self.border_radius.to_bits(),
+        )
+    }
+
+    /// 滚动条的视觉状态签名。仅在滚动条"外挂"基线、容器竖向几何、是否显示或滑块几何变化时改变。
+    fn scrollbar_signature(&self) -> String {
+        let geom = self
+            .scrollbar_geometry()
+            .map(|(x, ty, th, tr)| (x as i32, ty as i32, th as i32, tr as i32));
+        format!(
+            "{}|{}|{}|{:?}",
+            self.scrollbar_base_x() as i32,
+            self.y as i32,
+            self.height as i32,
+            geom,
+        )
+    }
+
+    /// 条件性重绘边框与滚动条（"容器装饰"）。
+    ///
+    /// `force` 为 true 时无条件重绘：全量重绘/条带平移后内容区被清或搬移，必须补画。
+    /// 为 false 时（无变化早退、脏子组件局部重绘）仅在各自签名相较上次绘制发生变化时才重绘——
+    /// 这样当只有动画子组件（如 Loading）在自身矩形内刷新、未触及边框/滚动条带时，边框与整条
+    /// 滚动条列都不会被无谓重画，脏区缩到动画本身那一小块。
+    fn render_chrome(&self, render: &mut dyn Render, force: bool) {
+        let bnew = self.border_signature();
+        if force || *self.border_sig.borrow() != bnew {
+            self.draw_border(render);
+            *self.border_sig.borrow_mut() = bnew;
+        }
+        let snew = self.scrollbar_signature();
+        if force || *self.scrollbar_sig.borrow() != snew {
+            self.render_scrollbar(render);
+            *self.scrollbar_sig.borrow_mut() = snew;
+        }
+    }
 }
 
 // ======================== Widget trait 实现 ========================
@@ -1725,8 +1778,7 @@ impl Widget for ScrollView {
             && self.dirty_children.borrow().is_empty()
             && render.can_reuse_frame()
             && !self.needs_full_redraw.get() {
-            self.draw_border(render);
-            self.render_scrollbar(render);
+            self.render_chrome(render, false);
             return;
         }
 
@@ -1776,9 +1828,8 @@ impl Widget for ScrollView {
                     render.pop_clip();
                 }
 
-                self.draw_border(render);
-                // 滚动条始终重绘（不参与平移复用）
-                self.render_scrollbar(render);
+                // 条带平移后需补画容器装饰（边框+滚动条），此处强制重绘
+                self.render_chrome(render, true);
 
                 // 滚动后子组件位置已变，旧的待重绘标记失效
                 self.dirty_children.borrow_mut().clear();
@@ -1802,6 +1853,7 @@ impl Widget for ScrollView {
                 } else {
                     theme.surface_color
                 };
+                let mut touches_chrome = false;
                 for child in dirty_children.iter() {
                     if let Ok(mut w) = child.lock() {
                         let (cx, cy) = w.get_position();
@@ -1814,6 +1866,25 @@ impl Widget for ScrollView {
                         // 超出视口则不重绘
                         if vy + ch < self.y || vy > self.y + self.height {
                             continue;
+                        }
+                        // 该脏子组件是否覆盖到边框带或滚动条列：若是，本帧必须补画被其
+                        // 盖住的容器装饰（否则旧边框残留）。居中动画等不贴边的组件不触发。
+                        if !touches_chrome {
+                            let bw = self.border_width.unwrap_or(1.0).max(2.0);
+                            let right = self.x + self.width;
+                            let bottom = self.y + self.height;
+                            if cx < self.x + bw || cx + cw > right - bw
+                                || vy < self.y + bw || vy + ch > bottom - bw {
+                                touches_chrome = true;
+                            }
+                            let base_x = self.scrollbar_base_x();
+                            if !touches_chrome
+                                && cx + cw > base_x - SCROLLBAR_W
+                                && cx < base_x
+                                && vy + ch > self.y
+                                && vy < bottom {
+                                touches_chrome = true;
+                            }
                         }
                         // 子组件自身会在其边界内完整重绘（含背景），故无需额外铺底；
                         // 直接用 clip 限制在其矩形内重绘即可（blit 已保留周边像素）。
@@ -1836,8 +1907,7 @@ impl Widget for ScrollView {
                 drop(dirty_children);
                 self.dirty_children.borrow_mut().clear();
 
-                self.draw_border(render);
-                self.render_scrollbar(render);
+                self.render_chrome(render, touches_chrome);
                 self.last_render_offset.set(self.scroll_offset);
                 return;
             }
@@ -1861,6 +1931,7 @@ impl Widget for ScrollView {
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
 
         self.draw_border(render);
+        *self.border_sig.borrow_mut() = self.border_signature();
 
         // 渲染内容模板（裁剪 + 滚动偏移），裁剪区限定在内容区，不越界
         if self.content_template.borrow().is_some() {
@@ -1871,6 +1942,7 @@ impl Widget for ScrollView {
 
         // 绘制滚动条（仅在滚动条独占列内局部更新）
         self.render_scrollbar(render);
+        *self.scrollbar_sig.borrow_mut() = self.scrollbar_signature();
 
         // 记录本次渲染状态，供下一帧双缓冲复用判定
         self.last_render_offset.set(self.scroll_offset);

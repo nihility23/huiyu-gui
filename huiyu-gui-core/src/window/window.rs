@@ -179,9 +179,42 @@ impl Window {
     pub fn present(&mut self){
         let start_time = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
-        tracing::debug!("Buffer size: {}", buffer.len());
+        // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，
+        // 告知渲染器本帧整幅拷贝并全量提交。
+        if buffer.age() != 1 {
+            self.render.force_full_damage();
+        }
         self.render.render_to_buffer(buffer.as_mut());
-        buffer.present().unwrap();
+        let bw = buffer.width().get();
+        let bh = buffer.height().get();
+        match self.render.take_present_damage() {
+            // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
+            Some(rects) => {
+                let srs: Vec<softbuffer::Rect> = rects
+                    .iter()
+                    .filter_map(|r| {
+                        let x = r.x.min(bw);
+                        let y = r.y.min(bh);
+                        let w = r.width.min(bw - x);
+                        let h = r.height.min(bh - y);
+                        Some(softbuffer::Rect {
+                            x,
+                            y,
+                            width: NonZeroU32::new(w)?,
+                            height: NonZeroU32::new(h)?,
+                        })
+                    })
+                    .collect();
+                if srs.is_empty() {
+                    // 本帧无变化（渲染层已标记 Some(空)）或脏区全部越界：无需提交，
+                    // 屏幕保持上一帧内容。跳过 present 避免对不变画面做全屏 BitBlt。
+                } else {
+                    buffer.present_with_damage(&srs).unwrap();
+                }
+            }
+            // 全量提交（整幅变化 / 脏区过多 / 画面不可复用）。
+            None => buffer.present().unwrap(),
+        }
         let end_time = start_time.elapsed();
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
     }

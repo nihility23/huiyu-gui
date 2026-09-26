@@ -1,5 +1,21 @@
 use crate::shape::Shape;
 
+/// 脏矩形（物理像素），供上层 `present_with_damage` 做局部提交。
+///
+/// 渲染层在一帧内累积实际发生像素变化的区域，呈现时只拷贝/上传这些区域，
+/// 避免整幅 framebuffer 转换 + 全屏 BitBlt（小动画帧的耗时大头）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageRect {
+    /// 左上角 x（物理像素）
+    pub x: u32,
+    /// 左上角 y（物理像素）
+    pub y: u32,
+    /// 宽（物理像素，>0）
+    pub width: u32,
+    /// 高（物理像素，>0）
+    pub height: u32,
+}
+
 /// 渲染器 trait，定义图形渲染的核心抽象接口
 pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
@@ -85,5 +101,16 @@ pub trait Render: Send + Sync {
     /// 组件据此把位图按物理分辨率准备，避免后端上采样导致模糊（如 Image）。
     fn get_scale_factor(&self) -> f32 {
         1.0
+    }
+
+    /// 告知渲染器：目标 buffer 不含上一帧内容（首帧 / resize / `Buffer::age()!=1`），
+    /// 本帧必须整幅拷贝并全量提交。由上层在 `render_to_buffer` 之前按需调用。
+    fn force_full_damage(&mut self) {}
+
+    /// 在 `render_to_buffer` 之后调用：返回本帧实际变化的物理像素矩形列表，供上层用
+    /// `present_with_damage` 局部提交；返回 `None` 表示需全量提交（整幅变化 / 脏区过多 /
+    /// 画面不可复用）。默认 `None`（不支持脏矩形的渲染器退化为全量提交）。
+    fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
+        None
     }
 }
