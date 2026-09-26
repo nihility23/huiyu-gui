@@ -981,7 +981,7 @@ impl Render for TinySkiaRender {
     /// 源与目标是同一块缓冲区：纵向平移时按与位移相反的行序拷贝，行内用 copy_within，
     /// 保证重叠区域不会在读取前被覆盖。顶层与嵌套 ScrollView 共用同一逻辑：嵌套时
     /// 父已先把包含本组件的像素平移到位，在当前画面上继续自我平移即可。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: f32, dy: f32) -> bool {
         if !self.frame_reusable {
             return false;
         }
@@ -990,8 +990,10 @@ impl Render for TinySkiaRender {
         let py = (y as f32 * sf) as i32;
         let pw = (w as f32 * sf) as i32;
         let ph = (h as f32 * sf) as i32;
-        let pdx = (dx as f32 * sf) as i32;
-        let pdy = (dy as f32 * sf) as i32;
+        // 位移为逻辑浮点，四舍五入到物理像素（调用方已将 scroll_offset 吸附到物理网格，
+        // 此处 round 与内容绘制位置严格一致，不产生接缝）。
+        let pdx = (dx * sf).round() as i32;
+        let pdy = (dy * sf).round() as i32;
         if pdx == 0 && pdy == 0 {
             return true;
         }

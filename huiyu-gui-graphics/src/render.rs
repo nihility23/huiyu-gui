@@ -35,9 +35,11 @@ pub trait Render: Send + Sync {
     /// 用于 ScrollView 滚动：内容本身没有变化、只是整体位移时，直接复用上一帧已光栅化
     /// 的像素（一次 memmove），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
     ///
-    /// 参数均为**逻辑像素**。上一帧画面不可复用时（见 `can_reuse_frame`）返回 false，
-    /// 调用方应回退为全量重绘。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+    /// 区域参数 (x, y, w, h) 为逻辑整数；位移 (dx, dy) 为逻辑浮点——分数 DPI 下滚动偏移
+    /// 吸附到物理像素网格后，逻辑位移可能是小数（如 sf=1.25 时 1 物理像素 = 0.8 逻辑），
+    /// 实现内部按 scale_factor 转换为物理像素并四舍五入。上一帧画面不可复用时（见
+    /// `can_reuse_frame`）返回 false，调用方应回退为全量重绘。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: f32, dy: f32) -> bool {
         let _ = (x, y, w, h, dx, dy);
         false
     }

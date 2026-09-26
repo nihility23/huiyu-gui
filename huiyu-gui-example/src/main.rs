@@ -17,8 +17,10 @@ use huiyu_gui_core::app::app::Application;
 /// 负责初始化日志系统、创建应用实例并启动运行循环。
 /// 程序启动后会显示 labelw 视图作为初始界面。
 fn main() {
+    // 诊断需要：临时把过滤级别拉到 DEBUG，便于看到 ScrollView 内部的
+    // [SV_CLICK_*] 点击命中日志（项目约定日志使用 debug! 宏，INFO 会过滤掉所有诊断信息）。
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(tracing::Level::DEBUG)
         .init();
 
     tracing::debug!("Starting Huiyu GUI Example");

@@ -1603,6 +1603,8 @@ impl WidgetRegistry {
         }
         let mut any_dragging = false;
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
+        // ScrollView 内部因拖桢滚动收起的 Select：需同步从 overlay_inner_sources 中同步移除
+        let mut scroll_inner_unregs: Vec<u64> = Vec::new();
 
         // 快速路径：如果有缓存的拖拽 widget ID，直接定位
         if let Some(drag_id) = self.dragging_widget_id {
@@ -1670,6 +1672,12 @@ impl WidgetRegistry {
                             any_dragging = true;
                             scroll.handle_thumb_drag(y);
                             self.dirty_widgets.insert(drag_id);
+                            // 采捕内部 Select 因滚动强制收起后冒泡的 Unregister 请求
+                            for req in scroll.take_pending_overlay() {
+                                if let crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) = req {
+                                    scroll_inner_unregs.push(sid);
+                                }
+                            }
                         }
                     }
                 }
@@ -1684,6 +1692,10 @@ impl WidgetRegistry {
                     OverlayAction::Register(entry) => self.register_overlay(entry),
                     OverlayAction::Unregister(id) => self.unregister_overlay(id),
                 }
+            }
+            for sid in scroll_inner_unregs {
+                self.overlay_inner_sources.remove(&sid);
+                self.unregister_overlay(sid);
             }
             return any_dragging;
         }
@@ -1756,6 +1768,12 @@ impl WidgetRegistry {
                         scroll.handle_thumb_drag(y);
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
+                        // 采捕内部 Select 因滚动强制收起后冒泡的 Unregister 请求
+                        for req in scroll.take_pending_overlay() {
+                            if let crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) = req {
+                                scroll_inner_unregs.push(sid);
+                            }
+                        }
                     }
                 }
             }
@@ -1766,6 +1784,10 @@ impl WidgetRegistry {
                 OverlayAction::Register(entry) => self.register_overlay(entry),
                 OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
+        }
+        for sid in scroll_inner_unregs {
+            self.overlay_inner_sources.remove(&sid);
+            self.unregister_overlay(sid);
         }
         any_dragging
     }
@@ -2486,6 +2508,9 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        // 收集 ScrollView 内部因滚动收起的 Select Overlay 注销请求：
+        // 不能在循环内直接 self.unregister_overlay，否则与 self.widgets 借用冲突。
+        let mut scroll_inner_unregs: Vec<u64> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -2521,6 +2546,12 @@ impl WidgetRegistry {
                         // 优先转发给内部可滚动组件，否则自身滚动
                         scroll.handle_content_wheel(x, y, -delta_y * 30.0);
                         self.dirty_widgets.insert(*id);
+                        // 采捕内部 Select 因滚动强制收起后冒泡的 Unregister 请求
+                        for req in scroll.take_pending_overlay() {
+                            if let crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) = req {
+                                scroll_inner_unregs.push(sid);
+                            }
+                        }
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -2532,6 +2563,11 @@ impl WidgetRegistry {
                     }
                 }
             }
+        }
+        // 循环外应用 Overlay 注销（避免与 self.widgets 借用冲突）
+        for sid in scroll_inner_unregs {
+            self.overlay_inner_sources.remove(&sid);
+            self.unregister_overlay(sid);
         }
     }
 
