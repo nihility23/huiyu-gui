@@ -953,8 +953,14 @@ impl WidgetRegistry {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     let mut need_render = false;
                     if input.is_focused {
+                        // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
+                        let changed = input.text != input.text_on_focus;
+                        let cur = input.text.clone();
                         input.set_focused(false);
                         events.push(Event::new(EventType::Blur, *id));
+                        if changed {
+                            events.push(Event::new(EventType::Change, *id).with_value(cur));
+                        }
                         need_render = true;
                     }
                     if input.is_hovered {
@@ -967,8 +973,14 @@ impl WidgetRegistry {
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
+                        // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
+                        let changed = textarea.text != textarea.text_on_focus;
+                        let cur = textarea.text.clone();
                         textarea.set_focused(false);
                         events.push(Event::new(EventType::Blur, *id));
+                        if changed {
+                            events.push(Event::new(EventType::Change, *id).with_value(cur));
+                        }
                     }
                     if textarea.is_hovered {
                         textarea.is_hovered = false;
@@ -1124,6 +1136,13 @@ impl WidgetRegistry {
                                     _ => "close",
                                 };
                                 events.push(Event::new(EventType::Click, hit_source_id).with_value(result_str.to_string()));
+                                // 额外派发语义化事件 @confirm / @cancel / @close
+                                let close_evt = match dialog.result {
+                                    crate::component::widget::dialog::DialogResult::Confirm => EventType::Confirm,
+                                    crate::component::widget::dialog::DialogResult::Cancel => EventType::Cancel,
+                                    _ => EventType::Close,
+                                };
+                                events.push(Event::new(close_evt, hit_source_id));
                             } else if dialog.is_dragging || dialog.is_visible {
                                 // Still visible, update overlay (position may have changed due to dragging)
                                 let overlay = dialog.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
@@ -1479,6 +1498,13 @@ impl WidgetRegistry {
                                         _ => "close",
                                     };
                                     events.push(Event::new(EventType::Click, *id).with_value(result_str.to_string()));
+                                    // 额外派发语义化事件 @confirm / @cancel / @close
+                                    let close_evt = match dialog.result {
+                                        crate::component::widget::dialog::DialogResult::Confirm => EventType::Confirm,
+                                        crate::component::widget::dialog::DialogResult::Cancel => EventType::Cancel,
+                                        _ => EventType::Close,
+                                    };
+                                    events.push(Event::new(close_evt, *id));
                                 } else if dialog.is_dragging || dialog.is_visible {
                                     let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
                                     overlay_actions.push(OverlayAction::Register(overlay));
@@ -1595,13 +1621,14 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> bool {
+    pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> (bool, Vec<Event>) {
         /// Overlay 操作（延迟执行，避免借用冲突）
         enum OverlayAction {
             Register(OverlayEntry),
             Unregister(u64),
         }
         let mut any_dragging = false;
+        let mut events: Vec<Event> = Vec::new();
         let mut overlay_actions: Vec<OverlayAction> = Vec::new();
         // ScrollView 内部因拖桢滚动收起的 Select：需同步从 overlay_inner_sources 中同步移除
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
@@ -1615,7 +1642,12 @@ impl WidgetRegistry {
                         if slider.is_dragging {
                             any_dragging = true;
                             use crate::operation::hoverable::Hoverable;
+                            let old_value = slider.value;
                             slider.handle_mouse_move(x, y);
+                            // 拖动实时派发 @input（Element 语义）
+                            if slider.value != old_value {
+                                events.push(Event::new(EventType::Input, drag_id).with_value(slider.value));
+                            }
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
@@ -1697,7 +1729,7 @@ impl WidgetRegistry {
                 self.overlay_inner_sources.remove(&sid);
                 self.unregister_overlay(sid);
             }
-            return any_dragging;
+            return (any_dragging, events);
         }
 
         // 慢速路径：没有缓存，遍历所有 widget 查找拖拽中的组件
@@ -1707,7 +1739,12 @@ impl WidgetRegistry {
                     if slider.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
+                        let old_value = slider.value;
                         slider.handle_mouse_move(x, y);
+                        // 拖动实时派发 @input（Element 语义）
+                        if slider.value != old_value {
+                            events.push(Event::new(EventType::Input, *id).with_value(slider.value));
+                        }
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
                     }
@@ -1789,7 +1826,7 @@ impl WidgetRegistry {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
         }
-        any_dragging
+        (any_dragging, events)
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
@@ -2234,8 +2271,7 @@ impl WidgetRegistry {
                         input.insert_char(c);
                         self.dirty_widgets.insert(*id);
                         let value = input.text.clone();
-                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -2247,8 +2283,7 @@ impl WidgetRegistry {
                         }
                         self.dirty_widgets.insert(*id);
                         let value = textarea.text.clone();
-                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
                 // TabControl: 转发字符输入到内容组件
@@ -2424,8 +2459,7 @@ impl WidgetRegistry {
                         if handled {
                             self.dirty_widgets.insert(*id);
                             let value = input.text.clone();
-                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                            events.push(Event::new(EventType::Change, *id).with_value(value));
+                            events.push(Event::new(EventType::Input, *id).with_value(value));
                         }
                     }
                 }
@@ -2446,8 +2480,7 @@ impl WidgetRegistry {
                         if handled {
                             self.dirty_widgets.insert(*id);
                             let value = textarea.text.clone();
-                            events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                            events.push(Event::new(EventType::Change, *id).with_value(value));
+                            events.push(Event::new(EventType::Input, *id).with_value(value));
                         }
                     }
                 }
@@ -2629,8 +2662,7 @@ impl WidgetRegistry {
                         input.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
                         let value = input.text.clone();
-                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -2638,8 +2670,7 @@ impl WidgetRegistry {
                         textarea.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
                         let value = textarea.text.clone();
-                        events.push(Event::new(EventType::Input, *id).with_value(value.clone()));
-                        events.push(Event::new(EventType::Change, *id).with_value(value));
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
                 // TabControl: 转发 IME 提交到内容组件
@@ -4489,11 +4520,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(AttrValue::String(s)) = component.attributes.get("content") {
                 dialog.content = s.clone();
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("modal") {
-                dialog.is_modal = s != "false" && s != "0";
+            // 布尔属性兼容两种写法：`modal: true`（Bool token）与 `modal: "true"`（字符串）
+            match component.attributes.get("modal") {
+                Some(AttrValue::Bool(b)) => dialog.is_modal = *b,
+                Some(AttrValue::String(s)) => dialog.is_modal = s != "false" && s != "0",
+                _ => {}
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("visible") {
-                dialog.is_visible = s == "true" || s == "1";
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => dialog.is_visible = *b,
+                Some(AttrValue::String(s)) => dialog.is_visible = s == "true" || s == "1",
+                _ => {}
             }
 
             tracing::debug!("Created Dialog at ({}, {}) size ({}, {}), title='{}', modal={}, visible={}",
@@ -4509,14 +4545,21 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(AttrValue::String(s)) = component.attributes.get("content") {
                 popup.content = s.clone();
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("close-on-click-outside") {
-                popup.close_on_click_outside = s != "false" && s != "0";
+            // 布尔属性兼容 Bool token 与字符串两种写法
+            match component.attributes.get("close-on-click-outside") {
+                Some(AttrValue::Bool(b)) => popup.close_on_click_outside = *b,
+                Some(AttrValue::String(s)) => popup.close_on_click_outside = s != "false" && s != "0",
+                _ => {}
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("shadow") {
-                popup.show_shadow = s != "false" && s != "0";
+            match component.attributes.get("shadow") {
+                Some(AttrValue::Bool(b)) => popup.show_shadow = *b,
+                Some(AttrValue::String(s)) => popup.show_shadow = s != "false" && s != "0",
+                _ => {}
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("visible") {
-                popup.is_visible = s == "true" || s == "1";
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => popup.is_visible = *b,
+                Some(AttrValue::String(s)) => popup.is_visible = s == "true" || s == "1",
+                _ => {}
             }
             if let Some(AttrValue::String(s)) = component.attributes.get("padding") {
                 if let Ok(p) = s.parse::<f32>() {

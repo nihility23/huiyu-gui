@@ -1,0 +1,84 @@
+# Checkbox 多选框
+
+## 概述
+
+多选框（CheckBox）在一组多选控件中，可对多个选项进行独立的勾选 / 取消操作。
+
+## 代码演示
+
+### 基础用法
+
+`text` 定义勾选框右侧文字，`checked` 设置初始勾选状态，`@change` 监听状态变化。
+
+```qml
+CheckBox {
+    text: "CheckBox"
+    width: 120px
+    height: 36px
+    checked: true
+    @change: "on_checkbox_change"
+}
+```
+
+```rust
+#[callback]
+async fn on_checkbox_change(&mut self, event: &Event) {
+    // event.value 为当前勾选状态
+    info!("[zoo] CheckBox changed");
+}
+```
+
+### 禁用状态
+
+设置 `disabled: true` 后复选框不可交互，视觉上呈灰色。
+
+```qml
+CheckBox {
+    text: "Disabled"
+    disabled: true
+}
+```
+
+### 尺寸与字体
+
+```qml
+CheckBox {
+    text: "Large Checkbox"
+    size: large          # small / medium / large
+    font-size: 16px
+    font-family: "微软雅黑"
+    font-weight: bold    # normal / bold
+}
+```
+
+## CheckBox Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| text | 复选框文字 | string | — | — |
+| checked | 是否勾选 | boolean | true / false | false |
+| disabled | 是否禁用 | boolean | true / false | false |
+| size | 复选框尺寸 | string | small / medium / large | medium |
+| font-size | 文字字号 | number (px) | — | 16 |
+| font-family | 字体族 | string | — | 微软雅黑 |
+| font-weight | 字重 | string | normal / bold | normal |
+| border-width | 边框宽度 | number (px) | — | — |
+| border-color | 边框颜色 | string | 颜色值 | — |
+| border-radius | 圆角半径 | number (px) | — | 0 |
+
+## CheckBox Events
+
+| 事件名 | 触发时机 | 回调参数 |
+|--------|----------|----------|
+| @change | 点击复选框、勾选状态**发生改变**时触发 | `event.value.as_bool()` = 新状态（true/false）；`event.widget_id` |
+
+::: warning 注意
+- 仅当点击前后 `checked` 值不同才派发 `@change`；`disabled: true` 时点击不切换、不触发。
+- CheckBox 无 `@click` / `@focus` / `@blur`，交互结果统一通过 `@change` 的布尔值反映。
+:::
+
+## 相关组件
+
+- [Radio 单选框](radio.md)
+- [Switch 开关](switch.md)
+- [Tree 树形控件](tree.md)（`checkable` 节点复选）

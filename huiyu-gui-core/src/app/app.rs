@@ -864,13 +864,16 @@ impl Application {
                         win.view_id
                     };
 
+                    let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 合并为单次锁：同时处理 drag 和 move，避免双重锁开销
                             let mut registry = widget_registry.lock().unwrap();
                             let is_dragging = {
                                 let mut win = window.lock().unwrap();
-                                registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut())
+                                let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                                drag_events = evs;
+                                dragging
                             };
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
@@ -883,6 +886,16 @@ impl Application {
                     // 渲染不做时间节流：render_dirty_window 内部本就按脏标记短路，
                     // 无变化时零开销返回；节流反而会在高频事件期间跳过渲染造成丢帧。
                     Self::render_dirty_window(windows, window_id).await;
+
+                    // 派发拖拽期间产生的事件（如 Slider 拖动实时 @input）
+                    if !drag_events.is_empty() {
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in drag_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                    }
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {

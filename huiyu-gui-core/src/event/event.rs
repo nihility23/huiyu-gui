@@ -119,6 +119,12 @@ pub enum EventType {
     Triggered,
     /// 过滤事件（Select filterable 模式，filter_text 变化时触发）
     Filter,
+    /// 确认事件（Dialog 确认按钮）
+    Confirm,
+    /// 取消事件（Dialog 取消按钮）
+    Cancel,
+    /// 关闭事件（Dialog 关闭按钮 / 点击蒙版）
+    Close,
 }
 
 impl EventType {
@@ -140,6 +146,9 @@ impl EventType {
             "select" => Some(EventType::Select),
             "triggered" => Some(EventType::Triggered),
             "filter" => Some(EventType::Filter),
+            "confirm" => Some(EventType::Confirm),
+            "cancel" => Some(EventType::Cancel),
+            "close" => Some(EventType::Close),
             _ => None,
         }
     }

@@ -1,0 +1,146 @@
+# Input 输入框
+
+## 概述
+
+输入框（Input）用于通过鼠标或键盘输入内容，是最基础的表单域包装。支持占位提示、前后缀图标、一键清空、密码模式等能力。
+
+## 代码演示
+
+### 基础用法
+
+```qml
+Input {
+    width: 200px
+    height: 36px
+    font-size: 14px
+    placeholder: "Input placeholder"
+    @change: "on_input_change"
+}
+```
+
+```rust
+#[callback]
+async fn on_input_change(&mut self, event: &Event) {
+    let text = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+    info!("[zoo] Input changed: {}", text);
+}
+```
+
+### 带图标的前后缀
+
+`prefix-icon` / `suffix-icon` 接受图片资源路径（URL 值）。
+
+```qml
+Input {
+    width: 240px
+    height: 36px
+    placeholder: "Search"
+    prefix-icon: "assets/b.png"
+    prefix-icon-width: 16px
+    prefix-icon-height: 16px
+}
+```
+
+### 清空与密码输入
+
+```qml
+Input {
+    width: 240px
+    placeholder: "Password"
+    password: true
+    show-password: true     # 密码框右侧显示切换明文按钮
+    clearable: true         # 有内容时悬停显示一键清空
+    maxlength: 20
+}
+```
+
+### 只读与禁用
+
+```qml
+Input { value: "Readonly content"  readonly: true }
+Input { value: "Disabled content"   disabled: true }
+```
+
+## Input Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| placeholder | 占位提示文本 | string | — | — |
+| value | 输入框初始内容 | string | — | — |
+| font-size | 文字字号 | number (px) | — | 14 |
+| prefix-icon | 前缀图标（图片路径） | url | — | — |
+| prefix-icon-width / prefix-icon-height | 前缀图标尺寸 | number (px) | — | — |
+| suffix-icon | 后缀图标（图片路径） | url | — | — |
+| suffix-icon-width / suffix-icon-height | 后缀图标尺寸 | number (px) | — | — |
+| clearable | 是否显示一键清空按钮 | boolean | true / false | false |
+| readonly | 是否只读 | boolean | true / false | false |
+| disabled | 是否禁用 | boolean | true / false | false |
+| password | 是否密码模式 | boolean | true / false | false |
+| show-password | 密码模式是否可切换明文 | boolean | true / false | false |
+| maxlength / minlength | 内容长度限制 | number | — | — |
+| border-width | 边框宽度 | number (px) | — | — |
+| border-color | 边框颜色 | string | 颜色值 | — |
+| border-radius | 圆角半径 | number (px) | — | — |
+| :hover 块 | 悬停态样式（background-color / border-color） | — | 颜色值 | 主题色 |
+
+## Input Events
+
+`Input` 实际派发以下 6 种事件（对照源码 `WidgetRegistry` 的事件发射逻辑）：
+
+| 事件名 | 触发时机 | 回调参数 |
+|--------|----------|----------|
+| @focus | 点击输入框使其获得焦点，且此前**未**聚焦时 | 无 value；`event.widget_id` 为组件 ID |
+| @blur | 输入框失去焦点时（点击到别处、被浮层拦截等） | 无 value |
+| @input | 每次文本改变时（键入字符、退格/删除/方向键/Home/End 等编辑键、IME 上屏） | `event.value` = 当前文本 |
+| @change | **失去焦点时**，若内容相对聚焦时发生了变化才触发（Element 语义） | `event.value` = 当前文本 |
+| @clear | 点击 `clearable` 清除按钮清空内容时 | 无 value（文本已被清空） |
+| @select | 鼠标在输入框内拖选文字并松开、产生选区时 | `event.value` = 被选中的文本 |
+
+```qml
+Input {
+    placeholder: "Type here"
+    clearable: true
+    @focus: "on_input_focus"
+    @blur:  "on_input_blur"
+    @input: "on_input_input"
+    @change: "on_input_change"
+    @clear: "on_input_clear"
+    @select: "on_input_select"
+}
+```
+
+```rust
+// 带 value 的事件（@input / @change）
+#[callback]
+async fn on_input_change(&mut self, event: &Event) {
+    let text = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+    info!("[zoo] Input value = {}", text);
+}
+
+// 不带 value 的事件（@focus / @blur / @clear）可省略参数
+#[callback]
+async fn on_input_focus(&mut self) {
+    info!("[zoo] Input focused");
+}
+```
+
+::: tip @input 与 @change 的分工（与 Element 一致）
+- `@input`：每次文本改变都触发，适合实时联动（如搜索建议）。
+- `@change`：只在**失焦**且内容相对聚焦时发生变化时触发一次，适合提交/校验。框架在聚焦瞬间快照文本，失焦时与快照比较决定是否派发；聚焦后未改动即失焦不会触发 `@change`。
+:::
+
+::: warning 注意
+- **没有**回车提交（submit）事件：回车键对单行 `Input` 不做特殊处理，也不会触发 `@change`。
+- `@focus` / `@blur` / `@clear` 事件不携带 `value`。
+:::
+
+::: tip disabled / readonly 行为
+- `disabled: true`：不响应点击，**不会**触发 `@focus`。
+- `readonly: true`：点击仍会聚焦（触发 `@focus`），但键盘输入被拦截，不会产生 `@input` / `@change`。
+:::
+
+## 相关组件
+
+- [Textarea 文本域](textarea.md)
+- [Select 选择器](select.md)
+- [Radio 单选框](radio.md)

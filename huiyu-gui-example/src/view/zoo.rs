@@ -217,6 +217,15 @@ impl ZooModel {
         debug!("[Zoo] Slider value changed");
     }
 
+    /// Slider 拖动过程中的实时值回调（@input）
+    #[callback]
+    async fn on_slider_input(&mut self, event: &Event) {
+        let value = event.value.as_ref()
+            .and_then(|v| v.as_f32())
+            .unwrap_or(0.0);
+        debug!("[Zoo] Slider input (real-time): {}", value);
+    }
+
     /// 动态滑块回调：根据数值区间切换图标与配色主题
     /// 低（<33）→ 蓝色系 / 中（33-66）→ 橙色系 / 高（>66）→ 绿色系
     /// 验证 set_widget_attr 运行时动态更新组件属性（图标 + 颜色 + 尺寸）
@@ -330,5 +339,23 @@ impl ZooModel {
     async fn show_popup(&mut self) {
         debug!("[Zoo] Show Popup button clicked");
         huiyu_gui_core::ui::widget_factory::WidgetFactory::show_popup_by_ui_name(&self.ui_name);
+    }
+
+    /// Dialog 确认按钮回调（@confirm）
+    #[callback]
+    async fn on_dialog_confirm(&mut self) {
+        debug!("[Zoo] Dialog confirmed");
+    }
+
+    /// Dialog 取消按钮回调（@cancel）
+    #[callback]
+    async fn on_dialog_cancel(&mut self) {
+        debug!("[Zoo] Dialog cancelled");
+    }
+
+    /// Dialog 关闭回调（@close，点击关闭按钮或模态蒙版）
+    #[callback]
+    async fn on_dialog_close(&mut self) {
+        debug!("[Zoo] Dialog closed");
     }
 }

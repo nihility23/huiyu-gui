@@ -90,6 +90,7 @@ Window {
                 max: 100
                 value: 50
                 show-value: true
+                @input: "on_slider_input"
                 @change: "on_slider_change"
             }
             # Dynamic Slider: {{field}} bindings for initial styles + @change runtime switching
@@ -390,5 +391,8 @@ Window {
         content: "This is a modal dialog with all components demo."
         modal: true
         visible: false
+        @confirm: "on_dialog_confirm"
+        @cancel: "on_dialog_cancel"
+        @close: "on_dialog_close"
     }
 }
