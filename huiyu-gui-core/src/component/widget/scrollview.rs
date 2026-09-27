@@ -22,6 +22,10 @@ const SCROLLBAR_W: f32 = 10.0;
 /// 滚动条列与内容区之间的内边距
 const SCROLLBAR_PAD: f32 = 2.0;
 
+/// 条带 blit 滚动复用总开关。排查滚动条纹期间置 false：滚动一律走像素精确的
+/// 全量重绘，彻底排除 blit 平移/条带裁剪在任意 DPI 下的亚像素接缝。确认无误后可置回 true。
+const ENABLE_SCROLL_BLIT: bool = false;
+
 /// 缓存的布局位置信息
 struct CachedLayout {
     /// 计算布局时的容器宽度（用于判断是否需要重新计算）
@@ -113,6 +117,10 @@ pub struct ScrollView {
     last_render_offset: Cell<f32>,
     last_render_w: Cell<f32>,
     last_render_h: Cell<f32>,
+    /// 当前 DPI 缩放因子（物理像素/逻辑像素），由 render 每帧从渲染器读取。
+    /// set_scroll_offset 据此把偏移吸附到物理像素网格，保证 blit 的整数位移与
+    /// 子组件按 (y - offset) * scale 的精确绘制严格对齐，消除分数 DPI 下的滚动接缝（条纹）。
+    render_scale: Cell<f32>,
 
     /// 内容模板（来自 UI 文件中的子组件，会被包装成 VLayout 以复用布局机制）
     content_template: RefCell<Option<Component>>,
@@ -141,6 +149,22 @@ pub struct ScrollView {
     /// ScrollView 内部（不在 registry 顶层 widgets 中）的 Select 展开/收起时，
     /// 产生的 Overlay 注册/注销请求。由 registry 在派发点击后 drain 并应用到自身。
     pending_overlay: RefCell<Vec<InnerSelectOverlayReq>>,
+
+    /// 内部交互组件（如 Slider 按下）冒泡的语义事件（@change 等）。
+    /// 内部组件不在 registry 顶层 widgets 中，无法自行派发事件，
+    /// 由 registry 在派发点击后 drain 并合入事件队列。
+    pending_events: RefCell<Vec<crate::event::event::Event>>,
+
+    /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress）。
+    /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
+    /// 由 ScrollView 自行持有引用并在每帧推进（见 tick_animations）。
+    anim_children: RefCell<Vec<WidgetPtr>>,
+
+    /// 上一次实际绘制的边框视觉签名（焦点态/颜色/宽度/圆角/几何）。脏子组件局部重绘
+    /// 与早退路径据此跳过无边框变化的重描，避免动画帧每帧都把边框包围盒登记为脏区。
+    border_sig: RefCell<String>,
+    /// 上一次实际绘制的滚动条视觉签名（是否显示 + 滑块几何）。据此跳过无变化的整列重刷。
+    scrollbar_sig: RefCell<String>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -183,6 +207,7 @@ impl ScrollView {
             last_render_offset: Cell::new(0.0),
             last_render_w: Cell::new(0.0),
             last_render_h: Cell::new(0.0),
+            render_scale: Cell::new(1.0),
             content_template: RefCell::new(None),
             cached_widgets: RefCell::new(Vec::new()),
             cached_widget_map: RefCell::new(HashMap::new()),
@@ -192,6 +217,10 @@ impl ScrollView {
             interactive_widgets: RefCell::new(Vec::new()),
             needs_full_redraw: Cell::new(false),
             pending_overlay: RefCell::new(Vec::new()),
+            pending_events: RefCell::new(Vec::new()),
+            anim_children: RefCell::new(Vec::new()),
+            border_sig: RefCell::new(String::new()),
+            scrollbar_sig: RefCell::new(String::new()),
         }
     }
 
@@ -204,6 +233,8 @@ impl ScrollView {
         self.cached_widget_map.borrow_mut().clear();
         // 子控件将重建，旧的待重绘指针已失效，必须清空
         *self.dirty_children.borrow_mut() = Vec::new();
+        // 动画子组件集合同样随模板重建而失效
+        *self.anim_children.borrow_mut() = Vec::new();
     }
 
     /// 内容区宽度（不含最右侧滚动条独占列）
@@ -225,7 +256,11 @@ impl ScrollView {
             Some(t) => t,
             None => return,
         };
-        let cached = self.collect_all_widgets(&template, self.x, self.y, self.width, self.height);
+        // 命中检测所用几何必须与绘制时一致：render 走 calc_layout_positions，其根宽度
+        // 为 inner_width()（已扣除滚动条独占列）。若这里用 self.width，match_parent 子项
+        // 会按整宽计算，文本换行的自然高度随之改变，越靠下的组件 y 偏移累积越大，
+        // 导致点击落在错误组件上（点击事件传播错乱）。统一使用 inner_width()。
+        let cached = self.collect_all_widgets(&template, self.x, self.y, self.inner_width(), self.height);
         let mut map = HashMap::new();
         for c in &cached {
             map.insert(c.template_id, c.widget.clone());
@@ -235,9 +270,27 @@ impl ScrollView {
             .filter(|c| self.is_interactive_tag(&c.tag))
             .cloned()
             .collect();
+        // 动画子集缓存：抽出 Loading / 不确定态 Progress，供每帧 tick_animations 驱动
+        let anim: Vec<WidgetPtr> = cached.iter()
+            .filter(|c| {
+                if c.tag == "Loading" {
+                    return true;
+                }
+                if c.tag == "Progress" {
+                    if let Ok(w) = c.widget.lock() {
+                        if let Some(p) = w.as_any().downcast_ref::<crate::component::widget::progress::Progress>() {
+                            return p.indeterminate;
+                        }
+                    }
+                }
+                false
+            })
+            .map(|c| c.widget.clone())
+            .collect();
         *self.cached_widgets.borrow_mut() = cached;
         *self.cached_widget_map.borrow_mut() = map;
         *self.interactive_widgets.borrow_mut() = interactive;
+        *self.anim_children.borrow_mut() = anim;
         // 子控件集合已重建，拖拽候选缓存需失效
         *self.drag_candidates.borrow_mut() = None;
         *self.dirty_children.borrow_mut() = Vec::new();
@@ -324,6 +377,19 @@ impl ScrollView {
                 widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
+        } else if template.tag == "Badge" {
+            // Badge 包裹子组件（内容 + 右上角标记）：叶子分支的空 children 布局会导致
+            // Badge 工厂拿不到子布局、内容不渲染，故此处为其递归构造子布局树再创建
+            let layout = self.build_badge_layout(template, x, y, width, height);
+            if let Some(w) = crate::component::widget::widget_trait::create_widget(template, &layout, 1.0) {
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                    click_handler: None,
+                    x, y, width, height,
+                });
+            }
         } else {
             // 叶子组件：创建并缓存
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
@@ -343,6 +409,33 @@ impl ScrollView {
         }
 
         widgets
+    }
+
+    /// 为 Badge 递归构造布局子树（ScrollView 内部收集时使用）
+    /// 子组件 match_parent 时填满 Badge 区域，否则取 px 尺寸置于区域原点；
+    /// Badge 工厂按 (component.children, layout.children) zip 收集内部子组件
+    fn build_badge_layout(&self, component: &Component, x: f32, y: f32, width: f32, height: f32) -> huiyu_gui_ui::tree::locate::LayoutResult {
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        let mut child_layouts = Vec::new();
+        for child in &component.children {
+            let cw = if self.is_match_parent(child, "width") {
+                width
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(width)
+            };
+            let ch = if self.is_match_parent(child, "height") {
+                height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(height)
+            };
+            child_layouts.push(self.build_badge_layout(child, x, y, cw, ch));
+        }
+        LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x, y, width, height,
+            children: child_layouts,
+        }
     }
 
     /// 计算模板中所有叶子组件的布局位置
@@ -422,6 +515,14 @@ impl ScrollView {
         self.cached_widget_map.borrow().get(&widget_id).cloned()
     }
 
+    /// 返回内部所有缓存子组件的 (template_id, widget) 列表。
+    /// 供 registry 在重建（resize/reload）前收集内部 Select/RadioGroup 的选项与状态，
+    /// 否则内部组件不在顶层 widgets 中，其数据绑定会在重建后丢失。
+    pub fn inner_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        self.ensure_content_widgets();
+        self.cached_widget_map.borrow().iter().map(|(id, w)| (*id, w.clone())).collect()
+    }
+
     /// 查找拖拽候选（Splitter / Slider），结果缓存。
     ///
     /// 拖拽处理每次鼠标移动都要确认"是否有组件正在拖拽"，若遍历全部交互组件
@@ -442,7 +543,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge"
         )
     }
 
@@ -495,12 +596,63 @@ impl ScrollView {
         Some((scrollbar_x, thumb_y, thumb_h, track_h))
     }
 
-    /// 设置滚动偏移：钳制到 [0, max_scroll] 并取整。
-    /// 取整是为了让「像素平移复用」路径始终可用——亚像素偏移会导致 blit 的整数位移
-    /// 与子组件的小数绘制位置错开一行，产生接缝，或因 |dy|<1 而退化为整页全量重绘。
+    /// 设置滚动偏移：钳制到 [0, max_scroll] 并吸附到物理像素网格。
+    /// 仅取整到「逻辑整数」在分数 DPI（scale=1.25/1.5）下仍不够：blit_scroll 平移量
+    /// `pdy = (dy * scale) as i32` 会截断，而子组件按 `(y - offset) * scale` 精确绘制，
+    /// 两者相差不足 1 物理像素，每滚一次留下一条接缝并逐帧叠加成水平条纹。
+    /// 将 offset 吸附到 `offset * scale` 为整数，则 dy*scale 恒为整数，blit 严格对齐内容位移。
     fn set_scroll_offset(&mut self, offset: f32) {
         let max_scroll = (self.content_total_height.get() - self.height).max(0.0);
-        self.scroll_offset = offset.clamp(0.0, max_scroll).round();
+        let sf = self.render_scale.get().max(0.01);
+        let new_offset = if (sf - sf.round()).abs() < 0.01 {
+            // 整数缩放（含常见 sf=1.0）：直接取整到逻辑像素即可（保持原有语义）
+            offset.clamp(0.0, max_scroll).round()
+        } else {
+            // 分数缩放：吸附到物理像素网格，保证 dy*scale 为整数
+            let physical = (offset.clamp(0.0, max_scroll) * sf).round();
+            physical / sf
+        };
+        // 滚动状态变化：内部展开的 Select 必须收起。下拉浮层是 Overlay，锚定在屏幕坐标
+        // 上，不会随内容一起滚动；若放任展开态，视觉上表现为选项悬浮不动、与滚出视野的
+        // 源组件脱节（标准交互约定：滚动即关闭下拉）。
+        if (new_offset - self.scroll_offset).abs() >= 1.0 {
+            self.collapse_inner_expanded_selects();
+        }
+        self.scroll_offset = new_offset;
+    }
+
+    /// 收起内部所有处于展开状态的 Select，并冒泡 Unregister Overlay 请求给 registry。
+    /// 由 set_scroll_offset 在偏移实际变化时调用；pending_overlay 由上层点击/滚轮/拖拽
+    /// 派发结束后 `take_pending_overlay` 消费。
+    fn collapse_inner_expanded_selects(&mut self) {
+        // 无内部组件时（interactive_widgets 未构建）无需处理
+        let select_ptrs: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Select")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        if select_ptrs.is_empty() {
+            return;
+        }
+        for wp in select_ptrs {
+            let mut should_unregister = false;
+            if let Ok(mut w) = wp.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_expanded {
+                        select.is_expanded = false;
+                        should_unregister = true;
+                    }
+                }
+            }
+            if should_unregister {
+                let tid = self.template_id_of(&wp);
+                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                // 收起改变了 Select 自身绘制（下拉箭头方向等），登记为脏子组件
+                self.mark_child_dirty(&wp);
+            }
+        }
     }
 
     /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）
@@ -523,12 +675,17 @@ impl ScrollView {
     /// 将滚轮事件转发给光标所在位置的内部可滚动组件
     fn forward_wheel_to_inner(&mut self, mx: f32, my: f32, delta: f32) -> bool {
         // 优化：先用缓存矩形（免锁）定位命中组件，再只对命中组件加锁做 downcast 分发。
+        // 关键：c.x/c.y 存储的是内容空间坐标（缓存于 collect_all_widgets，与滚动无关），
+        // 而 my 传入的是屏幕 y。必须先把屏幕 y 折算为内容 y（+scroll_offset）才能正确
+        // 命中；否则一旦外层 ScrollView 已滚动，光标位置将匹配到错误组件——典型表现
+        // 是滚轮无法命中 Tree/List/Table 内部滚动，事件被外层吞掉。
+        let adjusted_y = my + self.scroll_offset;
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().find(|c| {
                 self.is_interactive_tag(&c.tag)
                     && mx >= c.x && mx <= c.x + c.width
-                    && my >= c.y && my <= c.y + c.height
+                    && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
         if let Some(widget_ptr) = matched {
@@ -589,6 +746,13 @@ impl ScrollView {
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     /// `render` 用于 Input/TextArea 根据点击位置测量文本宽度以定位光标
     pub fn handle_content_click(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> Option<String> {
+        // 诊断日志：记录入口时的屏幕坐标与当前 scroll_offset。后续任何 early-return
+        // 都可直接对照该行判断路由层还是命中层出错（项目约定日志用 debug!）。
+        tracing::debug!(
+            "[SV_CLICK_ENTER] mx={:.1} my={:.1} sv=({:.1},{:.1},{:.1},{:.1}) scroll={:.1} total={:.1} inside={} sbz={}",
+            mx, my, self.x, self.y, self.width, self.height,
+            self.scroll_offset, self.content_total_height.get(),
+            self.is_inside(mx, my), self.is_in_scrollbar_zone(mx, my));
         // 滚动条"外挂"窗口最右边缘：命中滚动条带时无需在内容区内
         if !self.is_inside(mx, my) && !self.is_in_scrollbar_zone(mx, my) {
             return None;
@@ -624,6 +788,21 @@ impl ScrollView {
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
+        // 诊断日志：未命中任何交互组件时记录鼠标/坐标/交互列表，方便定位 hit-test 错位
+        if matched.is_none() && self.is_inside(mx, my) {
+            // 额外打印与当前 mx 程度匹配的所有候选交互项范围（限定 x 区间），
+            // 就能直接判断：相关组件的 c.y 是否因重建/布局变化而与屏幕实际位置脱节。
+            let candidates: Vec<String> = {
+                let cw = self.interactive_widgets.borrow();
+                cw.iter()
+                    .filter(|c| self.is_interactive_tag(&c.tag) && mx >= c.x && mx <= c.x + c.width)
+                    .map(|c| format!("{}:y=[{:.1},{:.1}]", c.tag, c.y, c.y + c.height))
+                    .collect()
+            };
+            tracing::debug!("[SV_CLICK_MISS] mx={:.1} my={:.1} adj_y={:.1} scroll={:.1} interactive_n={} x_matched=[{}]",
+                mx, my, adjusted_y, self.scroll_offset,
+                self.interactive_widgets.borrow().len(), candidates.join(", "));
+        }
         if let Some(widget_ptr) = matched {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
@@ -649,6 +828,8 @@ impl ScrollView {
                     }
                 }
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    tracing::debug!("[SV_CLICK_CHECKBOX] hit at ({:.1},{:.1}) adj_y={:.1} disabled={} before={}",
+                        mx, my, adjusted_y, checkbox.is_disabled, checkbox.checked);
                     checkbox.toggle();
                     self.mark_child_dirty(&widget_ptr);
                     return Some(String::new());
@@ -662,6 +843,12 @@ impl ScrollView {
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     use crate::operation::clickable::Clickable;
                     if slider.handle_mouse_click(mx, adjusted_y) {
+                        // 与顶层 Slider 语义一致：按下定位时派发 @change（冒泡给 registry）
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                .with_value(slider.value),
+                        );
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
@@ -677,7 +864,14 @@ impl ScrollView {
                     return Some(String::new());
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    tree.handle_mouse_pressed(mx, adjusted_y);
+                    let info = tree.handle_mouse_pressed(mx, adjusted_y);
+                    tracing::debug!("[SV_CLICK_TREE] hit at ({:.1},{:.1}) adj_y={:.1} tree.y={:.1} tree.h={:.1} roots={} clicked={:?}",
+                        mx, my, adjusted_y, tree.y, tree.height, tree.root_count(),
+                        info.as_ref().map(|i| (i.row_index, i.path.clone(), i.key.clone())));
+                    // Tree 为定高+内部滚动组件：展开/收起/勾选只改变其自身矩形内的绘制，
+                    // 必须把命中的 Tree 登记为脏子组件，否则 ScrollView 增量渲染会因
+                    // dirty_children 为空而早退，导致点击展开没有任何视觉反馈。
+                    self.mark_child_dirty(&widget_ptr);
                     return Some(String::new());
                 }
                 // Input：设置焦点并根据点击位置定位光标（内容被包进 ScrollView 后，
@@ -716,6 +910,18 @@ impl ScrollView {
                     let handler = self.find_click_handler_for_button(btn);
                     self.mark_child_dirty(&widget_ptr);
                     return Some(handler.unwrap_or_default());
+                }
+                // Badge：转发点击到内部子组件（如包裹的 Button），命中时以子组件
+                // component.id 冒泡 Click 事件——其 @click handler 已由
+                // register_badge_inner_bindings 按该 id 注册到 callback_handlers
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if let Some(child_id) = badge.handle_content_click(mx, adjusted_y) {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, child_id),
+                        );
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
                 }
                 // 内部 Select：点击切换展开，下拉 Overlay 由 ScrollView 冒泡给 registry 处理。
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
@@ -839,6 +1045,12 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                        // 鼠标移出 Badge：清除其内部子组件（Button/Label）的 hover 态
+                        if badge.clear_content_interaction() {
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     }
                 }
             }
@@ -885,6 +1097,12 @@ impl ScrollView {
                     if was_hovered != tree.is_hovered() {
                         changed = true;
                     }
+                } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    // 鼠标进入 Badge：转发 hover 到内部子组件（Button/Label）
+                    if badge.handle_content_mouse_move(mx, adjusted_y) {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
                 }
             }
         }
@@ -893,7 +1111,57 @@ impl ScrollView {
         changed
     }
 
-    /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider）
+    /// 处理内容区正在拖拽的 Slider/Splitter（由 registry 的 handle_mouse_drag 转发）。
+    ///
+    /// 返回 `(是否有组件在拖拽, [(内部组件 template_id, 新值)])`。内部 Slider 拖动时
+    /// 实时更新值、登记局部重绘，并把值变化以 (id, value) 冒泡给 registry 用于派发
+    /// `@input`（内部组件的 @event handler 以 component.id 注册，template_id 与之相等）。
+    /// 与 `handle_content_mouse_move` 不同：拖拽时鼠标可能移出容器 bounds，故不做 is_inside 早退。
+    pub fn handle_content_drag(&mut self, mx: f32, my: f32) -> (bool, Vec<(u64, f32)>) {
+        // 内容空间坐标：y 需加回滚动偏移；拖拽中不做 bounds 早退
+        let adjusted_y = my + self.scroll_offset;
+        let mut any_dragging = false;
+        let mut inputs: Vec<(u64, f32)> = Vec::new();
+        let drag_candidates = self.find_drag_candidates();
+        for widget_ptr in &drag_candidates {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        let old_ratio = splitter.split_ratio;
+                        splitter.handle_mouse_move(mx, adjusted_y);
+                        if (old_ratio - splitter.split_ratio).abs() > 0.001 {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        let old_value = slider.value;
+                        slider.handle_mouse_move(mx, adjusted_y);
+                        // 值变化才登记重绘并冒泡 @input（避免无变化时空转重绘）
+                        if slider.value != old_value {
+                            let tid = self.template_id_of(widget_ptr);
+                            inputs.push((tid, slider.value));
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                }
+            }
+        }
+        (any_dragging, inputs)
+    }
+
+    /// 取出并清空内部组件冒泡的语义事件（供 registry 在派发点击后消费）
+    pub fn take_pending_events(&self) -> Vec<crate::event::event::Event> {
+        std::mem::take(&mut *self.pending_events.borrow_mut())
+    }
+
+    /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table）
     pub fn handle_mouse_release(&mut self) -> bool {
         let was_dragging = self.is_thumb_dragging;
         self.is_thumb_dragging = false;
@@ -919,7 +1187,94 @@ impl ScrollView {
                 }
             }
         }
+
+        // 内部滚动组件（Tree/List/Table）自带小滚动条，其按下会置 is_dragging_scrollbar；
+        // 这些组件不在 registry 顶层 widgets 中，顶层 handle_mouse_release 遍历不到，
+        // 必须由 ScrollView 转发释放——否则拖拽状态永久残留，影响后续点击/滚动视觉反馈。
+        let inner_scrollers: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Tree" || c.tag == "List" || c.tag == "Table")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        for wp in inner_scrollers {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.is_scrolling() {
+                        tree.handle_mouse_released();
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    if list.is_scrolling() {
+                        list.handle_mouse_released();
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.handle_mouse_released();
+                }
+            }
+        }
+
+        // Badge 内部子组件（Button）的按下态复位：内部 Button 不在 cached_widgets 中，
+        // 只能由 Badge 转发释放；否则点击后按下视觉状态残留
+        let badges: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Badge")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        for wp in badges {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.handle_content_mouse_release() {
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                }
+            }
+        }
         any_released
+    }
+
+    /// 设置内部缓存子组件的属性并登记局部重绘
+    /// 供 registry.set_widget_attr 兜底：{{}} 绑定推送到 ScrollView 内部组件时使用。
+    /// 除一级缓存组件外，还穿透 Badge 查找其内部持有的子组件（二级）。
+    pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
+        if let Some(widget_ptr) = self.find_widget_by_id(widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                w.set_attr(attr_name, value);
+            }
+            self.mark_child_dirty(&widget_ptr);
+            return true;
+        }
+        // Badge 内部子组件不进一级缓存，需经 Badge 转发查找
+        let badges: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Badge")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        for wp in badges {
+            let hit = if let Ok(mut w) = wp.lock() {
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    badge.set_child_attr(widget_id, attr_name, value)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if hit {
+                self.mark_child_dirty(&wp);
+                return true;
+            }
+        }
+        false
     }
 
     /// 转发字符输入到内容组件（Input/TextArea 等）
@@ -1181,6 +1536,40 @@ impl ScrollView {
         false
     }
 
+    /// 是否含有需要每帧驱动的动画子组件（供 registry 判定是否启用 LoadingTick）。
+    pub fn has_animation(&self) -> bool {
+        !self.anim_children.borrow().is_empty()
+    }
+
+    /// 驱动内容区内部动画（Loading 旋转 / 不确定态 Progress 滑动）。
+    ///
+    /// ScrollView 的子组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets
+    /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
+    /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
+    pub fn tick_animations(&self) -> bool {
+        let mut any = false;
+        for wp in self.anim_children.borrow().iter() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                    loading.tick();
+                    drop(w);
+                    self.mark_child_dirty(wp);
+                    any = true;
+                    continue;
+                }
+                if let Some(progress) = w.as_any_mut().downcast_mut::<crate::component::widget::progress::Progress>() {
+                    if progress.indeterminate {
+                        progress.tick();
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                }
+            }
+        }
+        any
+    }
+
     /// 转发滚动偏移更新到内容组件
     pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
@@ -1298,6 +1687,14 @@ impl ScrollView {
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
+        // HLayout 的 `space: Npx` 代表相邻子项之间的水平间隔；之前完全没参与
+        // 总宽度/子项偏移累加，导致视觉上看不到间隔，同时 interactive_widgets 缓存
+        // 的矩形 x 区间与真实命中区不匹配——用户滚动后点击看似落在组件 A，
+        // 但实际命中区基于旧几何判断为未命中，需要与渲染保持同源。
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let n = layout.children.len();
+        let total_space = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
@@ -1309,7 +1706,8 @@ impl ScrollView {
             }
         }
 
-        let remaining_width = (item_w - x_offset).max(0.0);
+        // 剩余可分配宽度需扣除固定项与总间隔，才能给 match_parent/weight 项算出正确宽度
+        let remaining_width = (item_w - x_offset - total_space).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
@@ -1317,7 +1715,7 @@ impl ScrollView {
         };
 
         let mut x_offset = 0.0f32;
-        for child in &layout.children {
+        for (i, child) in layout.children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -1332,7 +1730,8 @@ impl ScrollView {
             };
 
             positions.push((item_x + x_offset, w, h, child));
-            x_offset += w;
+            // 下一项需多前进一步 space（最后一项不需要）
+            x_offset += w + if i + 1 < n { space } else { 0.0 };
         }
         positions
     }
@@ -1465,6 +1864,51 @@ impl ScrollView {
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
         }
     }
+
+    /// 边框的视觉状态签名。仅在焦点态、边框色/宽/圆角或容器几何变化时才会改变。
+    fn border_signature(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.x as i32, self.y as i32, self.width as i32, self.height as i32,
+            self.is_focused,
+            self.border_color.clone().unwrap_or_default(),
+            self.border_width.map(|v| v.to_bits()).unwrap_or(0),
+            self.border_radius.to_bits(),
+        )
+    }
+
+    /// 滚动条的视觉状态签名。仅在滚动条"外挂"基线、容器竖向几何、是否显示或滑块几何变化时改变。
+    fn scrollbar_signature(&self) -> String {
+        let geom = self
+            .scrollbar_geometry()
+            .map(|(x, ty, th, tr)| (x as i32, ty as i32, th as i32, tr as i32));
+        format!(
+            "{}|{}|{}|{:?}",
+            self.scrollbar_base_x() as i32,
+            self.y as i32,
+            self.height as i32,
+            geom,
+        )
+    }
+
+    /// 条件性重绘边框与滚动条（"容器装饰"）。
+    ///
+    /// `force` 为 true 时无条件重绘：全量重绘/条带平移后内容区被清或搬移，必须补画。
+    /// 为 false 时（无变化早退、脏子组件局部重绘）仅在各自签名相较上次绘制发生变化时才重绘——
+    /// 这样当只有动画子组件（如 Loading）在自身矩形内刷新、未触及边框/滚动条带时，边框与整条
+    /// 滚动条列都不会被无谓重画，脏区缩到动画本身那一小块。
+    fn render_chrome(&self, render: &mut dyn Render, force: bool) {
+        let bnew = self.border_signature();
+        if force || *self.border_sig.borrow() != bnew {
+            self.draw_border(render);
+            *self.border_sig.borrow_mut() = bnew;
+        }
+        let snew = self.scrollbar_signature();
+        if force || *self.scrollbar_sig.borrow() != snew {
+            self.render_scrollbar(render);
+            *self.scrollbar_sig.borrow_mut() = snew;
+        }
+    }
 }
 
 // ======================== Widget trait 实现 ========================
@@ -1472,6 +1916,9 @@ impl ScrollView {
 impl Widget for ScrollView {
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
+
+        // 记录当前 DPI 缩放因子，供 set_scroll_offset 把偏移吸附到物理像素网格。
+        self.render_scale.set(render.get_scale_factor().max(0.01));
 
         // 内容区宽度（不含最右侧滚动条独占列），避免清空/重绘时覆盖不该覆盖的内容
         let inner_w = self.inner_width();
@@ -1489,34 +1936,49 @@ impl Widget for ScrollView {
         let size_ok = (self.last_render_w.get() - inner_w).abs() < 1.0
             && (self.last_render_h.get() - self.height).abs() < 1.0;
         let dy = last_off - self.scroll_offset;
+        // 物理像素位移：分数 DPI 下逻辑 dy 可能为小数（如 0.8），是否“发生滚动”
+        // 必须以物理位移为准，否则 |dy|<1 会被误判为未滚动而不重绘。
+        let pdy = (dy * self.render_scale.get()).round() as i32;
+        // 仅当 scale_factor 为整数（含常见 1.0/2.0）时，blit 的整数物理平移与条带裁剪
+        // 边界（clip/clear_rect 用 as i32 截断）才能严格对齐；分数 DPI（1.25/1.5/1.75）下
+        // 两者在视口/条带内边界差 1 物理像素，逐帧叠加成边框附近的条纹。故分数 DPI 下
+        // 禁用条带复用、滚动走像素精确的全量重绘。
+        let int_scale = (self.render_scale.get() - self.render_scale.get().round()).abs() < 0.01;
+        // 诊断日志：确认实际 DPI 与滚动几何，判断条纹是否来自 blit 路径（项目约定用 debug!）。
+        if pdy != 0 {
+            tracing::debug!(
+                "[SV_SCROLL] sf={:.3} int_scale={} dy={:.2} pdy={} scroll={:.2} last={:.2} inner_w={:.1} h={:.1} blit={}",
+                self.render_scale.get(), int_scale, dy, pdy, self.scroll_offset, last_off,
+                inner_w, self.height, ENABLE_SCROLL_BLIT);
+        }
 
         // ============ 无变化早退：偏移未变且无脏子组件时跳过内容重绘 ============
         // 滚动偏移、视口尺寸、脏子组件均未变化时，内容区像素与上一帧一致，无需
         // 清空+全量重绘；只复绘廉价的边框与滚动条（覆盖焦点态等状态驱动视觉）。
         // 前提：上一帧画面仍完整保留（frame_reusable，整幅 clear/resize 后为 false，
         // 必须走全量路径）；嵌套内层不可早退（父可能刚清空其区域，见上）。
-        if !nested && size_ok && dy.abs() < 1.0
+        if !nested && size_ok && pdy == 0
             && self.dirty_children.borrow().is_empty()
             && render.can_reuse_frame()
             && !self.needs_full_redraw.get() {
-            self.draw_border(render);
-            self.render_scrollbar(render);
+            self.render_chrome(render, false);
             return;
         }
 
         // ============ 条带复用：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
-        // 判定条件：视口尺寸未变、滚动偏移发生变化、且位移量小于视口高
+        // 判定条件：视口尺寸未变、滚动偏移发生（物理位移非 0）、且位移量小于视口高
         // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
-        if !nested && size_ok && dy.abs() >= 1.0 && dy.abs() < self.height {
+        if !nested && ENABLE_SCROLL_BLIT && int_scale && size_ok && pdy != 0 && dy.abs() < self.height {
             // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
             // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
+            // 传入逻辑浮点 dy，由渲染层按 scale_factor 转物理像素。
             let reused = render.blit_scroll(
                 self.x as i32,
                 self.y as i32,
                 inner_w as u32,
                 self.height as u32,
-                0,
-                dy as i32,
+                0.0,
+                dy,
             );
             if reused {
                 // 新露出的条带：dy<0 表示内容上移（底部露出），dy>0 表示内容下移（顶部露出）
@@ -1549,9 +2011,8 @@ impl Widget for ScrollView {
                     render.pop_clip();
                 }
 
-                self.draw_border(render);
-                // 滚动条始终重绘（不参与平移复用）
-                self.render_scrollbar(render);
+                // 条带平移后需补画容器装饰（边框+滚动条），此处强制重绘
+                self.render_chrome(render, true);
 
                 // 滚动后子组件位置已变，旧的待重绘标记失效
                 self.dirty_children.borrow_mut().clear();
@@ -1564,7 +2025,7 @@ impl Widget for ScrollView {
         // 点击按钮/输入框聚焦/光标闪烁等小改动，若走全量路径会重新光栅化整页内容
         // （图片、表格、树等），造成明显卡顿。这里复用上一帧内容区，只重绘脏子组件。
         let dirty_children = self.dirty_children.borrow();
-        if !nested && size_ok && dy.abs() < 1.0 && !dirty_children.is_empty()
+        if !nested && size_ok && pdy == 0 && !dirty_children.is_empty()
             && !self.needs_full_redraw.get() {
             // 免 blit：持久画布上滚动偏移未变，无需任何像素搬运；脏子组件会完整
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
@@ -1575,6 +2036,7 @@ impl Widget for ScrollView {
                 } else {
                     theme.surface_color
                 };
+                let mut touches_chrome = false;
                 for child in dirty_children.iter() {
                     if let Ok(mut w) = child.lock() {
                         let (cx, cy) = w.get_position();
@@ -1588,10 +2050,43 @@ impl Widget for ScrollView {
                         if vy + ch < self.y || vy > self.y + self.height {
                             continue;
                         }
+                        // 该脏子组件是否覆盖到边框带或滚动条列：若是，本帧必须补画被其
+                        // 盖住的容器装饰（否则旧边框残留）。居中动画等不贴边的组件不触发。
+                        if !touches_chrome {
+                            let bw = self.border_width.unwrap_or(1.0).max(2.0);
+                            let right = self.x + self.width;
+                            let bottom = self.y + self.height;
+                            if cx < self.x + bw || cx + cw > right - bw
+                                || vy < self.y + bw || vy + ch > bottom - bw {
+                                touches_chrome = true;
+                            }
+                            let base_x = self.scrollbar_base_x();
+                            if !touches_chrome
+                                && cx + cw > base_x - SCROLLBAR_W
+                                && cx < base_x
+                                && vy + ch > self.y
+                                && vy < bottom {
+                                touches_chrome = true;
+                            }
+                        }
                         // 子组件自身会在其边界内完整重绘（含背景），故无需额外铺底；
                         // 直接用 clip 限制在其矩形内重绘即可（blit 已保留周边像素）。
-                        let clip_top = vy.max(self.y);
-                        let clip_bottom = (vy + ch).min(self.y + self.height);
+                        // 例外：Badge 的标记中心对齐组件右上角、向上/右溢出自身矩形，
+                        // 裁剪区需扩展至标记包围盒，否则增量重绘后徽标顶部被裁掉。
+                        let mut ox1 = cx;
+                        let mut oy1 = vy;
+                        let mut ox2 = cx + cw;
+                        let mut oy2 = vy + ch;
+                        if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
+                            if let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
+                                ox1 = ox1.min(bx);
+                                oy1 = oy1.min(by);
+                                ox2 = ox2.max(bx + bw);
+                                oy2 = oy2.max(by + bh);
+                            }
+                        }
+                        let clip_top = oy1.max(self.y);
+                        let clip_bottom = oy2.min(self.y + self.height);
                         let clip_h = (clip_bottom - clip_top).max(0.0);
                         if clip_h <= 0.0 {
                             continue;
@@ -1600,7 +2095,7 @@ impl Widget for ScrollView {
                         // 与 render_template_content 保持一致，否则 dirty 子组件
                         // 会画在内容空间坐标上（不随滚动移动）。
                         w.set_position(cx, vy);
-                        render.push_clip(cx as i32, clip_top as i32, cw as u32, clip_h as u32);
+                        render.push_clip(ox1 as i32, clip_top as i32, (ox2 - ox1) as u32, clip_h as u32);
                         w.render(render);
                         render.pop_clip();
                         w.set_position(cx, cy);
@@ -1609,8 +2104,7 @@ impl Widget for ScrollView {
                 drop(dirty_children);
                 self.dirty_children.borrow_mut().clear();
 
-                self.draw_border(render);
-                self.render_scrollbar(render);
+                self.render_chrome(render, touches_chrome);
                 self.last_render_offset.set(self.scroll_offset);
                 return;
             }
@@ -1634,6 +2128,7 @@ impl Widget for ScrollView {
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
 
         self.draw_border(render);
+        *self.border_sig.borrow_mut() = self.border_signature();
 
         // 渲染内容模板（裁剪 + 滚动偏移），裁剪区限定在内容区，不越界
         if self.content_template.borrow().is_some() {
@@ -1644,6 +2139,7 @@ impl Widget for ScrollView {
 
         // 绘制滚动条（仅在滚动条独占列内局部更新）
         self.render_scrollbar(render);
+        *self.scrollbar_sig.borrow_mut() = self.scrollbar_signature();
 
         // 记录本次渲染状态，供下一帧双缓冲复用判定
         self.last_render_offset.set(self.scroll_offset);

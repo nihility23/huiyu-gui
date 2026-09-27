@@ -60,6 +60,8 @@ pub struct TextArea {
     pub rows: u32,
     /// 是否自动换行
     pub wrap: bool,
+    /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
+    pub text_on_focus: String,
     cursor_visible: Cell<bool>,
     /// 光标闪烁帧计数器
     cursor_blink_counter: Cell<u32>,
@@ -106,6 +108,7 @@ impl Default for TextArea {
             ime_preedit: None,
             rows: 0,
             wrap: true,
+            text_on_focus: String::new(),
             cursor_visible: Cell::new(true),
             cursor_blink_counter: Cell::new(0),
             cursor_blink_interval: 10,
@@ -381,6 +384,10 @@ impl TextArea {
     }
 
     pub fn set_focused(&mut self, focused: bool) {
+        // 由未聚焦转为聚焦时，快照当前文本，供失焦时判断内容是否改变（决定是否派发 @change）
+        if focused && !self.is_focused {
+            self.text_on_focus = self.text.clone();
+        }
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);

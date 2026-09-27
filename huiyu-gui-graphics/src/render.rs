@@ -1,5 +1,21 @@
 use crate::shape::Shape;
 
+/// 脏矩形（物理像素），供上层 `present_with_damage` 做局部提交。
+///
+/// 渲染层在一帧内累积实际发生像素变化的区域，呈现时只拷贝/上传这些区域，
+/// 避免整幅 framebuffer 转换 + 全屏 BitBlt（小动画帧的耗时大头）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageRect {
+    /// 左上角 x（物理像素）
+    pub x: u32,
+    /// 左上角 y（物理像素）
+    pub y: u32,
+    /// 宽（物理像素，>0）
+    pub width: u32,
+    /// 高（物理像素，>0）
+    pub height: u32,
+}
+
 /// 渲染器 trait，定义图形渲染的核心抽象接口
 pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
@@ -35,9 +51,11 @@ pub trait Render: Send + Sync {
     /// 用于 ScrollView 滚动：内容本身没有变化、只是整体位移时，直接复用上一帧已光栅化
     /// 的像素（一次 memmove），仅重绘新露出的窄条，避免每帧全量重绘整页组件。
     ///
-    /// 参数均为**逻辑像素**。上一帧画面不可复用时（见 `can_reuse_frame`）返回 false，
-    /// 调用方应回退为全量重绘。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+    /// 区域参数 (x, y, w, h) 为逻辑整数；位移 (dx, dy) 为逻辑浮点——分数 DPI 下滚动偏移
+    /// 吸附到物理像素网格后，逻辑位移可能是小数（如 sf=1.25 时 1 物理像素 = 0.8 逻辑），
+    /// 实现内部按 scale_factor 转换为物理像素并四舍五入。上一帧画面不可复用时（见
+    /// `can_reuse_frame`）返回 false，调用方应回退为全量重绘。
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: f32, dy: f32) -> bool {
         let _ = (x, y, w, h, dx, dy);
         false
     }
@@ -78,4 +96,21 @@ pub trait Render: Send + Sync {
 
     /// 获取渲染器的逻辑尺寸（宽度, 高度）
     fn get_logical_size(&self) -> (f32, f32);
+
+    /// 获取当前 DPI 缩放因子（物理像素 / 逻辑像素）。
+    /// 组件据此把位图按物理分辨率准备，避免后端上采样导致模糊（如 Image）。
+    fn get_scale_factor(&self) -> f32 {
+        1.0
+    }
+
+    /// 告知渲染器：目标 buffer 不含上一帧内容（首帧 / resize / `Buffer::age()!=1`），
+    /// 本帧必须整幅拷贝并全量提交。由上层在 `render_to_buffer` 之前按需调用。
+    fn force_full_damage(&mut self) {}
+
+    /// 在 `render_to_buffer` 之后调用：返回本帧实际变化的物理像素矩形列表，供上层用
+    /// `present_with_damage` 局部提交；返回 `None` 表示需全量提交（整幅变化 / 脏区过多 /
+    /// 画面不可复用）。默认 `None`（不支持脏矩形的渲染器退化为全量提交）。
+    fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
+        None
+    }
 }

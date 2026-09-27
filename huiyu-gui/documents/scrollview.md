@@ -1,0 +1,89 @@
+# ScrollView 滚动容器
+
+## 概述
+
+滚动容器（ScrollView）用于承载超出可视区域的内容。内容高度超过视口时，自动在窗口最右边缘显示 **外挂滚动条**；内部组件随 `scroll_offset` 一起滚动，支持嵌套 ScrollView。
+
+## 代码演示
+
+### 基础用法
+
+将 ScrollView 直接置于 `Window` 下并 `match_parent`，把所有需要滚动的内容放入其中。
+
+```qml
+Window {
+    title: "Huiyu GUI Demo"
+    width: 1000px
+    height: 800px
+
+    ScrollView {
+        width: match_parent
+        height: match_parent
+        space: 8px                       # 内部子组件垂直间距
+        background-color: #1e1e23
+
+        Label { text: "Section 1" }
+        # ... 大量内容
+        Button { text: "Load More" @click: "on_load_more" }
+    }
+}
+```
+
+### 内容组织
+
+- ScrollView 的子组件会被包装为一个内部 `VLayout` 垂直堆叠，`space` 作为它们的垂直间距。
+- 浮层类组件（[Dialog](dialog.md) / [Popover](popover.md)）应放在 `Window` 下而非 ScrollView 内，以免随滚动偏移。
+
+```qml
+ScrollView {
+    width: match_parent
+    height: match_parent
+    space: 12px
+    HLayout { /* 一行组件 */ }
+    Table { /* ... */ }
+    List  { /* ... */ }
+}
+```
+
+## ScrollView Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| width / height | 视口尺寸 | — | px / match_parent | — |
+| space | 内部子组件的垂直间距 | number (px) | — | 0 |
+| background-color | 内容区背景色 | string | 颜色值 | — |
+| border-width | 边框宽度 | number (px) | — | — |
+| border-color | 边框颜色 | string | 颜色值 | — |
+| border-radius | 圆角半径 | number (px) | — | — |
+
+## 交互说明
+
+| 操作 | 行为 |
+|------|------|
+| 滚轮 / 拖动滚动条 | 上下滚动内容 |
+| 内容超出视口 | 自动显示右侧外挂滚动条 |
+| 内部交互组件（Button/Select 等） | 命中检测会扣除滚动偏移，坐标自动换算 |
+
+## ScrollView Events
+
+ScrollView 本身不产生独立交互事件，而是把**内部内容组件**的事件转发出来（对照源码 `WidgetRegistry`）：
+
+| 事件名 | 触发时机 | 回调参数 |
+|--------|----------|----------|
+| @click | 点击到内容里带 handler 的组件时 | `event.value` = 被点击子组件的 handler 名 |
+| @input | 键盘输入转发给内容中的输入组件、且内容发生变化时 | 无 value（值需从模型字段读取） |
+
+::: tip
+内部组件（Button/Input/Select…）通常直接在自己的节点上写 `@click` / `@change` 即可，事件会正常派发；ScrollView 的这两个事件用于在容器层统一处理内容点击的少数场景。
+:::
+
+::: warning 注意
+- 分数 DPI（如 125% / 150%）运行环境下，滚动条带 blit 已做物理网格吸附处理以避免接缝条纹。
+- ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，不随内容滚动。
+:::
+
+## 相关组件
+
+- [Container 布局容器](container.md)
+- [List 列表](list.md)
+- [Table 表格](table.md)

@@ -4,7 +4,7 @@
 //! 演示视图的生命周期管理方法和事件回调机制。
 //! 该视图关联 login.ui 布局文件。
 
-use tracing::info;
+use tracing::debug;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_macros::view;
 
@@ -30,7 +30,7 @@ impl Login {
     /// 当视图被创建并添加到视图栈时调用，
     /// 用于执行初始化操作如加载默认数据等。
     async fn on_create(&mut self) {
-        info!("Login view created with UI name: {}", self.ui_name);
+        debug!("Login view created with UI name: {}", self.ui_name);
     }
 
     /// 视图销毁回调
@@ -38,7 +38,7 @@ impl Login {
     /// 当视图从视图栈中移除并被销毁时调用，
     /// 用于清理资源和释放引用。
     async fn on_destroy(&mut self) {
-        info!("Login view destroyed")
+        debug!("Login view destroyed")
     }
 
     /// 视图更新回调
@@ -46,7 +46,7 @@ impl Login {
     /// 当视图需要刷新显示时调用（如数据变化后），
     /// 用于更新 UI 显示内容。
     async fn on_update(&mut self) {
-        info!("Login view updated username:{} password:{}", self.username.as_ref().unwrap_or(&"".to_string()), self.password.as_ref().unwrap_or(&"".to_string()))
+        debug!("Login view updated username:{} password:{}", self.username.as_ref().unwrap_or(&"".to_string()), self.password.as_ref().unwrap_or(&"".to_string()))
     }
 
     /// 视图渲染回调
@@ -54,7 +54,7 @@ impl Login {
     /// 当视图需要进行绘制时调用，
     /// 可在此处执行自定义绘制逻辑。
     async fn on_render(&mut self) {
-        info!("Login view rendered")
+        debug!("Login view rendered")
     }
 
     /// 视图离开回调
@@ -62,7 +62,7 @@ impl Login {
     /// 当用户离开当前视图（导航到其他视图）时调用，
     /// 用于保存临时状态或暂停动画等。
     async fn on_leave(&mut self) {
-        info!("Login view left")
+        debug!("Login view left")
     }
 
     /// 登录按钮点击回调
@@ -71,7 +71,7 @@ impl Login {
     /// 验证用户凭证并执行登录逻辑。
     #[callback]
     pub async fn login(&mut self) {
-        info!("Login called");
+        debug!("Login called");
         // Application::get_instance().navigate_to_view("label1");
     }
 
@@ -83,7 +83,7 @@ impl Login {
     /// * `_event` - 输入事件对象，包含变化后的值
     #[callback]
     pub async fn on_username_changed(&mut self, _event: &Event) {
-        info!("Username changed");
+        debug!("Username changed");
     }
     
     /// 密码输入变化回调
@@ -94,7 +94,7 @@ impl Login {
     /// * `_event` - 输入事件对象，包含变化后的值
     #[callback]
     pub async fn on_password_changed(&mut self, _event: &Event) {
-        info!("Password changed");
+        debug!("Password changed");
     }
 
     /// 记住密码复选框变化回调
@@ -105,6 +105,6 @@ impl Login {
     /// * `_event` - 复选框状态变化事件对象
     #[callback]
     pub async fn on_remember_password_changed(&mut self, _event: &Event) {
-        info!("Login view on_remember_password_changed: {}", _event.value.clone().unwrap_or(huiyu_gui_common::value::Value::Bool(false)).as_bool().unwrap());
+        debug!("Login view on_remember_password_changed: {}", _event.value.clone().unwrap_or(huiyu_gui_common::value::Value::Bool(false)).as_bool().unwrap());
     }
 }

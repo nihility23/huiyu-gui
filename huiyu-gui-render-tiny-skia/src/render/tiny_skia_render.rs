@@ -4,7 +4,7 @@
 //! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
 //! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
 
-use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::render::{Render, DamageRect};
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
@@ -22,6 +22,7 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, Shader, SpreadMode, Transform};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
@@ -49,8 +50,10 @@ pub struct TinySkiaRender {
     clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
-    /// 裁剪 Mask 缓存（避免每次带 clip 绘制分配全屏 mask 内存）
-    clip_mask: Mutex<Option<tiny_skia::Mask>>,
+    /// 裁剪 Mask 缓存（连同其对应的 clip 矩形签名 [x,y,w,h] 的 bits）。
+    /// 避免每次带 clip 绘制都分配全屏 mask 内存；当同一帧内多个 shape 共用同一
+    /// clip 矩形时，可直接复用已填充好的 mask，跳过整幅 clear()+fill_path()。
+    clip_mask: Mutex<Option<(tiny_skia::Mask, [u32; 4])>>,
     /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
@@ -62,6 +65,14 @@ pub struct TinySkiaRender {
     /// pixmap 是持久画布：呈现后不清空、不交换，增量渲染直接在上一帧画面上覆盖绘制，
     /// ScrollView 滚动也直接在其上原地平移像素。`clear()`/`resize()` 后置 false，呈现后置 true。
     frame_reusable: bool,
+    /// 本帧累积的脏区（物理像素 (x,y,w,h)）。由 clear_rect/blit_scroll（渲染阶段）与各
+    /// draw_* 方法（光栅化阶段）登记，`render_to_buffer` 末尾取出并清空。
+    damage: Mutex<Vec<(i32, i32, i32, i32)>>,
+    /// 强制本帧全量拷贝+全量提交：首帧 / resize / clear / restore_background 置位。
+    full_damage: AtomicBool,
+    /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
+    /// Some(vec)=局部提交，None=全量提交。
+    present_rects: Mutex<Option<Vec<DamageRect>>>,
 }
 
 /// 缓存的单行文本光栅化结果（物理像素 RGBA8，premultiplied 前的普通 RGBA）
@@ -91,7 +102,7 @@ impl TinySkiaRender {
         // 加载自定义字体
         if let Ok(font_data) = load_msyh_font() {
             font_system.db_mut().load_font_data(font_data);
-            tracing::info!("Font loaded successfully with cosmic-text");
+            tracing::debug!("Font loaded successfully with cosmic-text");
         } else {
             tracing::error!("Failed to load font for cosmic-text");
         }
@@ -112,6 +123,9 @@ impl TinySkiaRender {
             text_width_cache: Mutex::new(std::collections::HashMap::new()),
             text_bitmap_cache: Mutex::new(std::collections::HashMap::new()),
             frame_reusable: false,
+            damage: Mutex::new(Vec::new()),
+            full_damage: AtomicBool::new(true),
+            present_rects: Mutex::new(None),
         }
     }
 
@@ -125,6 +139,53 @@ impl TinySkiaRender {
 
     fn scale_transform(&self) -> Transform {
         Transform::from_scale(self.scale_factor, self.scale_factor)
+    }
+
+    /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。超过上限则改走全量提交。
+    fn add_damage(&self, x: i32, y: i32, w: i32, h: i32) {
+        let (mut x, mut y, mut w, mut h) = (x, y, w, h);
+        // 负坐标以 0 为起点（相应缩短宽高）
+        if x < 0 { w += x; x = 0; }
+        if y < 0 { h += y; y = 0; }
+        let pw = self.width as i32;
+        let ph = self.height as i32;
+        w = w.min(pw - x);
+        h = h.min(ph - y);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut d = self.damage.lock().unwrap();
+        // 脏矩形过多时直接升级为全量提交，避免逐矩形拷贝/提交反而慢于整幅。
+        if d.len() >= 48 {
+            self.full_damage.store(true, Ordering::Relaxed);
+            return;
+        }
+        d.push((x, y, w, h));
+    }
+
+    /// 将逻辑像素矩形（可选与另一逻辑矩形求交）转为物理像素脏区并登记。
+    fn add_damage_logical(&self, x: f32, y: f32, w: f32, h: f32, clip: Option<(f32, f32, f32, f32)>) {
+        let sf = self.scale_factor;
+        let (mut x1, mut y1, mut x2, mut y2) = (x, y, x + w, y + h);
+        if let Some((cx, cy, cw, ch)) = clip {
+            x1 = x1.max(cx);
+            y1 = y1.max(cy);
+            x2 = x2.min(cx + cw);
+            y2 = y2.min(cy + ch);
+        }
+        if x2 <= x1 || y2 <= y1 {
+            return;
+        }
+        // 向外取整（floor 起点、ceil 终点）+ 1px 余量容纳抗锯齿边缘
+        let px = x1.floor() * sf;
+        let py = y1.floor() * sf;
+        let px2 = x2.ceil() * sf;
+        let py2 = y2.ceil() * sf;
+        let rx = px.floor() as i32 - 1;
+        let ry = py.floor() as i32 - 1;
+        let rw = (px2.ceil() as i32) - rx + 1;
+        let rh = (py2.ceil() as i32) - ry + 1;
+        self.add_damage(rx, ry, rw, rh);
     }
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
@@ -448,6 +509,21 @@ impl TinySkiaRender {
                 let mut paint = Paint::default();
                 paint.shader = pattern;
 
+                // 登记脏区：目标绘制矩形（逻辑）与 clip 求交
+                {
+                    let clip = img_data
+                        .clip
+                        .as_ref()
+                        .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+                    self.add_damage_logical(
+                        img_data.dst_x,
+                        img_data.dst_y,
+                        img_data.dst_w,
+                        img_data.dst_h,
+                        clip,
+                    );
+                }
+
                 // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致
                 pixmap.fill_rect(dst_rect, &paint, self.scale_transform(), clip.as_ref());
             }
@@ -580,6 +656,19 @@ impl TinySkiaRender {
         let origin_x = physical_x - TEXT_CACHE_PAD;
         let origin_y = physical_y - TEXT_CACHE_PAD;
 
+        // 登记脏区：实际 blit 的位图矩形（物理像素）与 clip 求交
+        {
+            let (mut x1, mut y1) = (origin_x, origin_y);
+            let (mut x2, mut y2) = (origin_x + bmp_w, origin_y + bmp_h);
+            if let Some((cx1, cy1, cx2, cy2)) = *clip_rect {
+                x1 = x1.max(cx1);
+                y1 = y1.max(cy1);
+                x2 = x2.min(cx2);
+                y2 = y2.min(cy2);
+            }
+            self.add_damage(x1, y1, x2 - x1, y2 - y1);
+        }
+
         for by in 0..bmp_h {
             let draw_y = origin_y + by;
             if draw_y < 0 || (draw_y as u32) >= pixmap_height {
@@ -621,41 +710,71 @@ impl TinySkiaRender {
     /// 绘制通用路径（支持填充和描边）
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
         let transform = self.scale_transform();
-        let clip = if let Some(rect) = &draw_attr.clip_mask {
+        // 构建裁剪 Mask：若与上一次构建所用的 clip 矩形完全相同，则直接复用已填充好
+        // 的 mask，跳过整幅 clear()+fill_path()。同一父容器视口下多个子 shape 共享同一
+        // clip 极为常见（如 ScrollView 内的边框/滚动条/动画），原逻辑每个 shape 都清零
+        // 一次全屏 mask，是"只重绘一小块动画、却仍耗时数毫秒"的主要来源。
+        let (clip, clip_key) = if let Some(rect) = &draw_attr.clip_mask {
             let sf = self.scale_factor;
             let cw = rect.get_width() * sf;
             let ch = rect.get_height() * sf;
             if cw <= 0.0 || ch <= 0.0 {
                 return; // 裁剪区域无效，跳过绘制
             }
-            if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
+            let tiny_rect = match tiny_skia::Rect::from_xywh(
                 rect.get_x() * sf,
                 rect.get_y() * sf,
                 cw,
-                ch
+                ch,
             ) {
-                // 复用缓存的 Mask，避免每次带 clip 的绘制都分配全屏 mask 内存
-                let mut mask = if let Some(m) = self.clip_mask.lock().unwrap().take() {
-                    m
-                } else {
-                    tiny_skia::Mask::new(self.width, self.height).unwrap()
-                };
+                Some(r) => r,
+                None => return, // 裁剪矩形无效，跳过绘制
+            };
+            let key = [
+                rect.get_x().to_bits(),
+                rect.get_y().to_bits(),
+                cw.to_bits(),
+                ch.to_bits(),
+            ];
+            let mut cache = self.clip_mask.lock().unwrap();
+            let reuse = matches!(&*cache, Some((_, k)) if *k == key);
+            let mut mask = match cache.take() {
+                Some((m, _)) => m,
+                None => tiny_skia::Mask::new(self.width, self.height).unwrap(),
+            };
+            if !reuse {
                 mask.clear();
                 let clip_path = PathBuilder::from_rect(tiny_rect);
                 mask.fill_path(
                     &clip_path,
                     tiny_skia::FillRule::Winding,
                     true,
-                    Transform::identity()
+                    Transform::identity(),
                 );
-                Some(mask)
-            } else {
-                return; // 裁剪矩形无效，跳过绘制
             }
+            (Some(mask), key)
         } else {
-            None
+            (None, [0u32; 4])
         };
         
+        // 登记脏区：路径包围盒（含描边宽度，与 clip 求交）。所有矢量图形都经此方法，
+        // 故一处登记即覆盖矩形/圆/椭圆/多边形/线/弧/扇形等全部填充与描边绘制。
+        {
+            let b = path.bounds();
+            let pad = draw_attr.stroke_attr.as_ref().map(|s| s.line_width as f32).unwrap_or(0.0) + 1.0;
+            let clip = draw_attr
+                .clip_mask
+                .as_ref()
+                .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+            self.add_damage_logical(
+                b.x() - pad,
+                b.y() - pad,
+                b.width() + pad * 2.0,
+                b.height() + pad * 2.0,
+                clip,
+            );
+        }
+
         if let Some(fill_attr) = &draw_attr.fill_attr {
             self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform);
         }
@@ -663,9 +782,9 @@ impl TinySkiaRender {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
         }
 
-        // 归还 mask 到缓存，避免下次重复分配全屏内存
+        // 归还 mask 到缓存（连同其 clip 矩形签名），供后续同 clip 的 shape 直接复用
         if let Some(mask) = clip {
-            *self.clip_mask.lock().unwrap() = Some(mask);
+            *self.clip_mask.lock().unwrap() = Some((mask, clip_key));
         }
     }
 
@@ -847,6 +966,8 @@ impl Render for TinySkiaRender {
                 let transform = Transform::from_translate(dst_x * self.scale_factor, dst_y * self.scale_factor)
                     .post_scale(scale_x * self.scale_factor, scale_y * self.scale_factor);
                 let paint = PixmapPaint::default();
+                // 登记脏区：目标绘制矩形（逻辑）
+                self.add_damage_logical(dst_x, dst_y, dst_w, dst_h, None);
                 pixmap.draw_pixmap(
                     0, 0,
                     src_pixmap.as_ref(),
@@ -869,6 +990,8 @@ impl Render for TinySkiaRender {
         }
         // 尺寸变化，画面已重建，上一帧像素不可再复用
         self.frame_reusable = false;
+        // 尺寸变化：buffer 也被重建，必须整幅拷贝+全量提交
+        self.full_damage.store(true, Ordering::Relaxed);
         // 尺寸变化，丢弃旧尺寸的 mask 缓存
         *self.clip_mask.lock().unwrap() = None;
         // DPI/尺寸变化时文本宽度缓存失效
@@ -896,6 +1019,7 @@ impl Render for TinySkiaRender {
         }
         // 整幅清空后上一帧画面不存在，直到下次呈现前都不可复用
         self.frame_reusable = false;
+        self.full_damage.store(true, Ordering::Relaxed);
     }
 
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
@@ -940,6 +1064,8 @@ impl Render for TinySkiaRender {
         if sw <= 0 || sh <= 0 {
             return;
         }
+        // 清除区也是本帧变化区，登记为脏区（物理像素）。
+        self.add_damage(sx, sy, sw, sh);
         let sx = sx as u32;
         let sy = sy as u32;
         let sw = sw as u32;
@@ -981,7 +1107,7 @@ impl Render for TinySkiaRender {
     /// 源与目标是同一块缓冲区：纵向平移时按与位移相反的行序拷贝，行内用 copy_within，
     /// 保证重叠区域不会在读取前被覆盖。顶层与嵌套 ScrollView 共用同一逻辑：嵌套时
     /// 父已先把包含本组件的像素平移到位，在当前画面上继续自我平移即可。
-    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: i32, dy: i32) -> bool {
+    fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: f32, dy: f32) -> bool {
         if !self.frame_reusable {
             return false;
         }
@@ -990,14 +1116,19 @@ impl Render for TinySkiaRender {
         let py = (y as f32 * sf) as i32;
         let pw = (w as f32 * sf) as i32;
         let ph = (h as f32 * sf) as i32;
-        let pdx = (dx as f32 * sf) as i32;
-        let pdy = (dy as f32 * sf) as i32;
+        // 位移为逻辑浮点，四舍五入到物理像素（调用方已将 scroll_offset 吸附到物理网格，
+        // 此处 round 与内容绘制位置严格一致，不产生接缝）。
+        let pdx = (dx * sf).round() as i32;
+        let pdy = (dy * sf).round() as i32;
         if pdx == 0 && pdy == 0 {
             return true;
         }
         if px < 0 || py < 0 || pw <= 0 || ph <= 0 {
             return false;
         }
+        // 平移会改写源区与目标区两块像素，两者都登记为脏区（取并集的保守超集）。
+        self.add_damage(px, py, pw, ph);
+        self.add_damage(px + pdx, py + pdy, pw, ph);
 
         let mut dst = match self.pixmap.write() {
             Ok(g) => g,
@@ -1134,17 +1265,69 @@ impl Render for TinySkiaRender {
             }
         }
 
+        // 计算本帧脏区：full_damage（首帧/resize/清屏/矩形过多）或无脏区时整幅拷贝，
+        // 否则只把变化的矩形从 pixmap 转换写入 buffer，供上层 present_with_damage 局部提交。
+        let full = self.full_damage.swap(false, Ordering::Relaxed);
+        let rects: Vec<(i32, i32, i32, i32)> = {
+            let mut d = self.damage.lock().unwrap();
+            std::mem::take(&mut *d)
+        };
+        let pw = self.width as usize;
+        let ph = self.height as usize;
+        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
+
+        // 无任何变化（无脏区、非强制全量、上一帧画面仍可复用）：本帧无需拷贝与提交。
+        // 置空提交矩形列表（Some(空)）并直接返回，交上层据此跳过 present；否则下面
+        // use_full 会因 rects.is_empty() 成立而对未变化的画面做整幅拷贝 + 全屏 BitBlt，
+        // 白白耗时数毫秒（表现为界面空闲时 present 仍高）。
+        if rects.is_empty() && !full && self.frame_reusable {
+            *self.present_rects.lock().unwrap() = Some(Vec::new());
+            return;
+        }
+
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
-            let len = buffer.len().min(pixmap_data.len() / 4);
-            let src = &pixmap_data[..len * 4];
-            let dst = &mut buffer[..len];
-            // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
-            // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
-            for (i, rgba) in src.chunks_exact(4).enumerate() {
-                dst[i] = (rgba[2] as u32)          // R
-                    | ((rgba[1] as u32) << 8)      // G
-                    | ((rgba[0] as u32) << 16);    // B
+            if use_full {
+                let len = buffer.len().min(pixmap_data.len() / 4);
+                let src = &pixmap_data[..len * 4];
+                let dst = &mut buffer[..len];
+                // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
+                // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
+                for (i, rgba) in src.chunks_exact(4).enumerate() {
+                    dst[i] = (rgba[2] as u32)          // R
+                        | ((rgba[1] as u32) << 8)      // G
+                        | ((rgba[0] as u32) << 16);    // B
+                }
+                *self.present_rects.lock().unwrap() = None;
+            } else {
+                let buf_len = buffer.len();
+                let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+                for &(rx, ry, rw, rh) in &rects {
+                    let rx = rx.max(0) as usize;
+                    let ry = ry.max(0) as usize;
+                    let rw = (rw.max(0) as usize).min(pw.saturating_sub(rx));
+                    let rh = (rh.max(0) as usize).min(ph.saturating_sub(ry));
+                    if rw == 0 || rh == 0 {
+                        continue;
+                    }
+                    // 越界保护：确保 [base, base+rw) 落在 buffer 与 pixmap 内
+                    if (ry + rh - 1) * pw + rw > buf_len || ((ry + rh - 1) * pw + rw) * 4 > pixmap_data.len() {
+                        continue;
+                    }
+                    for row in ry..ry + rh {
+                        let base = row * pw + rx;
+                        let s = &pixmap_data[base * 4..(base + rw) * 4];
+                        let d = &mut buffer[base..base + rw];
+                        for (i, rgba) in s.chunks_exact(4).enumerate() {
+                            d[i] = (rgba[2] as u32)
+                                | ((rgba[1] as u32) << 8)
+                                | ((rgba[0] as u32) << 16);
+                        }
+                    }
+                    out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
+                }
+                *self.present_rects.lock().unwrap() = if out.is_empty() { None } else { Some(out) };
             }
         } else {
             tracing::error!("Failed to read pixmap");
@@ -1194,6 +1377,8 @@ impl Render for TinySkiaRender {
                 if let Ok(mut pixmap) = self.pixmap.write() {
                     pixmap.data_mut().copy_from_slice(bg.data());
                 }
+                // 整幅恢复背景，画面全变，需全量提交
+                self.full_damage.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -1216,5 +1401,17 @@ impl Render for TinySkiaRender {
         let logical_w = self.width as f32 / self.scale_factor;
         let logical_h = self.height as f32 / self.scale_factor;
         (logical_w, logical_h)
+    }
+
+    fn get_scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    fn force_full_damage(&mut self) {
+        self.full_damage.store(true, Ordering::Relaxed);
+    }
+
+    fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
+        self.present_rects.lock().unwrap().take()
     }
 }

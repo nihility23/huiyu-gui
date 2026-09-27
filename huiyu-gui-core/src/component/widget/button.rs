@@ -275,7 +275,7 @@ impl Widget for Button {
 impl Clickable for Button {
     fn on_click(&mut self) {
         if let Some(callback) = &mut self.click_callback {
-            tracing::info!("Button '{}' clicked, executing callback", self.label);
+            tracing::debug!("Button '{}' clicked, executing callback", self.label);
             callback();
         }
     }

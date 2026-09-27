@@ -130,6 +130,8 @@ pub struct Input {
     pub maxlength: Option<usize>,
     /// 最小字符数（校验指示）
     pub minlength: Option<usize>,
+    /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
+    pub text_on_focus: String,
 }
 
 /// 文本对齐方式枚举
@@ -205,6 +207,7 @@ impl Default for Input {
             is_disabled: false,
             maxlength: None,
             minlength: None,
+            text_on_focus: String::new(),
         }
     }
 }
@@ -845,6 +848,10 @@ impl Input {
     }
     
     pub fn set_focused(&mut self, focused: bool) {
+        // 由未聚焦转为聚焦时，快照当前文本，供失焦时判断内容是否改变（决定是否派发 @change）
+        if focused && !self.is_focused {
+            self.text_on_focus = self.text.clone();
+        }
         self.is_focused = focused;
         if focused {
             self.cursor_visible.set(true);

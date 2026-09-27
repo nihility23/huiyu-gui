@@ -35,7 +35,7 @@ impl Dpi {
         let base_dpi = Self::get_base_dpi();
         let effective_dpi = (scale_factor as f32) * base_dpi;
 
-        tracing::info!(
+        tracing::debug!(
             "Dpi::from_window: scale_factor={}, effective_dpi={}",
             scale_factor, effective_dpi
         );
@@ -53,7 +53,7 @@ impl Dpi {
         let base_dpi = Self::get_base_dpi();
         let effective_dpi = (scale_factor as f32) * base_dpi;
 
-        tracing::info!(
+        tracing::debug!(
             "Dpi::from_monitor: scale_factor={}, effective_dpi={}",
             scale_factor, effective_dpi
         );

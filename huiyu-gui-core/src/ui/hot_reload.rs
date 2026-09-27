@@ -7,7 +7,7 @@ use std::sync::Arc;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use once_cell::sync::Lazy;
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, debug};
 
 use crate::ui::widget_factory::{ViewId, WidgetFactory};
 
@@ -55,9 +55,9 @@ impl UiFileWatcher {
                             };
                             
                             if let Some(view_id) = view_id {
-                                info!("UI file changed: {:?}, reloading view {}", path, view_id);
+                                debug!("UI file changed: {:?}, reloading view {}", path, view_id);
                                 if WidgetFactory::reload_view(view_id).await {
-                                    info!("View {} reloaded successfully", view_id);
+                                    debug!("View {} reloaded successfully", view_id);
                                 }
                             }
                         }
@@ -76,7 +76,7 @@ impl UiFileWatcher {
         if let Err(e) = self.watcher.watch(&path, RecursiveMode::NonRecursive) {
             error!("Failed to watch file {:?}: {}", path, e);
         } else {
-            info!("Watching UI file: {:?}", path);
+            debug!("Watching UI file: {:?}", path);
             self.file_to_view.lock().unwrap().insert(path, view_id);
         }
     }
