@@ -255,8 +255,15 @@ impl ViewRegistry {
 
             if let Some(handler_name) = handler_name {
                 if let Some(view_ref) = view_info.get_view_ref() {
-                    let mut view = view_ref.lock().await;
-                    view.handle_callback(&handler_name, &event).await;
+                    {
+                        let mut view = view_ref.lock().await;
+                        view.handle_callback(&handler_name, &event).await;
+                    }
+                    // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
+                    // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
+                    // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
+                    drop(view_info);
+                    WidgetFactory::apply_attr_bindings(view_id).await;
                     return true;
                 }
             }
@@ -805,6 +812,11 @@ impl WidgetFactory {
             }
         }
 
+        // 推送 {{}} 属性绑定初始值：窗口创建路径的组件重建晚于本函数前的
+        // register_view_from_box 首轮 apply，若不在此重推，Badge.value 等绑定
+        // 会在最终存活的组件实例上丢失（显示为属性缺省值）
+        Self::apply_attr_bindings(view_id).await;
+
         view_id
     }
 
@@ -884,7 +896,21 @@ impl WidgetFactory {
                 }
             }
 
-            // 2. 从缓存恢复 List 数据（备选方案）
+            // 2. 推送 {{}} 属性绑定最新值（重建后组件实例是全新的，
+            // 绑定值需从 view 字段重放，否则 Badge.value 等动态属性回退为缺省值）
+            if let Some(ref vr) = view_info.view_ref {
+                if let Ok(v) = vr.try_lock() {
+                    for (widget_id, attr_list) in &view_info.attr_bindings {
+                        for (attr_name, field_name) in attr_list {
+                            if let Some(value) = v.get_field(field_name) {
+                                widget_registry.set_widget_attr(*widget_id, attr_name, &value);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. 从缓存恢复 List 数据（备选方案）
             for (widget_id, items) in &view_info.list_data_cache {
                 let restored: Vec<Box<dyn crate::component::widget::list::ListItemData>> = items.iter()
                     .map(|item| {
@@ -896,7 +922,7 @@ impl WidgetFactory {
                 tracing::debug!("RESTORE: widget={} restored {} List items", widget_id, items.len());
             }
 
-            // 3. 从缓存恢复 Tree 数据（使用 set_tree_data_from_items 保留实际类型，避免 AnyTreeItemData 包装导致 clone_any 返回 ArcAnyWrapper）
+            // 4. 从缓存恢复 Tree 数据（使用 set_tree_data_from_items 保留实际类型，避免 AnyTreeItemData 包装导致 clone_any 返回 ArcAnyWrapper）
             for (widget_id, items) in &view_info.tree_data_cache {
                 let restored: Vec<Box<dyn crate::component::widget::tree::TreeItemData>> = items.iter()
                     .map(|item| item.clone_box())
@@ -905,7 +931,7 @@ impl WidgetFactory {
                 tracing::debug!("RESTORE: widget={} restored {} Tree items", widget_id, items.len());
             }
 
-            // 4. 从缓存恢复 Table 数据
+            // 5. 从缓存恢复 Table 数据
             for (widget_id, items) in &view_info.table_data_cache {
                 let restored: Vec<Box<dyn crate::component::widget::table::TableItemData>> = items.iter()
                     .map(|item| item.clone_box())
@@ -1413,7 +1439,12 @@ impl WidgetFactory {
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
                 if !component.children.is_empty() {
-                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers);
+                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                }
+            } else if component.tag == "Badge" {
+                // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
+                if !component.children.is_empty() {
+                    Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
@@ -1476,6 +1507,7 @@ impl WidgetFactory {
         reverse_bindings: &mut HashMap<u64, String>,
         options_bindings: &mut HashMap<String, u64>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
     ) {
         for component in components {
             // 跳过不需要处理的标签
@@ -1504,13 +1536,71 @@ impl WidgetFactory {
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
+                        // 内部组件的 {{}} 属性绑定同样登记 attr_bindings，
+                        // 供 apply_attr_bindings 初始/回调后推送（经 set_widget_attr 兜底穿透）
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                    }
+                }
+            }
+
+            // Badge 子组件由 Badge 内部持有并经 id 转发 Click 事件，
+            // 其内部（含 @click）需按子组件 id 注册到 callback_handlers
+            if component.tag == "Badge" && !component.children.is_empty() {
+                Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+
+            // 递归处理子组件
+            if !component.children.is_empty() {
+                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+        }
+    }
+
+    /// 递归注册 Badge 内部子组件的绑定信息
+    /// Badge 的子组件由工厂创建时内部持有（不进 WidgetRegistry，保证徽标 z-order），
+    /// 其数据绑定注册到 bindings/options_bindings（以 component.id 为目标），
+    /// @event 回调（含 @click——Badge 的事件转发以子组件 id 派发 Click 事件）
+    /// 注册到 callback_handlers，供 trigger_event_with_callback 查找 handler。
+    fn register_badge_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            // 跳过不需要处理的标签
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+                continue;
+            }
+
+            // 注册绑定
+            for (attr_name, attr_value) in &component.attributes {
+                // @event 回调注册（包括 @click：Badge 转发的内部 Button 点击以子组件 id 派发事件）
+                if let Some(event_name) = attr_name.strip_prefix('@') {
+                    if let AttrValue::String(handler) = attr_value {
+                        if event_name == "filter-method" {
+                            callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                        } else if let Some(event_type) = EventType::from_str(event_name) {
+                            callback_handlers.insert((component.id, event_type), handler.clone());
+                        }
+                    }
+                }
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
                     }
                 }
             }
 
             // 递归处理子组件
             if !component.children.is_empty() {
-                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers);
+                Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
             }
         }
     }

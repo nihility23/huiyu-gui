@@ -117,6 +117,8 @@ pub struct ZooModel {
     pub slider_fill_color: String,
     /// 动态滑块：手柄颜色
     pub slider_handle_color: String,
+    /// Badge 徽标计数（{{badge_count}} 绑定，点击 Badge 内的 Button 递增）
+    pub badge_count: String,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -182,6 +184,9 @@ impl ZooModel {
         self.slider_track_color = "#3a3a44".to_string();
         self.slider_fill_color = "#4caf7d".to_string();
         self.slider_handle_color = "#e0e0e0".to_string();
+
+        // 初始化 Badge 徽标计数（{{badge_count}} 绑定推送到 Badge.value）
+        self.badge_count = "0".to_string();
 
         debug!("[Zoo] Data initialized: {} options, {} list items, tree ready, {} table rows",
             self.options.len(), self.data.len(), self.table_data.len());
@@ -277,6 +282,16 @@ impl ZooModel {
     #[callback]
     async fn on_select_change(&mut self, _event: &Event) {
         debug!("[Zoo] Select option changed");
+    }
+
+    // ===== Badge 回调 =====
+    /// Badge 包裹的 Button 点击（事件经 Badge 内部转发链路冒泡：Button 按下 → Click(badge子件id) → 此回调）
+    /// 计数递增后 {{badge_count}} 绑定自动同步到 Badge.value，验证徽标动态更新
+    #[callback]
+    async fn on_badge_click(&mut self) {
+        let count: i64 = self.badge_count.parse().unwrap_or(0);
+        self.badge_count = (count + 1).to_string();
+        debug!("[Zoo] Badge button clicked, count = {}", self.badge_count);
     }
 
     // ===== List 点击回调 =====

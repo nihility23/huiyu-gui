@@ -377,6 +377,19 @@ impl ScrollView {
                 widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
+        } else if template.tag == "Badge" {
+            // Badge 包裹子组件（内容 + 右上角标记）：叶子分支的空 children 布局会导致
+            // Badge 工厂拿不到子布局、内容不渲染，故此处为其递归构造子布局树再创建
+            let layout = self.build_badge_layout(template, x, y, width, height);
+            if let Some(w) = crate::component::widget::widget_trait::create_widget(template, &layout, 1.0) {
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                    click_handler: None,
+                    x, y, width, height,
+                });
+            }
         } else {
             // 叶子组件：创建并缓存
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
@@ -396,6 +409,33 @@ impl ScrollView {
         }
 
         widgets
+    }
+
+    /// 为 Badge 递归构造布局子树（ScrollView 内部收集时使用）
+    /// 子组件 match_parent 时填满 Badge 区域，否则取 px 尺寸置于区域原点；
+    /// Badge 工厂按 (component.children, layout.children) zip 收集内部子组件
+    fn build_badge_layout(&self, component: &Component, x: f32, y: f32, width: f32, height: f32) -> huiyu_gui_ui::tree::locate::LayoutResult {
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        let mut child_layouts = Vec::new();
+        for child in &component.children {
+            let cw = if self.is_match_parent(child, "width") {
+                width
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(width)
+            };
+            let ch = if self.is_match_parent(child, "height") {
+                height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(height)
+            };
+            child_layouts.push(self.build_badge_layout(child, x, y, cw, ch));
+        }
+        LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x, y, width, height,
+            children: child_layouts,
+        }
     }
 
     /// 计算模板中所有叶子组件的布局位置
@@ -503,7 +543,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge"
         )
     }
 
@@ -871,6 +911,18 @@ impl ScrollView {
                     self.mark_child_dirty(&widget_ptr);
                     return Some(handler.unwrap_or_default());
                 }
+                // Badge：转发点击到内部子组件（如包裹的 Button），命中时以子组件
+                // component.id 冒泡 Click 事件——其 @click handler 已由
+                // register_badge_inner_bindings 按该 id 注册到 callback_handlers
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if let Some(child_id) = badge.handle_content_click(mx, adjusted_y) {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, child_id),
+                        );
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
                 // 内部 Select：点击切换展开，下拉 Overlay 由 ScrollView 冒泡给 registry 处理。
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     use crate::operation::clickable::Clickable;
@@ -993,6 +1045,12 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                        // 鼠标移出 Badge：清除其内部子组件（Button/Label）的 hover 态
+                        if badge.clear_content_interaction() {
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     }
                 }
             }
@@ -1038,6 +1096,12 @@ impl ScrollView {
                     tree.handle_mouse_move(mx, adjusted_y);
                     if was_hovered != tree.is_hovered() {
                         changed = true;
+                    }
+                } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    // 鼠标进入 Badge：转发 hover 到内部子组件（Button/Label）
+                    if badge.handle_content_mouse_move(mx, adjusted_y) {
+                        changed = true;
+                        self.mark_child_dirty(m);
                     }
                 }
             }
@@ -1153,7 +1217,64 @@ impl ScrollView {
                 }
             }
         }
+
+        // Badge 内部子组件（Button）的按下态复位：内部 Button 不在 cached_widgets 中，
+        // 只能由 Badge 转发释放；否则点击后按下视觉状态残留
+        let badges: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Badge")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        for wp in badges {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.handle_content_mouse_release() {
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                }
+            }
+        }
         any_released
+    }
+
+    /// 设置内部缓存子组件的属性并登记局部重绘
+    /// 供 registry.set_widget_attr 兜底：{{}} 绑定推送到 ScrollView 内部组件时使用。
+    /// 除一级缓存组件外，还穿透 Badge 查找其内部持有的子组件（二级）。
+    pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
+        if let Some(widget_ptr) = self.find_widget_by_id(widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                w.set_attr(attr_name, value);
+            }
+            self.mark_child_dirty(&widget_ptr);
+            return true;
+        }
+        // Badge 内部子组件不进一级缓存，需经 Badge 转发查找
+        let badges: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .filter(|c| c.tag == "Badge")
+                .map(|c| c.widget.clone())
+                .collect()
+        };
+        for wp in badges {
+            let hit = if let Ok(mut w) = wp.lock() {
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    badge.set_child_attr(widget_id, attr_name, value)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if hit {
+                self.mark_child_dirty(&wp);
+                return true;
+            }
+        }
+        false
     }
 
     /// 转发字符输入到内容组件（Input/TextArea 等）
@@ -1950,8 +2071,22 @@ impl Widget for ScrollView {
                         }
                         // 子组件自身会在其边界内完整重绘（含背景），故无需额外铺底；
                         // 直接用 clip 限制在其矩形内重绘即可（blit 已保留周边像素）。
-                        let clip_top = vy.max(self.y);
-                        let clip_bottom = (vy + ch).min(self.y + self.height);
+                        // 例外：Badge 的标记中心对齐组件右上角、向上/右溢出自身矩形，
+                        // 裁剪区需扩展至标记包围盒，否则增量重绘后徽标顶部被裁掉。
+                        let mut ox1 = cx;
+                        let mut oy1 = vy;
+                        let mut ox2 = cx + cw;
+                        let mut oy2 = vy + ch;
+                        if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
+                            if let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
+                                ox1 = ox1.min(bx);
+                                oy1 = oy1.min(by);
+                                ox2 = ox2.max(bx + bw);
+                                oy2 = oy2.max(by + bh);
+                            }
+                        }
+                        let clip_top = oy1.max(self.y);
+                        let clip_bottom = oy2.min(self.y + self.height);
                         let clip_h = (clip_bottom - clip_top).max(0.0);
                         if clip_h <= 0.0 {
                             continue;
@@ -1960,7 +2095,7 @@ impl Widget for ScrollView {
                         // 与 render_template_content 保持一致，否则 dirty 子组件
                         // 会画在内容空间坐标上（不随滚动移动）。
                         w.set_position(cx, vy);
-                        render.push_clip(cx as i32, clip_top as i32, cw as u32, clip_h as u32);
+                        render.push_clip(ox1 as i32, clip_top as i32, (ox2 - ox1) as u32, clip_h as u32);
                         w.render(render);
                         render.pop_clip();
                         w.set_position(cx, cy);

@@ -193,6 +193,105 @@ Window {
 
         }
 
+        # Row 6: Badge - wraps content, mark at top-right corner (Element style)
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 44px
+            Badge {
+                width: 60px
+                height: 36px
+                value: "3"
+                background-color: #1e1e23
+                Label {
+                    text: "Inbox"
+                    width: match_parent
+                    height: match_parent
+                    font-size: 14px
+                    color: #e0e0e0
+                    h-align: center
+                    v-align: center
+                }
+            }
+            Badge {
+                width: 76px
+                height: 36px
+                value: "128"
+                max: 99
+                background-color: #1e1e23
+                Label {
+                    text: "Messages"
+                    width: match_parent
+                    height: match_parent
+                    font-size: 14px
+                    color: #e0e0e0
+                    h-align: center
+                    v-align: center
+                }
+            }
+            Badge {
+                width: 52px
+                height: 36px
+                is-dot: true
+                background-color: #1e1e23
+                Label {
+                    text: "Todo"
+                    width: match_parent
+                    height: match_parent
+                    font-size: 14px
+                    color: #e0e0e0
+                    h-align: center
+                    v-align: center
+                }
+            }
+            Badge {
+                width: 52px
+                height: 36px
+                value: "5"
+                type: success
+                background-color: #1e1e23
+                Label {
+                    text: "Done"
+                    width: match_parent
+                    height: match_parent
+                    font-size: 14px
+                    color: #e0e0e0
+                    h-align: center
+                    v-align: center
+                }
+            }
+            Badge {
+                width: 52px
+                height: 36px
+                value: "12"
+                type: warning
+                background-color: #1e1e23
+                Label {
+                    text: "Alert"
+                    width: match_parent
+                    height: match_parent
+                    font-size: 14px
+                    color: #e0e0e0
+                    h-align: center
+                    v-align: center
+                }
+            }
+            # Badge wrapping an interactive Button: @click bubbles through Badge forwarding
+            Badge {
+                width: 96px
+                height: 36px
+                value: {{badge_count}}
+                type: primary
+                background-color: #1e1e23
+                Button {
+                    text: "Click +1"
+                    width: match_parent
+                    height: match_parent
+                    @click: "on_badge_click"
+                }
+            }
+        }
+
         # Horizontal Divider
         Divider {
             width: match_parent

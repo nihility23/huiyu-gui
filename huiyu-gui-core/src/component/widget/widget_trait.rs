@@ -407,6 +407,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::table::Table>().is_some()
                     || any.downcast_ref::<crate::component::widget::tab::TabControl>().is_some()
                     || any.downcast_ref::<crate::component::widget::scrollview::ScrollView>().is_some()
+                    || any.downcast_ref::<crate::component::widget::badge::Badge>().is_some()
                     || any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
                 {
@@ -440,6 +441,20 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget_ptr.lock() {
                 w.set_attr(attr_name, value);
                 self.dirty_widgets.insert(id);
+            }
+            return;
+        }
+        // 兜底：id 可能是 ScrollView 内部缓存组件（或其 Badge 子组件），
+        // 这些组件不在顶层 widgets 中，经 ScrollView 穿透设置并登记局部重绘
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.set_inner_widget_attr(id, attr_name, value) {
+                        // 内部子组件重绘由该 ScrollView 的渲染路径驱动，需把容器本身登记为脏
+                        self.dirty_widgets.insert(*sid);
+                        return;
+                    }
+                }
             }
         }
     }
@@ -1027,6 +1042,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // Badge: 清除内部子组件（Button/Label）的 hover 状态
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.clear_content_interaction() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
     }
@@ -1525,6 +1546,14 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        // Badge handling: 转发点击到内部子组件（如包裹的 Button），
+                        // 事件以子组件的 component.id 派发，callback_handlers 中按该 id 注册过 @click
+                        if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                            if let Some(child_id) = badge.handle_content_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Click, child_id));
+                            }
+                        }
                     }
                 }
             }
@@ -1615,6 +1644,12 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
                     if scroll.handle_mouse_release() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                // Badge: 复位内部子组件（Button）的按下态
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.handle_content_mouse_release() {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -2233,6 +2268,12 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
                     if scroll.handle_content_mouse_move(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                // Badge: 转发鼠标移动到内部子组件（Button/Label hover）
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -4750,10 +4791,67 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
         }
+        "Badge" => {
+            let mut badge = crate::component::widget::badge::Badge::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(value) = get_attr_string(component, "value") {
+                badge.value = value;
+            }
+            if let Some(max) = get_attr_float(component, "max") {
+                badge.max = Some(max as i64);
+            }
+            if let Some(is_dot) = get_attr_bool(component, "is-dot") {
+                badge.is_dot = is_dot;
+            }
+            if let Some(hidden) = get_attr_bool(component, "hidden") {
+                badge.hidden = hidden;
+            }
+            if let Some(badge_type) = get_attr_string(component, "type") {
+                badge.badge_type = badge_type;
+            }
+            if let Some(show_zero) = get_attr_bool(component, "show-zero") {
+                badge.show_zero = show_zero;
+            }
+            if let Some(color) = get_attr_color(component, "color") {
+                badge.color = Some(color);
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                badge.font_size = font_size;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                badge.background_color = Some(bg);
+            }
+
+            // 子组件由 Badge 内部创建并渲染（不进入 WidgetRegistry），
+            // 保证"先画内容、后画徽标标记"的 z-order；子树整体递归收集
+            let mut children = Vec::new();
+            for (child_component, child_layout) in component.children.iter().zip(layout.children.iter()) {
+                collect_badge_children(child_component, child_layout, dpi, &mut children);
+            }
+            badge.set_children(children);
+
+            tracing::debug!("Created Badge at ({}, {}) size ({}, {}), value={:?}, is_dot={}, children={}",
+                layout.x, layout.y, layout.width, layout.height, badge.value, badge.is_dot,
+                badge.content_count());
+            Some(Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)))
+        }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
         }
+    }
+}
+
+/// 递归收集 Badge 的子组件树（前序遍历），为每个子组件调用 create_widget
+/// 并以 (component.id, WidgetPtr) 形式缓存——Badge 渲染时按序绘制、事件转发时按 id 派发
+fn collect_badge_children(component: &Component, layout: &LayoutResult, dpi: f32, out: &mut Vec<(u64, WidgetPtr)>) {
+    if let Some(widget) = create_widget(component, layout, dpi) {
+        out.push((layout.id, widget));
+    }
+    for (child_component, child_layout) in component.children.iter().zip(layout.children.iter()) {
+        collect_badge_children(child_component, child_layout, dpi, out);
     }
 }
 

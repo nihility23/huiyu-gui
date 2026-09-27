@@ -38,6 +38,7 @@
 | [Collapse 折叠面板](collapse.md) | 折叠展开一组内容区 |
 | [Progress 进度条](progress.md) | 展示操作的进度 |
 | [Loading 加载中](loading.md) | 加载数据的占位指示器 |
+| [Badge 徽标](badge.md) | 内容右上角的数字 / 圆点标记 |
 
 ## 反馈与浮层
 
