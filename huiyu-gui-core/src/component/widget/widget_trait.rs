@@ -1468,6 +1468,8 @@ impl WidgetRegistry {
                                         events.push(event);
                                     }
                                 }
+                                // 收集内部 Slider 按下冒泡的 @change 等语义事件
+                                events.extend(scroll.take_pending_events());
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
                                 // （循环持有 self.widgets 借用，不能在此调用 self.register_overlay）
                                 for req in scroll.take_pending_overlay() {
@@ -1710,6 +1712,16 @@ impl WidgetRegistry {
                                     scroll_inner_unregs.push(sid);
                                 }
                             }
+                        } else {
+                            // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
+                            let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                            if inner_dragging {
+                                any_dragging = true;
+                                self.dirty_widgets.insert(drag_id);
+                                for (tid, val) in inputs {
+                                    events.push(Event::new(EventType::Input, tid).with_value(val));
+                                }
+                            }
                         }
                     }
                 }
@@ -1809,6 +1821,17 @@ impl WidgetRegistry {
                         for req in scroll.take_pending_overlay() {
                             if let crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) = req {
                                 scroll_inner_unregs.push(sid);
+                            }
+                        }
+                    } else {
+                        // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
+                        let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                        if inner_dragging {
+                            any_dragging = true;
+                            self.dirty_widgets.insert(*id);
+                            self.dragging_widget_id = Some(*id);
+                            for (tid, val) in inputs {
+                                events.push(Event::new(EventType::Input, tid).with_value(val));
                             }
                         }
                     }

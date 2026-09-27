@@ -150,6 +150,11 @@ pub struct ScrollView {
     /// 产生的 Overlay 注册/注销请求。由 registry 在派发点击后 drain 并应用到自身。
     pending_overlay: RefCell<Vec<InnerSelectOverlayReq>>,
 
+    /// 内部交互组件（如 Slider 按下）冒泡的语义事件（@change 等）。
+    /// 内部组件不在 registry 顶层 widgets 中，无法自行派发事件，
+    /// 由 registry 在派发点击后 drain 并合入事件队列。
+    pending_events: RefCell<Vec<crate::event::event::Event>>,
+
     /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress）。
     /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
     /// 由 ScrollView 自行持有引用并在每帧推进（见 tick_animations）。
@@ -212,6 +217,7 @@ impl ScrollView {
             interactive_widgets: RefCell::new(Vec::new()),
             needs_full_redraw: Cell::new(false),
             pending_overlay: RefCell::new(Vec::new()),
+            pending_events: RefCell::new(Vec::new()),
             anim_children: RefCell::new(Vec::new()),
             border_sig: RefCell::new(String::new()),
             scrollbar_sig: RefCell::new(String::new()),
@@ -797,6 +803,12 @@ impl ScrollView {
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     use crate::operation::clickable::Clickable;
                     if slider.handle_mouse_click(mx, adjusted_y) {
+                        // 与顶层 Slider 语义一致：按下定位时派发 @change（冒泡给 registry）
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                .with_value(slider.value),
+                        );
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
@@ -1033,6 +1045,56 @@ impl ScrollView {
 
         *self.hover_widget.borrow_mut() = matched.clone();
         changed
+    }
+
+    /// 处理内容区正在拖拽的 Slider/Splitter（由 registry 的 handle_mouse_drag 转发）。
+    ///
+    /// 返回 `(是否有组件在拖拽, [(内部组件 template_id, 新值)])`。内部 Slider 拖动时
+    /// 实时更新值、登记局部重绘，并把值变化以 (id, value) 冒泡给 registry 用于派发
+    /// `@input`（内部组件的 @event handler 以 component.id 注册，template_id 与之相等）。
+    /// 与 `handle_content_mouse_move` 不同：拖拽时鼠标可能移出容器 bounds，故不做 is_inside 早退。
+    pub fn handle_content_drag(&mut self, mx: f32, my: f32) -> (bool, Vec<(u64, f32)>) {
+        // 内容空间坐标：y 需加回滚动偏移；拖拽中不做 bounds 早退
+        let adjusted_y = my + self.scroll_offset;
+        let mut any_dragging = false;
+        let mut inputs: Vec<(u64, f32)> = Vec::new();
+        let drag_candidates = self.find_drag_candidates();
+        for widget_ptr in &drag_candidates {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        let old_ratio = splitter.split_ratio;
+                        splitter.handle_mouse_move(mx, adjusted_y);
+                        if (old_ratio - splitter.split_ratio).abs() > 0.001 {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                    if slider.is_dragging {
+                        any_dragging = true;
+                        use crate::operation::hoverable::Hoverable;
+                        let old_value = slider.value;
+                        slider.handle_mouse_move(mx, adjusted_y);
+                        // 值变化才登记重绘并冒泡 @input（避免无变化时空转重绘）
+                        if slider.value != old_value {
+                            let tid = self.template_id_of(widget_ptr);
+                            inputs.push((tid, slider.value));
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                }
+            }
+        }
+        (any_dragging, inputs)
+    }
+
+    /// 取出并清空内部组件冒泡的语义事件（供 registry 在派发点击后消费）
+    pub fn take_pending_events(&self) -> Vec<crate::event::event::Event> {
+        std::mem::take(&mut *self.pending_events.borrow_mut())
     }
 
     /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table）

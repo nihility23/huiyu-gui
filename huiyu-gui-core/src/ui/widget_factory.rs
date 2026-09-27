@@ -1413,7 +1413,7 @@ impl WidgetFactory {
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
                 if !component.children.is_empty() {
-                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
@@ -1467,12 +1467,15 @@ impl WidgetFactory {
 
     /// 递归注册 ScrollView 内部子组件的绑定信息
     /// ScrollView 的子组件由其内部模板延迟创建（CachedWidget），不走 WidgetRegistry，
-    /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标
+    /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
+    /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
+    /// callback_handlers，否则 ScrollView 冒泡的事件在 trigger_event_with_callback 中查不到 handler。
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
         options_bindings: &mut HashMap<String, u64>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
     ) {
         for component in components {
             // 跳过不需要处理的标签
@@ -1482,6 +1485,19 @@ impl WidgetFactory {
 
             // 注册绑定
             for (attr_name, attr_value) in &component.attributes {
+                // @event 回调注册（@click 除外——内部 Button 的 @click 已有 handler 名冒泡机制，
+                // 且冒泡事件的 widget_id 是 ScrollView 的 id，注册到内部 id 上反而不会被查到）
+                if let Some(event_name) = attr_name.strip_prefix('@') {
+                    if event_name != "click" {
+                        if let AttrValue::String(handler) = attr_value {
+                            if event_name == "filter-method" {
+                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                            } else if let Some(event_type) = EventType::from_str(event_name) {
+                                callback_handlers.insert((component.id, event_type), handler.clone());
+                            }
+                        }
+                    }
+                }
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
                         options_bindings.insert(field_name.clone(), component.id);
@@ -1494,7 +1510,7 @@ impl WidgetFactory {
 
             // 递归处理子组件
             if !component.children.is_empty() {
-                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers);
             }
         }
     }
