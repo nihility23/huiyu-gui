@@ -1064,6 +1064,11 @@ impl Tree {
         self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
     }
 
+    /// 重建（resize/reload）后恢复滚动位置：按新可见行数与高度下的可滚范围钳制。
+    pub fn restore_scroll_offset(&mut self, offset: f32) {
+        self.scroll_offset = offset.clamp(0.0, self.get_max_scroll_offset());
+    }
+
     // ========== 模板辅助方法（与 List 一致） ==========
 
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {

@@ -835,6 +835,9 @@ impl WidgetFactory {
             
             let select_states = widget_registry.get_all_select_states();
             let select_options = widget_registry.get_all_select_options();
+            // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
+            // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
+            let scroll_offsets = widget_registry.get_all_scroll_offsets();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -939,6 +942,10 @@ impl WidgetFactory {
                 widget_registry.set_table_data_from_items(*widget_id, restored);
                 tracing::debug!("RESTORE: widget={} restored {} Table items", widget_id, items.len());
             }
+
+            // 6. 最后恢复滚动偏移：必须在 List/Tree/Table 数据回填之后，
+            // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
+            widget_registry.restore_scroll_offsets(&scroll_offsets);
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
@@ -1082,6 +1089,33 @@ impl WidgetFactory {
             view_info.dpi = dpi;
             let mut reg = view_info.widget_registry.lock().unwrap();
             reg.set_window_size(width as f32, height as f32);
+        }
+    }
+
+    /// 把窗口新尺寸/DPI 写入**全局**视图注册表，并返回更新前的旧尺寸与组件模板。
+    ///
+    /// 必须经此路径写入全局：`get_view_registry()` 返回的是 `ViewRegistry` 的一次性
+    /// 克隆（内部 `VIEW_REGISTRY.read().clone()`），对克隆里 `window_width/height/dpi`
+    /// 的赋值会随克隆一起丢弃。若 resize 走克隆写入，紧随其后的
+    /// `build_widgets_for_view_sync` 会从全局读到旧宽度，并再次
+    /// `widget_registry.set_window_size(旧值)` 把正确值覆盖回去，表现为窗口最大化后
+    /// 滚动条仍停在旧窗口右边缘（外挂位置与视口脱节）；同时旧的 size_changed 判定
+    /// 永远拿全局旧值比较，还原窗口时会被误判为“尺寸未变”而完全不重建。
+    pub fn update_view_window_size(view_id: ViewId, width: u32, height: u32, dpi: f32) -> Option<(u32, u32, Vec<Component>)> {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = view_registry.get_mut(view_id) {
+            let old_width = view_info.window_width;
+            let old_height = view_info.window_height;
+            view_info.window_width = width;
+            view_info.window_height = height;
+            view_info.dpi = dpi;
+            {
+                let mut reg = view_info.widget_registry.lock().unwrap();
+                reg.set_window_size(width as f32, height as f32);
+            }
+            Some((old_width, old_height, view_info.components.clone()))
+        } else {
+            None
         }
     }
 

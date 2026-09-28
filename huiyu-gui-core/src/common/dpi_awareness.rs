@@ -1,0 +1,79 @@
+//! 进程 DPI 感知声明模块
+//!
+//! Windows 下若进程未显式声明 DPI 感知，系统会以「位图拉伸（DPI
+//! virtualization）」方式运行应用：应用按 96dpi 逻辑分辨率渲染，再由
+//! DWM 整体放大到物理屏幕。在 150%/200% 缩放屏上，这会让窗口（尤其
+//! 是最大化后铺满整屏时）的文字发虚、边缘模糊。
+//!
+//! winit 0.30 默认 `dpi_aware = false`，不会主动声明进程感知；本工程也
+//! 未附带 application manifest。因此必须在创建任何窗口/线程之前，主动把
+//! 进程声明为 Per-Monitor V2 感知。声明后 `GetDpiForWindow` 返回真实 DPI、
+//! winit 报告的 scale_factor 即为真实缩放（200% 屏为 2.0），渲染缓冲区按
+//! 物理像素构建、文字按物理字号光栅化，画面恢复原生清晰度。
+//!
+//! 声明时机至关重要：Windows 下「进程默认 DPI 上下文」只影响其之后新建的
+//! 线程，若在 tokio 工作线程 / winit 事件循环线程已创建之后才声明，那些线程
+//! 仍停留在 unaware 上下文，其窗口随之被系统虚拟化。故用 `#[ctor]` 在 CRT
+//! 启动阶段（main 之前、任何线程/窗口都不存在时）执行。非 Windows 平台为空实现。
+
+/// CRT 启动阶段自动声明 DPI 感知，确保先于 tokio 工作线程与 winit 事件循环线程创建。
+#[cfg(target_os = "windows")]
+#[ctor::ctor]
+fn init_dpi_aware_on_startup() {
+    set_process_dpi_aware();
+}
+
+/// 在 Windows 上声明进程为 Per-Monitor V2 DPI 感知；其他平台无操作。
+///
+/// 幂等：若感知上下文已被（如宿主程序的 manifest）设定，底层 API 会返回失败，
+/// 此时尊重既有设置、静默跳过即可。
+pub fn set_process_dpi_aware() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 的定义为 ((DPI_AWARENESS_CONTEXT)-4)，
+        // 其旧版回退 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE 为 -3。
+        const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: *mut c_void = -4isize as *mut c_void;
+        const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE: *mut c_void = -3isize as *mut c_void;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetProcessDPIAware() -> i32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryW(name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        }
+
+        unsafe {
+            // SetProcessDpiAwarenessContext 自 Win10 1703 起提供。为避免在更旧系统上因
+            // 符号缺失导致整个可执行文件加载失败，这里通过 LoadLibraryW + GetProcAddress
+            // 运行期解析（LoadLibraryW 可确保 user32 已映射，GetModuleHandleW 则可能返回
+            // NULL）；拿不到则逐级回退到 SetProcessDpiAwareness / SetProcessDPIAware。
+            let module_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+            let user32 = LoadLibraryW(module_name.as_ptr());
+            let ctx_name = b"SetProcessDpiAwarenessContext\0".as_ptr();
+            let addr = if user32.is_null() {
+                std::ptr::null_mut()
+            } else {
+                GetProcAddress(user32, ctx_name)
+            };
+
+            let mut declared = false;
+            if !addr.is_null() {
+                type SetCtx = unsafe extern "system" fn(*mut c_void) -> i32;
+                let set_ctx: SetCtx = std::mem::transmute(addr);
+                // 先试 Per-Monitor V2，失败再退回到旧的 Per-Monitor（V1）。
+                declared = set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0
+                    || set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE) != 0;
+            }
+
+            if !declared {
+                // 更旧的 Win10 之前的系统：至少声明 System DPI 感知，避免完全 unaware
+                // 的位图拉伸。若感知已被外部设定，此调用同样无害地返回 FALSE。
+                SetProcessDPIAware();
+            }
+        }
+    }
+}

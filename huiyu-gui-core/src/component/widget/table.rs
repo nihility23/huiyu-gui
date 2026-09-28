@@ -673,6 +673,11 @@ impl Table {
         self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
     }
 
+    /// 重建（resize/reload）后恢复垂直滚动位置：按新行高/行数与高度下的可滚范围钳制。
+    pub fn restore_scroll_offset(&mut self, offset: f32) {
+        self.scroll_offset_y = offset.clamp(0.0, self.get_max_scroll_offset_y());
+    }
+
     // ========== 排序 ==========
 
     /// 按指定列排序

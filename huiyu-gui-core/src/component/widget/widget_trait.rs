@@ -2605,6 +2605,8 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
+        // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
         // 收集 ScrollView 内部因滚动收起的 Select Overlay 注销请求：
         // 不能在循环内直接 self.unregister_overlay，否则与 self.widgets 借用冲突。
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
@@ -2627,21 +2629,28 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.scroll_by(-delta_y * 30.0);
+                    // 与 List/Tree 一致按光标矩形判定命中，否则滚轮落在窗口任意位置都会推动所有表格
+                    let (wx, wy) = (table.x, table.y);
+                    let (ww, wh) = (table.width, table.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        // scroll_by 语义为「正值=向上」，与 delta_y 同向，此前取反导致方向相反
+                        table.scroll_by(delta_y);
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     let (wx, wy) = (tab.x, tab.y + tab.tab_height);
                     let (ww, wh) = (tab.width, tab.height - tab.tab_height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        tab.handle_scroll(-delta_y * 30.0);
+                        tab.handle_scroll(-delta_y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
                     if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
-                        // 优先转发给内部可滚动组件，否则自身滚动
-                        scroll.handle_content_wheel(x, y, -delta_y * 30.0);
+                        // 优先转发给内部可滚动组件，否则自身滚动（handle_content_wheel 约定正值=向下）
+                        scroll.handle_content_wheel(x, y, -delta_y);
                         self.dirty_widgets.insert(*id);
                         // 采捕内部 Select 因滚动强制收起后冒泡的 Unregister 请求
                         for req in scroll.take_pending_overlay() {
@@ -2655,7 +2664,7 @@ impl WidgetRegistry {
                     let (wx, wy) = textarea.get_position();
                     let (ww, wh) = textarea.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        textarea.scroll_y = (textarea.scroll_y - delta_y * 30.0).max(0.0);
+                        textarea.scroll_y = (textarea.scroll_y - delta_y).max(0.0);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -3175,6 +3184,113 @@ impl WidgetRegistry {
         result
     }
 
+    /// 收集所有可滚动组件当前的滚动偏移（顶层与 ScrollView 内部子组件），供重建后恢复。
+    ///
+    /// 背景：窗口 resize/reload 会 `clear()` 整树重建，新实例的偏移归零，表现为最大化
+    /// 或最小化还原后内容跳回顶部。内部子组件不在顶层 widgets 中，必须经
+    /// `inner_widget_entries()` 递归收集（其内部还可能再嵌套 ScrollView）。
+    pub fn get_all_scroll_offsets(&self) -> Vec<(u64, f32)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                Self::collect_scroll_offsets(&**w, *id, &mut result);
+            }
+        }
+        result
+    }
+
+    /// 单组件滚动偏移收集（递归下钻 ScrollView 内部）
+    fn collect_scroll_offsets(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, f32)>) {
+        if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            if scroll.scroll_offset > 0.0 {
+                out.push((id, scroll.scroll_offset));
+            }
+            for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_scroll_offsets(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        let offset = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
+            list.scroll_offset
+        } else if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+            tree.scroll_offset
+        } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+            table.scroll_offset_y
+        } else {
+            0.0
+        };
+        if offset > 0.0 {
+            out.push((id, offset));
+        }
+    }
+
+    /// 重建后恢复各组件的滚动偏移。
+    ///
+    /// 必须在 List/Tree/Table 的数据恢复之后调用：这些组件的可滚范围由条目数与行高
+    /// 算出，若条目尚未回填则 max=0，钳制会把旧偏移直接压成 0（等于没恢复）。
+    pub fn restore_scroll_offsets(&mut self, offsets: &[(u64, f32)]) {
+        for (widget_id, offset) in offsets {
+            if *offset <= 0.0 {
+                continue;
+            }
+            self.apply_scroll_offset_by_id(*widget_id, *offset);
+        }
+    }
+
+    /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
+    /// （与 set_select_options 同模式）
+    fn apply_scroll_offset_by_id(&mut self, widget_id: u64, offset: f32) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if Self::apply_scroll_offset(&mut **w, offset) {
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset) {
+                                // 内部子组件不在脏区体系内，需整帧重绘才能体现偏移
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 按组件类型写回滚动偏移，各组件内部自行按新的可滚范围钳制
+    fn apply_scroll_offset(widget: &mut dyn Widget, offset: f32) -> bool {
+        if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+            scroll.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(list) = widget.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+            list.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(tree) = widget.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+            tree.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(table) = widget.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+            table.restore_scroll_offset(offset);
+            return true;
+        }
+        false
+    }
+
     pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)
@@ -3453,6 +3569,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             button.border_width = border_width;
             button.border_color = border_color;
             button.border_radius = border_radius.unwrap_or(0.0);
+
+            if let Some(bg) = get_attr_string(component, "background-color") {
+                button.bg_color = Some(bg);
+            }
+            if let Some(c) = get_attr_string(component, "color") {
+                button.text_color = Some(c);
+            }
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
@@ -3592,6 +3715,19 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 input.border_radius = border_radius;
+            }
+
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                input.background_color = Some(bg);
+            }
+            if let Some(fg) = get_attr_color(component, "color") {
+                input.foreground_color = fg;
+            }
+            if let Some(pc) = get_attr_color(component, "placeholder-font-color") {
+                input.placeholder_color = pc;
+            }
+            if let Some(pfs) = get_attr_float(component, "placeholder-font-size") {
+                input.placeholder_font_size = pfs;
             }
             
             if !component.hover_attributes.is_empty() {
@@ -4313,6 +4449,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             checkbox.border_color = border_color;
             checkbox.border_radius = border_radius.unwrap_or(0.0);
             checkbox.is_disabled = disabled;
+            if let Some(c) = get_attr_string(component, "color") {
+                checkbox.color = Some(c);
+            }
             
             tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, disabled={}, border_width={:?}, border_radius={}",
                 text, checked, font_size, size_str, disabled, border_width, checkbox.border_radius);

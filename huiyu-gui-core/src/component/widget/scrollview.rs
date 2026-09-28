@@ -596,6 +596,20 @@ impl ScrollView {
         Some((scrollbar_x, thumb_y, thumb_h, track_h))
     }
 
+    /// 重建（resize/reload）后恢复滚动位置。
+    ///
+    /// 必须先 prepare_layout()：新建实例的 content_total_height 还没算过（为 0），
+    /// 直接走 set_scroll_offset 会被 max_scroll=0 钳成 0，表现为窗口最大化/最小化
+    /// 还原后内容弹回顶部。prepare_layout 按新尺寸算出总高后，set_scroll_offset
+    /// 再把旧偏移收紧到新范围（窗口变高时可滚范围变小，越界部分自动截掉）。
+    pub fn restore_scroll_offset(&mut self, offset: f32) {
+        if offset <= 0.0 {
+            return;
+        }
+        self.prepare_layout();
+        self.set_scroll_offset(offset);
+    }
+
     /// 设置滚动偏移：钳制到 [0, max_scroll] 并吸附到物理像素网格。
     /// 仅取整到「逻辑整数」在分数 DPI（scale=1.25/1.5）下仍不够：blit_scroll 平移量
     /// `pdy = (dy * scale) as i32` 会截断，而子组件按 `(y - offset) * scale` 精确绘制，
@@ -689,21 +703,24 @@ impl ScrollView {
             }).map(|c| c.widget.clone())
         };
         if let Some(widget_ptr) = matched {
+            // 入参 delta 约定「正值=向下滚」，而 List/Tree/Table 的 scroll_by 约定「正值=向上」
+            // （TextArea 的 scroll_y 随正值增大），故转发时需取反，否则内部组件滚轮方向相反。
+            let up_delta = -delta;
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    list.scroll_by(delta);
+                    list.scroll_by(up_delta);
                     return true;
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    tree.scroll_by(delta);
+                    tree.scroll_by(up_delta);
                     return true;
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.scroll_by(delta);
+                    table.scroll_by(up_delta);
                     return true;
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    textarea.scroll_y = (textarea.scroll_y - delta).max(0.0);
+                    textarea.scroll_y = (textarea.scroll_y + delta).max(0.0);
                     return true;
                 }
             }
