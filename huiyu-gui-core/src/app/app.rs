@@ -1208,6 +1208,17 @@ impl ApplicationHandler<UserEvent> for Application {
             // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
             if window_def.config.visible {
                 arc_win.set_visible(true);
+                // 关键修复：上面那次 draw() 是在窗口尚不可见时提交的，而对未映射
+                // 窗口的 present 不会被 Windows 合成器保留；窗口真正显示后画面会停留在
+                // 白屏（尤其无脏区来源的静态视图，如纯展示型登录页，直到用户手动 resize 才刷新）。
+                // 置位 needs_full_redraw 并主动请求重绘，让“可见且映射完成后” OS 派发的
+                // RedrawRequested 走一次全量 draw()（resize_surface→full_damage→整幅提交），
+                // 从而可靠地把首帧刷到屏幕上。
+                {
+                    let mut win_guard = win.lock().unwrap();
+                    win_guard.needs_full_redraw = true;
+                }
+                arc_win.request_redraw();
             }
             
             if let Some(sender) = &self.ui_sender {
