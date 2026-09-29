@@ -11,6 +11,7 @@
 mod view;
 
 use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::theme::{set_theme_by_type, ThemeType};
 
 /// 应用程序主函数
 /// 
@@ -26,6 +27,9 @@ fn main() {
     tracing::debug!("Starting Huiyu GUI Example");
     
     let app = Application::new();
-    app.set_start_view("zoo");
+    // 示例界面均为浅色设计，切换到浅色主题，避免 Input/Select/TextArea/滚动条
+    // 沿用默认深灰主题而呈现为深色/近黑（如 Select 下拉面板、ScrollView 滚动条）。
+    set_theme_by_type(ThemeType::Light);
+    app.set_start_view("examples_home");
     app.run();
 }

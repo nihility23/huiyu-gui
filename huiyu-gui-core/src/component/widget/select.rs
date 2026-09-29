@@ -84,11 +84,20 @@ pub struct Select {
     pub filtered_indices: Vec<usize>,
     /// 过滤输入框中的光标位置（字符索引）
     pub filter_cursor: usize,
+    /// 下拉弹出面板的滚动偏移（逻辑像素）。选项数超过可见行数上限时，
+    /// 列表被钳制到固定高度，超出部分通过此偏移滚动查看（滚轮/滚动条）。
+    pub dropdown_scroll: f32,
+    /// 与 overlay render_fn 共享的滚动偏移（存储 偏移×100 的整数，保留亚像素）。
+    /// 共享使滚动时无需重注册 overlay：render_fn 每帧读取最新值即可。
+    dropdown_scroll_shared: Arc<AtomicI32>,
 }
 
 impl Select {
     const FONT_SIZE: f32 = 12.0;
     const VERTICAL_PADDING: f32 = 10.0;
+    /// 下拉弹出面板最多同时显示的选项行数，超出则钳制高度并启用内部滚动，
+    /// 避免选项过多时弹出面板过长（溢出窗口/滚动产生残影黑条）。
+    const MAX_DROPDOWN_ROWS: usize = 8;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -115,6 +124,8 @@ impl Select {
             filter_method: None,
             filtered_indices: Vec::new(),
             filter_cursor: 0,
+            dropdown_scroll: 0.0,
+            dropdown_scroll_shared: Arc::new(AtomicI32::new(0)),
         }
     }
 
@@ -126,6 +137,71 @@ impl Select {
     /// 下拉选项高度：主体高度的80%
     pub fn dropdown_item_height(&self) -> f32 {
         self.wrap_content_height() * 0.8
+    }
+
+    /// 下拉列表全部选项展开后的完整高度（未钳制）。
+    pub fn dropdown_full_height(&self) -> f32 {
+        (self.visible_option_count() as f32) * self.dropdown_item_height()
+    }
+
+    /// 下拉列表实际可见高度：完整高度与行数上限钳制后的较小值。
+    pub fn dropdown_visible_height(&self) -> f32 {
+        let cap = (Self::MAX_DROPDOWN_ROWS as f32) * self.dropdown_item_height();
+        self.dropdown_full_height().min(cap)
+    }
+
+    /// 下拉列表最大可滚动偏移（完整高度减去可见高度）。
+    pub fn dropdown_scroll_max(&self) -> f32 {
+        (self.dropdown_full_height() - self.dropdown_visible_height()).max(0.0)
+    }
+
+    /// 把当前 dropdown_scroll 夹到 [0, max] 并同步到共享原子（供 render_fn 读取）。
+    pub fn clamp_dropdown_scroll(&mut self) {
+        let max = self.dropdown_scroll_max();
+        self.dropdown_scroll = self.dropdown_scroll.clamp(0.0, max);
+        self.dropdown_scroll_shared.store(
+            (self.dropdown_scroll * 100.0) as i32,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// 滚动下拉列表：delta>0 向下（查看更靠后的选项）。返回是否发生位移。
+    pub fn scroll_dropdown_by(&mut self, delta: f32) -> bool {
+        let max = self.dropdown_scroll_max();
+        if max <= 0.0 {
+            if self.dropdown_scroll != 0.0 {
+                self.dropdown_scroll = 0.0;
+                self.dropdown_scroll_shared.store(0, Ordering::Relaxed);
+            }
+            return false;
+        }
+        let before = self.dropdown_scroll;
+        self.dropdown_scroll = (self.dropdown_scroll + delta).clamp(0.0, max);
+        self.dropdown_scroll_shared.store(
+            (self.dropdown_scroll * 100.0) as i32,
+            Ordering::Relaxed,
+        );
+        (self.dropdown_scroll - before).abs() > 0.01
+    }
+
+    /// 滚动使当前选中项进入可见区域（展开时调用）。
+    pub fn scroll_dropdown_to_selected(&mut self) {
+        let item_h = self.dropdown_item_height();
+        let vis_h = self.dropdown_visible_height();
+        // 选中项在 filtered_indices 中的显示序号
+        let display_idx = self.filtered_indices.iter()
+            .position(|&i| i == self.selected_index)
+            .unwrap_or(0) as f32;
+        let item_top = display_idx * item_h;
+        let item_bottom = item_top + item_h;
+        let mut scroll = self.dropdown_scroll;
+        if item_top < scroll {
+            scroll = item_top;
+        } else if item_bottom > scroll + vis_h {
+            scroll = item_bottom - vis_h;
+        }
+        self.dropdown_scroll = scroll;
+        self.clamp_dropdown_scroll();
     }
 
     pub fn add_option(&mut self, label: &str, value: &str) {
@@ -234,6 +310,8 @@ impl Select {
         self.filter_text.clear();
         self.filter_cursor = 0;
         self.update_filtered_indices();
+        self.dropdown_scroll = 0.0;
+        self.dropdown_scroll_shared.store(0, Ordering::Relaxed);
     }
 }
 
@@ -254,6 +332,8 @@ impl Clickable for Select {
             // 展开时初始化过滤状态（确保 filtered_indices 被填充）
             if !was_expanded && self.is_expanded {
                 self.reset_filter_state();
+                // 让当前选中项可见（选项过多时列表被钳制+滚动）
+                self.scroll_dropdown_to_selected();
             }
             tracing::debug!("Select toggled: is_expanded={}, options_count={}", self.is_expanded, self.options.len());
             return true;
@@ -263,11 +343,14 @@ impl Clickable for Select {
             let item_h = self.dropdown_item_height();
             let list_y = self.y + display_h;
             let visible_count = self.visible_option_count();
-            let list_height = (visible_count as f32) * item_h;
+            // 钳制后的可见高度：命中判定不得超出该范围，否则点击到窗口内
+            // 面板外的空白会被误判为选项。
+            let list_height = self.dropdown_visible_height();
+            let scroll = self.dropdown_scroll;
 
             if mx >= self.x && mx <= self.x + self.width
                 && my >= list_y && my <= list_y + list_height {
-                let clicked_display_index = ((my - list_y) / item_h) as usize;
+                let clicked_display_index = ((my - list_y + scroll) / item_h) as usize;
                 if clicked_display_index < visible_count {
                     // 通过 filtered_indices 映射回原始索引
                     self.selected_index = self.filtered_indices[clicked_display_index];
@@ -306,7 +389,8 @@ impl Hoverable for Select {
         let item_h = self.dropdown_item_height();
         let list_y = self.y + display_h;
         let visible_count = self.visible_option_count();
-        let list_height = (visible_count as f32) * item_h;
+        let list_height = self.dropdown_visible_height();
+        let scroll = self.dropdown_scroll;
 
         // 更新主体 hover 状态
         self.is_hovered = in_main || (self.is_expanded && {
@@ -321,7 +405,7 @@ impl Hoverable for Select {
 
         if mx >= self.x && mx <= self.x + self.width
             && my >= list_y && my <= list_y + list_height {
-            let hovered_display_idx = ((my - list_y) / item_h) as usize;
+            let hovered_display_idx = ((my - list_y + scroll) / item_h) as usize;
             if hovered_display_idx < visible_count {
                 // 通过 filtered_indices 映射回原始索引
                 self.set_hovered_index(Some(self.filtered_indices[hovered_display_idx]));
@@ -635,22 +719,23 @@ impl Select {
     /// hovered_index 通过 Arc<AtomicI32> 共享，hover 变化时无需重新注册 overlay
     pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
         let display_h = self.wrap_content_height();
-        let item_h = self.dropdown_item_height();
-        let visible_count = self.visible_option_count();
-        let list_height = (visible_count as f32) * item_h;
+        // 钳制后的可见高度：选项超过 MAX_DROPDOWN_ROWS 时列表固定高度 + 内部滚动，
+        // 不再无限拉长（溢出窗口/滚动残影 → 黑条）。
+        let list_height = self.dropdown_visible_height();
         // 屏幕坐标：overlay 由 registry 以屏幕坐标渲染/命中，故 y 需减去滚动偏移。
         // 顶层 Select scroll_offset=0，行为与之前一致。
         let screen_y = self.y - self.scroll_offset;
-        // bounds 包含主体区域和下拉列表区域，确保点击主体时也能被 overlay 检测到
+        // bounds 包含主体区域和（钳制后的）下拉列表区域，确保点击主体时也能被 overlay 检测到
         let bounds = (self.x, screen_y, self.width, display_h + list_height);
 
-        // 渲染回调：克隆 Select 的渲染所需数据（hovered_index 通过共享原子读取，无需重新注册）
+        // 渲染回调：克隆 Select 的渲染所需数据（hovered_index / dropdown_scroll 通过共享原子读取，无需重新注册）
         let x = self.x;
         let y = screen_y;
         let width = self.width;
         let options = self.options.clone();
         let selected_index = self.selected_index;
         let hovered_index_shared = Arc::clone(&self.hovered_index_shared);
+        let dropdown_scroll_shared = Arc::clone(&self.dropdown_scroll_shared);
         let font_size = self.font_size;
         let is_expanded = self.is_expanded;
         let filtered_indices = self.filtered_indices.clone();
@@ -665,7 +750,14 @@ impl Select {
                 let display_h = font_size + Self::VERTICAL_PADDING * 2.0;
                 let item_h_val = display_h * 0.8;
                 let list_y = y + display_h;
-                let list_height = (filtered_indices.len() as f32) * item_h_val;
+                let count = filtered_indices.len();
+                let full_height = (count as f32) * item_h_val;
+                let cap = (Self::MAX_DROPDOWN_ROWS as f32) * item_h_val;
+                let vis_h = full_height.min(cap);
+                let scroll_max = (full_height - vis_h).max(0.0);
+                // 从共享原子读取当前下拉滚动偏移（存储值 = 偏移×100）
+                let scroll = (dropdown_scroll_shared.load(Ordering::Relaxed) as f32 / 100.0)
+                    .clamp(0.0, scroll_max);
 
                 // 从共享原子读取当前 hovered_index
                 let hovered_index = {
@@ -676,23 +768,28 @@ impl Select {
                 // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
                 let border_color = theme.border_color;
                 let border_width = 1.0;
-                let outer_rect = Rectangle::new(x as i32, list_y as i32, width as i32, list_height as i32);
+                let outer_rect = Rectangle::new(x as i32, list_y as i32, width as i32, vis_h as i32);
                 let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
 
                 let inner_x = x + border_width;
                 let inner_y = list_y + border_width;
                 let inner_w = width - 2.0 * border_width;
-                let inner_h = list_height - 2.0 * border_width;
+                let inner_h = vis_h - 2.0 * border_width;
                 if inner_w > 0.0 && inner_h > 0.0 {
                     let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
                     let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
                 }
 
-                // 选项列表 - 使用 filtered_indices 映射
+                // 选项列表 - 裁剪到可见高度，超出部分随 scroll 位移，仅绘制可见范围内的项
+                render.push_clip(x as i32, list_y as i32, width as u32, vis_h as u32);
                 for (display_idx, &orig_idx) in filtered_indices.iter().enumerate() {
-                    let option_y = list_y + (display_idx as f32) * item_h_val;
+                    let option_y = list_y + (display_idx as f32) * item_h_val - scroll;
+                    // 跳过完全不在可见窗口内的项（上下各留一行余量）
+                    if option_y + item_h_val < list_y || option_y > list_y + vis_h {
+                        continue;
+                    }
                     let option = &options[orig_idx];
 
                     if Some(orig_idx) == hovered_index || orig_idx == selected_index {
@@ -709,23 +806,34 @@ impl Select {
                     let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
                     render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
                 }
+                render.pop_clip();
+
+                // 滚动条：仅当内容超过可见高度时绘制（提示可滚动，与主题浅色滚动条一致）
+                if scroll_max > 0.0 {
+                    let sb_w = 6.0;
+                    let sb_x = x + width - sb_w - 2.0;
+                    let track_h = vis_h;
+                    let thumb_h = (track_h * (vis_h / full_height)).max(16.0);
+                    let thumb_y = list_y + (scroll / scroll_max) * (track_h - thumb_h);
+                    let thumb = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w as i32, thumb_h as i32);
+                    let thumb_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(thumb, thumb_attr)));
+                }
             });
 
         // 点击检测回调
         let click_x = self.x;
         let click_y = self.y - self.scroll_offset;
         let click_width = self.width;
-        let click_visible_count = visible_count;
         let click_display_h = display_h;
-        let click_item_h = item_h;
+        let click_list_h = list_height;
 
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
-                // 检测主体区域和下拉列表区域
+                // 检测主体区域和（钳制后的）下拉列表区域
                 let list_y = click_y + click_display_h;
-                let list_height = (click_visible_count as f32) * click_item_h;
                 mx >= click_x && mx <= click_x + click_width
-                    && my >= click_y && my <= list_y + list_height
+                    && my >= click_y && my <= list_y + click_list_h
             });
 
         crate::component::widget::widget_trait::OverlayEntry {

@@ -12,6 +12,7 @@
 | [Border 边框](border.md) | 边框与圆角样式说明 |
 | [Color 色彩](color.md) | 框架内置主题色 |
 | [Container 布局容器](container.md) | 用于布局的容器组件（HLayout / VLayout / BoxLayout） |
+| [Layout 布局框架](layout.md) | 内部布局类型体系（LinearLayout / GridLayout / LayoutBase 等） |
 | [ScrollView 滚动容器](scrollview.md) | 内容超出可视区域时滚动显示 |
 
 ## 表单

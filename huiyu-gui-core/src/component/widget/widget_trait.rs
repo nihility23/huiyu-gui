@@ -551,6 +551,29 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找当前展开的 DatePicker（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_date_picker(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dp) = w.as_any().downcast_ref::<crate::component::widget::date_picker::DatePicker>() {
+                    if dp.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dp) = w.as_any().downcast_ref::<crate::component::widget::date_picker::DatePicker>() {
+                    if dp.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 标记 overlay 层需要重绘（不触发基础层重绘）
     pub fn mark_overlay_dirty(&mut self) {
         self.overlay_dirty = true;
@@ -1130,7 +1153,7 @@ impl WidgetRegistry {
                         use crate::operation::clickable::Clickable;
                         select.handle_mouse_click(x, y + so);
                         self.dirty_widgets.insert(hit_source_id);
-
+                    
                         if was_expanded && !select.is_expanded {
                             // Select 收起，注销 Overlay
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
@@ -1141,6 +1164,38 @@ impl WidgetRegistry {
                         }
                         // Select 仍在展开状态时无需重新注册 overlay
                         // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
+                    }
+                    // DatePicker：日历面板展开时，面板/输入框上的点击都经 Overlay 命中回到这里。
+                    // 屏幕坐标换算为内容坐标（内部 DatePicker 需加回滚动偏移）
+                    if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                        let so = datepicker.scroll_offset;
+                        let action = datepicker.handle_click(x, y + so, hit_source_id);
+                        self.dirty_widgets.insert(hit_source_id);
+                        match action {
+                            crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                                if let Some(e) = entry {
+                                    overlay_action = Some(OverlayAction::Register(e));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                // 注销内部源组件映射（与 Select 收起路径一致）
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                                // 内部 DatePicker 不在顶层 widgets 中，overlay 移除后的增量渲染
+                                // (render_dirty_widgets_only) 无法重绘其输入框，需全量重绘以刷新选中日期文本
+                                self.needs_full_render = true;
+                                if let Some(date_str) = datepicker.get_selected_date() {
+                                    events.push(Event::new(EventType::Change, hit_source_id).with_value(date_str));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                                // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                                if let Some(e) = entry {
+                                    overlay_action = Some(OverlayAction::Register(e));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                        }
                     }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
@@ -1230,6 +1285,50 @@ impl WidgetRegistry {
             return events;
         }
 
+        // 2.5 检查是否有展开的 DatePicker（含内部），点击非 Overlay 区域时收起日历面板
+        let expanded_dp = self.find_expanded_date_picker();
+        if let Some((dp_id, widget)) = expanded_dp {
+            let mut overlay_action: Option<OverlayAction> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    // 屏幕坐标换算为内容坐标（内部 DatePicker 需加回滚动偏移）
+                    let so = datepicker.scroll_offset;
+                    let action = datepicker.handle_click(x, y + so, dp_id);
+                    self.dirty_widgets.insert(dp_id);
+                    match action {
+                        crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                overlay_action = Some(OverlayAction::Register(e));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                            overlay_action = Some(OverlayAction::Unregister(dp_id));
+                            // 注销内部源组件映射（与 Select 收起路径一致）
+                            self.overlay_inner_sources.remove(&dp_id);
+                            // 内部 DatePicker 需全量重绘以刷新输入框（见 Overlay 命中路径同处说明）
+                            self.needs_full_render = true;
+                            if let Some(date_str) = datepicker.get_selected_date() {
+                                events.push(Event::new(EventType::Change, dp_id).with_value(date_str));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                            // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                            if let Some(e) = entry {
+                                overlay_action = Some(OverlayAction::Register(e));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                    }
+                }
+            }
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
+            return events;
+        }
+
         // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
         if click_in_overlay_bounds {
             return events;
@@ -1310,12 +1409,30 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(carousel.current_index as f64));
                             }
                         }
+                        // DatePicker：点击输入框弹出/收起日历面板（Overlay），
+                        // 选中日期后收起并派发 @change（面板内交互在 Overlay 命中路径处理）
                         if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                            if datepicker.handle_click(x, y) {
-                                self.dirty_widgets.insert(*id);
-                                if let Some(date_str) = datepicker.get_selected_date() {
-                                    events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                            let action = datepicker.handle_click(x, y, *id);
+                            self.dirty_widgets.insert(*id);
+                            match action {
+                                crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                                    if let Some(e) = entry {
+                                        overlay_actions.push(OverlayAction::Register(e));
+                                    }
                                 }
+                                crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    if let Some(date_str) = datepicker.get_selected_date() {
+                                        events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                                    }
+                                }
+                                crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                                    // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                                    if let Some(e) = entry {
+                                        overlay_actions.push(OverlayAction::Register(e));
+                                    }
+                                }
+                                crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                             }
                         }
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
@@ -1987,6 +2104,21 @@ impl WidgetRegistry {
                 }
             }
 
+            // 展开的 DatePicker 面板 hover（单元格/月份按钮变化只重绘 Overlay 层）
+            if let Some((dp_id, widget)) = self.find_expanded_date_picker() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                        let (base_changed, panel_changed) = datepicker.handle_mouse_move(x, y);
+                        if base_changed {
+                            self.dirty_widgets.insert(dp_id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
             // 鼠标在 overlay 区域内，清除所有基础层组件的 hover 状态
             for (id, widget) in self.widgets.iter() {
                 let mut need_dirty = false;
@@ -2150,8 +2282,12 @@ impl WidgetRegistry {
                 }
 
                 if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                    if datepicker.handle_mouse_move(x, y) {
+                    let (base_changed, panel_changed) = datepicker.handle_mouse_move(x, y);
+                    if base_changed {
                         self.dirty_widgets.insert(*id);
+                    }
+                    if panel_changed {
+                        self.overlay_dirty = true;
                     }
                 }
 
@@ -2315,17 +2451,22 @@ impl WidgetRegistry {
             }
         }
 
+        // 是否存在展开的 filterable Select（决定是否需要跳过 Input/TextArea 的键盘处理）。
+        // 必须在下面的遍历循环之前一次性计算：循环体持有某个 widget 的锁后再遍历并 lock
+        // 同一批 widgets，会对同一个非重入 std::sync::Mutex 二次加锁 → 自死锁
+        // （表现为在输入框里打字时界面卡死）。
+        let has_filterable_select = self.widgets.values().any(|ptr| {
+            if let Ok(ww) = ptr.lock() {
+                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    return s.is_expanded && s.is_filterable;
+                }
+            }
+            false
+        });
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
-                let has_filterable_select = self.widgets.values().any(|ptr| {
-                    if let Ok(ww) = ptr.lock() {
-                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                            return s.is_expanded && s.is_filterable;
-                        }
-                    }
-                    false
-                });
                 if has_filterable_select {
                     continue;
                 }
@@ -2476,17 +2617,19 @@ impl WidgetRegistry {
             }
         }
 
+        // 同上：必须在遍历循环之前一次性计算，避免循环体持锁时对同一 Mutex 二次加锁自死锁。
+        let has_filterable_select = self.widgets.values().any(|ptr| {
+            if let Ok(ww) = ptr.lock() {
+                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    return s.is_expanded && s.is_filterable;
+                }
+            }
+            false
+        });
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
-                let has_filterable_select = self.widgets.values().any(|ptr| {
-                    if let Ok(ww) = ptr.lock() {
-                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                            return s.is_expanded && s.is_filterable;
-                        }
-                    }
-                    false
-                });
                 if has_filterable_select {
                     continue;
                 }
@@ -2605,6 +2748,43 @@ impl WidgetRegistry {
     }
 
     pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
+        // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
+
+        // 最高优先级：若存在展开的 Select 且光标落在其下拉面板上，滚轮只滚动面板本身，
+        // 绝不穿透到父级 ScrollView——否则面板（屏幕坐标快照）与其宿主 Select（随父滚动位移）
+        // 会错位，露出未重绘的黑条。面板经共享原子读取偏移，重绘走 overlay-dirty 路径。
+        if let Some((sid, widget)) = self.find_expanded_select() {
+            let hit = {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        // 屏幕坐标 -> 内容坐标（内部 Select 需加回父滚动偏移）
+                        let cy = y + select.scroll_offset;
+                        let display_h = select.wrap_content_height();
+                        let list_y = select.y + display_h;
+                        let list_h = select.dropdown_visible_height();
+                        let in_list = x >= select.x && x <= select.x + select.width
+                            && cy >= list_y && cy <= list_y + list_h;
+                        if in_list && select.dropdown_scroll_max() > 0.0 {
+                            select.scroll_dropdown_by(-delta_y);
+                            Some(sid)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(id) = hit {
+                self.mark_overlay_dirty();
+                self.dirty_widgets.insert(id);
+                return;
+            }
+        }
+
         // 收集 ScrollView 内部因滚动收起的 Select Overlay 注销请求：
         // 不能在循环内直接 self.unregister_overlay，否则与 self.widgets 借用冲突。
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
@@ -2627,21 +2807,28 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.scroll_by(-delta_y * 30.0);
+                    // 与 List/Tree 一致按光标矩形判定命中，否则滚轮落在窗口任意位置都会推动所有表格
+                    let (wx, wy) = (table.x, table.y);
+                    let (ww, wh) = (table.width, table.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        // scroll_by 语义为「正值=向上」，与 delta_y 同向，此前取反导致方向相反
+                        table.scroll_by(delta_y);
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     let (wx, wy) = (tab.x, tab.y + tab.tab_height);
                     let (ww, wh) = (tab.width, tab.height - tab.tab_height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        tab.handle_scroll(-delta_y * 30.0);
+                        tab.handle_scroll(-delta_y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
                     if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
-                        // 优先转发给内部可滚动组件，否则自身滚动
-                        scroll.handle_content_wheel(x, y, -delta_y * 30.0);
+                        // 优先转发给内部可滚动组件，否则自身滚动（handle_content_wheel 约定正值=向下）
+                        scroll.handle_content_wheel(x, y, -delta_y);
                         self.dirty_widgets.insert(*id);
                         // 采捕内部 Select 因滚动强制收起后冒泡的 Unregister 请求
                         for req in scroll.take_pending_overlay() {
@@ -2655,7 +2842,7 @@ impl WidgetRegistry {
                     let (wx, wy) = textarea.get_position();
                     let (ww, wh) = textarea.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        textarea.scroll_y = (textarea.scroll_y - delta_y * 30.0).max(0.0);
+                        textarea.scroll_y = (textarea.scroll_y - delta_y).max(0.0);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -3175,6 +3362,113 @@ impl WidgetRegistry {
         result
     }
 
+    /// 收集所有可滚动组件当前的滚动偏移（顶层与 ScrollView 内部子组件），供重建后恢复。
+    ///
+    /// 背景：窗口 resize/reload 会 `clear()` 整树重建，新实例的偏移归零，表现为最大化
+    /// 或最小化还原后内容跳回顶部。内部子组件不在顶层 widgets 中，必须经
+    /// `inner_widget_entries()` 递归收集（其内部还可能再嵌套 ScrollView）。
+    pub fn get_all_scroll_offsets(&self) -> Vec<(u64, f32)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                Self::collect_scroll_offsets(&**w, *id, &mut result);
+            }
+        }
+        result
+    }
+
+    /// 单组件滚动偏移收集（递归下钻 ScrollView 内部）
+    fn collect_scroll_offsets(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, f32)>) {
+        if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            if scroll.scroll_offset > 0.0 {
+                out.push((id, scroll.scroll_offset));
+            }
+            for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_scroll_offsets(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        let offset = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
+            list.scroll_offset
+        } else if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+            tree.scroll_offset
+        } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+            table.scroll_offset_y
+        } else {
+            0.0
+        };
+        if offset > 0.0 {
+            out.push((id, offset));
+        }
+    }
+
+    /// 重建后恢复各组件的滚动偏移。
+    ///
+    /// 必须在 List/Tree/Table 的数据恢复之后调用：这些组件的可滚范围由条目数与行高
+    /// 算出，若条目尚未回填则 max=0，钳制会把旧偏移直接压成 0（等于没恢复）。
+    pub fn restore_scroll_offsets(&mut self, offsets: &[(u64, f32)]) {
+        for (widget_id, offset) in offsets {
+            if *offset <= 0.0 {
+                continue;
+            }
+            self.apply_scroll_offset_by_id(*widget_id, *offset);
+        }
+    }
+
+    /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
+    /// （与 set_select_options 同模式）
+    fn apply_scroll_offset_by_id(&mut self, widget_id: u64, offset: f32) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if Self::apply_scroll_offset(&mut **w, offset) {
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset) {
+                                // 内部子组件不在脏区体系内，需整帧重绘才能体现偏移
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 按组件类型写回滚动偏移，各组件内部自行按新的可滚范围钳制
+    fn apply_scroll_offset(widget: &mut dyn Widget, offset: f32) -> bool {
+        if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+            scroll.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(list) = widget.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+            list.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(tree) = widget.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+            tree.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(table) = widget.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+            table.restore_scroll_offset(offset);
+            return true;
+        }
+        false
+    }
+
     pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)
@@ -3453,6 +3747,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             button.border_width = border_width;
             button.border_color = border_color;
             button.border_radius = border_radius.unwrap_or(0.0);
+
+            if let Some(bg) = get_attr_string(component, "background-color") {
+                button.bg_color = Some(bg);
+            }
+            if let Some(c) = get_attr_string(component, "color") {
+                button.text_color = Some(c);
+            }
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
@@ -3592,6 +3893,19 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 input.border_radius = border_radius;
+            }
+
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                input.background_color = Some(bg);
+            }
+            if let Some(fg) = get_attr_color(component, "color") {
+                input.foreground_color = fg;
+            }
+            if let Some(pc) = get_attr_color(component, "placeholder-font-color") {
+                input.placeholder_color = pc;
+            }
+            if let Some(pfs) = get_attr_float(component, "placeholder-font-size") {
+                input.placeholder_font_size = pfs;
             }
             
             if !component.hover_attributes.is_empty() {
@@ -4157,6 +4471,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 datepicker.selected_day = Some(day as u32);
                 datepicker.display_text = format!("{}-{:02}-{:02}", datepicker.year, datepicker.month, day as u32);
             }
+            // 日历面板初始浏览月份与选中/声明日期对齐
+            datepicker.view_year = datepicker.year;
+            datepicker.view_month = datepicker.month;
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                datepicker.placeholder = placeholder;
+            }
 
             tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);
             Some(Arc::new(Mutex::new(Box::new(datepicker) as Box<dyn Widget>)))
@@ -4313,6 +4633,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             checkbox.border_color = border_color;
             checkbox.border_radius = border_radius.unwrap_or(0.0);
             checkbox.is_disabled = disabled;
+            if let Some(c) = get_attr_string(component, "color") {
+                checkbox.color = Some(c);
+            }
             
             tracing::debug!("Created CheckBox: text={}, checked={}, font_size={}, size={}, disabled={}, border_width={:?}, border_radius={}",
                 text, checked, font_size, size_str, disabled, border_width, checkbox.border_radius);

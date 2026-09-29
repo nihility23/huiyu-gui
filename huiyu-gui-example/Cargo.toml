@@ -3,7 +3,7 @@ name = "huiyu-gui-example"
 version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
-build = false
+build = "build.rs"
 autobins = false
 autoexamples = false
 autotests = false

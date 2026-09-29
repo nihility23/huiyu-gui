@@ -1,0 +1,396 @@
+Window {
+    title: "Huiyu GUI - 示例导航"
+    width: 1280px
+    height: 800px
+    min-width: 1000px
+    min-height: 640px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        background-color: #f0f2f5
+
+        # ===== 顶部导航栏 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 0
+            background-color: #ffffff
+            border-width: 0
+            BoxLayout {
+                width: 240px
+                height: match_parent
+                h-align: start
+                v-align: center
+                padding-left: 24px
+                Label {
+                    text: "慧学 Edmate"
+                    font-size: 20px
+                    font-weight: bold
+                    color: #303133
+                    width: wrap_content
+                    height: match_parent
+                    v-align: center
+                }
+            }
+            HLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 6px
+                v-align: center
+                Button {
+                    text: "学习平台"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_learning_home"
+                }
+                Button {
+                    text: "新增学生"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_student_form"
+                }
+                Button {
+                    text: "课程列表"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_course_list"
+                }
+                Button {
+                    text: "图书馆"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_library"
+                }
+                Button {
+                    text: "课程详情"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_course_detail"
+                }
+            }
+        }
+        Divider {
+            width: match_parent
+            height: 1px
+            orientation: horizontal
+            style: solid
+            color: #e4e7ed
+            thickness: 1px
+        }
+
+        # ===== 主体：欢迎 + 示例入口卡片 =====
+        ScrollView {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 0
+            background-color: #f0f2f5
+
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 24px
+                padding: 40px
+
+                Label {
+                    text: "Huiyu GUI 组件示例库"
+                    font-size: 30px
+                    font-weight: bold
+                    color: #1f2329
+                    width: match_parent
+                    height: 44px
+                }
+                Label {
+                    text: "以下页面均使用框架 DSL 组件搭建，点击顶部导航栏按钮或下方卡片可切换示例界面。"
+                    font-size: 15px
+                    color: #909399
+                    width: match_parent
+                    height: 26px
+                }
+
+                # 卡片行 1
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 24px
+                    # 卡片：新增学生
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #ecf5ff
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "学" font-size: 26px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "新增学生表单" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "两列表单 / 选择器 / 日期 / 头像上传占位" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_student_form"
+                            }
+                        }
+                    }
+                    # 卡片：学习平台
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #f0f9eb
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "台" font-size: 26px font-weight: bold color: #67C23A width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "在线学习平台" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "顶部搜索 / 三栏布局 / 统计卡片 / 价格面板" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_learning_home"
+                            }
+                        }
+                    }
+                    # 卡片：课程列表
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #fdf6ec
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "课" font-size: 26px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "课程卡片列表" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "侧边栏 / 标签页 / 课程卡片网格 / 推荐区" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_course_list"
+                            }
+                        }
+                    }
+                }
+
+                # 卡片行 2
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 24px
+                    # 卡片：图书馆
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #fef0f0
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "图" font-size: 26px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "图书馆网格" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "筛选栏 / 彩色书籍卡片网格 / 分页器" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_library"
+                            }
+                        }
+                    }
+                    # 卡片：课程详情
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #ecf5ff
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "详" font-size: 26px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "课程详情页" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "视频占位 / 课程介绍 / 讲师 / 右侧课程计划" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_course_detail"
+                            }
+                        }
+                    }
+                    # 占位空卡片，保持三列对齐
+                    BoxLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                    }
+                }
+            }
+        }
+    }
+}

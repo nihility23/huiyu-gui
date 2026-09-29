@@ -177,12 +177,9 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
 
         let theme = crate::theme::get_theme();
 
-        // 先填充整个 widget 区域的背景色，清除旧内容（增量渲染时避免残影）
-        let bg_clear_color = Color::rgba(30, 30, 35, 255);
-        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let clear_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
+        // 不再用固定深色矩形填充整个包围盒来"清除残影"：
+        // 该做法在浅色主题下会在复选框背后留下不透明的暗色方块。
+        // 复选框自身仅需绘制小方框与文字，背景保持透明即可。
 
         let bg_color = if self.is_disabled {
             theme.checkbox_bg_disabled
@@ -330,6 +327,8 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
             let text_y = box_center_y - font_size / 2.0;
             let text_color = if self.is_disabled {
                 theme.checkbox_text_disabled
+            } else if let Some(ref c) = self.color {
+                parse_border_color(c)
             } else {
                 theme.checkbox_text_color
             };

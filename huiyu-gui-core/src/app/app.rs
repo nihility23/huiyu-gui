@@ -77,6 +77,12 @@ pub struct Application {
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 通知定时器是否激活
     notification_timer_active: Arc<AtomicBool>,
+    /// 最近一次成功读取到的窗口 DPI 缩放比缓存。
+    /// winit 主线程处理高频鼠标事件时需读取窗口 scale_factor 做物理→逻辑像素换算，
+    /// 但 `windows` 是 tokio 异步 RwLock，导航/重排期间会被异步任务写锁占用，
+    /// 此时 `try_read()` 返回 WouldBlock。用该缓存兜底可避免对 try_read().unwrap() 触发
+    /// TryLockError panic（详见 read_scale_factor）。
+    cached_scale_factor: f32,
 }
 
 impl Application {
@@ -94,6 +100,7 @@ impl Application {
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
+            cached_scale_factor: 1.0,
         }
     }
     
@@ -124,8 +131,36 @@ impl Application {
         Self::get_instance().ui_sender.clone()
     }
 
+    /// 读取指定窗口的 DPI 缩放比，供 winit 主线程的高频鼠标事件（CursorMoved/MouseWheel）使用。
+    ///
+    /// `windows` 为 tokio 异步 RwLock，在导航/重排时会被异步任务写锁长时间持有（跨 `.await`），
+    /// 主线程此时 `try_read()` 会得到 WouldBlock。历史实现对 `try_read().unwrap()` 直接解包，
+    /// 触发 `TryLockError` panic。这里改为：能读到就刷新并返回真实值，读不到就回退到上次缓存值，
+    /// 从而保证鼠标移动/滚轮事件永不 panic（缩放比在单次事件间隙基本恒定，缓存足够精确）。
+    fn read_scale_factor(&mut self, wid: u64) -> f32 {
+        let fresh = match self.windows.try_read() {
+            Ok(windows) => windows
+                .get(&wid)
+                .and_then(|w| w.lock().ok().map(|win| win.scale_factor)),
+            Err(_) => None,
+        };
+        match fresh {
+            Some(sf) if sf > 0.0 => {
+                self.cached_scale_factor = sf;
+                sf
+            }
+            _ => self.cached_scale_factor,
+        }
+    }
+
     /// 启动应用事件循环（阻塞调用，直到所有窗口关闭）
     pub fn exec(&'static mut self){
+        // DPI 感知的正式声明由 `common::dpi_awareness` 的 #[ctor] 在 CRT 启动阶段完成
+        // （早于任何线程/窗口）。这里再调一次作为兜底：既覆盖极少数 ctor 未生效的链接
+        // 形态，也强制引用该模块、避免其所在目标文件被链接器 dead-strip。重复声明会被
+        // 系统幂等拒绝，无副作用。
+        crate::common::dpi_awareness::set_process_dpi_aware();
+
         let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
         let proxy = Arc::new(event_loop.create_proxy());
         self.event_loop_proxy = Some(proxy.clone());
@@ -422,6 +457,30 @@ impl Application {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
                                 }
                             } else {
+                                // navigate_to_view 内部以固定 800x600 上下文布局非 Window 根视图（locate()）。
+                                // 若当前窗口已被最大化/放大，直接渲染会出现：右侧/底部未绘制黑区、
+                                // 滚动条“外挂”位置错位、以及 ScrollView 视口按 600 高裁剪导致内容空白。
+                                // 这里先取窗口真实尺寸，按实际大小重算布局并重建 widget，再渲染。
+                                let (win_w, win_h, win_dpi) = {
+                                    let windows_read = windows.read().await;
+                                    match windows_read.get(&actual_window_id) {
+                                        Some(w) => {
+                                            let win = w.lock().unwrap();
+                                            let (wd, hd) = win.get_size();
+                                            (wd, hd, win.scale_factor)
+                                        }
+                                        None => (0, 0, 1.0),
+                                    }
+                                };
+                                if win_w > 0 && win_h > 0 {
+                                    if let Some((_old_w, _old_h, components)) =
+                                        WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
+                                    {
+                                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h);
+                                        WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
+                                    }
+                                }
+
                                 {
                                     let mut windows_write = windows.write().await;
                                     if let Some(window) = windows_write.get(&actual_window_id) {
@@ -713,56 +772,42 @@ impl Application {
 
     /// 异步处理窗口大小变化事件：重新计算布局并重建 Widget 树
     async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
+        let view_id = {
+            let windows_read = windows.read().await;
+            match windows_read.get(&window_id) {
+                Some(window) => window.lock().unwrap().view_id,
+                None => return,
+            }
+        };
+        let Some(view_id) = view_id else { return };
+
+        let new_width = logical_width as u32;
+        let new_height = logical_height as u32;
+
+        // 尺寸/DPI 必须写入全局 VIEW_REGISTRY（见 update_view_window_size 注释）：
+        // 原先经 get_view_registry() 拿到的一次性克隆里赋值，build_widgets_for_view_sync
+        // 随后仍会从全局读到旧宽度并把 widget_registry.window_width 覆盖回旧值，
+        // 导致最大化后滚动条“外挂”位置停在旧窗口右边缘（视觉上落在中间区域）。
+        let Some((old_width, old_height, components)) =
+            WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return };
+
+        // 窗口大小未实际变化时，跳过重建，避免 TabControl 等内部状态丢失导致布局抖动
+        let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
+            || (old_height as f32 - new_height as f32).abs() > 0.5;
+        if !size_changed {
+            return;
+        }
+
+        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+            &components, logical_width as u32, logical_height as u32
+        );
+
+        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
-            let view_id = {
-                let win = window.lock().unwrap();
-                win.view_id
-            };
-            
-            if let Some(view_id) = view_id {
-                let view_registry = WidgetFactory::get_view_registry();
-                let mut view_reg = view_registry.lock().await;
-                if let Some(view_info) = view_reg.get_mut(view_id) {
-                    let old_width = view_info.window_width;
-                    let old_height = view_info.window_height;
-                    let new_width = logical_width as u32;
-                    let new_height = logical_height as u32;
-                    
-                    view_info.window_width = new_width;
-                    view_info.window_height = new_height;
-                    view_info.dpi = scale_factor;
-                    
-                    // 窗口大小未实际变化时，跳过重建，避免 TabControl 等内部状态丢失导致布局抖动
-                    let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
-                        || (old_height as f32 - new_height as f32).abs() > 0.5;
-                    
-                    if size_changed {
-                        {
-                            let mut reg = view_info.widget_registry.lock().unwrap();
-                            reg.set_window_size(logical_width as f32, logical_height as f32);
-                        }
-                        let components = view_info.components.clone();
-                        drop(view_reg);
-                        drop(windows_read);
-                        
-                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                            &components, logical_width as u32, logical_height as u32
-                        );
-                        
-                        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
-                        
-                        let windows_read = windows.read().await;
-                        if let Some(window) = windows_read.get(&window_id) {
-                            let mut win = window.lock().unwrap();
-                            win.draw();
-                        }
-                    } else {
-                        drop(view_reg);
-                        drop(windows_read);
-                    }
-                }
-            }
+            let mut win = window.lock().unwrap();
+            win.draw();
         }
     }
 
@@ -1216,6 +1261,17 @@ impl ApplicationHandler<UserEvent> for Application {
             // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
             if window_def.config.visible {
                 arc_win.set_visible(true);
+                // 关键修复：上面那次 draw() 是在窗口尚不可见时提交的，而对未映射
+                // 窗口的 present 不会被 Windows 合成器保留；窗口真正显示后画面会停留在
+                // 白屏（尤其无脏区来源的静态视图，如纯展示型登录页，直到用户手动 resize 才刷新）。
+                // 置位 needs_full_redraw 并主动请求重绘，让“可见且映射完成后” OS 派发的
+                // RedrawRequested 走一次全量 draw()（resize_surface→full_damage→整幅提交），
+                // 从而可靠地把首帧刷到屏幕上。
+                {
+                    let mut win_guard = win.lock().unwrap();
+                    win_guard.needs_full_redraw = true;
+                }
+                arc_win.request_redraw();
             }
             
             if let Some(sender) = &self.ui_sender {
@@ -1306,8 +1362,10 @@ impl ApplicationHandler<UserEvent> for Application {
                 let wid: u64 = window_id.into();
                 
                 // 获取逻辑尺寸用于布局计算
+                // resize 为离散事件且最终尺寸不可丢弃（否则布局停留旧大小），此处在 winit 主线程
+                // （非 tokio 异步上下文）用 blocking_read 阻塞等待写锁释放，替代会 panic 的 try_read().unwrap()
                 let (logical_width, logical_height, scale_factor) = {
-                    let windows = self.windows.try_read().unwrap();
+                    let windows = self.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {
                         let win = window.lock().unwrap();
                         let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
@@ -1350,20 +1408,13 @@ impl ApplicationHandler<UserEvent> for Application {
                                 (logical_size.width as u32, logical_size.height as u32)
                             };
                             
-                            let components = {
-                                let view_registry = WidgetFactory::get_view_registry();
-                                let mut view_reg = view_registry.lock().await;
-                                if let Some(view_info) = view_reg.get_mut(view_id) {
-                                    tracing::debug!("Updating view scale from {} to {}", old_scale, new_scale);
-                                    view_info.dpi = new_scale;
-                                    view_info.window_width = logical_width;
-                                    view_info.window_height = logical_height;
-                                    {
-                                        let mut reg = view_info.widget_registry.lock().unwrap();
-                                        reg.set_window_size(logical_width as f32, logical_height as f32);
-                                    }
-                                    view_info.components.clone()
-                                } else {
+                            // 尺寸/DPI 写入全局注册表（与 resize 同源，避免写入一次性克隆
+                            // 导致 build_widgets_for_view_sync 读到陈旧宽高）
+                            tracing::debug!("Updating view scale from {} to {}", old_scale, new_scale);
+                            let components = match WidgetFactory::update_view_window_size(
+                                view_id, logical_width, logical_height, new_scale) {
+                                Some((_, _, components)) => components,
+                                None => {
                                     tracing::warn!("View {} not found in registry", view_id);
                                     return;
                                 }
@@ -1404,10 +1455,7 @@ impl ApplicationHandler<UserEvent> for Application {
             WindowEvent::CursorMoved { device_id: _, position } => {
                 // position是物理像素，需要转为逻辑像素以匹配组件坐标
                 let wid: u64 = window_id.into();
-                let scale_factor = {
-                    let windows = self.windows.try_read().unwrap();
-                    windows.get(&wid).map(|w| w.lock().unwrap().scale_factor).unwrap_or(1.0)
-                };
+                let scale_factor = self.read_scale_factor(wid);
                 let logical_x = position.x as f32 / scale_factor;
                 let logical_y = position.y as f32 / scale_factor;
                 let pos = Pos::new(logical_x, logical_y);
@@ -1455,9 +1503,14 @@ impl ApplicationHandler<UserEvent> for Application {
             }
             WindowEvent::MouseWheel { delta, phase: _, device_id: _ } => {
                 let wid: u64 = window_id.into();
+                // 滚轮增量在入口就统一换算成「逻辑像素」，符号沿用 winit 约定（正值=向上）。
+                // 一格 LineDelta 按系统默认的 3 行 × 每行 30px 折算 = 90px；PixelDelta 是物理
+                // 像素，需除以 DPI。下游组件必须直接使用，不得再次缩放——历史上 app 层乘 30、
+                // registry 层又乘 30，导致一格滚轮滚动 900 逻辑像素、内容瞬间冲到底。
+                let scale_factor = self.read_scale_factor(wid);
                 let (delta_x, delta_y) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x * 30.0, y * 30.0),
-                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32),
+                    MouseScrollDelta::LineDelta(x, y) => (x * 90.0, y * 90.0),
+                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32 / scale_factor, pos.y as f32 / scale_factor),
                 };
                 let pos = self.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 if let Some(sender) = &self.ui_sender {

@@ -132,6 +132,8 @@ impl Button {
             } else {
                 theme.button_bg_hover
             }
+        } else if let Some(ref color) = self.bg_color {
+            parse_color(color).unwrap_or(theme.button_bg_normal)
         } else {
             theme.button_bg_normal
         };
@@ -205,10 +207,12 @@ impl Button {
             Color::rgb(120, 120, 130)
         } else if self.is_hovered {
             if let Some(ref color) = self.hover_text_color {
-                parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
+                parse_color(color).unwrap_or(self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255)))
             } else {
-                Color::rgb(255, 255, 255)
+                self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255))
             }
+        } else if let Some(ref color) = self.text_color {
+            parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
         } else {
             Color::rgb(255, 255, 255)
         };

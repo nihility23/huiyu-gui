@@ -109,13 +109,9 @@ impl Divider {
 
 impl Divider {
     pub fn render(&self, render: &mut dyn Render) {
-        // 先用背景色填充整个 Divider 区域，清除旧内容（避免增量渲染时残影）
-        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_color = Color::rgba(30, 30, 35, 255);
-        let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
+        // 仅绘制分割线本身，保持背景透明：
+        // 之前此处会用固定深色矩形填充整个包围盒以“清除残影”，
+        // 但在浅色主题下会留下不透明的暗色方块，且会遮挡其下方内容。
         match self.orientation {
             LayoutDirection::Horizontal => self.render_horizontal(render),
             LayoutDirection::Vertical => self.render_vertical(render),

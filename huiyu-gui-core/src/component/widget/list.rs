@@ -652,6 +652,11 @@ impl List {
         self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
     }
 
+    /// 重建（resize/reload）后恢复滚动位置：按新高度下的可滚范围钳制，避免越界露出空白。
+    pub fn restore_scroll_offset(&mut self, offset: f32) {
+        self.scroll_offset = offset.clamp(0.0, self.get_max_scroll_offset());
+    }
+
     fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
         // 返回 (scrollbar_x, scrollbar_y, scrollbar_height)
         let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };

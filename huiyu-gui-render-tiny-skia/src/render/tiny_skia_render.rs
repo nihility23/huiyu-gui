@@ -57,10 +57,10 @@ pub struct TinySkiaRender {
     /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
-    /// 文本光栅化位图缓存：(文本内容, 字号 bits, 颜色 u32) → 已光栅化的 RGBA8 位图
+    /// 文本光栅化位图缓存：(文本内容, 字体族, 字号 bits, 颜色 u32, 缩放因子 bits) → 已光栅化的 RGBA8 位图
     /// 滚动时同一行文本只是 y 坐标变化，字形位图完全相同，命中缓存可直接 blit，
     /// 跳过 font_system/shaping/swash 等极昂贵的逐字形光栅化过程，显著提升滚动流畅度。
-    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32), CachedTextBitmap>>,
+    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32, u32), CachedTextBitmap>>,
     /// 当前 pixmap 是否仍完整保留着上一帧已呈现的画面。
     /// pixmap 是持久画布：呈现后不清空、不交换，增量渲染直接在上一帧画面上覆盖绘制，
     /// ScrollView 滚动也直接在其上原地平移像素。`clear()`/`resize()` 后置 false，呈现后置 true。
@@ -555,14 +555,17 @@ impl TinySkiaRender {
         let physical_x = (text.x as f32 * self.scale_factor) as i32;
         let physical_y = (text.y as f32 * self.scale_factor) as i32;
 
-        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色。必须包含字体族，否则不同组件
+        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色 + 缩放因子。必须包含字体族，否则不同组件
         // （如 collapse 用 "Microsoft YaHei"、label 用 theme.font_family）若文本/字号/颜色
-        // 相同会复用错误的字形位图，导致 tree/collapse 等文本渲染不正确。
+        // 相同会复用错误的字形位图，导致 tree/collapse 等文本渲染不正确。含 scale_factor 是
+        // 因为位图按物理字号光栅化——Per-Monitor V2 下窗口跨不同 DPI 的屏幕移动时，同一逻辑
+        // 字号对应不同的物理光栅，若不纳入 key 会复用错误分辨率的位图（表现为文字发虚或过小）。
         let cache_key = (
             text.content.clone(),
             text.font.family.clone(),
             text.font.size.to_bits(),
             color_bits,
+            self.scale_factor.to_bits(),
         );
 
         // 尝试命中文本位图缓存：命中则直接 blit 缓存位图到目标位置，跳过昂贵的 shaping/光栅化
