@@ -2315,17 +2315,22 @@ impl WidgetRegistry {
             }
         }
 
+        // 是否存在展开的 filterable Select（决定是否需要跳过 Input/TextArea 的键盘处理）。
+        // 必须在下面的遍历循环之前一次性计算：循环体持有某个 widget 的锁后再遍历并 lock
+        // 同一批 widgets，会对同一个非重入 std::sync::Mutex 二次加锁 → 自死锁
+        // （表现为在输入框里打字时界面卡死）。
+        let has_filterable_select = self.widgets.values().any(|ptr| {
+            if let Ok(ww) = ptr.lock() {
+                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    return s.is_expanded && s.is_filterable;
+                }
+            }
+            false
+        });
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
-                let has_filterable_select = self.widgets.values().any(|ptr| {
-                    if let Ok(ww) = ptr.lock() {
-                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                            return s.is_expanded && s.is_filterable;
-                        }
-                    }
-                    false
-                });
                 if has_filterable_select {
                     continue;
                 }
@@ -2476,17 +2481,19 @@ impl WidgetRegistry {
             }
         }
 
+        // 同上：必须在遍历循环之前一次性计算，避免循环体持锁时对同一 Mutex 二次加锁自死锁。
+        let has_filterable_select = self.widgets.values().any(|ptr| {
+            if let Ok(ww) = ptr.lock() {
+                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    return s.is_expanded && s.is_filterable;
+                }
+            }
+            false
+        });
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
-                let has_filterable_select = self.widgets.values().any(|ptr| {
-                    if let Ok(ww) = ptr.lock() {
-                        if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                            return s.is_expanded && s.is_filterable;
-                        }
-                    }
-                    false
-                });
                 if has_filterable_select {
                     continue;
                 }
