@@ -3,6 +3,10 @@
 //! 实现 UI 布局文件的解析功能，将文本格式的 UI 描述转换为组件树结构。
 //! 支持组件定义、属性设置、嵌套结构和伪类选择器等语法。
 //! 使用 logos 进行高性能词法分析。
+//!
+//! 属性分隔语法：多条属性之间用 `;` 或空白（含换行）分隔。
+//! - 单行书写多个属性时用 `;` 分隔：`Button { width: 100px; height: 40px; enabled: true }`
+//! - 多行逐行书写时 `;` 可写可不写（省略时靠换行分隔）
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,6 +55,7 @@ pub enum AttrValue {
     Weight(i32),                    // 权重值
     Interpolation(String),         // 如 {{username}}
     Bool(bool),                    // 布尔值
+    Values(Vec<AttrValue>),        // 一个属性的多个值（CSS 简写风格，如 margin: 10px 20px）
 }
 
 // ======================== 2. 词法分析 (Logos Lexer) ========================
@@ -75,6 +80,10 @@ pub enum Token {
 
 /// logos 原始 token 枚举，用于驱动词法分析
 #[derive(Logos, Debug, PartialEq, Clone)]
+// 属性分隔符约定：`;` 与 `,` 连同空白/换行一起作为"可跳过的分隔符"，
+// 因此多条属性之间既可用空白（含换行）分隔，也可显式用 `;` 分隔。
+// 效果：单行书写多个属性时用 `;` 分隔（如 `width: 100px; height: 40px;`），
+// 多行逐行书写时 `;` 可写可不写——分号处处可选，永不改变解析结果。
 #[logos(skip r"[ \t\n\r,;]+")]
 #[logos(skip r"//[^\n]*")]
 // 行注释以 `#` 开头，但颜色字面量也以 `#` 开头（如 #ff00ff）。
@@ -438,16 +447,34 @@ impl Parser {
             let val3 = self.parse_single_attr_value_border().unwrap();
             AttrValue::Border(Box::new(val1), Box::new(val2), Box::new(val3))
         } else {
-            // 先尝试解析布尔值 (true/false)
-            if let Some(Token::Bool(b)) = self.peek() {
-                let b = *b;
-                self.consume();
-                return (key, AttrValue::Bool(b));
-            }
-            self.parse_attr_value()
+            // 一般属性：支持"一个属性多个值"（CSS 简写风格，如 margin: 10px 20px 30px 40px）。
+            // 单值时保持原样返回（向后兼容），多值时返回 AttrValue::Values。
+            self.parse_attr_values()
         };
         
         (key, value)
+    }
+
+    /// 解析一个属性的值，支持多个连续值：
+    /// - 只有一个值时直接返回该值（与旧的单值行为一致）
+    /// - 有多个连续值时返回 AttrValue::Values(vec)
+    ///
+    /// 多值的边界由 `is_next_token_attr_name_or_end` 判定：当遇到下一个属性名
+    /// (`Ident` 紧跟 `:`)、子组件标签 (`Ident` 紧跟 `{`) 或结束符 `}` 时停止贪婪读取。
+    fn parse_attr_values(&mut self) -> AttrValue {
+        let mut values: Vec<AttrValue> = Vec::new();
+        while let Some(v) = self.parse_single_attr_value() {
+            values.push(v);
+            if self.is_next_token_attr_name_or_end() {
+                break;
+            }
+        }
+        match values.len() {
+            // 无法按值解析（如首个 token 是 url/特殊值）时，回退到旧的单值逻辑
+            0 => self.parse_attr_value(),
+            1 => values.into_iter().next().unwrap(),
+            _ => AttrValue::Values(values),
+        }
     }
     
     /// 专门为 border 解析单个值，不提前终止
@@ -549,6 +576,16 @@ impl Parser {
                 self.expect(Token::InterpolationEnd);
                 Some(AttrValue::Interpolation(ident))
             }
+            Some(Token::Bool(b)) => {
+                let b = *b;
+                self.consume();
+                Some(AttrValue::Bool(b))
+            }
+            Some(Token::Url(u)) => {
+                let u = u.clone();
+                self.consume();
+                Some(AttrValue::Url(u))
+            }
             Some(Token::Ident(ident)) => {
                 let s = ident.clone();
                 self.consume();
@@ -618,4 +655,116 @@ pub fn parse_layout(input: &str) -> Vec<Component> {
     let tokens = tokenize(input);
     let mut parser = Parser::new(tokens);
     parser.parse_program()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attrs_of(input: &str) -> HashMap<String, AttrValue> {
+        let comps = parse_layout(input);
+        assert_eq!(comps.len(), 1, "expected exactly one root component");
+        comps[0].attributes.clone()
+    }
+
+    #[test]
+    fn single_line_semicolon_separated() {
+        let a = attrs_of(r#"Window { title: "T"; width: 800px; height: 600px; }"#);
+        assert!(matches!(a.get("width"), Some(AttrValue::Number(800.0, Some(u))) if u == "px"));
+        assert!(matches!(a.get("height"), Some(AttrValue::Number(600.0, Some(u))) if u == "px"));
+    }
+
+    #[test]
+    fn multi_line_without_semicolon() {
+        let a = attrs_of("Window {\n  width: 800px\n  height: 600px\n}");
+        assert!(matches!(a.get("width"), Some(AttrValue::Number(800.0, _))));
+    }
+
+    #[test]
+    fn bare_ident_value_then_semicolon() {
+        let a = attrs_of(r#"VLayout { orientation: horizontal; spacing: 10px }"#);
+        assert!(matches!(a.get("orientation"), Some(AttrValue::String(s)) if s == "horizontal"));
+        assert!(matches!(a.get("spacing"), Some(AttrValue::Number(10.0, _))));
+    }
+
+    #[test]
+    fn mixed_semicolon_optional() {
+        let a = attrs_of("Button {\n  width: 100px;\n  height: 40px\n  enabled: true;\n}");
+        assert!(matches!(a.get("height"), Some(AttrValue::Number(40.0, _))));
+        assert!(matches!(a.get("enabled"), Some(AttrValue::Bool(true))));
+    }
+
+    #[test]
+    fn border_shorthand_then_semicolon() {
+        let a = attrs_of(r#"Button { border: 1px solid #ff0000; radius: 4px }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Border(..))));
+        assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))));
+    }
+
+    #[test]
+    fn nested_children_with_semicolon() {
+        let comps = parse_layout(
+            r#"Window { title: "T"; VLayout { width: match_parent; height: match_parent; } }"#,
+        );
+        assert_eq!(comps.len(), 1);
+        assert_eq!(comps[0].children.len(), 1);
+        let child = &comps[0].children[0];
+        assert_eq!(child.tag, "VLayout");
+        assert!(matches!(child.attributes.get("width"), Some(AttrValue::MatchParent)));
+    }
+
+    #[test]
+    fn semicolon_directly_before_child() {
+        let comps = parse_layout(r#"Window { title: "T"; Label { text: "hi" } }"#);
+        assert_eq!(comps[0].children.len(), 1);
+        assert_eq!(comps[0].children[0].tag, "Label");
+    }
+
+    #[test]
+    fn single_value_stays_scalar_not_list() {
+        // 单值必须保持旧的标量形态（向后兼容），不能包成 Values
+        let a = attrs_of(r#"Box { width: 100px; margin: 8px }"#);
+        assert!(matches!(a.get("width"), Some(AttrValue::Number(100.0, _))));
+        assert!(matches!(a.get("margin"), Some(AttrValue::Number(8.0, _))));
+    }
+
+    #[test]
+    fn multi_value_numbers_collected_as_values() {
+        let a = attrs_of(r#"Box { margin: 10px 20px 30px 40px; width: 100px }"#);
+        match a.get("margin") {
+            Some(AttrValue::Values(vs)) => {
+                assert_eq!(vs.len(), 4);
+                assert!(matches!(vs[0], AttrValue::Number(10.0, _)));
+                assert!(matches!(vs[3], AttrValue::Number(40.0, _)));
+            }
+            other => panic!("expected Values, got {:?}", other),
+        }
+        // 相邻的多值不能吞掉后面的独立属性 width
+        assert!(matches!(a.get("width"), Some(AttrValue::Number(100.0, _))));
+    }
+
+    #[test]
+    fn multi_value_two_terms() {
+        let a = attrs_of("Box {\n  padding: 10px 20px\n  color: #ff0000\n}");
+        match a.get("padding") {
+            Some(AttrValue::Values(vs)) => assert_eq!(vs.len(), 2),
+            other => panic!("expected Values, got {:?}", other),
+        }
+        assert!(matches!(a.get("color"), Some(AttrValue::Color(_))));
+    }
+
+    #[test]
+    fn multi_value_mixed_units_and_bare_ident() {
+        // 两个值之间无分隔符时靠 is_next_token_attr_name_or_end 断开，
+        // 裸标识符值后紧跟另一个属性名不会误合并
+        let a = attrs_of(r#"Box { font: 12px bold; size: large }"#);
+        match a.get("font") {
+            Some(AttrValue::Values(vs)) => {
+                assert_eq!(vs.len(), 2);
+                assert!(matches!(vs[1], AttrValue::String(ref s) if s == "bold"));
+            }
+            other => panic!("expected Values, got {:?}", other),
+        }
+        assert!(matches!(a.get("size"), Some(AttrValue::String(s)) if s == "large"));
+    }
 }

@@ -551,6 +551,29 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找当前展开的 DatePicker（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_date_picker(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dp) = w.as_any().downcast_ref::<crate::component::widget::date_picker::DatePicker>() {
+                    if dp.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dp) = w.as_any().downcast_ref::<crate::component::widget::date_picker::DatePicker>() {
+                    if dp.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 标记 overlay 层需要重绘（不触发基础层重绘）
     pub fn mark_overlay_dirty(&mut self) {
         self.overlay_dirty = true;
@@ -1130,7 +1153,7 @@ impl WidgetRegistry {
                         use crate::operation::clickable::Clickable;
                         select.handle_mouse_click(x, y + so);
                         self.dirty_widgets.insert(hit_source_id);
-
+                    
                         if was_expanded && !select.is_expanded {
                             // Select 收起，注销 Overlay
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
@@ -1141,6 +1164,38 @@ impl WidgetRegistry {
                         }
                         // Select 仍在展开状态时无需重新注册 overlay
                         // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
+                    }
+                    // DatePicker：日历面板展开时，面板/输入框上的点击都经 Overlay 命中回到这里。
+                    // 屏幕坐标换算为内容坐标（内部 DatePicker 需加回滚动偏移）
+                    if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                        let so = datepicker.scroll_offset;
+                        let action = datepicker.handle_click(x, y + so, hit_source_id);
+                        self.dirty_widgets.insert(hit_source_id);
+                        match action {
+                            crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                                if let Some(e) = entry {
+                                    overlay_action = Some(OverlayAction::Register(e));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                // 注销内部源组件映射（与 Select 收起路径一致）
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                                // 内部 DatePicker 不在顶层 widgets 中，overlay 移除后的增量渲染
+                                // (render_dirty_widgets_only) 无法重绘其输入框，需全量重绘以刷新选中日期文本
+                                self.needs_full_render = true;
+                                if let Some(date_str) = datepicker.get_selected_date() {
+                                    events.push(Event::new(EventType::Change, hit_source_id).with_value(date_str));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                                // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                                if let Some(e) = entry {
+                                    overlay_action = Some(OverlayAction::Register(e));
+                                }
+                            }
+                            crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                        }
                     }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
@@ -1230,6 +1285,50 @@ impl WidgetRegistry {
             return events;
         }
 
+        // 2.5 检查是否有展开的 DatePicker（含内部），点击非 Overlay 区域时收起日历面板
+        let expanded_dp = self.find_expanded_date_picker();
+        if let Some((dp_id, widget)) = expanded_dp {
+            let mut overlay_action: Option<OverlayAction> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    // 屏幕坐标换算为内容坐标（内部 DatePicker 需加回滚动偏移）
+                    let so = datepicker.scroll_offset;
+                    let action = datepicker.handle_click(x, y + so, dp_id);
+                    self.dirty_widgets.insert(dp_id);
+                    match action {
+                        crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                overlay_action = Some(OverlayAction::Register(e));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                            overlay_action = Some(OverlayAction::Unregister(dp_id));
+                            // 注销内部源组件映射（与 Select 收起路径一致）
+                            self.overlay_inner_sources.remove(&dp_id);
+                            // 内部 DatePicker 需全量重绘以刷新输入框（见 Overlay 命中路径同处说明）
+                            self.needs_full_render = true;
+                            if let Some(date_str) = datepicker.get_selected_date() {
+                                events.push(Event::new(EventType::Change, dp_id).with_value(date_str));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                            // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                            if let Some(e) = entry {
+                                overlay_action = Some(OverlayAction::Register(e));
+                            }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                    }
+                }
+            }
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
+            return events;
+        }
+
         // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
         if click_in_overlay_bounds {
             return events;
@@ -1310,12 +1409,30 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(carousel.current_index as f64));
                             }
                         }
+                        // DatePicker：点击输入框弹出/收起日历面板（Overlay），
+                        // 选中日期后收起并派发 @change（面板内交互在 Overlay 命中路径处理）
                         if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                            if datepicker.handle_click(x, y) {
-                                self.dirty_widgets.insert(*id);
-                                if let Some(date_str) = datepicker.get_selected_date() {
-                                    events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                            let action = datepicker.handle_click(x, y, *id);
+                            self.dirty_widgets.insert(*id);
+                            match action {
+                                crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                                    if let Some(e) = entry {
+                                        overlay_actions.push(OverlayAction::Register(e));
+                                    }
                                 }
+                                crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    if let Some(date_str) = datepicker.get_selected_date() {
+                                        events.push(Event::new(EventType::Change, *id).with_value(date_str));
+                                    }
+                                }
+                                crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(entry) => {
+                                    // 切换浏览月份：以新快照重注册 Overlay，使面板刷新到新月
+                                    if let Some(e) = entry {
+                                        overlay_actions.push(OverlayAction::Register(e));
+                                    }
+                                }
+                                crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                             }
                         }
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
@@ -1987,6 +2104,21 @@ impl WidgetRegistry {
                 }
             }
 
+            // 展开的 DatePicker 面板 hover（单元格/月份按钮变化只重绘 Overlay 层）
+            if let Some((dp_id, widget)) = self.find_expanded_date_picker() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                        let (base_changed, panel_changed) = datepicker.handle_mouse_move(x, y);
+                        if base_changed {
+                            self.dirty_widgets.insert(dp_id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
             // 鼠标在 overlay 区域内，清除所有基础层组件的 hover 状态
             for (id, widget) in self.widgets.iter() {
                 let mut need_dirty = false;
@@ -2150,8 +2282,12 @@ impl WidgetRegistry {
                 }
 
                 if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                    if datepicker.handle_mouse_move(x, y) {
+                    let (base_changed, panel_changed) = datepicker.handle_mouse_move(x, y);
+                    if base_changed {
                         self.dirty_widgets.insert(*id);
+                    }
+                    if panel_changed {
+                        self.overlay_dirty = true;
                     }
                 }
 
@@ -4334,6 +4470,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(day) = get_attr_float(component, "day") {
                 datepicker.selected_day = Some(day as u32);
                 datepicker.display_text = format!("{}-{:02}-{:02}", datepicker.year, datepicker.month, day as u32);
+            }
+            // 日历面板初始浏览月份与选中/声明日期对齐
+            datepicker.view_year = datepicker.year;
+            datepicker.view_month = datepicker.month;
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                datepicker.placeholder = placeholder;
             }
 
             tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);

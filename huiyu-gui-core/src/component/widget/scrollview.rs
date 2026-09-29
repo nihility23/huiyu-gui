@@ -543,7 +543,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker"
         )
     }
 
@@ -635,7 +635,7 @@ impl ScrollView {
         self.scroll_offset = new_offset;
     }
 
-    /// 收起内部所有处于展开状态的 Select，并冒泡 Unregister Overlay 请求给 registry。
+    /// 收起内部所有处于展开状态的 Select / DatePicker，并冒泡 Unregister Overlay 请求给 registry。
     /// 由 set_scroll_offset 在偏移实际变化时调用；pending_overlay 由上层点击/滚轮/拖拽
     /// 派发结束后 `take_pending_overlay` 消费。
     fn collapse_inner_expanded_selects(&mut self) {
@@ -643,7 +643,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -656,6 +656,13 @@ impl ScrollView {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_expanded {
                         select.is_expanded = false;
+                        should_unregister = true;
+                    }
+                }
+                // 内部 DatePicker：滚动时收起日历面板（Overlay 定锚屏幕坐标，不随内容滚动）
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    if datepicker.is_expanded {
+                        datepicker.is_expanded = false;
                         should_unregister = true;
                     }
                 }
@@ -957,6 +964,39 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
+                // 内部 DatePicker：点击输入框弹出/收起日历面板，面板 Overlay 冒泡给 registry 处理。
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    datepicker.scroll_offset = self.scroll_offset;
+                    let tid = self.template_id_of(&widget_ptr);
+                    let action = datepicker.handle_click(mx, adjusted_y, tid);
+                    let handled = !matches!(action, crate::component::widget::date_picker::DatePickerClickAction::Ignored);
+                    match action {
+                        crate::component::widget::date_picker::DatePickerClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(e));
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Close(_) => {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            // 选中日期时冒泡 @change（与顶层 DatePicker 语义一致）
+                            if let Some(date_str) = datepicker.get_selected_date() {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(date_str),
+                                );
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(_) => {
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                    }
+                    if handled {
+                        return Some(String::new());
+                    }
+                }
             }
         }
         None
@@ -1117,6 +1157,14 @@ impl ScrollView {
                 } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                     // 鼠标进入 Badge：转发 hover 到内部子组件（Button/Label）
                     if badge.handle_content_mouse_move(mx, adjusted_y) {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    // 内部 DatePicker：输入框 hover / 展开面板的单元格 hover
+                    datepicker.scroll_offset = self.scroll_offset;
+                    let (base_changed, _panel_changed) = datepicker.handle_mouse_move(mx, my);
+                    if base_changed {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
@@ -1509,6 +1557,9 @@ impl ScrollView {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_focused { select.is_focused = false; changed = true; }
                     if select.is_hovered { select.is_hovered = false; changed = true; }
+                }
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
+                    if datepicker.is_hovered { datepicker.is_hovered = false; changed = true; }
                 }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_hovered { button.is_hovered = false; changed = true; }

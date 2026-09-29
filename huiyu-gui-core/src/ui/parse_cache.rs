@@ -162,6 +162,9 @@ fn attr_values_equal(a: &AttrValue, b: &AttrValue) -> bool {
         (AttrValue::Border(ta, sa, ca), AttrValue::Border(tb, sb, cb)) => {
             attr_values_equal(ta, tb) && attr_values_equal(sa, sb) && attr_values_equal(ca, cb)
         }
+        (AttrValue::Values(va), AttrValue::Values(vb)) => {
+            va.len() == vb.len() && va.iter().zip(vb.iter()).all(|(x, y)| attr_values_equal(x, y))
+        }
         _ => false,
     }
 }

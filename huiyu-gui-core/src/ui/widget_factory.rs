@@ -262,7 +262,7 @@ impl ViewRegistry {
                     // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
                     // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
                     // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
-                    drop(view_info);
+                    let _ = view_info;
                     WidgetFactory::apply_attr_bindings(view_id).await;
                     return true;
                 }

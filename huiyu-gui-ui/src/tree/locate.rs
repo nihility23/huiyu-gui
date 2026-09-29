@@ -977,6 +977,38 @@ fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_widt
     get_dimension(component, attr_name, available_width, available_height)
 }
 
+/// 将 CSS 风格的盒子简写值（1~4 个）展开为四边 (left, top, right, bottom)。
+/// 仅当属性为 AttrValue::Values 且全部元素都是数字时生效，否则返回 None。
+/// 值个数遵循 CSS 约定：
+/// - 1 值 → 四边相同
+/// - 2 值 → [垂直(上/下), 水平(左/右)]
+/// - 3 值 → [上, 左/右, 下]
+/// - 4 值 → [上, 右, 下, 左]
+fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
+    let vs = match attr {
+        AttrValue::Values(vs) => vs,
+        _ => return None,
+    };
+    if vs.is_empty() || vs.len() > 4 {
+        return None;
+    }
+    let mut nums: Vec<f32> = Vec::with_capacity(vs.len());
+    for v in vs {
+        match v {
+            AttrValue::Number(n, u) => nums.push(convert_to_px(*n, u.as_deref())),
+            _ => return None, // 含非数字值，不当作盒子简写
+        }
+    }
+    let (top, right, bottom, left) = match nums.len() {
+        1 => (nums[0], nums[0], nums[0], nums[0]),
+        2 => (nums[0], nums[1], nums[0], nums[1]),
+        3 => (nums[0], nums[1], nums[2], nums[1]),
+        4 => (nums[0], nums[1], nums[2], nums[3]),
+        _ => unreachable!(),
+    };
+    Some((left, top, right, bottom))
+}
+
 fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
     let padding_left = get_attr_as_float(component, "padding-left", 0.0)
         .max(get_attr_as_float(component, "padding_left", 0.0));
@@ -988,6 +1020,12 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "padding_bottom", 0.0));
     
     if padding_left == 0.0 && padding_top == 0.0 && padding_right == 0.0 && padding_bottom == 0.0 {
+        // 简写形式：支持 CSS 风格的 1~4 个值（如 padding: 10px 20px）
+        if let Some(v) = component.attributes.get("padding") {
+            if let Some(box4) = expand_box_shorthand(v) {
+                return box4;
+            }
+        }
         let padding = get_attr_as_float(component, "padding", 0.0);
         if padding > 0.0 {
             return (padding, padding, padding, padding);
@@ -1012,6 +1050,12 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "margin_bottom", 0.0));
     
     if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
+        // 简写形式：支持 CSS 风格的 1~4 个值（如 margin: 10px 20px）
+        if let Some(v) = component.attributes.get("margin") {
+            if let Some(box4) = expand_box_shorthand(v) {
+                return box4;
+            }
+        }
         let margin = get_attr_as_float(component, "margin", 0.0);
         if margin > 0.0 {
             return (margin, margin, margin, margin);
