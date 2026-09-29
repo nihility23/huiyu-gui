@@ -2614,6 +2614,41 @@ impl WidgetRegistry {
     pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
         // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
         // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
+
+        // 最高优先级：若存在展开的 Select 且光标落在其下拉面板上，滚轮只滚动面板本身，
+        // 绝不穿透到父级 ScrollView——否则面板（屏幕坐标快照）与其宿主 Select（随父滚动位移）
+        // 会错位，露出未重绘的黑条。面板经共享原子读取偏移，重绘走 overlay-dirty 路径。
+        if let Some((sid, widget)) = self.find_expanded_select() {
+            let hit = {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        // 屏幕坐标 -> 内容坐标（内部 Select 需加回父滚动偏移）
+                        let cy = y + select.scroll_offset;
+                        let display_h = select.wrap_content_height();
+                        let list_y = select.y + display_h;
+                        let list_h = select.dropdown_visible_height();
+                        let in_list = x >= select.x && x <= select.x + select.width
+                            && cy >= list_y && cy <= list_y + list_h;
+                        if in_list && select.dropdown_scroll_max() > 0.0 {
+                            select.scroll_dropdown_by(-delta_y);
+                            Some(sid)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(id) = hit {
+                self.mark_overlay_dirty();
+                self.dirty_widgets.insert(id);
+                return;
+            }
+        }
+
         // 收集 ScrollView 内部因滚动收起的 Select Overlay 注销请求：
         // 不能在循环内直接 self.unregister_overlay，否则与 self.widgets 借用冲突。
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();

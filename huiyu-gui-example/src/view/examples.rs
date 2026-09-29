@@ -95,6 +95,8 @@ impl CourseList {
     pub async fn goto_library(&mut self) { nav("library"); }
     #[callback]
     pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    #[callback]
+    pub async fn select_menu(&mut self) { debug!("course menu selected"); }
 }
 
 /// 图书馆书籍网格视图模型

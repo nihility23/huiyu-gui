@@ -1,6 +1,6 @@
 VLayout {
-    width: 1280px
-    height: 800px
+    width: match_parent
+    height: match_parent
     space: 0
     background-color: #f0f2f5
 

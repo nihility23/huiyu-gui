@@ -77,6 +77,12 @@ pub struct Application {
     pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 通知定时器是否激活
     notification_timer_active: Arc<AtomicBool>,
+    /// 最近一次成功读取到的窗口 DPI 缩放比缓存。
+    /// winit 主线程处理高频鼠标事件时需读取窗口 scale_factor 做物理→逻辑像素换算，
+    /// 但 `windows` 是 tokio 异步 RwLock，导航/重排期间会被异步任务写锁占用，
+    /// 此时 `try_read()` 返回 WouldBlock。用该缓存兜底可避免对 try_read().unwrap() 触发
+    /// TryLockError panic（详见 read_scale_factor）。
+    cached_scale_factor: f32,
 }
 
 impl Application {
@@ -94,6 +100,7 @@ impl Application {
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
+            cached_scale_factor: 1.0,
         }
     }
     
@@ -122,6 +129,28 @@ impl Application {
     /// 获取 UI 消息发送端的克隆引用
     pub fn get_ui_sender() -> Option<UiSender> {
         Self::get_instance().ui_sender.clone()
+    }
+
+    /// 读取指定窗口的 DPI 缩放比，供 winit 主线程的高频鼠标事件（CursorMoved/MouseWheel）使用。
+    ///
+    /// `windows` 为 tokio 异步 RwLock，在导航/重排时会被异步任务写锁长时间持有（跨 `.await`），
+    /// 主线程此时 `try_read()` 会得到 WouldBlock。历史实现对 `try_read().unwrap()` 直接解包，
+    /// 触发 `TryLockError` panic。这里改为：能读到就刷新并返回真实值，读不到就回退到上次缓存值，
+    /// 从而保证鼠标移动/滚轮事件永不 panic（缩放比在单次事件间隙基本恒定，缓存足够精确）。
+    fn read_scale_factor(&mut self, wid: u64) -> f32 {
+        let fresh = match self.windows.try_read() {
+            Ok(windows) => windows
+                .get(&wid)
+                .and_then(|w| w.lock().ok().map(|win| win.scale_factor)),
+            Err(_) => None,
+        };
+        match fresh {
+            Some(sf) if sf > 0.0 => {
+                self.cached_scale_factor = sf;
+                sf
+            }
+            _ => self.cached_scale_factor,
+        }
     }
 
     /// 启动应用事件循环（阻塞调用，直到所有窗口关闭）
@@ -428,6 +457,30 @@ impl Application {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
                                 }
                             } else {
+                                // navigate_to_view 内部以固定 800x600 上下文布局非 Window 根视图（locate()）。
+                                // 若当前窗口已被最大化/放大，直接渲染会出现：右侧/底部未绘制黑区、
+                                // 滚动条“外挂”位置错位、以及 ScrollView 视口按 600 高裁剪导致内容空白。
+                                // 这里先取窗口真实尺寸，按实际大小重算布局并重建 widget，再渲染。
+                                let (win_w, win_h, win_dpi) = {
+                                    let windows_read = windows.read().await;
+                                    match windows_read.get(&actual_window_id) {
+                                        Some(w) => {
+                                            let win = w.lock().unwrap();
+                                            let (wd, hd) = win.get_size();
+                                            (wd, hd, win.scale_factor)
+                                        }
+                                        None => (0, 0, 1.0),
+                                    }
+                                };
+                                if win_w > 0 && win_h > 0 {
+                                    if let Some((_old_w, _old_h, components)) =
+                                        WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
+                                    {
+                                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h);
+                                        WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
+                                    }
+                                }
+
                                 {
                                     let mut windows_write = windows.write().await;
                                     if let Some(window) = windows_write.get(&actual_window_id) {
@@ -1309,8 +1362,10 @@ impl ApplicationHandler<UserEvent> for Application {
                 let wid: u64 = window_id.into();
                 
                 // 获取逻辑尺寸用于布局计算
+                // resize 为离散事件且最终尺寸不可丢弃（否则布局停留旧大小），此处在 winit 主线程
+                // （非 tokio 异步上下文）用 blocking_read 阻塞等待写锁释放，替代会 panic 的 try_read().unwrap()
                 let (logical_width, logical_height, scale_factor) = {
-                    let windows = self.windows.try_read().unwrap();
+                    let windows = self.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {
                         let win = window.lock().unwrap();
                         let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
@@ -1400,10 +1455,7 @@ impl ApplicationHandler<UserEvent> for Application {
             WindowEvent::CursorMoved { device_id: _, position } => {
                 // position是物理像素，需要转为逻辑像素以匹配组件坐标
                 let wid: u64 = window_id.into();
-                let scale_factor = {
-                    let windows = self.windows.try_read().unwrap();
-                    windows.get(&wid).map(|w| w.lock().unwrap().scale_factor).unwrap_or(1.0)
-                };
+                let scale_factor = self.read_scale_factor(wid);
                 let logical_x = position.x as f32 / scale_factor;
                 let logical_y = position.y as f32 / scale_factor;
                 let pos = Pos::new(logical_x, logical_y);
@@ -1455,10 +1507,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 // 一格 LineDelta 按系统默认的 3 行 × 每行 30px 折算 = 90px；PixelDelta 是物理
                 // 像素，需除以 DPI。下游组件必须直接使用，不得再次缩放——历史上 app 层乘 30、
                 // registry 层又乘 30，导致一格滚轮滚动 900 逻辑像素、内容瞬间冲到底。
-                let scale_factor = {
-                    let windows = self.windows.try_read().unwrap();
-                    windows.get(&wid).map(|w| w.lock().unwrap().scale_factor).unwrap_or(1.0)
-                };
+                let scale_factor = self.read_scale_factor(wid);
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 90.0, y * 90.0),
                     MouseScrollDelta::PixelDelta(pos) => (pos.x as f32 / scale_factor, pos.y as f32 / scale_factor),
