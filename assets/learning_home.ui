@@ -1,0 +1,210 @@
+VLayout {
+    width: 1280px
+    height: 800px
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部蓝色导航 + 搜索 =====
+    HLayout {
+        width: match_parent
+        height: 64px
+        space: 0
+        background-color: #409EFF
+        padding-left: 24px
+        padding-right: 24px
+        Label {
+            text: "慧学在线"
+            font-size: 20px
+            font-weight: bold
+            color: #ffffff
+            width: 120px
+            height: match_parent
+            v-align: center
+        }
+        Input {
+            width: 0
+            height: 36px
+            weight: 1
+            margin-left: 16px
+            margin-right: 16px
+            font-size: 14px
+            placeholder: "搜索课程、讲师、技能…"
+            background-color: #ffffff
+            border-width: 0
+            border-radius: 18px
+        }
+        Button { text: "学习平台" width: 88px height: 64px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "goto_learning_home" }
+        Button { text: "新增学生" width: 88px height: 64px font-size: 14px color: #d9ecff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "goto_student_form" }
+        Button { text: "课程列表" width: 88px height: 64px font-size: 14px color: #d9ecff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "goto_course_list" }
+        Button { text: "图书馆" width: 78px height: 64px font-size: 14px color: #d9ecff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "goto_library" }
+        Button { text: "课程详情" width: 88px height: 64px font-size: 14px color: #d9ecff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "goto_course_detail" }
+    }
+
+    # ===== 三栏主体 =====
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 16px
+        padding: 16px
+
+        # 左：分类侧栏
+        VLayout {
+            width: 200px
+            height: match_parent
+            space: 0
+            background-color: #ffffff
+            border: 1px solid #e4e7ed
+            border-radius: 8px
+            Label { text: "课程分类" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 44px padding-left: 16px v-align: center }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #ebeef5 thickness: 1px }
+            VLayout {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 0
+                padding: 8px
+                Label { text: "编程开发" font-size: 14px color: #409EFF width: match_parent height: 38px padding-left: 12px v-align: center background-color: #ecf5ff border-radius: 6px }
+                Label { text: "产品设计" font-size: 14px color: #606266 width: match_parent height: 38px padding-left: 12px v-align: center }
+                Label { text: "数据科学" font-size: 14px color: #606266 width: match_parent height: 38px padding-left: 12px v-align: center }
+                Label { text: "人工智能" font-size: 14px color: #606266 width: match_parent height: 38px padding-left: 12px v-align: center }
+                Label { text: "语言学习" font-size: 14px color: #606266 width: match_parent height: 38px padding-left: 12px v-align: center }
+                Label { text: "考试认证" font-size: 14px color: #606266 width: match_parent height: 38px padding-left: 12px v-align: center }
+            }
+        }
+
+        # 中：主内容
+        ScrollView {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 16px
+            background-color: #f0f2f5
+
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 16px
+
+                # Banner
+                BoxLayout {
+                    width: match_parent
+                    height: 140px
+                    background-color: #337ecc
+                    border-radius: 10px
+                    padding: 24px
+                    v-align: center
+                    VLayout {
+                        width: match_parent
+                        height: wrap_content
+                        space: 10px
+                        Label { text: "开启你的学习之旅" font-size: 26px font-weight: bold color: #ffffff width: match_parent height: 36px }
+                        Label { text: "10000+ 优质课程，名师在线指导，随时随地学习" font-size: 14px color: #d9ecff width: match_parent height: 24px }
+                    }
+                }
+
+                # 统计卡片行
+                HLayout {
+                    width: match_parent
+                    height: 96px
+                    space: 16px
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 16px v-align: center
+                        Label { text: "在读课程" font-size: 13px color: #909399 width: match_parent height: 22px }
+                        Label { text: "12" font-size: 26px font-weight: bold color: #409EFF width: match_parent height: 36px }
+                    }
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 16px
+                        Label { text: "已完成" font-size: 13px color: #909399 width: match_parent height: 22px }
+                        Label { text: "48" font-size: 26px font-weight: bold color: #67C23A width: match_parent height: 36px }
+                    }
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 16px
+                        Label { text: "学习时长(小时)" font-size: 13px color: #909399 width: match_parent height: 22px }
+                        Label { text: "126" font-size: 26px font-weight: bold color: #E6A23C width: match_parent height: 36px }
+                    }
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 16px
+                        Label { text: "获得证书" font-size: 13px color: #909399 width: match_parent height: 22px }
+                        Label { text: "6" font-size: 26px font-weight: bold color: #F56C6C width: match_parent height: 36px }
+                    }
+                }
+
+                # 推荐课程行
+                Label { text: "热门推荐" font-size: 17px font-weight: bold color: #303133 width: match_parent height: 28px }
+                HLayout {
+                    width: match_parent
+                    height: 210px
+                    space: 16px
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
+                        BoxLayout { width: match_parent height: 110px background-color: #e8f3ff h-align: center v-align: center Label { text: "Rust 入门" font-size: 16px font-weight: bold color: #409EFF } }
+                        VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
+                            Label { text: "系统学习 Rust 编程语言" font-size: 14px color: #303133 width: match_parent height: 22px }
+                            Label { text: "共 32 课时 · 1.2万人学习" font-size: 12px color: #909399 width: match_parent height: 20px }
+                            Label { text: "¥ 199" font-size: 16px font-weight: bold color: #F56C6C width: match_parent height: 26px }
+                        }
+                    }
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
+                        BoxLayout { width: match_parent height: 110px background-color: #f0f9eb h-align: center v-align: center Label { text: "数据分析" font-size: 16px font-weight: bold color: #67C23A } }
+                        VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
+                            Label { text: "Python 数据分析实战" font-size: 14px color: #303133 width: match_parent height: 22px }
+                            Label { text: "共 28 课时 · 8600人学习" font-size: 12px color: #909399 width: match_parent height: 20px }
+                            Label { text: "¥ 159" font-size: 16px font-weight: bold color: #F56C6C width: match_parent height: 26px }
+                        }
+                    }
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
+                        BoxLayout { width: match_parent height: 110px background-color: #fdf6ec h-align: center v-align: center Label { text: "UI 设计" font-size: 16px font-weight: bold color: #E6A23C } }
+                        VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
+                            Label { text: "Figma 界面设计全流程" font-size: 14px color: #303133 width: match_parent height: 22px }
+                            Label { text: "共 20 课时 · 5400人学习" font-size: 12px color: #909399 width: match_parent height: 20px }
+                            Label { text: "¥ 129" font-size: 16px font-weight: bold color: #F56C6C width: match_parent height: 26px }
+                        }
+                    }
+                }
+            }
+        }
+
+        # 右：排行榜 + 价格面板
+        VLayout {
+            width: 260px
+            height: match_parent
+            space: 16px
+            background-color: #f0f2f5
+
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 0
+                background-color: #ffffff
+                border: 1px solid #e4e7ed
+                border-radius: 8px
+                Label { text: "学习榜" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 44px padding-left: 16px v-align: center }
+                Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #ebeef5 thickness: 1px }
+                VLayout { width: match_parent height: wrap_content space: 12px padding: 16px
+                    Label { text: "1. 张小明 · 128h" font-size: 13px color: #606266 width: match_parent height: 22px }
+                    Label { text: "2. 李小红 · 116h" font-size: 13px color: #606266 width: match_parent height: 22px }
+                    Label { text: "3. 王小刚 · 102h" font-size: 13px color: #606266 width: match_parent height: 22px }
+                    Label { text: "4. 王大力 · 96h" font-size: 13px color: #909399 width: match_parent height: 22px }
+                    Label { text: "5. 刘小芳 · 88h" font-size: 13px color: #909399 width: match_parent height: 22px }
+                }
+            }
+
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                background-color: #ffffff
+                border: 1px solid #e4e7ed
+                border-radius: 8px
+                padding: 16px
+                Label { text: "VIP 会员" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                Label { text: "畅享全站 10000+ 课程" font-size: 12px color: #909399 width: match_parent height: 20px }
+                Label { text: "¥ 399 / 年" font-size: 22px font-weight: bold color: #F56C6C width: match_parent height: 32px }
+                Button { text: "立即开通" width: match_parent height: 40px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "goto_learning_home" }
+            }
+        }
+    }
+}

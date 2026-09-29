@@ -26,6 +26,6 @@ fn main() {
     tracing::debug!("Starting Huiyu GUI Example");
     
     let app = Application::new();
-    app.set_start_view("login");
+    app.set_start_view("examples_home");
     app.run();
 }
