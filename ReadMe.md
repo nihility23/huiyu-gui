@@ -1,191 +1,1174 @@
-#### 整体实现思路及效果
+# Huiyu GUI 组件使用手册
 
-  - [ ] 1.ui文件，qml形式
-  - [ ] 2.qml布局强烈参考android布局方式，增加一些border等没有的属性，方便用户配置
-  - [ ] 3.ui树，解析用户配置的ui
-  - [ ] 4.根据ui树(组件层级属性描述信息)，生成实际功能的对象树，携带逻辑和渲染
-  - [ ] 5.渲染和组件要组织好关系，能最大节省空间和性能，复用相关
-  - [ ] 6.web导出通过wasm方式导出wasm文件
-  - [ ] 7.嵌入html，将来考虑wry等webview方式，可用性有待测试
-  - [ ] 8.多图层渲染混合
-  - [ ] 9.不支持继承，使用组合复用，组合按钮等有button有text，对外布局考虑
-  - [ ] 10.自定义控件
-  - [ ] 11.控件的整体api考虑
+> 本文是 Huiyu GUI 的**总手册**，同时作为 `huiyu-gui/documents/` 下各组件分文档的索引入口。
+> 全部属性、默认值、事件均**逐一核实自源码** `huiyu-gui-core/src/component/widget/widget_trait.rs`
+> 的 `create_widget`（DSL 组件构造权威来源）与 `huiyu-gui-core/src/event/event.rs` 的 `EventType`，
+> 而非照搬任何第三方 UI 库。分组件示例见仓库内 `assets/*.ui` 与 `huiyu-gui-example/src/view/`。
 
+---
 
-#### 问题
-  
-  开发方式可选如下：
-- [ ] 1.android(逻辑通过java代码,ui通过代码显示加载)
-- [ ] 2.qt(逻辑通过非脚本，ui通过宏自动嵌入widget类)
-- [ ] 3.vue(界面逻辑通过脚本,仿造后分三个关联文件：a.ui,a.rs,a.sty)
-- [ ] 4.makepad(打包工具扩展)
-- [ ] 5.cocos(每个平台有自己的文件夹)不考虑
+## 0. 组件总索引
 
-总结：
+Huiyu GUI 的组件分为两类：
 
-    上面5种方式各有优略，vue方式rs不适合脚本嵌入，qt和android方式，动态更新不方便，cocos每个平台单独开发，容易混乱
-    普通项目：则android方式，但是ui文件不好处理
-    自定义项目格式：打包费劲，框架引入不方便，自定义打包工具得非常完善
+- **DSL 组件**：可在 `.ui` 文件里以标签形式直接书写（在 `create_widget` 的 `match tag` 中构造）。
+- **API 组件**：只能在 Rust 侧通过命令式 API 调用（不在 `create_widget` 中，无 `.ui` 标签）。
 
-    cocos那种适合不通平台功能差不多，但是ui布局相差较大的项目,典型不同就是横屏和竖屏展现要不同
-    其他类型的，布局不考虑的情况，每个文件夹这种麻烦，有些逻辑可能分不通平台情况下不通处理，如调用硬件等
-    不分文件夹，可能出现代码非常混乱
+### 0.1 DSL 组件（可写在 `.ui` 里）
 
-#### 跨平台
--  web: WebAssembly
--  windows/linux/macOs: winit
--  android: winit
--  ios: winit
+| 分类 | 标签（含别名） | 分文档 |
+|------|----------------|--------|
+| 基础 | `Button` | [button.md](huiyu-gui/documents/button.md) |
+| 基础 | `Link` | [link.md](huiyu-gui/documents/link.md) |
+| 基础 | `Label` / `Text` | [label.md](huiyu-gui/documents/label.md) |
+| 基础 | `Image` | [image.md](huiyu-gui/documents/image.md) |
+| 基础 | `Divider` | [divider.md](huiyu-gui/documents/divider.md) |
+| 基础 | `Tooltip` | [tooltip.md](huiyu-gui/documents/tooltip.md) |
+| 基础 | `Badge` | [badge.md](huiyu-gui/documents/badge.md) |
+| 布局 | `Window`（根） | [container.md](huiyu-gui/documents/container.md) |
+| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | [container.md](huiyu-gui/documents/container.md) · [layout.md](huiyu-gui/documents/layout.md) |
+| 布局 | `ScrollView` | [scrollview.md](huiyu-gui/documents/scrollview.md) |
+| 布局 | `Splitter` | [splitter.md](huiyu-gui/documents/splitter.md) |
+| 布局 | `Tab` / `TabControl`（+ `TabPage` / `TabItem`） | [tab.md](huiyu-gui/documents/tab.md) |
+| 布局 | `StackedWidget` / `QStackedWidget` / `StackedLayout` | [container.md](huiyu-gui/documents/container.md) |
+| 布局 | `Form` / `FormItem` | [form.md](huiyu-gui/documents/form.md) |
+| 表单 | `Input` / `TextInput` | [input.md](huiyu-gui/documents/input.md) |
+| 表单 | `TextArea` / `Textarea` | [textarea.md](huiyu-gui/documents/textarea.md) |
+| 表单 | `CheckBox` | [checkbox.md](huiyu-gui/documents/checkbox.md) |
+| 表单 | `Radio` / `RadioGroup`（+ `Radio` / `Option`） | [radio.md](huiyu-gui/documents/radio.md) |
+| 表单 | `Select`（+ `Option`） | [select.md](huiyu-gui/documents/select.md) |
+| 表单 | `Switch` | [switch.md](huiyu-gui/documents/switch.md) |
+| 表单 | `Slider` | [slider.md](huiyu-gui/documents/slider.md) |
+| 数据 | `List`（+ `ListItemLayout`） | [list.md](huiyu-gui/documents/list.md) |
+| 数据 | `Table`（+ `Column` / `TableColumnLayout` / `TableRowLayout`） | [table.md](huiyu-gui/documents/table.md) |
+| 数据 | `Tree`（+ `TreeItemLayout`） | [tree.md](huiyu-gui/documents/tree.md) |
+| 数据 | `Collapse`（+ `CollapseItem` / `Item`） | [collapse.md](huiyu-gui/documents/collapse.md) |
+| 数据 | `Progress` / `ProgressBar` | [progress.md](huiyu-gui/documents/progress.md) |
+| 数据 | `Loading` | [loading.md](huiyu-gui/documents/loading.md) |
+| 数据 | `Calendar` | [calendar.md](huiyu-gui/documents/calendar.md) |
+| 数据 | `DatePicker` | [date_picker.md](huiyu-gui/documents/date_picker.md) |
+| 数据 | `Carousel`（+ `CarouselItem`） | [carousel.md](huiyu-gui/documents/carousel.md) |
+| 数据 | `Canvas` | [canvas.md](huiyu-gui/documents/canvas.md) |
+| 数据 | `QrCode` / `QRCode` / `Qrcode` | [image.md](huiyu-gui/documents/image.md) |
+| 数据 | `Barcode` / `BarCode` | [image.md](huiyu-gui/documents/image.md) |
+| 浮层 | `Dialog` | [dialog.md](huiyu-gui/documents/dialog.md) |
+| 浮层 | `Popup` | [popup.md](huiyu-gui/documents/popup.md) · [popover.md](huiyu-gui/documents/popover.md) |
+| 浮层 | `Notification` | [notification.md](huiyu-gui/documents/notification.md) |
+| 动画 | `SpriteAnimation` / `SpriteAnim` | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md) |
+| 动画 | `FrameAnimation` | [frame_animation.md](huiyu-gui/documents/frame_animation.md) |
+| 动画 | `PropertyAnimation` / `PropAnim` | [property_animation.md](huiyu-gui/documents/property_animation.md) |
 
-#### 涉及到的开源库
-- tiny-sika
-- winit
-- softbuffer 
-- quick-xml
-- cosmic-text
+### 0.2 API 组件（Rust 命令式调用，无 `.ui` 标签）
 
+| 组件 | 分文档 | 入口 API |
+|------|--------|----------|
+| 面包屑 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md) | Rust 构造 |
+| 文件对话框 | [file_dialog.md](huiyu-gui/documents/file_dialog.md) | `WidgetFactory::show_file_dialog` |
+| 消息对话框 | [message_dialog.md](huiyu-gui/documents/message_dialog.md) | `WidgetFactory::show_message_dialog` |
+| 进度对话框 | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md) | `WidgetFactory::show_progress_dialog` |
+| 菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md) | Rust 构造 |
+| 工具栏 | [tool_bar.md](huiyu-gui/documents/tool_bar.md) | Rust 构造 |
+| 状态栏 | [status_bar.md](huiyu-gui/documents/status_bar.md) | Rust 构造 |
+| 步骤条 | [steps.md](huiyu-gui/documents/steps.md) | Rust 构造 |
+| 滚轮选择器 | [picker.md](huiyu-gui/documents/picker.md) | Rust 构造 |
+| 高级树表 | [tree_view.md](huiyu-gui/documents/tree_view.md) | Rust 构造 |
+| 上传 | [upload.md](huiyu-gui/documents/upload.md) | Rust 构造 |
+| 动物弹窗示例 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md) | 示例封装 |
+| 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
+| 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 
+> 完整分文档索引另见 [guide.md](huiyu-gui/documents/guide.md)。
 
-#### 即将实现的组件
+---
 
-- [ ] 窗口类
-  - [ ] modal
-  - [ ] dialog 
-    - [ ] file_dialog 文件选择框，跨平台时候注意
-  - [ ] window 内置winit的window实现跨平台
+## 1. 框架简介
 
+Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件** 描述界面结构，配合 Rust 侧的视图模型
+（View Model）承载数据与业务逻辑。核心特点：
 
+- 界面用 `.ui` 文本文件描述（类似 QML），按组件层级嵌套。
+- 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
+- 支持 **数据绑定**（`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量）。
+- 支持 **事件绑定**（`@click` / `@change` 等指向 Rust 异步回调）。
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用。
 
-- [ ] 布局类
-  - [ ] layout 布局
-    - [ ] linear_layout 线性布局
-    - [ ] grid_layout 网格布局
-    - [ ] flex_layout 弹性布局
-    - [ ] absolute_layout 绝对布局
-    - [ ] relative_layout 相对布局
-    - [ ] frame_layout 帧布局
-  - [ ] spacer 空白条，类似qt中的弹簧
-  - [ ] splitter 拆分
+---
 
+## 2. 快速开始
 
-- [ ] 基础组件类
-  - [ ] widget 基础部件
-  - [ ] text_input 文本输入框
-  - [ ] label 文本标签
-  - [ ] link_label 文本链接
-  - [ ] checkbox 复选框
-  - [ ] radio 单选框
-  - [ ] button 按钮
-  - [ ] menu 菜单栏
-  - [ ] image 图片
-  - [ ] popup 弹出框
-  - [ ] scroll 滚动条
-  - [ ] combobox 下拉选
-  - [ ] divider 分割线
-  - [ ] progress_bar 进度条
-  - [ ] slider 滑杆
-  - [ ] list_widget 列表
-  - [ ] table_widget 表格
-  - [ ] tab_widget 选项卡
-  - [ ] stack_widget 栈式组件
-  - [ ] tree_widget 树形组件
-  - [ ] date_picker 日期组件
-  - [ ] date_range_picker 日期范围组件
-  - [ ] datetime_picker 时间组件
-  - [ ] calendar 日历组件
-  - [ ] color_picker 颜色选择框
-  - [ ] tooltips 工具提示
-  - [ ] switch 开关选择器
-  - [ ] loading 加载框
-  - [ ] message 消息
-  - [ ] message_box 消息提示框
-  - [ ] notification 提醒
-  - [ ] steps 步骤组件
-  - [ ] audio 播放音频
-  - [ ] video 播放视频(h264/h265)
-  - [ ] html 嵌入html用
+### 2.1 程序入口（`main.rs`）
 
+```rust
+use huiyu_gui_core::app::app::Application;
 
-- [ ] 绘图渲染类
-  - [ ] canvas 收集绘制命令
-  - [ ] theme  主题
-  - [ ] sytle  样式
-  - [ ] render 真实绘制
-  
+fn main() {
+    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
+    let app = Application::new();
+    app.set_start_view("zoo");   // 与 #[view("zoo.ui")] 的视图名对应
+    app.run();
+}
+```
 
-- [ ] 操作类
-  - [ ] app 应用主类
-  - [ ] animation 动画
-  - [ ] focus 焦点
-  - [ ] cursor 光标
-  - [ ] mouse 鼠标
-  - [ ] keyboard 键盘
-  - [ ] touch 触屏
-  - [ ] event 事件
-    - [ ] mouse_event 鼠标事件
-    - [ ] key_event 键盘事件
-    - [ ] drag_event 拖拽事件
+### 2.2 视图模型（`zoo.rs`）
 
-##### android绘制步骤
-  
-    View::Draw(Canvas)
-      1.绘制背景(drawBackground(Canvas))
-      2.绘制自身内容(onDraw(Canvas))
-      3.绘制子内容(传递给子)(drawChildren(Canvas))
-      4.绘制装饰(滚动条之类的)(drawForeground(Canvas))
-##### 渲染
-    如何组合方式增加功能，如：
-- [ ] 可点击
-- [ ] 可滚动
-- [ ] 可拖拽
-- [ ] 可渲染(所有容器类也都设计成可渲染，原则上这条必备)
-- [ ] 可聚焦
-- [ ] 可滑动(鼠标滑动事件变色等)
-- [ ] 动画(支持动画,Input焦点闪烁需要动画，Loading的旋转)
-- [ ] 输入(支持键盘输入,Input焦点闪烁需要动画)
+```rust
+#[view("zoo.ui")]                 // 加载 assets/zoo.ui，并生成 ui_name / ui_str / ui_path 字段
+pub struct ZooModel {
+    pub options: Vec<ZooOption>,  // 可被 {{options}} 绑定
+    pub data: Vec<ZooData>,       // 可被 {{data}} 绑定
+}
 
-##### 自定义组件
-  
-    1.WidgetTrait覆盖复制
-    2.像qt似的都是自定义，通过覆写父类，但是rust没有继承，如何组合，或者通过接口默认方法，但是无法解决成员问题，widget需要宽高等属性
-    3.用户开发的界面如何，提供逻辑代码的编写，当成自定义组件？
+#[huiyu_gui_macros::view_impl]
+impl ZooModel {
+    // 视图创建后自动调用一次，用于初始化数据
+    async fn on_create(&mut self) { /* 填充 options / data / ... */ }
 
-##### 样式考虑
-    
-    1.是否提供像qt似的整体的类似css选择器的样式
+    // UI 中 @click: "on_button_click" 对应的回调
+    #[callback]
+    async fn on_button_click(&mut self) {
+        info!("[Zoo] Button clicked!");
+    }
+}
+```
 
-##### 滚动条
-    
-是否增加新图层，参考android及qt,vue
+- `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name`/`ui_str`/`ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。
+- `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；并支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`。
+- `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
-技术栈	默认图层行为	触发独立层的条件	性能影响
-Android	视版本而定	硬件加速+复杂样式/动画	中等，GPU内存增加
-Qt Widgets	通常不创建	OpenGL后端/特殊属性	较低
-Qt Quick	可能创建	透明/动画/显式启用	中等
-HTML	浏览器决定	3D变换/透明/滤镜等	较高，影响合成
+---
 
+## 3. `.ui` 文件基础语法
 
-###### 以下回答来自deepseek:
+`.ui` 文件是一棵组件树，根通常是 `Window`。缩进表示父子层级。
 
-  ✅ 创建图层的黄金法则
+```qml
+Window {
+    title: "标题"
+    width: 1000px
+    height: 800px
 
-    动画元素必分层：持续运动的元素
-    固定定位必分层：视口固定的元素
-    混合效果必分层：模糊、半透明叠加
-    滚动容器分层：复杂滚动内容
-  
-  ❌ 避免图层的情况
- 
-    大量静态内容：列表项、网格单元格
-    频繁文本更新：计时器、计数器
-    简单背景元素：纯色、渐变背景
-    内存敏感环境：移动设备、嵌入式系统
-  
-  ⚠️ 需要实测的场景
+    HLayout {                 # 注释以 # 开头
+        width: match_parent
+        Button { text: "OK" @click: "on_ok" }
+    }
+}
+```
 
-    中等复杂度动画：测试两种方案
-    偶尔更新的元素：权衡创建成本
-    平台差异大时：不同浏览器/设备表现不同
+### 3.1 尺寸与单位
 
-总结：采用cpu暂时不考虑分层，qt滚动时的流畅是使用委托缓存，脏标记方式，优化
+| 写法 | 含义 |
+|------|------|
+| `100px` / `100` | 固定像素（单位 `px` 可省略；`dp` / `pt` / `hx` 亦被解析换算） |
+| `match_parent` | 填满父容器对应方向 |
+| `wrap_content` | 按内容自适应（布局容器常用） |
+| `0` + `weight` | 配合 `weight` 在布局中按比例分配剩余空间 |
+
+### 3.2 通用属性（由 `Widget` trait 统一解析）
+
+| 属性 | 说明 |
+|------|------|
+| `x` / `y` | 绝对坐标（在 Box/绝对布局中生效） |
+| `width` / `height` | 尺寸，支持 `px` / `match_parent` / `wrap_content` |
+| `margin` | 外边距（像素） |
+| `padding` | 内边距（像素，容器类生效） |
+| `space` | 布局容器内子组件间距（像素） |
+| `weight` | 布局中子组件的相对权重 |
+| `background-color` / `background` | 背景色：`#rrggbb` / `#rrggbbaa`，或 `red/green/blue/...` 关键字 |
+| `color` | 前景/文字颜色 |
+| `font-size` | 字号（像素） |
+| `border` | 边框：`"1px solid #888888"` 形式（宽度 + 样式 + 颜色） |
+| `border-width` / `border-color` | 分别设置边框宽度 / 颜色 |
+| `border-radius` | 圆角半径（像素） |
+| `h-align` / `v-align` | 内容对齐（Label 支持 `left/center/right`、`top/center/bottom`；布局支持 `start/center/end/stretch`） |
+| `visible` | 是否可见：`true` / `false` |
+
+> 颜色解析见 `parse_color`：支持 6/8 位十六进制与 `red/green/blue/white/black/yellow/cyan/magenta/orange/purple/pink/gray(lightgray/darkgray)/brown/transparent` 关键字。
+
+---
+
+## 4. 布局系统
+
+### 4.1 `Window`（根容器）
+
+```qml
+Window {
+    title: "Huiyu GUI Zoo - All Components"
+    width: 1000px
+    height: 800px
+    # 子组件（布局 / 基础组件 / 浮层）
+}
+```
+
+整个应用的顶层容器，可包含布局、组件，以及 **浮层类组件**（`Popup` / `Dialog` 放在 `Window` 下、不随 ScrollView 滚动）。
+
+### 4.2 `HLayout` / `VLayout` / `BoxLayout` / `GridLayout`
+
+```qml
+HLayout {                 # 水平排列
+    width: match_parent
+    height: wrap_content
+    space: 8px
+    background: #26262b
+    border: 1px solid #444444
+    border-radius: 6px
+    Button { text: "A" width: 100px }
+    Button { text: "B" weight: 1 }   # 占满剩余横向空间
+}
+```
+
+- `HLayout`：子组件从左到右；`VLayout`：从上到下。
+- `BoxLayout`：自由/盒式定位；`GridLayout`：网格排列。
+- 四者统一支持 `background`/`background-color`、`border`、`border-radius`。
+- `space`：子组件间距；`weight`：按比例分配剩余空间。
+
+### 4.3 `ScrollView`（滚动容器）
+
+```qml
+ScrollView {
+    width: match_parent
+    height: match_parent
+    space: 8px
+    background-color: #1e1e23
+    # ... 需要滚动的内容（会被内部包成一个 VLayout）
+}
+```
+
+- 直接子节点会被自动包装为一个 `VLayout`（`space` 用作垂直间距）。
+- 内容超出可视区域时在窗口最右边缘出现滚动条；支持嵌套 ScrollView。
+
+### 4.4 `Splitter`（可拖拽分隔）
+
+```qml
+Splitter {
+    width: match_parent
+    height: 160px
+    direction: horizontal   # horizontal / vertical（注意是 direction，不是 orientation）
+    ratio: 0.5              # 初始分隔比例 0.0~1.0
+    bar-thickness: 6
+    min-ratio: 0.2
+    max-ratio: 0.8
+}
+```
+
+### 4.5 `Tab` / `TabControl`（选项卡）
+
+```qml
+Tab {
+    width: match_parent
+    height: 240px
+    tab-height: 36px
+    border: 1px solid #444
+    TabPage { title: "Tab 1" VLayout { Label { text: "内容 1" } } }
+    TabPage { title: "Tab 2" VLayout { Label { text: "内容 2" } } }
+}
+```
+
+- `TabPage` / `TabItem` 均可；`title`（或 `text`/`label`）为标签文字；其首个子节点作为该页内容模板。
+
+### 4.6 `StackedWidget`（栈式，一次只显示一页）
+
+```qml
+StackedWidget {
+    width: match_parent
+    height: 200px
+    current: {{page_index}}     # 可被 {{字段}} 绑定，运行时切换
+    VLayout { Label { text: "第 0 页" } }
+    VLayout { Label { text: "第 1 页" } }
+}
+```
+
+- 每个**直接子节点**即一页（Qt `QStackedWidget` 语义）；内部隐藏标签头（`show_header = false`）。
+- `current` 为页索引初值；`{{}}` 绑定经运行时 `set_attr` 推送切换。
+
+---
+
+## 5. 数据绑定
+
+### 5.1 模型字段绑定 `{{field}}`
+
+视图模型的 `pub` 字段可直接绑定到组件属性：
+
+```qml
+Select { options: {{options}} }          # 绑定 Vec<SelectOption>
+List   { data: {{data}} }                # 绑定 Vec<ZooData>
+Slider { fill-color: {{slider_fill}} }   # 绑定 String 字段
+StackedWidget { current: {{page}} }      # 绑定数值字段
+```
+
+`build_widgets_recursive` 会把 `{{field}}` 解析成 `attr_bindings`（widget_id → [(属性, 字段)]）与反向绑定表；当 Rust 侧修改字段并触发更新时，运行时会经 `set_widget_attr → set_attr` 自动推送新值并重绘。
+
+### 5.2 列表/模板变量 `$field` / `$index`
+
+List / Tree / Table 等数据源组件，在子模板里用 `$字段名` 引用当前项字段，`$index` 为序号：
+
+```qml
+List {
+    width: match_parent
+    height: 260px
+    data: {{data}}
+    ListItemLayout {
+        HLayout {
+            Label { text: $index }
+            Label { text: $name }
+            Button { text: "View" @click: "click_list_item" }
+        }
+    }
+}
+```
+
+### 5.3 数据模型宏
+
+```rust
+// 选择器 / 单选组选项：需要 #[label] 与 #[value]
+#[derive(SelectOption, Clone)]
+pub struct ZooOption {
+    #[label] pub label: String,
+    #[value] pub value: String,
+}
+
+// 列表 / 表格数据项：字段通过 FieldAccessor 暴露给模板
+#[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]
+pub struct ZooData {
+    pub id: u64,
+    pub name: String,
+}
+
+// 树节点：用 #[key] 标记唯一键
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+pub struct ZooTreeData {
+    #[key] pub id: u64,
+    pub name: String,
+    pub children: Vec<ZooTreeData>,
+}
+```
+
+---
+
+## 6. 事件与回调
+
+### 6.1 合法事件全集（源码 `EventType::from_str`）
+
+只有以下事件名能被识别并注册到回调分发（`@事件名: "回调方法名"`）：
+
+| 字符串 | 变体 | 典型组件 |
+|--------|------|----------|
+| `click` | `Click` | Button / Link / List 项 / Tree 节点 |
+| `focus` | `Focus` | Input / TextArea |
+| `blur` | `Blur` | Input / TextArea / FormItem 校验 |
+| `change` | `Change` | Input / TextArea / CheckBox / Switch / Select / Slider / RadioGroup |
+| `input` | `Input` | Input（键入即时） |
+| `clear` | `Clear` | Input（clearable 清空） |
+| `select` | `Select` | Select / List |
+| `triggered` | `Triggered` | FrameAnimation（每帧） |
+| `filter` | `Filter` | Select（filterable） |
+| `confirm` | `Confirm` | Dialog / 输入确认 |
+| `cancel` | `Cancel` | Dialog / 输入取消 |
+| `close` | `Close` | Dialog / Popup / Notification |
+| `validate` | `Validate` | FormItem 校验结果 |
+
+> 注意：`@finished`（PropertyAnimation）、`@hover` 等**不在** `EventType` 中，不会经通用回调分发触发——`PropertyAnimation::@finished` 由动画组件内部按方法名直接调用（见 §7 动画部分）。
+
+### 6.2 事件绑定语法
+
+```qml
+Button { @click: "on_button_click" }
+Input  { @change: "on_input_change" }
+Slider { @change: "on_slider_change" }
+```
+
+`@click` / `@change` 等方法名对应 Rust 侧 `#[callback] async fn` 方法（按名字匹配）。
+
+### 6.3 回调签名
+
+```rust
+// 无参回调（Button / Switch / CheckBox / 通知按钮等）
+#[callback]
+async fn on_button_click(&mut self) { /* ... */ }
+
+// 带 Event 的回调（Input / Slider / Select 等 @change）
+#[callback]
+async fn on_input_change(&mut self, _event: &Event) { /* ... */ }
+
+// 列表项点击：index + 当前项值
+#[callback]
+async fn click_list_item(&mut self, index: usize, item_value: value::ItemValue<ZooData>) {
+    info!("item {} = {:?}", index, item_value.as_struct());
+}
+
+// 树节点点击：key + 当前节点值
+#[callback]
+async fn click_tree_item(&mut self, key: Value, item_value: value::ItemValue<ZooTreeData>) {
+    info!("key={:?} value={:?}", key, item_value.as_struct());
+}
+```
+
+### 6.4 在回调中读取事件数据
+
+`Event` 提供 `value`（`Option<Value>`）与 `widget_id`：
+
+```rust
+#[callback]
+async fn on_slider_change(&mut self, event: &Event) {
+    let value = event.value.as_ref().and_then(|v| v.as_f32()).unwrap_or(0.0);
+    let widget_id = event.widget_id;
+}
+```
+
+`Value` 枚举提供 `as_f64` / `as_f32` / `as_str` 等取值方法。
+
+### 6.5 运行时更新组件属性（`set_widget_attr`）
+
+在回调里可动态修改任意组件属性并触发增量重绘：
+
+```rust
+let registry = view_registry.lock().await;
+if let Some(view_info) = registry.get_by_ui_name("zoo.ui") {
+    let widget_registry = view_info.get_widget_registry();
+    drop(registry);
+    if let Ok(mut reg) = widget_registry.lock() {
+        reg.set_widget_attr(widget_id, "icon", "assets/b.png");
+        reg.set_widget_attr(widget_id, "fill-color", "#4caf7d");
+        reg.set_widget_attr(widget_id, "track-thickness", "8");
+    }
+}
+```
+
+> 增量脏渲染**不清空旧像素**：改动几何（x/y/width/height）类属性可能留下拖影，需配合组件全量重绘或 `mark_dirty_full`。
+
+---
+
+## 7. 组件详解（DSL）
+
+> 每个组件列出：构造标签、`.ui` 可写属性、**源码默认值**、支持事件。属性名严格取自 `create_widget`。
+
+### 7.1 Button（按钮）
+
+```qml
+Button {
+    text: "Button"
+    width: 100px
+    height: 36px
+    font-size: 14px
+    background-color: #409eff
+    color: #ffffff
+    border-width: 1
+    border-color: #409eff
+    border-radius: 4px
+    hover-background-color: #66b1ff    # hover 态
+    @click: "on_button_click"
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `text` | `""` | 按钮文字 |
+| `font-size` | `14` | 字号 |
+| `background-color` | 主题 | 背景色 |
+| `color` | 主题 | 文字色 |
+| `border-width` / `border-color` | — | 边框 |
+| `border-radius` | `0` | 圆角 |
+| `hover-background-color` / `hover-border-color` / `hover-color` | — | 悬停态样式 |
+
+- 事件：`@click`。
+
+### 7.2 Link（文字链接）
+
+```qml
+Link { text: "查看更多" width: 90px height: 32px type: "primary" underline: true @click: "on_link_click" }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `text` | `""` | 链接文字 |
+| `font-size` | `14` | 字号 |
+| `type` | default | 语义色：`default`/`primary`/`success`/`info`/`danger`/`warning`（`LinkType::from_str`） |
+| `underline` | 组件默认（true） | 下划线（仅 `Bool` 字面量生效） |
+| `disabled` | false | 禁用（置灰、不可点击） |
+| `href` | — | 跳转地址（仅数据记录，业务在回调处理） |
+| `icon` | — | 文字前图标字形 |
+| `color` | — | 显式文字色（覆盖 `type`） |
+
+- 事件：`@click`（禁用不触发）。
+
+### 7.3 Label（文本标签，别名 `Text`）
+
+```qml
+Label { text: "Label" font-size: 14px color: #e0e0e0 width: 120px height: 36px h-align: center v-align: center }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `text` | `""` | 文本 |
+| `font-size` | `14` | 字号 |
+| `color` | `theme.label_text_color` | 文字色 |
+| `background-color` | — | 背景色（有背景时整块矩形填充，无残影） |
+| `border-width` / `border-color` | — | 边框 |
+| `border-radius` | `0` | 圆角 |
+| `h-align` | left | `left`/`center`/`right` |
+| `v-align` | top | `top`/`center`/`bottom` |
+| `hover-background-color` / `hover-color` | — | 悬停态 |
+
+- 事件：可绑定 `@click`（作为可点文本时）。
+
+### 7.4 Input（单行输入，别名 `TextInput`）
+
+```qml
+Input {
+    width: 200px
+    height: 36px
+    placeholder: "请输入"
+    value: {{form.name}}
+    clearable: true
+    maxlength: 20
+    @change: "on_input_change"
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `placeholder` | 组件默认 | 占位提示 |
+| `value` | `""` | 初始值（可 `{{}}` 绑定） |
+| `font-size` | 组件默认（仅设置时生效） | 字号 |
+| `prefix-icon` / `suffix-icon` | — | 前/后置图标（URL） |
+| `prefix-icon-width/height`、`suffix-icon-width/height` | — | 图标尺寸 |
+| `clearable` | 组件默认 | 可一键清空 |
+| `readonly` / `disabled` | 组件默认 | 只读 / 禁用 |
+| `password` / `show-password` | 组件默认 | 密码框 / 显隐切换 |
+| `maxlength` / `minlength` | — | 长度限制 |
+| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
+| `background-color` / `color` | 组件默认 | 背景 / 文字色 |
+| `placeholder-font-color` / `placeholder-font-size` | 组件默认 | 占位符样式 |
+| `hover-background-color` / `hover-border-color` | — | 悬停态 |
+
+- 事件：`@change`、`@input`、`@focus`、`@blur`、`@clear`。
+
+### 7.5 TextArea（多行输入，别名 `Textarea`）
+
+```qml
+TextArea { width: 200px rows: 3 line-height: 22 wrap: true placeholder: "多行输入" @change: "on_ta_change" }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `placeholder` | 组件默认 | 占位 |
+| `value` | `""` | 初始文本 |
+| `font-size` | 组件默认 | 字号 |
+| `readonly` | 组件默认 | 只读 |
+| `line-height` | 组件默认 | 行高（像素） |
+| `rows` | 组件默认 | 显示行数（会据此计算高度） |
+| `wrap` | 组件默认 | 是否自动换行 |
+| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
+
+- 事件：`@change`、`@input`、`@focus`、`@blur`。
+
+### 7.6 CheckBox（复选框）
+
+```qml
+CheckBox { text: "同意" checked: true font-size: 16 color: #409eff @change: "on_checkbox_change" }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `text` | `""` | 右侧文字 |
+| `checked` | `false` | 是否勾选 |
+| `font-size` | `16` | 字号 |
+| `font-family` | `微软雅黑` | 字体 |
+| `font-weight` | `normal` | 字重 |
+| `size` | `medium` | 尺寸：`small`/`medium`/`large`（`CheckBoxSize::from_str`） |
+| `disabled` | `false` | 禁用 |
+| `color` | — | 勾选色 |
+| `border-width` / `border-color` / `border-radius` | — | 外框 |
+
+- 事件：`@change`。
+
+### 7.7 Switch（开关）
+
+```qml
+Switch { width: 60px height: 36px checked: false color: #409eff @change: "on_switch_change" }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `checked` | `false` | 初始状态 |
+| `color` | 组件默认 | 开启态填充色（`active_color`） |
+
+- 事件：`@change`。
+
+### 7.8 Radio / RadioGroup（单选组）
+
+```qml
+RadioGroup {
+    width: 200px
+    height: 36px
+    direction: horizontal      # horizontal / vertical
+    spacing: 20
+    font-size: 14
+    Radio { label: "选项 A" value: "1" }
+    Radio { label: "选项 B" value: "2" }
+    @change: "on_radio_change"
+}
+```
+
+- `Radio` 与 `RadioGroup` 均构造为同一个 `RadioGroup`；子节点 `Radio`/`Option` 作为选项。
+- 选项文字：`label`（回退 `text` → `value`）；选项值：`value`（回退 `key` → `label`），建议用字符串。
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `font-size` | 组件默认 | 字号 |
+| `direction` | horizontal | 排列方向 |
+| `item-height` | 组件默认 | 单项高度 |
+| `radio-size` | 组件默认 | 圆点尺寸 |
+| `spacing` | 组件默认 | 选项间距 |
+| `border-color` | — | 边框色 |
+
+- 事件：`@change`（选中变化）。
+
+### 7.9 Select（下拉选择器）
+
+```qml
+# 方式一：绑定模型（Vec<SelectOption>）
+Select { width: 180px height: 36px options: {{options}} filterable: true @change: "on_select_change" }
+
+# 方式二：内联 Option 子节点
+Select {
+    width: 180px
+    Option { label: "北京" value: "bj" }
+    Option { label: "上海" value: "sh" }
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `options` | 空 | `{{Vec<SelectOption>}}` 绑定 |
+| `Option`（子节点） | — | 内联项：`label`（回退 `text`→`value`）+ `value`（回退 `key`→`label`） |
+| `background-color` | — | 背景色 |
+| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
+| `filterable` | 组件默认 | 可搜索过滤 |
+| `hover-background-color` | — | 悬停态 |
+
+- 事件：`@change`、`@select`、`@filter`（filterable）。
+
+### 7.10 Slider（滑块）
+
+```qml
+Slider {
+    width: 200px
+    height: 40px
+    min: 0
+    max: 100
+    value: 50
+    step: 1
+    show-value: true
+    fill-color: #409eff
+    @change: "on_slider_change"
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `min` + `max` | 组件默认 | **需同时给出**才 `set_range` |
+| `value` | 组件默认 | 当前值 |
+| `step` | 组件默认 | 步长 |
+| `orientation` | horizontal | `horizontal`/`vertical` |
+| `show-value` | 组件默认 | 显示数值 |
+| `icon` / `hover-icon` / `active-icon` | — | 手柄正常/悬停/拖拽图标 |
+| `track-color` / `fill-color` / `handle-color` | 组件默认 | 轨道/填充/手柄色（经 `set_attr`） |
+| `handle-width` / `handle-height` | 组件默认 | 手柄尺寸 |
+| `track-thickness` | 组件默认 | 轨道厚度 |
+
+- 事件：`@change`（`event.value.as_f32()` 取值）。属性可 `{{}}` 绑定，实现运行时换色换图。
+
+### 7.11 Progress（进度条，别名 `ProgressBar`）
+
+```qml
+Progress { width: 200px height: 20px min: 0 max: 100 value: 60 show-percentage: true status: success }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `min` + `max` | 组件默认 | **需同时给出**才 `set_range` |
+| `value` | 组件默认 | 当前进度 |
+| `show-percentage` | 组件默认 | 显示百分比文字 |
+| `indeterminate` | 组件默认 | 不确定（忙碌）模式 |
+| `orientation` | horizontal | `horizontal`/`vertical` |
+| `status` | normal | `success`/`warning`/`error`/`normal` |
+| `fill-color` / `track-color` | 组件默认 | 进度/轨道色 |
+| `bar-thickness` | 组件默认 | 进度条厚度 |
+
+- 每次渲染全量重绘固定轨道矩形，无拖影。
+
+### 7.12 Loading（加载指示器）
+
+```qml
+Loading { width: 60px height: 50px size: medium text: "加载中" show-text: false color: #409eff }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `size` | medium | `small`/`medium`/`large` |
+| `text` | — | 加载文字 |
+| `show-text` | 组件默认 | 是否显示文字 |
+| `color` | 组件默认 | 指示色 |
+
+- 由帧循环（`UiMessage::LoadingTick`）驱动旋转动画，无需事件。
+
+### 7.13 Image（图片）
+
+```qml
+Image { width: 160px height: 120px src: "assets/a.jpg" fit: cover border-radius: 8px }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `src` | — | 图片路径 |
+| `fit` | fill | `contain`/`cover`/`fill`/`fit-width`/`fit-height`/`scale-down`/`none` |
+| `border-radius` | — | 圆角 |
+| `background-color` / `border-color` | — | 背景 / 边框 |
+
+### 7.14 QrCode（二维码）
+
+```qml
+QrCode { width: 160px height: 160px data: "https://example.com" level: M quiet-zone: 2 color: #000000 background-color: #ffffff }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `data`（回退 `value`/`text`） | — | 编码内容（最后设置，按最终等级编码） |
+| `level` | M | 纠错等级 `L`/`M`/`Q`/`H` |
+| `quiet-zone` | 组件默认 | 留白模块数 |
+| `color` / `background-color` | 组件默认 | 前景 / 背景色 |
+
+### 7.15 Barcode（条形码）
+
+```qml
+Barcode { width: 240px height: 80px data: "123456789012" show-text: true font-size: 12 }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `data`（回退 `value`/`text`） | — | 编码内容 |
+| `show-text` | 组件默认 | 是否显示码文 |
+| `font-size` | 组件默认 | 码文字号 |
+| `color` / `background-color` | 组件默认 | 前景 / 背景色 |
+
+### 7.16 Divider（分割线）
+
+```qml
+Divider { width: match_parent height: 20px orientation: horizontal style: dashed text: "或" color: #888 thickness: 1 margin: 8 }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `orientation` | horizontal | `horizontal`/`vertical` |
+| `style` | solid | `solid`/`dashed`/`dotted` |
+| `color` | 组件默认 | 线色 |
+| `thickness` | 组件默认 | 线宽 |
+| `margin` | 组件默认 | 端部留白 |
+| `text` | — | 中线文字 |
+
+### 7.17 Tooltip（工具提示）
+
+```qml
+Tooltip { text: "提示信息" direction: top delay: 500 gap: 8 max-width: 200 font-size: 12 }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `text` | 组件默认 | 提示内容 |
+| `direction` | 组件默认 | 弹出方位（`TooltipDirection::from_str`） |
+| `delay` | 组件默认 | 悬停延迟（毫秒，`delay_ms`） |
+| `gap` | 组件默认 | 与目标间距 |
+| `max-width` | 组件默认 | 最大宽度 |
+| `font-size` | 组件默认 | 字号 |
+
+### 7.18 Badge（徽标）
+
+`Badge` 为**包裹型**：把任意内容子组件写进 `Badge { }`，标记叠加在内容右上角。子组件由 Badge 内部创建渲染、不进入全局 `WidgetRegistry`，事件经 Badge 转发。
+
+```qml
+Badge {
+    width: 60px height: 36px
+    value: "128"
+    max: 99              # 超过显示 "99+"
+    type: danger         # primary/success/warning/info/danger
+    is-dot: false
+    show-zero: true
+    Label { text: "Inbox" width: match_parent height: match_parent h-align: center v-align: center }
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `value` | `""` | 徽标内容，可 `{{}}` 绑定；空且非 dot 时不显示标记 |
+| `max` | — | 数字上限（超出显示 `{max}+`） |
+| `is-dot` | `false` | 小圆点模式（忽略 value） |
+| `hidden` | `false` | 隐藏标记（内容仍显示） |
+| `type` | — | 主题色，未指定为 `danger` 红 |
+| `show-zero` | `true` | value 为 0 时是否显示 |
+| `color` | — | 自定义背景色（覆盖 type） |
+| `font-size` | 组件默认 | 标记字号 |
+| `background-color` | — | 区域背景（清除残影） |
+
+- 与相邻组件建议保留 ≥ 40px 间距，避免标记重叠兄弟组件。
+
+### 7.19 Collapse（折叠面板）
+
+```qml
+Collapse {
+    width: match_parent
+    mode: accordion          # accordion / multiple
+    header-height: 40
+    CollapseItem { title: "面板1" content: "内容1" expanded: true }
+    CollapseItem { title: "面板2" content: "内容2" disabled: false }
+}
+```
+
+| 层级 | 属性 | 默认值 | 说明 |
+|------|------|--------|------|
+| `Collapse` | `mode` | multiple | `accordion`（互斥）/ 其它为 multiple |
+| `Collapse` | `header-height` | 组件默认 | 头部高度 |
+| `CollapseItem`/`Item` | `title` | `""` | 面板标题 |
+| `CollapseItem`/`Item` | `content`（回退 `text`） | `""` | 面板内容 |
+| `CollapseItem`/`Item` | `expanded` | `false` | 默认展开（兼容 `true` 字符串） |
+| `CollapseItem`/`Item` | `disabled` | `false` | 禁用 |
+
+### 7.20 List（列表）
+
+```qml
+List {
+    width: match_parent height: 260px
+    item-height: 40
+    background-color: #26262b
+    border: 1px solid #444
+    data: {{data}}
+    ListItemLayout {
+        HLayout { height: 40px
+            Label { text: $index }
+            Label { text: $name weight: 1 }
+            Button { text: "View" @click: "click_list_item" }
+        }
+    }
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `item-count`（回退 `count`） | 组件默认 | 条目数量 |
+| `item-height` | 组件默认 | 行高 |
+| `background-color` | — | 背景 |
+| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
+| `hover-background-color` | — | 悬停行色 |
+| `data` | — | `{{Vec<T>}}` 绑定（`#[derive(FieldAccessor)]`） |
+| `ListItemLayout` | — | 行模板；内部首个子节点作为模板根 |
+
+- 事件：模板内组件可 `@click`，回调 `(index: usize, item_value: ItemValue<T>)`。
+
+### 7.21 Tree（树形）
+
+```qml
+Tree {
+    width: match_parent height: 220px
+    row-height: 32 indent-width: 20
+    checkable: true
+    data: {{tree_data}}
+    TreeItemLayout { HLayout { Label { text: $name } } }
+    @click: "click_tree_item"
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `row-height` | 组件默认 | 行高 |
+| `indent-width` | 组件默认 | 缩进宽度 |
+| `checkable` | `false` | 复选框（兼容 `Bool`/字符串 `true`/`1`/数字非0） |
+| `background-color` / `border-width` / `border-color` / `border-radius` | 组件默认 | 样式 |
+| `hover-background-color` | — | 悬停行色 |
+| `data` | — | 含 `children`、`#[key]` 的树数据 |
+| `TreeItemLayout` | — | 节点模板 |
+
+- 事件：`@click`，回调 `(key: Value, item_value: ItemValue<T>)`。
+
+### 7.22 Table（表格）
+
+```qml
+Table {
+    width: match_parent height: 240px
+    row-height: 36 header-height: 40
+    background-color: #26262b
+    hover-bg-color: #33333a
+    data: {{table_data}}
+    Column { field: "name" title: "Name" width: 150 }
+    Column { field: "age"  header: "Age" width: 80 editable: true }
+    Column { field: "city" title: "City" width: 200 }
+}
+```
+
+| 层级 | 属性 | 默认值 | 说明 |
+|------|------|--------|------|
+| `Table` | `row-height` / `header-height` | 组件默认 | 行高 / 表头高 |
+| `Table` | `background-color` / `border-color` / `border-width` | 组件默认 | 样式 |
+| `Table` | `hover-bg-color` | — | 悬停行色 |
+| `Table` | `data` | — | `{{Vec<T>}}` 行数据 |
+| `Column`/`TableColumnLayout` | `field` | `""` | 数据字段名 |
+| `Column` | `title`（回退 `header`） | `""` | 列标题 |
+| `Column` | `width` | `100` | 列宽 |
+| `Column` | `editable` | `false` | 可编辑 |
+| `TableRowLayout` | — | — | 行模板（取首个子节点） |
+
+### 7.23 Calendar（日历）
+
+```qml
+Calendar { width: 300px height: 280px year: 2026 month: 9 selected-day: 30 first-day-of-week: 1 }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `year` / `month` | 当前年/月 | 初始浏览年月 |
+| `selected-day` | — | 初始选中日 |
+| `first-day-of-week` | 组件默认 | 周起始日 |
+
+### 7.24 DatePicker（日期选择器）
+
+```qml
+DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 30 placeholder: "选择日期" @change: "on_date_change" }
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `year` / `month` / `day` | 组件默认 | 初始年月日（给 `day` 会生成 `yyyy-MM-dd` 显示文本） |
+| `placeholder` | 组件默认 | 占位 |
+
+- 事件：`@change`（选定日期后）。面板浏览月与选中日期自动对齐。
+
+### 7.25 Carousel（轮播）
+
+```qml
+Carousel {
+    width: match_parent height: 200px
+    autoplay: true interval: 3000
+    CarouselItem { content: "幻灯片 1" }
+    CarouselItem { text: "幻灯片 2" }
+}
+```
+
+| 层级 | 属性 | 默认值 | 说明 |
+|------|------|--------|------|
+| `Carousel` | `autoplay` | 组件默认 | 自动播放 |
+| `Carousel` | `interval` | 组件默认 | 切换间隔（毫秒） |
+| `CarouselItem` | `content`（回退 `text`） | `""` | 幻灯片内容 |
+
+### 7.26 Dialog（对话框）
+
+```qml
+Dialog {
+    x: 300 y: 200 width: 360 height: 240
+    title: "提示"
+    content: "这是一段对话框内容。"
+    modal: true
+    visible: false
+    @confirm: "on_dialog_ok"
+    @cancel: "on_dialog_cancel"
+    @close: "on_dialog_close"
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `title` | `""` | 标题 |
+| `content` | `""` | 内容 |
+| `modal` | 组件默认 | 模态（兼容 `Bool` 与字符串 `false`/`0`） |
+| `visible` | 组件默认（常设 `false`） | 可见（兼容字符串 `true`/`1`） |
+
+- 显示（Rust）：`WidgetFactory::show_dialog_by_ui_name(&self.ui_name)`。事件：`@confirm`/`@cancel`/`@close`。
+
+### 7.27 Popup（弹出面板）
+
+```qml
+Popup {
+    x: 300 y: 200 width: 280 height: 160
+    content: "点击外部关闭。"
+    shadow: true
+    close-on-click-outside: true
+    padding: 12
+    visible: false
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `content` | `""` | 内容文本 |
+| `close-on-click-outside` | 组件默认 | 点击外部关闭（兼容字符串） |
+| `shadow` | 组件默认 | 阴影（兼容字符串） |
+| `visible` | 组件默认（常设 `false`） | 可见 |
+| `padding` | 组件默认 | 内边距（字符串数字） |
+
+- 显示（Rust）：`WidgetFactory::show_popup_by_ui_name(&self.ui_name)`。`Popup`/`Dialog` 置于 `Window` 下作为浮层，不随滚动偏移。
+
+### 7.28 Notification（通知）
+
+`.ui` 中可声明（默认作为浮层配置），更常用 Rust 命令式弹出：
+
+```rust
+#[callback]
+async fn notify_info(&mut self) {
+    huiyu_gui_core::app::app::Application::notification(
+        "Info", "这是一条信息通知",
+        huiyu_gui_core::component::widget::common::MessageType::Info,
+        3000, // 时长（毫秒）
+    );
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `title` / `message` | `""` | 标题 / 内容 |
+| `type` | info | `warning`/`error`/`success`/`info`（含 `warn`/`err`/`ok` 简写） |
+| `duration` | 组件默认 | 显示时长（毫秒） |
+| `position` | top-right | `top-right`/`top-left`/`bottom-right`/`bottom-left`/`top-center`/`bottom-center` |
+| `show-close` | 组件默认 | 关闭按钮 |
+| `visible` | 组件默认 | 是否可见 |
+
+- 事件：`@close`；按钮可 `@click`。
+
+### 7.29 SpriteAnimation（精灵/逐帧动画）
+
+```qml
+SpriteAnimation {
+    width: 120px height: 120px
+    src: "assets/run.png" columns: 8 rows: 1 total-frames: 8
+    fps: 12 loop: true auto-play: true
+}
+# 或逐帧图片： frame-paths: "assets/f1.png,assets/f2.png,assets/f3.png"
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `src` + `columns`/`cols` + `rows` + `total-frames`/`frames` | — | 精灵图切片 |
+| `frame-paths` | — | 逗号分隔的逐帧图片路径 |
+| `fps` | 组件默认 | 帧率 |
+| `loop` | 组件默认 | 循环播放 |
+| `auto-play` | 组件默认 | 自动播放（为真时构造即 `play()`） |
+| `flip-horizontal` / `flip-vertical` | 组件默认 | 翻转 |
+
+### 7.30 FrameAnimation（帧驱动器，非可视）
+
+用于在 Rust 侧以“每帧一次”驱动自定义逻辑，常与 `Progress`/`Label` 联动：
+
+```qml
+FrameAnimation {
+    running: true
+    @triggered: "on_frame_tick"     # 或 @trigger
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `running` | 组件默认 | 是否运行（仅此一属性） |
+
+- 事件：`@triggered`（别名 `@trigger`）。每帧使内部帧号 +1，派发 `Event(Triggered).with_value(frame)`；回调中用 `event.value.as_f64()` 读取帧号，再 `set_widget_attr` 驱动其它组件。
+
+### 7.31 PropertyAnimation（属性动画，非可视）
+
+对目标组件的几何/透明度属性做 `from → to` 插值：
+
+```qml
+PropertyAnimation {
+    target: "progressBar"     # 目标组件的 {{binding}}/id
+    property: "width"         # x / y / width / height / opacity
+    from: 20
+    to: 520
+    duration: 2000
+    easing: ease-in-out       # linear/ease-in/ease-out/ease-in-out/out-bounce/in-out-cubic
+    loop: false
+    reverse: false
+    auto-start: true
+    @finished: "on_pa_finished"   # 组件内部按方法名直接调用
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `target` | — | 目标组件（绑定名/标识） |
+| `property` | 组件默认 | `x`/`y`/`width`/`height`/`opacity`（`AnimatableProperty::from_str`） |
+| `from` / `to` | 组件默认 | 起止值 |
+| `duration` | 组件默认 | 时长（毫秒，`duration_ms`） |
+| `easing` | 组件默认 | 缓动曲线（`EasingCurve::from_str`） |
+| `loop` | 组件默认 | 循环 |
+| `reverse` | 组件默认 | 反向 |
+| `auto-start` | 组件默认 | 自动开始（为真时构造即 `start()`） |
+
+- **重要**：`@finished` 不经过通用 `EventType` 分发（`from_str("finished")` 返回 `None`），由动画组件在到达终点时按其保存的方法名直接回调；`loop` 到终点会重置续播、不触发 finished。
+
+### 7.32 Form / FormItem（表单）
+
+`Form` 负责标签宽度/位置/行内排列等下发；`FormItem` 渲染单个字段的标签、必填星号、校验错误并包裹一个输入控件。
+
+```qml
+Form {
+    width: 400px height: wrap_content
+    label-width: 90px
+    label-position: right
+    FormItem {
+        label: "名称" prop: "name" required: true
+        Input { width: match_parent height: 36px placeholder: "请输入名称" }
+    }
+    FormItem {
+        label: "邮箱" prop: "email" type: "email"
+        Input { width: match_parent height: 36px }
+    }
+    FormItem {
+        label: "年龄" prop: "age" type: "number" min: 0 max: 150 message: "年龄需在 0~150 之间"
+        Input { width: match_parent height: 36px }
+    }
+}
+```
+
+| 层级 | 属性 | 默认值 | 说明 |
+|------|------|--------|------|
+| `FormItem` | `label` | `""` | 标签文字 |
+| `FormItem` | `label-width` | `80` | 标签区宽（下发给项） |
+| `FormItem` | `label-position` | — | `left`/`right`/`top`（`LabelPosition::from_str`） |
+| `FormItem` | `prop` | — | 字段绑定名 |
+| `FormItem` | `required` | `false` | 必填（兼容字符串 `true`） |
+| `FormItem` | `show-message` / `hide-required-asterisk` | 组件默认 | 错误提示 / 星号开关 |
+| `FormItem` | `font-size` | 组件默认 | 字号 |
+| `FormItem` | `min` / `max` | — | 数值/长度范围 |
+| `FormItem` | `min-length`（回退 `minlength`）/ `max-length`（回退 `maxlength`） | — | 字符长度范围 |
+| `FormItem` | `pattern` | — | 正则 |
+| `FormItem` | `type` | — | 类型校验 `number`/`email`/`url`/`phone`/`date` |
+| `FormItem` | `message` | — | 自定义错误消息 |
+
+```rust
+#[callback]
+async fn on_submit(&mut self) {
+    let ok = huiyu_gui_core::ui::widget_factory::WidgetFactory::validate_form_by_ui_name(&self.ui_name);
+    debug!("[form] validate = {}", ok);
+}
+#[callback]
+async fn on_reset(&mut self) {
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
+}
+```
+
+- 自动校验：字段 `@blur`/`@change` 时按规则校验并在字段下方显示红字，同时在 `FormItem` 派发 `@validate`（`event.value` 是否通过、`event.item_data` 为 prop、`event.old_value` 为错误消息）。
+- 命令式 API：`validate_form_by_ui_name`、`reset_form_fields_by_ui_name`、`clear_form_validate_by_ui_name`。支持字段控件：`Input`/`TextArea`/`Select`/`CheckBox`/`Switch`。
+
+---
+
+## 8. 典型模式小结
+
+1. **滚动长页面**：`ScrollView` 直接置于 `Window` 下并 `match_parent`，内容全放进去，滚动条统一在最右边缘。
+2. **列表/表格数据**：Rust 侧 `Vec<T>` + `#[derive(FieldAccessor)]`，UI 里 `data: {{字段}}`，模板中 `$字段` / `$index`。
+3. **选择器/单选选项**：`Vec<Option>` + `#[derive(SelectOption)]`（`#[label]`/`#[value]`），`options: {{字段}}`；或内联 `Option` / `Radio` 子节点。
+4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
+5. **弹窗/通知**：`Dialog`/`Popup` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name`；通知 `Application::notification(...)`。
+6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片/精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
+
+---
+
+## 9. 相关资源
+
+- 分组件文档目录：`huiyu-gui/documents/`（索引见 [guide.md](huiyu-gui/documents/guide.md)）
+- 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
+- 示例工程：`huiyu-gui-example/src/view/`
+- 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

@@ -17,3 +17,6 @@ pub mod examples;
 pub mod course_home;
 pub mod stacked;
 pub mod link_form;
+pub mod animation;
+pub mod login_page;
+pub mod all_components;

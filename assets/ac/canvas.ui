@@ -1,0 +1,11 @@
+# 片段：画布 Canvas（自定义绘制，代码经 WidgetFactory::update_canvas_by_ui_name 编程绘制）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Canvas 画布（代码自定义绘制）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "画布内容由回调 draw_demo_canvas 经 WidgetFactory::update_canvas_by_ui_name 编程绘制（矩形 / 圆 / 线 / 文本）；切换到本页时也会自动绘制一次。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Canvas { id: demo_canvas width: 420px height: 240px background-color: #1e1e23 border-width: 1 border-color: #409EFF border-radius: 8px }
+    Button { text: "重新绘制画布" width: 140px height: 38px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "draw_demo_canvas" }
+}

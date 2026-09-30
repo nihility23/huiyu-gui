@@ -435,7 +435,7 @@ impl Application {
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
-            UiMessage::NavigateToView { window_id, ui_name, new_window: _ } => {
+            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
                 let actual_window_id = if window_id == 0 {
                     let windows_read = windows.read().await;
                     windows_read.keys().next().copied()
@@ -450,7 +450,7 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
-                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
+                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -517,6 +517,10 @@ impl Application {
 
                     if let Some(view_id) = view_id {
                         if WidgetFactory::update_region(view_id, &slot, &content) {
+                            // 片段子树重建后重新推送模型数据：数据绑定字段（Select options /
+                            // List / Tree / Table）与 {{}} 属性绑定，否则新组件为空壳。
+                            WidgetFactory::sync_view_data(view_id).await;
+                            WidgetFactory::apply_attr_bindings(view_id).await;
                             // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
                             Self::render_dirty_window(windows, actual_window_id).await;
                         }
@@ -728,6 +732,34 @@ impl Application {
                 ui_name: ui_name.to_string(),
                 new_window: is_window_root,
             });
+        }
+    }
+
+    /// 在当前窗口内原地导航到指定视图：即使目标视图根为 `Window` 也**不新建窗口**，
+    /// 而是把当前窗口的内容替换为该视图（`Window` 作为透明容器仅渲染其内部主体）。
+    /// 适用于「返回首页」等需要复用同一窗口的场景。
+    pub fn navigate_to_view_in_place(&self, ui_name: &str) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id: 0,
+                ui_name: ui_name.to_string(),
+                new_window: false,
+            });
+        }
+    }
+
+    /// 请求对当前（第一个）窗口执行一次全量重绘。
+    ///
+    /// 典型用法：在视图 `on_render` 中通过 `update_canvas_by_ui_name` 向 `Canvas` 填充
+    /// 自定义绘制图元后，由于原地导航路径的 `on_render` 在 `present()` 之后才被调用，
+    /// 新图元不会立刻出现在已提交的首帧上；调用本方法投递一次 `RenderRequest` 触发
+    /// 下一次全量渲染，从而把 `Canvas` 图元可靠刷到屏幕。该重绘不会再次回调 `on_render`，
+    /// 因此不会形成绘制循环。
+    pub fn request_redraw(&self) {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_current_window_id() {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
         }
     }
 

@@ -1,0 +1,10 @@
+# 片段：总览 Overview（与 shell 默认内容一致）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold color: #1f2329 width: match_parent height: 40px }
+    Label { text: "本页面汇集框架 DSL 支持的全部可视组件。左侧为分类导航，点击任意分类即可在右侧查看该组件的用法与交互演示。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
+    Label { text: "涵盖：Button / Label / Link / Input / TextArea / CheckBox / Switch / Radio / Select / Slider / Progress / Loading / Image / QrCode / Barcode / Badge / Divider / Splitter / Collapse / List / Tree / Table / Tab / DatePicker / Calendar / Tooltip / Canvas / GridLayout / Dialog / Popup / Notification 等。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+}

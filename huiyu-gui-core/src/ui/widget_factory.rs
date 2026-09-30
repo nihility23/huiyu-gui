@@ -53,8 +53,9 @@ pub struct ViewInfo {
     pub callback_handlers: HashMap<(u64, EventType), String>,
     /// 数据绑定映射：字段名 -> 组件 ID
     pub bindings: HashMap<String, u64>,
-    /// 选项绑定映射：字段名 -> 组件 ID（用于 Select/List 组件）
-    pub options_bindings: HashMap<String, u64>,
+    /// 选项绑定映射：[(字段名, 组件 ID)]（用于 Select/List/Tree/Table 组件）
+    /// 用 Vec 而非 HashMap：允许多个组件绑定同一字段（如页内两个 Select 共用 {{options}}）。
+    pub options_bindings: Vec<(String, u64)>,
     /// 属性绑定映射：组件 ID -> [(属性名, 字段名)]
     /// 记录每个 widget 的哪些属性绑定了哪个字段，用于 View→Widget 数据推送
     pub attr_bindings: HashMap<u64, Vec<(String, String)>>,
@@ -88,7 +89,7 @@ impl ViewInfo {
             view_ref: None,
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
-            options_bindings: HashMap::new(),
+            options_bindings: Vec::new(),
             attr_bindings: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
@@ -101,7 +102,7 @@ impl ViewInfo {
     }
 
     /// 设置视图引用和绑定信息（builder 风格）
-    pub fn with_view_data(mut self, view_ref: Option<ViewRef>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: HashMap<String, u64>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
+    pub fn with_view_data(mut self, view_ref: Option<ViewRef>, callback_handlers: HashMap<(u64, EventType), String>, bindings: HashMap<String, u64>, options_bindings: Vec<(String, u64)>, attr_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
         self.view_ref = view_ref;
         self.callback_handlers = callback_handlers;
         self.bindings = bindings;
@@ -400,10 +401,13 @@ impl WidgetFactory {
         }
     }
 
-    /// 获取指定 view 中 Canvas 组件的可变引用，执行绘制操作并标记脏
-    pub fn update_canvas_by_ui_name<F>(_ui_name: &str, f: F)
+    /// 获取指定 view 中 Canvas 组件的可变引用，执行绘制操作并标记脏。
+    /// 先查主注册表；找不到则回退到 ScrollView 内部缓存
+    /// （update_region 片段创建的 Canvas 位于插槽 ScrollView 内部，不进主注册表）。
+    /// 返回是否找到并绘制了 Canvas。
+    pub fn update_canvas_by_ui_name<F>(_ui_name: &str, mut f: F) -> bool
     where
-        F: FnOnce(&mut crate::component::widget::canvas::Canvas),
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
         let registry = VIEW_REGISTRY.read().unwrap();
         for (_view_id, view_info) in &registry.views {
@@ -418,9 +422,18 @@ impl WidgetFactory {
                     }
                 }
                 reg.mark_dirty(canvas_id);
-                break; // 只更新第一个找到的 Canvas
+                return true; // 只更新第一个找到的 Canvas
             }
         }
+        // 兜底：主注册表无 Canvas → 在 ScrollView 内部缓存中查找并绘制
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_inner_canvas_mut(&mut f) {
+                return true;
+            }
+        }
+        false
     }
 
     /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
@@ -501,7 +514,7 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
-        let mut options_bindings = HashMap::new();
+        let mut options_bindings = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
@@ -524,16 +537,36 @@ impl WidgetFactory {
         {
             let mut v = view_ref.lock().await;
             v.on_create().await;
+        }
+        tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
 
-            // Sync options fields to Select widgets
-            let (options_bindings, widget_registry) = {
-                let registry = VIEW_REGISTRY.read().unwrap();
-                if let Some(view_info) = registry.get(view_id) {
-                    (view_info.options_bindings.clone(), view_info.widget_registry.clone())
-                } else {
-                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
-                }
-            };
+        // 数据绑定字段（Select options / List / Tree / Table）同步到 Widget
+        Self::sync_view_data(view_id).await;
+
+        // 应用属性绑定：从 View 获取绑定字段的初始值，设置到 Widget 属性
+        Self::apply_attr_bindings(view_id).await;
+
+        view_id
+    }
+
+    /// 从 View 读取数据绑定字段并推送到对应 Widget（Select options / List / Tree / Table），
+    /// 同时重建相应的数据缓存。供两处复用：
+    /// 1) 初次注册视图时 `on_create` 之后（register_view_with_box）；
+    /// 2) `update_region` 局部重建子树之后——片段内的数据绑定组件（不在主注册表、
+    ///    或刚在插槽 ScrollView 内部缓存中重建）需要重新收到模型数据。
+    /// registry 的 set_* 方法已支持穿透 ScrollView/TabControl 内部缓存查找目标组件。
+    pub async fn sync_view_data(view_id: ViewId) {
+        let (options_bindings, view_ref, widget_registry) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            if let Some(view_info) = registry.get(view_id) {
+                (view_info.options_bindings.clone(), view_info.view_ref.clone(), view_info.widget_registry.clone())
+            } else {
+                return;
+            }
+        };
+
+        if let Some(vr) = view_ref {
+            let v = vr.lock().await;
 
             for (field_name, widget_id) in &options_bindings {
                 if let Some(options) = v.get_select_options(field_name) {
@@ -590,7 +623,25 @@ impl WidgetFactory {
                                 tracing::debug!("SYNC: cached {} Tree items for widget={}", count, widget_id);
                             }
                         } else {
-                            tracing::debug!("SYNC: field='{}' data could not be set as List or Tree for widget={}", field_name, widget_id);
+                            // List/Tree 都不匹配：字段是 Vec<T>（get_field_as_any_vec 会误匹配任意
+                            // Vec，导致后面的独立 Table 分支永远走不到），但目标 widget 其实是 Table。
+                            if let Some(table_items) = v.get_field_as_table_items(field_name) {
+                                let table_cached: Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>> = table_items.iter()
+                                    .map(|item| std::sync::Arc::from(item.clone_box()))
+                                    .collect();
+                                let mut reg = widget_registry.lock().unwrap();
+                                let table_ok = reg.set_table_data_from_items(*widget_id, table_items);
+                                drop(reg);
+                                if table_ok {
+                                    let mut registry = VIEW_REGISTRY.write().unwrap();
+                                    if let Some(vi) = registry.get_mut(view_id) {
+                                        vi.table_data_cache.insert(*widget_id, table_cached);
+                                        tracing::debug!("SYNC: cached Table items for widget={} (via any_vec fallback)", widget_id);
+                                    }
+                                }
+                            } else {
+                                tracing::debug!("SYNC: field='{}' data could not be set as List/Tree/Table for widget={}", field_name, widget_id);
+                            }
                         }
                     }
                 } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
@@ -672,12 +723,6 @@ impl WidgetFactory {
                 }
             }
         }
-        tracing::debug!("on_create completed for view '{}' (id={})", view_name, view_id);
-
-        // 应用属性绑定：从 View 获取绑定字段的初始值，设置到 Widget 属性
-        Self::apply_attr_bindings(view_id).await;
-
-        view_id
     }
 
     /// 从 View 读取数据并同步到 widget + 缓存（供 resize 重建后恢复，支持 List 和 Tree）
@@ -766,7 +811,7 @@ impl WidgetFactory {
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
         let mut reverse_bindings = HashMap::new();
-        let mut options_bindings = HashMap::new();
+        let mut options_bindings = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
@@ -792,7 +837,7 @@ impl WidgetFactory {
                 if let Some(view_info) = registry.get(view_id) {
                     (view_info.options_bindings.clone(), view_info.widget_registry.clone())
                 } else {
-                    (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                    (Vec::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
                 }
             };
             
@@ -1324,10 +1369,17 @@ impl WidgetFactory {
         }
     }
 
-    pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str) -> Option<(ViewId, bool)> {
+    /// 导航到指定视图。
+    ///
+    /// - `new_window == true` 且目标视图根为 `Window`：按窗口配置新建一个顶层窗口（多窗口导航）。
+    /// - 其余情况（包括 `new_window == false` 指向 `Window` 根视图）：在**当前窗口内原地替换内容**。
+    ///   `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
+    ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图可正确按其内部主体布局渲染，
+    ///   不会新增窗口——这正是「返回示例首页」等复用同一窗口的导航所需。
+    pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)> {
         let is_window_root = Self::check_ui_is_window_root(ui_name);
         
-        if is_window_root {
+        if new_window && is_window_root {
             if let Some(view) = Self::create_view(ui_name) {
                 let new_view_id = Self::register_view_from_box(view).await;
                 return Some((new_view_id, true));
@@ -1349,7 +1401,7 @@ impl WidgetFactory {
                 let mut callback_handlers = HashMap::new();
                 let mut bindings = HashMap::new();
                 let mut reverse_bindings = HashMap::new();
-                let mut options_bindings = HashMap::new();
+                let mut options_bindings = Vec::new();
                 let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
                 
                 {
@@ -1393,7 +1445,7 @@ impl WidgetFactory {
                         if let Some(view_info) = registry.get(new_view_id) {
                             (view_info.options_bindings.clone(), view_info.widget_registry.clone())
                         } else {
-                            (HashMap::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
+                            (Vec::new(), Arc::new(Mutex::new(WidgetRegistry::new())))
                         }
                     };
                     
@@ -1464,7 +1516,7 @@ impl WidgetFactory {
         let removed = |id: u64| removed_ids.contains(&id);
         view_info.callback_handlers.retain(|(wid, _), _| !removed(*wid));
         view_info.attr_bindings.retain(|wid, _| !removed(*wid));
-        view_info.options_bindings.retain(|_, wid| !removed(*wid));
+        view_info.options_bindings.retain(|entry| !removed(entry.1));
         view_info.bindings.retain(|_, wid| !removed(*wid));
         {
             let mut reg = view_info.widget_registry.lock().unwrap();
@@ -1573,7 +1625,7 @@ impl WidgetFactory {
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut HashMap<String, u64>,
+        options_bindings: &mut Vec<(String, u64)>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
     ) {
@@ -1650,7 +1702,7 @@ impl WidgetFactory {
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
-                        options_bindings.insert(field_name.clone(), layout.id);
+                        options_bindings.push((field_name.clone(), layout.id));
                         tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
                     } else {
                         bindings.insert(field_name.clone(), layout.id);
@@ -1709,7 +1761,7 @@ impl WidgetFactory {
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut HashMap<String, u64>,
+        options_bindings: &mut Vec<(String, u64)>,
     ) {
         for component in components {
             // 跳过不需要处理的标签
@@ -1721,7 +1773,7 @@ impl WidgetFactory {
             for (attr_name, attr_value) in &component.attributes {
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
-                        options_bindings.insert(field_name.clone(), component.id);
+                        options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
@@ -1749,7 +1801,7 @@ impl WidgetFactory {
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut HashMap<String, u64>,
+        options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
     ) {
@@ -1772,7 +1824,7 @@ impl WidgetFactory {
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
-                        options_bindings.insert(field_name.clone(), component.id);
+                        options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
@@ -1795,7 +1847,7 @@ impl WidgetFactory {
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut HashMap<String, u64>,
+        options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
     ) {
@@ -1822,7 +1874,7 @@ impl WidgetFactory {
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
-                        options_bindings.insert(field_name.clone(), component.id);
+                        options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
@@ -1855,7 +1907,7 @@ impl WidgetFactory {
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
         reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut HashMap<String, u64>,
+        options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
     ) {
@@ -1879,7 +1931,7 @@ impl WidgetFactory {
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" {
-                        options_bindings.insert(field_name.clone(), component.id);
+                        options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
@@ -1929,6 +1981,10 @@ impl WidgetFactory {
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染其 content template 子组件，避免双重渲染
                 // （不在此处递归渲染子组件）
+            } else if component.tag == "StackedWidget" || component.tag == "QStackedWidget" || component.tag == "StackedLayout" {
+                // StackedWidget 复用 TabControl，仅渲染当前页；其各页面子组件由内部延迟创建，
+                // 不进主 registry。若在此递归主渲染，页面子组件会因 registry.get 落空而走
+                // render_default 被画成灰色占位块（含标签名文字）覆盖在真实内容之上。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }

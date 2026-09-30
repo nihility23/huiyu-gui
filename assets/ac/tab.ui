@@ -1,0 +1,16 @@
+# 片段：标签页 Tab
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Tab 标签页" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Tab {
+        width: match_parent
+        height: 260px
+        tab-height: 36
+        TabPage { title: "基本" Label { text: "这是「基本」标签页内容" font-size: 15px color: #606266 } }
+        TabPage { title: "表单" Input { placeholder: "标签页里的输入框" width: 240px height: 36px } }
+        TabPage { title: "关于" Label { text: "版本 1.0 · Huiyu GUI" font-size: 15px color: #606266 } }
+    }
+}

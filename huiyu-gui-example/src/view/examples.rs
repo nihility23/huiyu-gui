@@ -43,6 +43,12 @@ impl ExamplesHome {
     pub async fn goto_stacked(&mut self) { nav("stacked"); }
     #[callback]
     pub async fn goto_link_form(&mut self) { nav("link_form"); }
+    #[callback]
+    pub async fn goto_animation(&mut self) { nav("animation"); }
+    #[callback]
+    pub async fn goto_login_page(&mut self) { nav("login_page"); }
+    #[callback]
+    pub async fn goto_all_components(&mut self) { nav("all_components"); }
 }
 
 /// 在线学习平台首页视图模型

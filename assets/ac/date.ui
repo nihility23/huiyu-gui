@@ -1,0 +1,10 @@
+# 片段：日期与日历 DatePicker / Calendar
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "DatePicker 日期选择 / Calendar 日历" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 29 }
+    Calendar { width: 320px height: 300px year: 2026 month: 9 selected-day: 29 }
+}

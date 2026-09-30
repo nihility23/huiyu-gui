@@ -136,6 +136,42 @@ Window {
                     :hover { color: #409EFF; background-color: #ecf5ff; }
                     @click: "goto_link_form"
                 }
+                Button {
+                    text: "登录界面"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_login_page"
+                }
+                Button {
+                    text: "全部组件"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_all_components"
+                }
+                Button {
+                    text: "动画示例"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_animation"
+                }
             }
         }
         Divider {
@@ -462,6 +498,52 @@ Window {
                                 border-radius: 6px
                                 :hover { background-color: #66b1ff; }
                                 @click: "goto_course_home"
+                            }
+                        }
+                    }
+                    # 卡片：动画示例
+                    VLayout {
+                        width: 0
+                        height: match_parent
+                        weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #f0f9eb
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "动" font-size: 26px font-weight: bold color: #67C23A width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "属性动画 & 帧动画" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "PropertyAnimation 平滑过渡 / FrameAnimation 帧同步驱动" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_animation"
                             }
                         }
                     }

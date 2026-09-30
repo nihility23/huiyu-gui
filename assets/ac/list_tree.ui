@@ -1,0 +1,22 @@
+# 片段：列表与树 List / Tree（data 绑定模型字段，update_region 后由 sync_view_data 重新推送）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "List 列表" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    List {
+        width: match_parent
+        height: 200px
+        data: {{list_data}}
+        ListItemLayout {
+            HLayout { height: 40px width: match_parent space: 8px padding-left: 8px v-align: center
+                Label { text: $index width: 30px color: #909399 h-align: center v-align: center }
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+                Button { text: "查看" width: 60px height: 28px @click: "click_list_item" }
+            }
+        }
+    }
+    Label { text: "Tree 树形（可勾选）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Tree { width: match_parent height: 240px checkable: true data: {{tree_data}} @click: "click_tree_item" }
+}

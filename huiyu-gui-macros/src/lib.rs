@@ -1061,7 +1061,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - 标记了 #[callback] 的方法会被注册为回调处理器
 /// - 如果方法签名包含 &Event 参数，事件对象会被传递给方法
 /// - 如果方法签名没有额外参数，则不传递事件对象
-/// - 只有同时存在于 UI 文件中和标记了 #[callback] 的方法才会被分发
+/// - 所有标记了 #[callback] 的方法都会被分发（含 update_region 片段 .ui 中引用的回调）
 /// 
 /// UI 文件路径会自动从同一源文件中结构体的 #[view("...")] 属性解析，
 /// 无需再次指定。
@@ -1216,19 +1216,47 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    // get_field_as_table_items: 使用全局类型转换注册表
-    // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TableItemData 列表
-    let get_table_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+    // get_field_as_table_items: 对 Vec<T> 字段逐元素直接映射为 TableItemData。
+    // 每个 T 经 FieldAccessor 生成的 FieldGettable blanket impl 已实现 TableItemData，
+    // 可按列 field 名（name/age/city…）读取字段值。
+    // 旧实现统一走 get_field_any + try_any_to_table_items：对 Box<Vec<T>> 会尝试
+    // downcast 成 Vec<Box<dyn Any>> 失败，进而把整个 Vec 当成"单条数据"包成一行，
+    // 单元格退化到 display_value 的 `format!("{:?}", &dyn Any)`，打印出 "Any { .. }"。
+    // Select 选项类型仍跳过（与 get_field_as_any_vec 一致），非 Vec 字段保留注册表回退。
+    let get_table_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
-        quote! {
-            #field_name_str => {
-                if let Some(any_val) = self.get_field_any(#field_name_str) {
-                    if let Some(items) = ::huiyu_gui_core::component::widget::table::try_any_to_table_items(any_val) {
-                        return Some(items);
+        let ty_str = quote!(#field_type).to_string();
+
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if is_select_option_type {
+            quote! {
+                #field_name_str => None,
+            }
+        } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
+            quote! {
+                #field_name_str => Some(self.#field_name.iter().cloned()
+                    .map(|item| Box::new(item) as Box<dyn ::huiyu_gui_core::component::widget::table::TableItemData>)
+                    .collect()),
+            }
+        } else {
+            quote! {
+                #field_name_str => {
+                    if let Some(any_val) = self.get_field_any(#field_name_str) {
+                        if let Some(items) = ::huiyu_gui_core::component::widget::table::try_any_to_table_items(any_val) {
+                            return Some(items);
+                        }
                     }
-                }
-                None
-            },
+                    None
+                },
+            }
         }
     }).collect();
 
@@ -1237,8 +1265,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         None => struct_name.to_string().to_lowercase(),
     };
 
-    // Read UI file to get handler names
-    let ui_handlers = match ui_file_name {
+    // Read UI file to get handler names（仅保留读取以保持增量编译依赖追踪，分发不再据此过滤）
+    let _ui_handlers = match ui_file_name {
         Some(ref ui_file) => match read_ui_file(ui_file) {
             Ok(content) => {
                 let handlers = parse_callback_handlers(&content);
@@ -1286,14 +1314,10 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             method.attrs = attrs_to_keep;
 
             if is_callback {
-                let method_name_str = method.sig.ident.to_string();
-                
-                let in_ui = ui_handlers.is_empty() || ui_handlers.contains(&method_name_str);
-                
-                if in_ui {
-                    let param_mode = analyze_callback_params(&method.sig.inputs);
-                    callback_methods.push((method.sig.ident.clone(), param_mode));
-                }
+                // 分发所有显式声明 #[callback] 的方法：片段 .ui（经 update_region 注入的子树）
+                // 与宿主 .ui 共用宿主视图的分发表，不能只注册宿主 .ui 中出现过的名字。
+                let param_mode = analyze_callback_params(&method.sig.inputs);
+                callback_methods.push((method.sig.ident.clone(), param_mode));
             }
         }
     }

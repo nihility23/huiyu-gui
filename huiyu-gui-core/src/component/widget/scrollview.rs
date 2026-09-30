@@ -32,6 +32,10 @@ struct CachedLayout {
     width: f32,
     /// 计算布局时的容器高度
     height: f32,
+    /// 计算布局时的容器原点 x（位置变化也需重算，供命中矩形同步）
+    origin_x: f32,
+    /// 计算布局时的容器原点 y
+    origin_y: f32,
     /// 每个子组件的 (x, y, width, height, component_id)
     positions: Vec<(f32, f32, f32, f32, u64)>,
 }
@@ -306,10 +310,15 @@ impl ScrollView {
             Some(layout) => {
                 (layout.width - self.width).abs() > 1.0
                     || (layout.height - self.height).abs() > 1.0
+                    // 容器原点变化（如切页后延迟布局把 ScrollView 移到最终位置）同样
+                    // 使 positions/命中矩形整体平移，必须重算，否则点击命中停留在旧位置。
+                    || (layout.origin_x - self.x).abs() > 0.5
+                    || (layout.origin_y - self.y).abs() > 0.5
             }
             None => true,
         };
         if !need_recalc {
+            // 几何未变 → cached_layout 与命中矩形都已与当前几何一致，无需重算/重同步（高频滚动/悬停避免 O(n)）。
             return;
         }
         let template = match self.content_template.borrow().clone() {
@@ -331,10 +340,56 @@ impl ScrollView {
             *self.cached_layout.borrow_mut() = Some(CachedLayout {
                 width: self.width,
                 height: self.height,
+                origin_x: self.x,
+                origin_y: self.y,
                 positions,
             });
+            // 布局已刷新：把命中缓存矩形同步到权威 positions，避免与绘制脱节。
+            self.sync_hit_geometry();
             // 注：scroll_offset 的收紧在 &mut 方法（handle_scroll/handle_thumb_drag/track_click）中处理
         }
+    }
+
+    /// 将交互/缓存子组件的矩形 (x,y,width,height) 同步到权威布局 cached_layout.positions。
+    ///
+    /// 命中缓存 interactive_widgets/cached_widgets 由 ensure_content_widgets 一次性建立，
+    /// 其几何取的是「建立当时」的容器 x/y/inner_width/height；若 ScrollView 的最终布局
+    /// 在其之后才确定（切页后延迟布局、窗口 resize），绘制会走重算的 cached_layout 而命中
+    /// 仍用旧矩形，表现为点击命中到上一个组件（串一个身位）。此处仅按 template_id 更新
+    /// 矩形数值，绝不重建 widget（保留 CheckBox/Select/Input 等内部状态）。
+    fn sync_hit_geometry(&self) {
+        let layout_guard = self.cached_layout.borrow();
+        let positions: &Vec<(f32, f32, f32, f32, u64)> = match &*layout_guard {
+            Some(l) => &l.positions,
+            None => return,
+        };
+        // 复用一次性构建的 id->矩形映射，避免对每个缓存项在 positions 中线性查找。
+        let mut map: HashMap<u64, (f32, f32, f32, f32)> = HashMap::with_capacity(positions.len());
+        for &(x, y, w, h, id) in positions {
+            map.insert(id, (x, y, w, h));
+        }
+        {
+            let mut iw = self.interactive_widgets.borrow_mut();
+            for c in iw.iter_mut() {
+                if let Some(&(x, y, w, h)) = map.get(&c.template_id) {
+                    c.x = x;
+                    c.y = y;
+                    c.width = w;
+                    c.height = h;
+                }
+            }
+        }
+        let mut cw = self.cached_widgets.borrow_mut();
+        for c in cw.iter_mut() {
+            if let Some(&(x, y, w, h)) = map.get(&c.template_id) {
+                c.x = x;
+                c.y = y;
+                c.width = w;
+                c.height = h;
+            }
+        }
+        // 子组件矩形可能随布局更新，拖拽候选缓存与命中无关但一并失效以防陈旧几何。
+        *self.drag_candidates.borrow_mut() = None;
     }
 
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
@@ -376,6 +431,21 @@ impl ScrollView {
                 };
                 widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            }
+        } else if template.tag == "GridLayout" {
+            // 网格容器：先创建自身（绘制背景/边框），再按列数行优先排列并递归创建子组件（叠于其上）
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                    click_handler: None,
+                    x, y, width, height,
+                });
+            }
+            let child_positions = self.calc_grid_child_positions(template, x, y, width, height);
+            for (cx, cy, cw, ch, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
         } else if template.tag == "Badge" {
             // Badge 包裹子组件（内容 + 右上角标记）：叶子分支的空 children 布局会导致
@@ -484,6 +554,13 @@ impl ScrollView {
                 self.collect_layout_positions(child, x, child_y, child_w, child_h, positions);
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
+        } else if template.tag == "GridLayout" {
+            // 与 collect_all_widgets 一致：容器自身矩形先入列（背在子组件之下先绘制），再子组件网格位
+            positions.push((x, y, width, height, template.id));
+            let child_positions = self.calc_grid_child_positions(template, x, y, width, height);
+            for (cx, cy, cw, ch, child) in child_positions {
+                self.collect_layout_positions(child, cx, cy, cw, ch, positions);
+            }
         } else {
             // 叶子组件
             positions.push((x, y, width, height, template.id));
@@ -543,7 +620,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip"
         )
     }
 
@@ -800,6 +877,10 @@ impl ScrollView {
         }
 
         self.ensure_content_widgets();
+        // 命中前刷新布局并把 interactive_widgets 的矩形同步到权威 positions：若 ScrollView
+        // 最终布局在缓存建立后才确定（切页后延迟布局/窗口 resize），旧矩形会导致点击命中
+        // 到上一个组件（串一个身位）。
+        self.prepare_layout();
         let adjusted_y = my + self.scroll_offset;
 
         // 优化：先用缓存矩形（免锁）定位命中组件，再只对命中组件加锁做 downcast 分发，
@@ -849,6 +930,27 @@ impl ScrollView {
                         self.needs_full_redraw.set(true);
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
+                    }
+                }
+                // 内部 Tab：命中表头切换标签页（切换后内容/高度可能变化，失效布局缓存并强制
+                // 整页重绘），命中内容区则把点击转发给页面内的交互组件——与顶层 Tab 派发一致。
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    let old_index = tab.selected_index;
+                    if tab.handle_mouse_pressed(mx, adjusted_y).is_some() {
+                        if tab.selected_index != old_index {
+                            let tid = self.template_id_of(&widget_ptr);
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                    .with_item(tab.selected_index, tab.get_selected_title().unwrap_or_default()),
+                            );
+                            self.cached_layout.take();
+                            self.needs_full_redraw.set(true);
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        return Some(String::new());
+                    } else if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(handler_name);
                     }
                 }
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
@@ -1021,8 +1123,32 @@ impl ScrollView {
     /// 包含：拖拽中（Splitter/Slider）直接转发 + 普通 hover 处理
     pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
         if !self.is_inside(mx, my) {
+            // 鼠标移出容器：若上一个 hover 是可见的 Tooltip，需隐藏它并整页重绘以擦除气泡，
+            // 否则气泡会残留在容器外（离开容器不会再进入下方 hover 逻辑）。
+            let old_hover = self.hover_widget.borrow().clone();
+            if let Some(old) = old_hover.as_ref() {
+                let mut hide = false;
+                if let Ok(mut w) = old.lock() {
+                    if let Some(tip) =
+                        w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
+                    {
+                        if tip.is_visible {
+                            tip.hide();
+                            hide = true;
+                        }
+                    }
+                }
+                if hide {
+                    self.needs_full_redraw.set(true);
+                    *self.hover_widget.borrow_mut() = None;
+                    return true;
+                }
+            }
             return false;
         }
+        // 与点击一致：先用当前几何刷新布局（几何未变时 prepare_layout 会早退，开销可忽略），
+        // 确保 hover 命中矩形与绘制位置对齐，避免高亮/命中串到上一个组件。
+        self.prepare_layout();
 
         let adjusted_y = my + self.scroll_offset;
         let mut changed = false;
@@ -1108,6 +1234,13 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                        // 移出 Input：清除 hover（否则清除按钮 × 常驻不消失）
+                        if input.is_hovered {
+                            input.is_hovered = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     }
                 }
             }
@@ -1168,6 +1301,61 @@ impl ScrollView {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
+                } else if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    // 悬停 Input：置 is_hovered，使可清除输入框的 × 按钮显示（否则清除按钮永不出现）
+                    let was_hovered = input.is_hovered;
+                    input.is_hovered = true;
+                    if was_hovered != input.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                }
+            }
+        }
+
+        // Tooltip：进入目标区显示气泡、离开目标区隐藏。气泡由子组件自身 render 绘制在内容层
+        // （受 ScrollView 视口整幅裁剪，而非子组件矩形裁剪），因此切换可见性后强制整页重绘：
+        // 既避免脏子组件增量路径把溢出目标矩形的气泡裁掉，也保证隐藏时擦除残留。
+        {
+            let same_tip = matched
+                .as_ref()
+                .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
+            if !same_tip {
+                let mut tip_changed = false;
+                // 离开旧 Tooltip
+                if let Some(old) = old_hover.as_ref() {
+                    if let Ok(mut w) = old.lock() {
+                        if let Some(tip) =
+                            w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
+                        {
+                            if tip.is_visible {
+                                tip.hide();
+                                tip_changed = true;
+                            }
+                        }
+                    }
+                }
+                // 进入新 Tooltip
+                if let Some(m) = matched.as_ref() {
+                    if let Ok(mut w) = m.lock() {
+                        if let Some(tip) =
+                            w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
+                        {
+                            // 边界检测窗口尺寸用视口几何，避免默认 800x600 误裁剪。
+                            tip.window_width = if self.viewport_width > 0.0 { self.viewport_width } else { self.x + self.width };
+                            tip.window_height = self.y + self.height;
+                            // 直接以完全不透明态显示（demo 不做起始淡入动画，避免逐帧重注册开销）。
+                            tip.fade_in_progress = 1.0;
+                            tip.is_fading = false;
+                            tip.is_visible = true;
+                            tip.show_timer = Some(std::time::Instant::now());
+                            tip_changed = true;
+                        }
+                    }
+                }
+                if tip_changed {
+                    self.needs_full_redraw.set(true);
+                    changed = true;
                 }
             }
         }
@@ -1733,12 +1921,52 @@ impl ScrollView {
                 }
                 total.max(36.0)
             }
+            "TextArea" => {
+                // 多行文本：未显式指定高度时按 rows 计算，避免被默认 40px 压成单行
+                let rows = self.get_attr_px(c, "rows").unwrap_or(3.0).max(1.0);
+                let font_size = self.get_attr_px(c, "font-size").unwrap_or(13.0);
+                let line_height = self.get_attr_px(c, "line-height").unwrap_or(1.4);
+                rows * font_size * line_height + 16.0 + 2.0
+            }
             _ => {
                 // 其它叶子控件：若无显式高度，使用一个保守的默认自然高度
                 let _ = width;
                 40.0
             }
         }
+    }
+
+    /// 计算 GridLayout 中每个子组件的网格位置（行优先，按 columns 换行）
+    /// cell 尺寸：(容器宽高 - 2*padding - (列/行数-1)*space) / (列/行数)
+    fn calc_grid_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        let columns = self.get_attr_px(layout, "columns").unwrap_or(1.0).max(1.0) as usize;
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let padding = self.get_attr_px(layout, "padding").unwrap_or(0.0);
+        let n = layout.children.len();
+        if n == 0 || columns == 0 {
+            return Vec::new();
+        }
+        let rows = (n + columns - 1) / columns;
+        let avail_w = (width - padding * 2.0).max(0.0);
+        let avail_h = (height - padding * 2.0).max(0.0);
+        let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
+        let cell_h = ((avail_h - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0);
+        let mut out = Vec::with_capacity(n);
+        for (i, child) in layout.children.iter().enumerate() {
+            let r = i / columns;
+            let c = i % columns;
+            let cx = x + padding + (c as f32) * (cell_w + space);
+            let cy = y + padding + (r as f32) * (cell_h + space);
+            out.push((cx, cy, cell_w, cell_h, child));
+        }
+        out
     }
 
     /// 计算 HLayout 中每个子组件的水平位置和宽度
@@ -1917,10 +2145,10 @@ impl ScrollView {
     fn render_scrollbar(&self, render: &mut dyn Render) {
         let sb_col_x = (self.scrollbar_base_x() - SCROLLBAR_W) as i32;
         let sb_col_w = SCROLLBAR_W as u32;
-        // 局部清除滚动条列，避免滚动时整块重绘或污染邻居内容
-        render.clear_rect(sb_col_x, self.y as i32, sb_col_w, self.height as u32);
 
         if let Some((sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
+            // 有滚动条：局部清除滚动条列，避免滚动时整块重绘或污染邻居内容
+            render.clear_rect(sb_col_x, self.y as i32, sb_col_w, self.height as u32);
             let track_y = (self.y + 2.0) as i32;
             let track_h = (self.height - 4.0) as i32;
             let sb_w = (SCROLLBAR_W - SCROLLBAR_PAD * 2.0) as i32;
@@ -1930,6 +2158,15 @@ impl ScrollView {
             let thumb_rect = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w, thumb_h as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
+        } else {
+            // 内容未溢出：不显示滚动条。此列已被 inner_width 预留（内容/背景只画到 inner_w），
+            // 若沿用 clear_rect 会把它清成透明，露出与容器不同的底色带。改为用容器同色铺满，
+            // 视觉上与内容区融为一体，不再出现独立的“滚动条区域背景”。
+            let theme = crate::theme::get_theme();
+            let bg = self.background_color.unwrap_or(theme.surface_color);
+            let fill = Rectangle::new(sb_col_x, self.y as i32, sb_col_w as i32, self.height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(fill,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
         }
     }
 
@@ -2151,6 +2388,14 @@ impl Widget for ScrollView {
                                 oy1 = oy1.min(by);
                                 ox2 = ox2.max(bx + bw);
                                 oy2 = oy2.max(by + bh);
+                            }
+                        }
+                        // Slider 的 show-value 数值文本绘制在自身矩形右侧之外（x+width+6），
+                        // 增量重绘若只裁剪自身矩形，数值区域会被 clip 掉、拖动后数字不变。
+                        // 扩展裁剪区至数值标签右边界，令其随同滑块一起重绘。
+                        if let Some(slider) = w.as_any().downcast_ref::<crate::component::widget::slider::Slider>() {
+                            if slider.show_value {
+                                ox2 = ox2.max(cx + cw + 44.0);
                             }
                         }
                         let clip_top = oy1.max(self.y);

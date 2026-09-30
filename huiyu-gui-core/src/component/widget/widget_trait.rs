@@ -3843,6 +3843,45 @@ impl WidgetRegistry {
         None
     }
 
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找 Canvas 并执行绘制操作。
+    /// 用于 update_region 片段创建的 Canvas——它位于插槽 ScrollView 内部缓存，不进主注册表；
+    /// 绘制成功后标脏宿主 ScrollView 以触发该区域重绘。返回是否找到并绘制了 Canvas。
+    pub fn with_inner_canvas_mut<F>(&mut self, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        let mut target: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_canvas = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_canvas {
+                            target = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if target.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, canvas_ptr)) = target {
+            if let Ok(mut w) = canvas_ptr.lock() {
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    f(canvas);
+                    self.mark_dirty(scroll_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -4332,7 +4371,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 textarea.placeholder = placeholder;
             }
             if let Some(value) = get_attr_string(component, "value") {
-                textarea.set_text(&value);
+                // DSL 不处理转义，示例中以字面 \n 表达换行，这里还原为真实换行以演示多行
+                textarea.set_text(&value.replace("\\n", "\n"));
             }
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 textarea.font_size = font_size;
@@ -4858,6 +4898,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 tooltip.font_size = font_size;
+            }
+            // 可见目标框：设置 background-color 后把悬停锚点区域画出来（否则不可见用户不知在哪悬停）
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                tooltip.target_bg_color = Some(bg);
+            }
+            if let Some(tt) = get_attr_string(component, "target-text") {
+                tooltip.target_text = tt;
+            }
+            if let Some(tc) = get_attr_color(component, "target-text-color") {
+                tooltip.target_text_color = tc;
             }
 
             tracing::debug!("Created Tooltip at ({}, {}) size ({}, {}), direction={:?}",

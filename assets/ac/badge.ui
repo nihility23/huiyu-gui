@@ -1,0 +1,16 @@
+# 片段：徽标 Badge（value 绑定模型字段 badge_count，点击内部按钮 +1）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Badge 徽标" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout { width: match_parent height: 56px space: 40px v-align: center
+        Badge { width: 60px height: 36px value: "3" Label { text: "Inbox" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 76px height: 36px value: "128" max: 99 Label { text: "Messages" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 36px is-dot: true Label { text: "Todo" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 36px value: "5" type: success Label { text: "Done" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 96px height: 36px value: {{badge_count}} type: primary Button { text: "点击 +1" width: match_parent height: match_parent @click: "on_badge_click" } }
+    }
+    Label { text: "最后一枚徽标的计数绑定模型字段 badge_count：点击「+1」后由属性绑定自动刷新。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+}

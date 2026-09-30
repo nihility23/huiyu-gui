@@ -1,0 +1,16 @@
+# 片段：分隔与分栏 Divider / Splitter
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Divider 分隔线 / Splitter 分割条" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "实线：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid color: #dcdfe6 }
+    Label { text: "虚线：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: #c0c4cc }
+    Label { text: "点线：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: #c0c4cc }
+    Label { text: "可拖拽分割条：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Splitter { width: match_parent height: 200px split-ratio: 0.5 orientation: horizontal }
+}

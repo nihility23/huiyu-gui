@@ -1,0 +1,15 @@
+# 片段：折叠面板 Collapse
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Collapse 折叠面板" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Collapse {
+        width: match_parent
+        mode: accordion
+        CollapseItem { title: "面板一 · 介绍" content: "这是第一个折叠面板的内容。" expanded: true }
+        CollapseItem { title: "面板二 · 特性" content: "支持手风琴模式与多开模式。" }
+        CollapseItem { title: "面板三 · 用法" content: "点击标题栏展开或收起。" }
+    }
+}

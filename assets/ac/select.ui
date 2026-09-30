@@ -1,0 +1,10 @@
+# 片段：下拉选择 Select（options 绑定模型字段，update_region 后由 sync_view_data 重新推送）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "Select 下拉选择" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Select { width: 240px height: 40px font-size: 15px placeholder: "请选择" options: {{options}} @change: "on_select_change" }
+    Select { width: 240px height: 40px font-size: 15px placeholder: "禁用" disabled: true options: {{options}} }
+}

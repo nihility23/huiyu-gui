@@ -15,11 +15,11 @@ pub struct LinkForm;
 
 #[huiyu_gui_macros::view_impl]
 impl LinkForm {
-    /// 返回示例导航首页
+    /// 返回示例导航首页（在当前窗口内原地替换，不新建窗口）
     #[callback]
     pub async fn goto_examples_home(&mut self) {
         debug!("navigate to examples_home");
-        Application::get_instance().navigate_to_view("examples_home");
+        Application::get_instance().navigate_to_view_in_place("examples_home");
     }
 
     /// Link 点击回调（演示用，仅记录日志）
