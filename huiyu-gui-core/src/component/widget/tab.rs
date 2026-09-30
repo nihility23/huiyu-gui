@@ -125,6 +125,10 @@ pub struct TabControl {
     pub scroll_offset: f32,
     /// 内容实际高度（用于判断是否需要滚动条）
     pub content_total_height: f32,
+    /// 是否显示标签栏头部。
+    /// true（默认）为普通 Tab；false 复用为 Qt 风格 StackedWidget——
+    /// 无标签栏、内容区铺满整个组件，仅通过 current 索引切换页面。
+    pub show_header: bool,
 }
 
 impl TabControl {
@@ -144,6 +148,7 @@ impl TabControl {
             border_radius: 0.0,
             scroll_offset: 0.0,
             content_total_height: 0.0,
+            show_header: true,
         }
     }
 
@@ -256,6 +261,13 @@ impl TabControl {
                         return true;
                     }
                 }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_char(c) {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         false
@@ -295,6 +307,13 @@ impl TabControl {
                             _ => false,
                         };
                         if handled { return true; }
+                    }
+                }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        if table.handle_edit_key(key) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -722,6 +741,25 @@ impl TabControl {
     }
 
     /// 确保所有页面的缓存 widget 都已创建
+    /// 暴露所有页面内的子组件（缓存与直接创建的），供跨重建滚动偏移递归下钻收集/恢复。
+    /// 若缓存尚未创建，先触发全页构建。
+    pub fn inner_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        self.ensure_all_pages_widgets();
+        let pages = self.pages.borrow();
+        let mut out = Vec::new();
+        for page in pages.iter() {
+            for c in &page.cached_widgets {
+                out.push((c.template_id, c.widget.clone()));
+            }
+            for (i, id) in page.content_widget_ids.iter().enumerate() {
+                if let Some(w) = page.content_widgets.get(i) {
+                    out.push((*id, w.clone()));
+                }
+            }
+        }
+        out
+    }
+
     fn ensure_all_pages_widgets(&self) {
         let content_y = self.y + self.tab_height;
         let content_h = self.height - self.tab_height;
@@ -879,6 +917,62 @@ impl TabControl {
     }
 
     /// 在 cached_widgets 中查找 Button 的 @click handler（不加锁，使用缓存位置匹配）
+    /// 处理内容区域双击：转发给命中的可编辑 Table（进入编辑/提交上一编辑）
+    pub fn handle_content_dbclick(&mut self, mx: f32, my: f32) -> bool {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+        if mx < self.x || mx > self.x + self.width || my < content_y || my > content_y + content_h {
+            return false;
+        }
+        self.ensure_content_widgets();
+        if self.selected_index >= self.pages.borrow().len() {
+            return false;
+        }
+        let adjusted_y = my + self.scroll_offset;
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if mx >= table.x && mx <= table.x + table.width && adjusted_y >= table.y && adjusted_y <= table.y + table.height {
+                        table.handle_mouse_dbclick(mx, adjusted_y);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 取出各页内部 Table 最近一次提交编辑的记录 (table_component_id, row, field, value)，
+    /// 供事件派发器以对应 Table 的 component.id 发出 @change。
+    pub fn take_inner_table_commits(&mut self) -> Vec<(u64, usize, String, String)> {
+        let mut out = Vec::new();
+        let mut pages = self.pages.borrow_mut();
+        for page in pages.iter_mut() {
+            for c in page.cached_widgets.iter_mut() {
+                if let Ok(mut w) = c.widget.lock() {
+                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                        if let Some((row, field, value)) = table.take_last_committed() {
+                            out.push((c.template_id, row, field, value));
+                        }
+                    }
+                }
+            }
+            for (i, id) in page.content_widget_ids.iter().enumerate() {
+                if let Some(w) = page.content_widgets.get(i) {
+                    if let Ok(mut ww) = w.lock() {
+                        if let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                            if let Some((row, field, value)) = table.take_last_committed() {
+                                out.push((*id, row, field, value));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn find_click_handler_for_button(&self, btn: &crate::component::widget::button::Button) -> Option<String> {
         let pages = self.pages.borrow();
         if self.selected_index >= pages.len() {
@@ -1480,16 +1574,17 @@ impl Widget for TabControl {
         render.draw_shape(Shape::Rectangle(ShapeAttr(content_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(content_bg))))));
 
-        // 标签栏背景
-        let header_bg = Color::rgb(38, 38, 42);
-        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.tab_height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_bg))))));
-
-        // 渲染每个标签
-        let mut x_offset = self.x;
+        // 标签栏背景（仅普通 Tab 模式；StackedWidget 无表头时跳过）
         let pages = self.pages.borrow();
-        for (i, page) in pages.iter().enumerate() {
+        if self.show_header {
+            let header_bg = Color::rgb(38, 38, 42);
+            let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.tab_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_bg))))));
+
+            // 渲染每个标签
+            let mut x_offset = self.x;
+            for (i, page) in pages.iter().enumerate() {
             let is_selected = i == self.selected_index;
             let is_hovered = self.hovered_tab == Some(i);
 
@@ -1546,6 +1641,7 @@ impl Widget for TabControl {
         let bottom_line = Rectangle::new(self.x as i32, (self.y + self.tab_height - 1.0) as i32, self.width as i32, 1);
         render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+        }
 
         // 内容区域边框
         self.draw_border(render);
@@ -1644,6 +1740,31 @@ impl Widget for TabControl {
 
     fn get_size(&self) -> (f32, f32) {
         (self.width, self.height)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "current" | "current-index" | "currentIndex" | "index" => {
+                if let Ok(idx) = value.trim().parse::<usize>() {
+                    if idx < self.get_page_count() {
+                        self.select_page(idx);
+                    }
+                }
+            }
+            "width" => {
+                if let Ok(w) = value.parse::<f32>() {
+                    let (_, h) = self.get_size();
+                    self.set_size(w, h);
+                }
+            }
+            "height" => {
+                if let Ok(h) = value.parse::<f32>() {
+                    let (w, _) = self.get_size();
+                    self.set_size(w, h);
+                }
+            }
+            _ => { let _ = value; }
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

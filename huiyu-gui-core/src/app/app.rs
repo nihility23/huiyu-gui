@@ -1071,14 +1071,25 @@ impl Application {
                         win.view_id
                     };
 
+                    let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_dbclick(pos.x, pos.y);
+                            widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
                         }
                     }
 
                     Self::render_dirty_window(windows, window_id).await;
+
+                    if !widget_events.is_empty() {
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                        Self::render_dirty_window(windows, window_id).await;
+                    }
                 }
             }
             _ => {}

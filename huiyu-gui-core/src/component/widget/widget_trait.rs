@@ -485,6 +485,27 @@ impl WidgetRegistry {
     ///
     /// 适用于展开/收起等会改变组件可见行数的操作，
     /// 增量渲染无法清除旧内容，必须全量重绘。
+    /// 切换本视图内所有 StackedWidget（无表头 TabControl）到指定页；返回是否有变化。
+    /// 供命令式切页 API 调用（由 List/Select/Button 的回调触发）。
+    pub fn set_stacked_page(&mut self, index: usize) -> bool {
+        let mut changed = false;
+        for (id, widget_ptr) in self.widgets.iter() {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if !tab.show_header && index < tab.get_page_count() && tab.selected_index != index {
+                        tab.select_page(index);
+                        self.dirty_widgets.insert(*id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.needs_full_render = true;
+        }
+        changed
+    }
+
     pub fn mark_dirty_full(&mut self, id: u64) {
         self.dirty_widgets.insert(id);
         self.needs_full_render = true;
@@ -1563,6 +1584,11 @@ impl WidgetRegistry {
                             // 点击时如果正在编辑，先提交编辑
                             if table.is_editing() {
                                 table.commit_edit();
+                            }
+                            if let Some((row, field, value)) = table.take_last_committed() {
+                                events.push(Event::new(EventType::Change, *id)
+                                    .with_item(row, format!("{}={}", field, value))
+                                    .with_value(value));
                             }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
                                 let data_str = click_info.key.clone();
@@ -2715,6 +2741,11 @@ impl WidgetRegistry {
                     if tab.handle_key_event(key) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
+                        for (tid, row, field, value) in tab.take_inner_table_commits() {
+                            events.push(Event::new(EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
                     }
                 }
                 // ScrollView: 转发按键事件到内容组件
@@ -2729,6 +2760,11 @@ impl WidgetRegistry {
                     if table.is_editing() {
                         if table.handle_edit_key(key) {
                             self.dirty_widgets.insert(*id);
+                            if let Some((row, field, value)) = table.take_last_committed() {
+                                events.push(Event::new(EventType::Change, *id)
+                                    .with_item(row, format!("{}={}", field, value))
+                                    .with_value(value));
+                            }
                         }
                     }
                 }
@@ -2874,8 +2910,9 @@ impl WidgetRegistry {
         }
     }
 
-    /// 处理鼠标双击事件（主要用于 Table 双击编辑）
-    pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) {
+    /// 处理鼠标双击事件（主要用于 Table 双击编辑），返回需派发的 @change 事件
+    pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) -> Vec<Event> {
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -2883,9 +2920,34 @@ impl WidgetRegistry {
                         table.handle_mouse_dbclick(x, y);
                         self.dirty_widgets.insert(*id);
                     }
+                    if let Some((row, field, value)) = table.take_last_committed() {
+                        events.push(Event::new(EventType::Change, *id)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
+                    }
+                }
+                // TabControl/StackedWidget: 将双击转发到页内 Table
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_content_dbclick(x, y) {
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                    }
                 }
             }
         }
+        // 单独收集 Tab/Stacked 内 Table 因双击切换导致的上一编辑提交
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    for (tid, row, field, value) in tab.take_inner_table_commits() {
+                        events.push(Event::new(EventType::Change, tid)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
+                    }
+                }
+            }
+        }
+        events
     }
 
     pub fn handle_ime_preedit(&mut self, text: Option<String>) {
@@ -3386,6 +3448,32 @@ impl WidgetRegistry {
     /// 背景：窗口 resize/reload 会 `clear()` 整树重建，新实例的偏移归零，表现为最大化
     /// 或最小化还原后内容跳回顶部。内部子组件不在顶层 widgets 中，必须经
     /// `inner_widget_entries()` 递归收集（其内部还可能再嵌套 ScrollView）。
+    /// 收集所有顶层 TabControl/StackedWidget 的当前选中页索引，供重建后恢复。
+    pub fn get_all_stacked_selections(&self) -> Vec<(u64, usize)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    result.push((*id, tab.selected_index));
+                }
+            }
+        }
+        result
+    }
+
+    /// 重建后恢复各 TabControl/StackedWidget 的选中页索引。
+    pub fn restore_stacked_selections(&mut self, entries: &[(u64, usize)]) {
+        for (widget_id, index) in entries {
+            if let Some(widget_ptr) = self.widgets.get(widget_id) {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        tab.select_page(*index);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn get_all_scroll_offsets(&self) -> Vec<(u64, f32)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
@@ -3403,6 +3491,17 @@ impl WidgetRegistry {
                 out.push((id, scroll.scroll_offset));
             }
             for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_scroll_offsets(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(tab) = widget.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+            if tab.scroll_offset > 0.0 {
+                out.push((id, tab.scroll_offset));
+            }
+            for (iid, iwp) in tab.inner_widget_entries() {
                 if let Ok(iw) = iwp.lock() {
                     Self::collect_scroll_offsets(&**iw, iid, out);
                 }
@@ -3464,6 +3563,23 @@ impl WidgetRegistry {
                 }
             }
         }
+        // 再下钻 TabControl/StackedWidget 各页缓存组件（同样不在脏区体系内，需整帧重绘）
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset) {
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -3471,6 +3587,10 @@ impl WidgetRegistry {
     fn apply_scroll_offset(widget: &mut dyn Widget, offset: f32) -> bool {
         if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
             scroll.restore_scroll_offset(offset);
+            return true;
+        }
+        if let Some(tab) = widget.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+            tab.scroll_offset = offset;
             return true;
         }
         if let Some(list) = widget.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -5154,6 +5274,44 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
                 layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
             Some(Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)))
+        }
+        "StackedWidget" | "QStackedWidget" | "StackedLayout" => {
+            let mut stacked = crate::component::widget::tab::TabControl::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            stacked.show_header = false;
+            stacked.tab_height = 0.0;
+
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                stacked.background_color = Some(bg_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                stacked.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                stacked.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                stacked.border_radius = border_radius;
+            }
+
+            // 每个直接子节点作为一个页面（Qt QStackedWidget 语义：一次只显示一个）
+            for (i, child) in component.children.iter().enumerate() {
+                stacked.add_page_with_template(&format!("page{}", i), child.clone());
+            }
+
+            // current 数字初值（{{}} 绑定经 attr_bindings -> set_attr 在运行时推送）
+            if let Some(cur) = get_attr_float(component, "current") {
+                stacked.select_page(cur as usize);
+            } else if let Some(cur) = get_attr_string(component, "current") {
+                if let Ok(idx) = cur.trim().parse::<usize>() {
+                    stacked.select_page(idx);
+                }
+            }
+
+            tracing::debug!("Created StackedWidget at ({}, {}) size ({}, {}) with {} pages",
+                layout.x, layout.y, layout.width, layout.height, stacked.get_page_count());
+            Some(Arc::new(Mutex::new(Box::new(stacked) as Box<dyn Widget>)))
         }
         "ScrollView" => {
             use huiyu_gui_ui::tree::tokenizer::Component as Cmp;

@@ -15,3 +15,4 @@ pub mod zoo;
 pub mod grid;
 pub mod examples;
 pub mod course_home;
+pub mod stacked;

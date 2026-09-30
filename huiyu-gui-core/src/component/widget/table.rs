@@ -451,6 +451,8 @@ pub struct Table {
     editing_col: Option<usize>,
     /// 编辑中的文本内容
     editing_text: String,
+    /// 最近一次提交编辑的变更记录 (row, field, value)，供事件派发器读取后发出 @change
+    pub last_committed: Option<(usize, String, String)>,
 }
 
 impl Table {
@@ -487,6 +489,7 @@ impl Table {
             editing_row: None,
             editing_col: None,
             editing_text: String::new(),
+            last_committed: None,
         }
     }
 
@@ -1101,12 +1104,20 @@ impl Table {
     pub fn commit_edit(&mut self) {
         if let (Some(row), Some(col)) = (self.editing_row, self.editing_col) {
             if row < self.data.len() && col < self.columns.len() {
-                self.data[row].set_value(&self.columns[col].field, &self.editing_text);
+                let field = self.columns[col].field.clone();
+                let value = self.editing_text.clone();
+                self.data[row].set_value(&field, &value);
+                self.last_committed = Some((row, field, value));
             }
         }
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
+    }
+
+    /// 取出并清空最近一次编辑提交记录（供事件派发器读取以发出 @change）
+    pub fn take_last_committed(&mut self) -> Option<(usize, String, String)> {
+        self.last_committed.take()
     }
 
     /// 取消编辑

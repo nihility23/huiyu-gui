@@ -423,6 +423,17 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
+    /// 例如侧边 List 的 @click 回调中调用 `set_stacked_page_by_ui_name(&self.ui_name, index)`。
+    pub fn set_stacked_page_by_ui_name(_ui_name: &str, index: usize) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.set_stacked_page(index);
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
@@ -838,6 +849,7 @@ impl WidgetFactory {
             // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
             let scroll_offsets = widget_registry.get_all_scroll_offsets();
+            let stacked_selections = widget_registry.get_all_stacked_selections();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -945,6 +957,9 @@ impl WidgetFactory {
 
             // 6. 最后恢复滚动偏移：必须在 List/Tree/Table 数据回填之后，
             // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
+            // 6.5 先恢复 StackedWidget/Tab 选中页，再恢复滚动偏移（后者依赖各页组件已创建）
+            widget_registry.restore_stacked_selections(&stacked_selections);
+
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
@@ -1615,6 +1630,12 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
+            } else if component.tag == "StackedWidget" || component.tag == "QStackedWidget" || component.tag == "StackedLayout" {
+                // StackedWidget 复用 TabControl，其每个子节点作为一个页面由内部延迟创建，
+                // 不走主递归（避免重复创建），但仍需注册内部子组件的绑定与回调
+                if !component.children.is_empty() {
+                    Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                }
             } else if component.tag == "Badge" {
                 // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
                 if !component.children.is_empty() {
@@ -1675,6 +1696,56 @@ impl WidgetFactory {
     /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
     /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
     /// callback_handlers，否则 ScrollView 冒泡的事件在 trigger_event_with_callback 中查不到 handler。
+    /// 递归注册 StackedWidget 各页面内部子组件的绑定信息
+    /// StackedWidget 复用 TabControl，页面内容组件由内部延迟创建（CachedWidget），
+    /// 不进 WidgetRegistry；但它们的 data/options/{{}} 绑定与 @event 回调仍需以
+    /// component.id 注册，以便数据同步与事件查找到目标（与 ScrollView 内部同模式）。
+    fn register_stacked_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+                continue;
+            }
+
+            for (attr_name, attr_value) in &component.attributes {
+                if let Some(event_name) = attr_name.strip_prefix('@') {
+                    if event_name != "click" {
+                        if let AttrValue::String(handler) = attr_value {
+                            if event_name == "filter-method" {
+                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                            } else if let Some(event_type) = EventType::from_str(event_name) {
+                                callback_handlers.insert((component.id, event_type), handler.clone());
+                            }
+                        }
+                    }
+                }
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                    }
+                }
+            }
+
+            if component.tag == "Badge" && !component.children.is_empty() {
+                Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+
+            if !component.children.is_empty() {
+                Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+        }
+    }
+
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
