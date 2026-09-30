@@ -6,7 +6,6 @@
 //! - 可点击（clickable）
 //! - 光标操作（cursor）
 //! - 可触摸（touchable）
-//! - 可绘制（drawable）
 
 pub mod focusable;
 pub mod hoverable;
@@ -14,4 +13,3 @@ pub mod dragable;
 pub mod clickable;
 pub mod cursor;
 pub mod touchable;
-pub mod drawable;

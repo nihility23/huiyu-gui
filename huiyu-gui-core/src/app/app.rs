@@ -13,7 +13,6 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::component::layout::layout_base::LayoutNode;
 use crate::event::{Event, InnerEvent, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
@@ -1275,7 +1274,6 @@ impl ApplicationHandler<UserEvent> for Application {
                     r.set_scale_factor(scale_factor);
                     r
                 },
-                root: LayoutNode::None,
                 view_id: Some(view_id),
                 needs_full_redraw: true,
             };
@@ -1706,7 +1704,6 @@ impl ApplicationHandler<UserEvent> for Application {
                             r.set_scale_factor(scale_factor);
                             r
                         },
-                        root: LayoutNode::None,
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                     };
