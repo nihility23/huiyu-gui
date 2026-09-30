@@ -124,6 +124,18 @@ Window {
                     :hover { color: #409EFF; background-color: #ecf5ff; }
                     @click: "goto_stacked"
                 }
+                Button {
+                    text: "链接与表单"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_link_form"
+                }
             }
         }
         Divider {

@@ -880,6 +880,8 @@ impl Application {
                                     let mut win = window.lock().unwrap();
                                     widget_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
                                 }
+                                // 失焦触发的 Blur/Change 事件需驱动表单自动校验
+                                registry.run_form_validation(&mut widget_events);
                             }
                         }
                         
@@ -1020,6 +1022,8 @@ impl Application {
                                     }
                                     // 处理 Select filterable 模式下的 overlay 重注册
                                     registry.process_overlay_reregister();
+                                    // 键入产生的 Change 事件需驱动表单自动校验
+                                    registry.run_form_validation(&mut widget_events);
                                 }
                                 
                                 WidgetFactory::sync_bindings_to_view(view_id).await;

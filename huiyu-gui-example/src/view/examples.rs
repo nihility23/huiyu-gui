@@ -41,6 +41,8 @@ impl ExamplesHome {
     pub async fn goto_course_home(&mut self) { nav("course/course_home"); }
     #[callback]
     pub async fn goto_stacked(&mut self) { nav("stacked"); }
+    #[callback]
+    pub async fn goto_link_form(&mut self) { nav("link_form"); }
 }
 
 /// 在线学习平台首页视图模型

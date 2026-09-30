@@ -4,6 +4,8 @@
 
 pub mod widget_trait;
 pub mod button;
+pub mod link;
+pub mod form;
 pub mod canvas;
 pub mod label;
 pub mod input;

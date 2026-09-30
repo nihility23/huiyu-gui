@@ -1,0 +1,181 @@
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏 =====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 0
+        background-color: #ffffff
+        BoxLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            h-align: start
+            v-align: center
+            padding-left: 24px
+            Label {
+                text: "Link 文字链接 / Form 表单 示例"
+                font-size: 18px
+                font-weight: bold
+                color: #303133
+                width: wrap_content
+                height: match_parent
+                v-align: center
+            }
+        }
+        BoxLayout {
+            width: wrap_content
+            height: match_parent
+            h-align: end
+            v-align: center
+            padding-right: 24px
+            Button {
+                text: "返回首页"
+                width: 96px
+                height: 36px
+                font-size: 14px
+                color: #606266
+                background-color: #ffffff
+                border: 1px solid #dcdfe6
+                border-radius: 6px
+                :hover { color: #409EFF; border-color: #409EFF; }
+                @click: "goto_examples_home"
+            }
+        }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 主体（不用 ScrollView：保证 FormItem/字段控件进入主 WidgetRegistry，校验生效） =====
+    VLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 20px
+            padding: 32px
+
+            # ===== Link 区 =====
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                background-color: #ffffff
+                border-radius: 8px
+                padding: 24px
+
+                Label { text: "Link 文字链接" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 28px }
+
+                HLayout {
+                    width: match_parent
+                    height: 32px
+                    space: 24px
+                    v-align: center
+                    Link { text: "默认链接" type: "default" width: 80px height: 32px @click: "on_link_click" }
+                    Link { text: "主要链接" type: "primary" width: 80px height: 32px @click: "on_link_click" }
+                    Link { text: "成功链接" type: "success" width: 80px height: 32px @click: "on_link_click" }
+                    Link { text: "警告链接" type: "warning" width: 80px height: 32px @click: "on_link_click" }
+                    Link { text: "危险链接" type: "danger" width: 80px height: 32px @click: "on_link_click" }
+                    Link { text: "信息链接" type: "info" width: 80px height: 32px @click: "on_link_click" }
+                }
+                HLayout {
+                    width: match_parent
+                    height: 32px
+                    space: 32px
+                    v-align: center
+                    Link { text: "无下划线" type: "primary" underline: false width: 90px height: 32px @click: "on_link_click" }
+                    Link { text: "带图标" icon: "↗" type: "success" width: 90px height: 32px @click: "on_link_click" }
+                    Link { text: "禁用链接" disabled: true width: 90px height: 32px @click: "on_link_click" }
+                }
+            }
+
+            # ===== Form 区 =====
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 16px
+                background-color: #ffffff
+                border-radius: 8px
+                padding: 24px
+
+                Label { text: "Form 表单校验（失焦 / 修改时自动校验）" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 28px }
+
+                Form {
+                    width: 460px
+                    height: wrap_content
+                    label-width: 90px
+                    label-position: right
+                    space: 4px
+
+                    FormItem {
+                        label: "名称"
+                        prop: "name"
+                        required: true
+                        Input { width: match_parent height: 36px font-size: 14px placeholder: "必填" border-width: 1px border-color: #dcdfe6 border-radius: 4px }
+                    }
+                    FormItem {
+                        label: "邮箱"
+                        prop: "email"
+                        type: "email"
+                        message: "请输入合法的邮箱地址"
+                        Input { width: match_parent height: 36px font-size: 14px placeholder: "name@example.com" border-width: 1px border-color: #dcdfe6 border-radius: 4px }
+                    }
+                    FormItem {
+                        label: "手机号"
+                        prop: "phone"
+                        type: "phone"
+                        Input { width: match_parent height: 36px font-size: 14px placeholder: "11 位手机号" border-width: 1px border-color: #dcdfe6 border-radius: 4px }
+                    }
+                    FormItem {
+                        label: "年龄"
+                        prop: "age"
+                        type: "number"
+                        min: 0
+                        max: 150
+                        message: "年龄需在 0~150 之间"
+                        Input { width: match_parent height: 36px font-size: 14px placeholder: "0 ~ 150" border-width: 1px border-color: #dcdfe6 border-radius: 4px }
+                    }
+                    FormItem {
+                        label: "昵称"
+                        prop: "nickname"
+                        min-length: 2
+                        max-length: 8
+                        Input { width: match_parent height: 36px font-size: 14px placeholder: "2~8 个字符" border-width: 1px border-color: #dcdfe6 border-radius: 4px }
+                    }
+                }
+
+                HLayout {
+                    width: match_parent
+                    height: 40px
+                    space: 12px
+                    Button {
+                        text: "提交校验"
+                        width: 110px height: 36px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px
+                        :hover { background-color: #66b1ff; }
+                        @click: "on_submit"
+                    }
+                    Button {
+                        text: "重置字段"
+                        width: 110px height: 36px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px
+                        :hover { color: #409EFF; border-color: #409EFF; }
+                        @click: "on_reset"
+                    }
+                    Button {
+                        text: "清除错误"
+                        width: 110px height: 36px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px
+                        :hover { color: #409EFF; border-color: #409EFF; }
+                        @click: "on_clear"
+                    }
+                }
+            }
+        }
+    }
+}

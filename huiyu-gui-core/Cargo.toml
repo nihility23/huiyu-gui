@@ -20,6 +20,7 @@ winit = { workspace = true }
 bytemuck = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
+regex = { workspace = true }
 tiny-skia = { workspace = true, optional = true }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-macros = { workspace = true }

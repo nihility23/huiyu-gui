@@ -434,13 +434,49 @@ impl WidgetFactory {
         }
     }
 
+    /// 校验当前视图的表单（仿 Element Form.validate()）：对每个字段执行规则校验，
+    /// 写入/清除错误提示并标脏重绘；返回整体是否全部通过。供提交按钮回调调用。
+    pub fn validate_form_by_ui_name(_ui_name: &str) -> bool {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut all_ok = true;
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.has_form() && !reg.validate_all_forms() {
+                all_ok = false;
+            }
+        }
+        all_ok
+    }
+
+    /// 重置当前视图表单的所有字段到初始值并清除错误（仿 Element Form.resetFields()）。
+    pub fn reset_form_fields_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.reset_all_form_fields();
+        }
+    }
+
+    /// 清除当前视图表单的所有校验提示但保留字段值（仿 Element Form.clearValidate()）。
+    pub fn clear_form_validate_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.clear_all_form_validate();
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        let (mut components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
         if was_cached {
             tracing::debug!("register_view: cache hit for '{}'", ui_name);
         }
+        huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         let view_name = std::any::type_name::<V>().to_string();
@@ -450,10 +486,11 @@ impl WidgetFactory {
     pub async fn register_view_from_box(view: Box<dyn View>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        let (mut components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
         if was_cached {
             tracing::debug!("register_view_from_box: cache hit for '{}'", ui_name);
         }
+        huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
@@ -1652,6 +1689,14 @@ impl WidgetFactory {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
                         Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
                     }
+                }
+            }
+
+            // FormItem：将其字段子控件与表单项关联，供失焦/变更自动校验与整体校验/重置使用。
+            // 字段控件在注册表中的 id 即其 component.id（布局以其 id 落位）。
+            if component.tag == "FormItem" {
+                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                    registry.register_form_item(layout.id, field.id);
                 }
             }
         }

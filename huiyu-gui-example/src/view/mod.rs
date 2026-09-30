@@ -16,3 +16,4 @@ pub mod grid;
 pub mod examples;
 pub mod course_home;
 pub mod stacked;
+pub mod link_form;

@@ -302,6 +302,12 @@ pub struct WidgetRegistry {
     /// 对 Image/Divider 等无鼠标逻辑的组件纯属浪费；这里只缓存实现了 hover/点击逻辑的类型，
     /// 把每次鼠标移动的遍历与 downcast 开销从 O(全部widget) 降到 O(可交互widget)。
     mouse_ids: RefCell<Option<Vec<u64>>>,
+    /// 表单字段映射：field_widget_id -> form_item_widget_id（用于失焦/变更自动校验）
+    form_fields: HashMap<u64, u64>,
+    /// 所有 FormItem 的 widget id（保持声明顺序，供整体校验/重置遍历）
+    form_item_ids: Vec<u64>,
+    /// 表单字段初始值快照：field_widget_id -> value（供 resetFields 还原）
+    form_initial_values: HashMap<u64, String>,
 }
 
 impl WidgetRegistry {
@@ -327,6 +333,9 @@ impl WidgetRegistry {
             pending_overlay_reregister: HashSet::new(),
             overlay_inner_sources: HashMap::new(),
             mouse_ids: RefCell::new(None),
+            form_fields: HashMap::new(),
+            form_item_ids: Vec::new(),
+            form_initial_values: HashMap::new(),
         }
     }
 
@@ -419,6 +428,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::date_picker::DatePicker>().is_some()
                     || any.downcast_ref::<crate::component::widget::collapse::Collapse>().is_some()
                     || any.downcast_ref::<crate::component::widget::button::Button>().is_some()
+                    || any.downcast_ref::<crate::component::widget::link::Link>().is_some()
                     || any.downcast_ref::<crate::component::widget::label::Label>().is_some()
                     || any.downcast_ref::<crate::component::widget::check_box::CheckBox>().is_some()
                     || any.downcast_ref::<crate::component::widget::switch::Switch>().is_some()
@@ -508,6 +518,176 @@ impl WidgetRegistry {
 
     pub fn mark_dirty_full(&mut self, id: u64) {
         self.dirty_widgets.insert(id);
+        self.needs_full_render = true;
+    }
+
+    // ========== Form 表单校验编排 ==========
+
+    /// 注册一个 FormItem 与其字段控件的关联，并快照字段初始值（供 resetFields 还原）。
+    /// 在 build_widgets_recursive 处理 FormItem 时调用。
+    /// 当前视图是否包含需要校验的表单字段
+    pub fn has_form(&self) -> bool {
+        !self.form_fields.is_empty()
+    }
+
+    pub fn register_form_item(&mut self, form_item_id: u64, field_id: u64) {
+        self.form_fields.insert(field_id, form_item_id);
+        if !self.form_item_ids.contains(&form_item_id) {
+            self.form_item_ids.push(form_item_id);
+        }
+        let init = Self::read_widget_value(&self.widgets, field_id).unwrap_or_default();
+        self.form_initial_values.insert(field_id, init);
+    }
+
+    /// 读取字段控件当前值（支持 Input/TextArea/Select/CheckBox/Switch）
+    fn read_widget_value(widgets: &HashMap<u64, WidgetPtr>, id: u64) -> Option<String> {
+        let ptr = widgets.get(&id).cloned()?;
+        let w = ptr.lock().ok()?;
+        if let Some(i) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+            return Some(i.text.clone());
+        }
+        if let Some(t) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+            return Some(t.text.clone());
+        }
+        if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+            return Some(s.get_selected_value().unwrap_or_default().to_string());
+        }
+        if let Some(c) = w.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+            return Some(if c.checked { "true".to_string() } else { String::new() });
+        }
+        if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+            return Some(if s.checked { "true".to_string() } else { String::new() });
+        }
+        None
+    }
+
+    /// 写回字段控件值（resetFields 用），支持 Input/TextArea/CheckBox/Switch
+    fn write_widget_value(widgets: &HashMap<u64, WidgetPtr>, id: u64, value: &str) {
+        if let Some(ptr) = widgets.get(&id).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(i) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    i.set_text(value);
+                    return;
+                }
+                if let Some(t) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    t.set_text(value);
+                    return;
+                }
+                if let Some(c) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    c.checked = value == "true";
+                    return;
+                }
+                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                    s.checked = value == "true";
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 对单个字段执行校验：读取字段值 → 交给其 FormItem 校验 → 写回错误并标脏。
+    /// 返回 (是否通过, 错误消息, prop)
+    fn validate_single_field(&mut self, field_id: u64) -> (bool, String, String) {
+        let form_item_id = match self.form_fields.get(&field_id).copied() {
+            Some(f) => f,
+            None => return (true, String::new(), String::new()),
+        };
+        let value = Self::read_widget_value(&self.widgets, field_id).unwrap_or_default();
+        let mut ok = true;
+        let mut message = String::new();
+        let mut prop = String::new();
+        if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
+                    prop = fi.prop.clone();
+                    fi.error = fi.validate(&value);
+                    if let Some(m) = &fi.error {
+                        ok = false;
+                        message = m.clone();
+                    }
+                }
+            }
+            self.dirty_widgets.insert(form_item_id);
+        }
+        (ok, message, prop)
+    }
+
+    /// 在事件批次产出后调用：对其中 Blur/Change 命中的表单字段执行自动校验，
+    /// 并为每个被校验字段追加一条 @validate 事件（value=是否通过, item_data=prop, old_value=错误消息）。
+    pub fn run_form_validation(&mut self, events: &mut Vec<Event>) {
+        if self.form_fields.is_empty() {
+            return;
+        }
+        let mut targets: Vec<u64> = Vec::new();
+        {
+            let ff = &self.form_fields;
+            for e in events.iter() {
+                if (e.event_type == EventType::Blur || e.event_type == EventType::Change)
+                    && ff.contains_key(&e.widget_id)
+                {
+                    targets.push(e.widget_id);
+                }
+            }
+        }
+        for field_id in targets {
+            let form_item_id = self.form_fields[&field_id];
+            let (ok, message, prop) = self.validate_single_field(field_id);
+            events.push(
+                Event::new(EventType::Validate, form_item_id)
+                    .with_value(ok)
+                    .with_item_data(prop)
+                    .with_old_value(message),
+            );
+        }
+    }
+
+    /// 校验所有表单字段（提交时调用）；返回整体是否通过
+    pub fn validate_all_forms(&mut self) -> bool {
+        let fields: Vec<u64> = self.form_fields.keys().copied().collect();
+        let mut all_ok = true;
+        for field_id in fields {
+            let (ok, _, _) = self.validate_single_field(field_id);
+            if !ok {
+                all_ok = false;
+            }
+        }
+        self.needs_full_render = true;
+        all_ok
+    }
+
+    /// 重置所有字段到初始值并清除错误（resetFields）
+    pub fn reset_all_form_fields(&mut self) {
+        let entries: Vec<(u64, u64)> = self.form_fields.iter().map(|(f, i)| (*f, *i)).collect();
+        for (field_id, form_item_id) in entries {
+            if let Some(init) = self.form_initial_values.get(&field_id).cloned() {
+                Self::write_widget_value(&self.widgets, field_id, &init);
+            }
+            self.dirty_widgets.insert(field_id);
+            if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+                if let Ok(mut w) = ptr.lock() {
+                    if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
+                        fi.clear_error();
+                    }
+                }
+                self.dirty_widgets.insert(form_item_id);
+            }
+        }
+        self.needs_full_render = true;
+    }
+
+    /// 清除所有校验提示（clearValidate），不改动字段值
+    pub fn clear_all_form_validate(&mut self) {
+        let items: Vec<u64> = self.form_item_ids.clone();
+        for form_item_id in items {
+            if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+                if let Ok(mut w) = ptr.lock() {
+                    if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
+                        fi.clear_error();
+                    }
+                }
+                self.dirty_widgets.insert(form_item_id);
+            }
+        }
         self.needs_full_render = true;
     }
 
@@ -1420,6 +1600,12 @@ impl WidgetRegistry {
                             btn.is_pressed = true;
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
+                        }
+                        if let Some(link) = w.as_any_mut().downcast_mut::<crate::component::widget::link::Link>() {
+                            if link.handle_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                events.push(Event::new(EventType::Click, *id));
+                            }
                         }
                         if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                             use crate::operation::clickable::Clickable;
@@ -2353,6 +2539,14 @@ impl WidgetRegistry {
                     
                     if was_hovered != is_hovered {
                         button.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(link) = w.as_any_mut().downcast_mut::<crate::component::widget::link::Link>() {
+                    let was_hovered = link.is_hovered;
+                    link.handle_hover(x, y);
+                    if was_hovered != link.is_hovered {
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -3911,6 +4105,72 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
                 text, font_size, border_width, button.border_radius);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
+        }
+        "Link" => {
+            let text = get_attr_string(component, "text").unwrap_or_default();
+            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let mut link = crate::component::widget::link::Link::new(
+                layout.x, layout.y, layout.width, layout.height, &text
+            );
+            link.set_font_size(font_size);
+            if let Some(t) = get_attr_string(component, "type") {
+                link.link_type = crate::component::widget::link::LinkType::from_str(&t);
+            }
+            if let Some(u) = get_attr_bool(component, "underline") {
+                link.underline = u;
+            }
+            if let Some(d) = get_attr_bool(component, "disabled") {
+                link.set_enabled(!d);
+            }
+            if let Some(href) = get_attr_string(component, "href") {
+                link.href = Some(href);
+            }
+            if let Some(icon) = get_attr_string(component, "icon") {
+                link.icon = Some(icon);
+            }
+            if let Some(c) = get_attr_string(component, "color") {
+                link.text_color = Some(c);
+            }
+            tracing::debug!("Created Link: text={}, type={:?}, underline={}", text, link.link_type, link.underline);
+            Some(Arc::new(Mutex::new(Box::new(link) as Box<dyn Widget>)))
+        }
+        "FormItem" => {
+            use crate::component::widget::form::{FormItem, FormRule, LabelPosition};
+            let mut form_item = FormItem::new(layout.x, layout.y, layout.width, layout.height);
+            form_item.label = get_attr_string(component, "label").unwrap_or_default();
+            form_item.label_width = get_attr_float(component, "label-width").unwrap_or(80.0);
+            if let Some(p) = get_attr_string(component, "label-position") {
+                form_item.label_position = LabelPosition::from_str(&p);
+            }
+            if let Some(prop) = get_attr_string(component, "prop") {
+                form_item.prop = prop;
+            }
+            if let Some(r) = get_attr_bool(component, "required") {
+                form_item.required = r;
+            } else if get_attr_string(component, "required").as_deref() == Some("true") {
+                form_item.required = true;
+            }
+            if let Some(sm) = get_attr_bool(component, "show-message") {
+                form_item.show_message = sm;
+            }
+            if let Some(ha) = get_attr_bool(component, "hide-required-asterisk") {
+                form_item.hide_required_asterisk = ha;
+            }
+            if let Some(fs) = get_attr_float(component, "font-size") {
+                form_item.font_size = fs;
+            }
+            // 校验规则
+            let mut rule = FormRule::default();
+            rule.min = get_attr_float(component, "min").map(|v| v as f64);
+            rule.max = get_attr_float(component, "max").map(|v| v as f64);
+            rule.min_length = get_attr_float(component, "min-length").or_else(|| get_attr_float(component, "minlength")).map(|v| v as usize);
+            rule.max_length = get_attr_float(component, "max-length").or_else(|| get_attr_float(component, "maxlength")).map(|v| v as usize);
+            rule.pattern = get_attr_string(component, "pattern");
+            rule.vtype = get_attr_string(component, "type");
+            rule.message = get_attr_string(component, "message");
+            form_item.rules = rule;
+            tracing::debug!("Created FormItem: label={}, prop={}, required={}, label_width={}", form_item.label, form_item.prop, form_item.required, form_item.label_width);
+            Some(Arc::new(Mutex::new(Box::new(form_item) as Box<dyn Widget>)))
         }
         "Label" | "Text" => {
             let text = get_attr_string(component, "text").unwrap_or_default();

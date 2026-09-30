@@ -125,6 +125,8 @@ pub enum EventType {
     Cancel,
     /// 关闭事件（Dialog 关闭按钮 / 点击蒙版）
     Close,
+    /// 表单字段校验事件（FormItem 校验完成时触发）
+    Validate,
 }
 
 impl EventType {
@@ -149,6 +151,7 @@ impl EventType {
             "confirm" => Some(EventType::Confirm),
             "cancel" => Some(EventType::Cancel),
             "close" => Some(EventType::Close),
+            "validate" => Some(EventType::Validate),
             _ => None,
         }
     }
