@@ -14,7 +14,7 @@
 //! 片段内 `@click` 等回调一律解析到宿主视图 `AllComponents`。
 //!
 //! 页面根为 `VLayout`（非 `Window`），从示例首页 `examples_home` 经
-//! `Application::navigate_to_view("all_components")` 在当前窗口内原地进入。
+//! `Application::navigate_to_view("ac/all_components")` 在当前窗口内原地进入。
 
 use tracing::debug;
 use huiyu_gui_common::{value, Value};
@@ -135,7 +135,7 @@ const PAGES: [&str; 23] = [
 const CANVAS_PAGE_INDEX: usize = 20;
 
 /// 全部组件示例视图模型
-#[view("all_components.ui")]
+#[view("ac/all_components.ui")]
 pub struct AllComponents {
     /// 左侧分类导航数据（顺序须与 `PAGES` 一致）
     pub categories: Vec<ComponentItem>,
@@ -249,7 +249,7 @@ impl AllComponents {
     /// 返回示例首页（当前窗口内原地替换，不新建窗口）
     #[callback]
     pub async fn goto_examples_home(&mut self) {
-        Application::get_instance().navigate_to_view_in_place("examples_home");
+        Application::get_instance().navigate_to_view_in_place("ac/examples_home");
     }
 
     /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn ac_views_are_registered() {
         let names = [
-            "all_components",
+            "ac/all_components",
             "ac/overview", "ac/button", "ac/label", "ac/link", "ac/input", "ac/textarea",
             "ac/choice", "ac/select", "ac/slider", "ac/progress", "ac/image", "ac/code",
             "ac/badge", "ac/divider", "ac/collapse", "ac/list_tree", "ac/table", "ac/tab",
@@ -607,7 +607,7 @@ mod tests {
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {
-        let shell = WidgetFactory::create_view("all_components").unwrap();
+        let shell = WidgetFactory::create_view("ac/all_components").unwrap();
         let ui = shell.get_ui_content();
         assert!(ui.contains("content_slot"), "all_components missing content_slot");
         assert!(!ui.contains("StackedWidget"), "all_components shell should not use StackedWidget");

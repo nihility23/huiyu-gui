@@ -591,6 +591,15 @@ impl Table {
         self.row_layout_template = Some(template);
     }
 
+    /// 设置表级可编辑属性：为 true 时让所有列变为可编辑（等价于 DSL 中 Table 的 editable: true）
+    pub fn set_editable(&mut self, editable: bool) {
+        if editable {
+            for col in self.columns.iter_mut() {
+                col.editable = true;
+            }
+        }
+    }
+
     // ========== 回调设置 ==========
 
     /// 设置行点击回调

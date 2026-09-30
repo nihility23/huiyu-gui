@@ -16,7 +16,7 @@ use huiyu_gui_core::theme::{set_theme_by_type, ThemeType};
 /// 应用程序主函数
 /// 
 /// 负责初始化日志系统、创建应用实例并启动运行循环。
-/// 程序启动后会显示 labelw 视图作为初始界面。
+/// 程序启动后会显示 ac/examples_home 视图作为初始界面。
 fn main() {
     // 诊断需要：临时把过滤级别拉到 DEBUG，便于看到 ScrollView 内部的
     // [SV_CLICK_*] 点击命中日志（项目约定日志使用 debug! 宏，INFO 会过滤掉所有诊断信息）。
@@ -30,6 +30,6 @@ fn main() {
     // 示例界面均为浅色设计，切换到浅色主题，避免 Input/Select/TextArea/滚动条
     // 沿用默认深灰主题而呈现为深色/近黑（如 Select 下拉面板、ScrollView 滚动条）。
     set_theme_by_type(ThemeType::Light);
-    app.set_start_view("examples_home");
+    app.set_start_view("ac/examples_home");
     app.run();
 }

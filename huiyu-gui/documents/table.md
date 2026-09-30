@@ -30,10 +30,21 @@ pub struct ZooTableData {
 
 ### 可编辑单元格
 
-`Column` 上设置 `editable: true` 后，单元格内容可直接点击编辑。
+`Column` 上设置 `editable: true` 后，双击该列单元格即可进入编辑模式。
 
 ```qml
 Column { field: "city" title: "City" width: 200 editable: true }
+```
+
+若希望整个表格的所有列都可编辑，直接在 `Table` 上设置 `editable: true`（等价于给每一列都加上 `editable: true`）。
+
+```qml
+Table {
+    data: {{table_data}}
+    editable: true
+    Column { field: "name" title: "Name" width: 150 }
+    Column { field: "age" title: "Age" width: 90 }
+}
 ```
 
 ### 自定义行模板
@@ -63,6 +74,7 @@ Table {
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+| editable | 是否让所有列变为可编辑 | boolean | true / false | false |
 
 ## Column Attributes（子节点）
 

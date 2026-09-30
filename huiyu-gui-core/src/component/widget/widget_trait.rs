@@ -5554,6 +5554,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 table.hover_bg_color = Some(hover_bg);
             }
 
+            // 表级 editable：为 true 时，让所有列都变为可编辑（与列级 editable 取或）
+            let table_editable = match component.attributes.get("editable") {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => *n != 0.0,
+                _ => false,
+            };
+
             // 解析列定义和行模板
             for child in &component.children {
                 match child.tag.as_str() {
@@ -5586,7 +5594,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 AttrValue::Bool(b) => Some(*b),
                                 _ => None,
                             })
-                            .unwrap_or(false);
+                            .unwrap_or(false) || table_editable;
                         table.add_column_with_editable(&field, &title, width, editable);
                     }
                     "TableRowLayout" => {

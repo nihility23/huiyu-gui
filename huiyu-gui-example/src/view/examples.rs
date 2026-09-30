@@ -22,69 +22,61 @@ fn nav(ui_name: &str) {
 }
 
 /// 起始导航页视图模型
-#[view("examples_home.ui")]
+#[view("ac/examples_home.ui")]
 pub struct ExamplesHome;
 
 #[huiyu_gui_macros::view_impl]
 impl ExamplesHome {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
     #[callback]
     pub async fn goto_course_home(&mut self) { nav("course/course_home"); }
     #[callback]
-    pub async fn goto_stacked(&mut self) { nav("stacked"); }
-    #[callback]
-    pub async fn goto_link_form(&mut self) { nav("link_form"); }
-    #[callback]
-    pub async fn goto_animation(&mut self) { nav("animation"); }
-    #[callback]
-    pub async fn goto_login_page(&mut self) { nav("login_page"); }
-    #[callback]
-    pub async fn goto_all_components(&mut self) { nav("all_components"); }
+    pub async fn goto_all_components(&mut self) { nav("ac/all_components"); }
 }
 
 /// 在线学习平台首页视图模型
-#[view("learning_home.ui")]
+#[view("course/learning_home.ui")]
 pub struct LearningHome;
 
 #[huiyu_gui_macros::view_impl]
 impl LearningHome {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
 }
 
 /// 新增学生表单视图模型
-#[view("student_form.ui")]
+#[view("course/student_form.ui")]
 pub struct StudentForm;
 
 #[huiyu_gui_macros::view_impl]
 impl StudentForm {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
     #[callback]
     pub async fn reset_form(&mut self) { debug!("student form reset"); }
     #[callback]
@@ -92,61 +84,61 @@ impl StudentForm {
 }
 
 /// 课程卡片列表视图模型
-#[view("course_list.ui")]
+#[view("course/course_list.ui")]
 pub struct CourseList;
 
 #[huiyu_gui_macros::view_impl]
 impl CourseList {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
     #[callback]
     pub async fn select_menu(&mut self) { debug!("course menu selected"); }
 }
 
 /// 图书馆书籍网格视图模型
-#[view("library.ui")]
+#[view("course/library.ui")]
 pub struct Library;
 
 #[huiyu_gui_macros::view_impl]
 impl Library {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
     #[callback]
     pub async fn search_book(&mut self) { debug!("library search"); }
 }
 
 /// 课程详情视图模型
-#[view("course_detail.ui")]
+#[view("course/course_detail.ui")]
 pub struct CourseDetail;
 
 #[huiyu_gui_macros::view_impl]
 impl CourseDetail {
     #[callback]
-    pub async fn goto_learning_home(&mut self) { nav("learning_home"); }
+    pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
     #[callback]
-    pub async fn goto_student_form(&mut self) { nav("student_form"); }
+    pub async fn goto_student_form(&mut self) { nav("course/student_form"); }
     #[callback]
-    pub async fn goto_course_list(&mut self) { nav("course_list"); }
+    pub async fn goto_course_list(&mut self) { nav("course/course_list"); }
     #[callback]
-    pub async fn goto_library(&mut self) { nav("library"); }
+    pub async fn goto_library(&mut self) { nav("course/library"); }
     #[callback]
-    pub async fn goto_course_detail(&mut self) { nav("course_detail"); }
+    pub async fn goto_course_detail(&mut self) { nav("course/course_detail"); }
     #[callback]
     pub async fn enroll_course(&mut self) { debug!("course enroll"); }
     #[callback]

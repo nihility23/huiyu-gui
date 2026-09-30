@@ -30,7 +30,7 @@ pub fn load_msyh_font() -> Result<Vec<u8>, String> {
         "assets/simhei_subset.ttf",
         "assets/simhei.ttf",
         "C:/Windows/Fonts/simhei.ttf",
-        "assets/msyh.ttc",
+        "assets/fonts/msyh.ttc",
         "C:/Windows/Fonts/msyh.ttc",
     ];
 
