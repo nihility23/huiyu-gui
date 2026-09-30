@@ -100,6 +100,18 @@ Window {
                     :hover { color: #409EFF; background-color: #ecf5ff; }
                     @click: "goto_course_detail"
                 }
+                Button {
+                    text: "课程中心"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_course_home"
+                }
             }
         }
         Divider {
@@ -383,11 +395,51 @@ Window {
                             }
                         }
                     }
-                    # 占位空卡片，保持三列对齐
-                    BoxLayout {
+                    # 卡片：课程中心
+                    VLayout {
                         width: 0
                         height: match_parent
                         weight: 1
+                        space: 0
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding: 24px
+                        BoxLayout {
+                            width: match_parent
+                            height: 64px
+                            h-align: start
+                            v-align: center
+                            BoxLayout {
+                                width: 56px
+                                height: 56px
+                                background-color: #ecf5ff
+                                border-radius: 12px
+                                h-align: center
+                                v-align: center
+                                Label { text: "中" font-size: 26px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+                            }
+                        }
+                        Label { text: "课程中心(三区联动)" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 30px }
+                        Label { text: "header 固定 / 左侧联动 / 中央局部刷新" font-size: 13px color: #909399 width: match_parent height: 24px }
+                        BoxLayout {
+                            width: match_parent
+                            height: 0
+                            weight: 1
+                            v-align: bottom
+                            Button {
+                                text: "打开示例"
+                                width: 120px
+                                height: 36px
+                                font-size: 14px
+                                color: #ffffff
+                                background-color: #409EFF
+                                border-width: 0
+                                border-radius: 6px
+                                :hover { background-color: #66b1ff; }
+                                @click: "goto_course_home"
+                            }
+                        }
                     }
                 }
             }

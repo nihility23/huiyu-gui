@@ -334,6 +334,28 @@ impl WidgetRegistry {
         self.reverse_bindings = bindings;
     }
 
+    /// 追加/合并一批反向绑定（widget_id -> 字段名），用于局部子树重建时
+    /// 仅增量补充新子树的绑定，而不影响其它区域已有的绑定。
+    pub fn extend_reverse_bindings(&mut self, extra: HashMap<u64, String>) {
+        for (k, v) in extra {
+            self.reverse_bindings.insert(k, v);
+        }
+    }
+
+    /// 移除某组件集合相关的反向/脏/overlay 记录（用于局部子树销毁）。
+    pub fn drop_widgets(&mut self, ids: &[u64]) {
+        for id in ids {
+            self.widgets.remove(id);
+            self.dirty_widgets.remove(id);
+            self.reverse_bindings.remove(id);
+            self.anim_widget_ids.remove(id);
+            self.overlay_entries.retain(|e| e.source_id != *id);
+            self.overlay_inner_sources.remove(id);
+        }
+        // 组件集合变化，鼠标处理缓存失效
+        self.mouse_ids = std::cell::RefCell::new(None);
+    }
+
     pub fn set_window_size(&mut self, w: f32, h: f32) {
         self.window_width = w;
         self.window_height = h;

@@ -1,0 +1,7 @@
+# 左侧栏片段 · 基础课程分区（供 nav_1 联动替换 left_slot）
+# 复用 cat_1/cat_2/cat_3 处理器（已在 course_home.ui 中出现），点击仅联动中央区。
+Label { text: "基础分类" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 44px padding-left: 16px v-align: center }
+Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #ebeef5 thickness: 1px }
+Button { text: "编程入门" width: match_parent height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px margin-top: 8px :hover { background-color: #66b1ff; } @click: "cat_1" }
+Button { text: "设计入门" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_2" }
+Button { text: "数据入门" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_3" }

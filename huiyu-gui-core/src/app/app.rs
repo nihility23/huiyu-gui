@@ -502,6 +502,28 @@ impl Application {
                     }
                 }
             }
+            UiMessage::UpdateRegion { window_id, slot, content } => {
+                let actual_window_id = if window_id == 0 {
+                    let windows_read = windows.read().await;
+                    windows_read.keys().next().copied()
+                } else {
+                    Some(window_id)
+                };
+
+                if let Some(actual_window_id) = actual_window_id {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&actual_window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if WidgetFactory::update_region(view_id, &slot, &content) {
+                            // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
+                            Self::render_dirty_window(windows, actual_window_id).await;
+                        }
+                    }
+                }
+            }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);
                 let pending = Self::get_instance().pending_create_windows.clone();
@@ -707,6 +729,31 @@ impl Application {
                 ui_name: ui_name.to_string(),
                 new_window: is_window_root,
             });
+        }
+    }
+
+    /// 局部更新当前窗口视图中的某个插槽区域（不刷新 header/左侧等其它区域）。
+    ///
+    /// - `slot`：目标插槽名，对应 .ui 中某组件（推荐 ScrollView）的 `id` 属性。
+    /// - `content`：替换插槽内容的新 UI 片段（作为该组件的子节点）。
+    pub fn update_region(&self, slot: &str, content: &str) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::UpdateRegion {
+                window_id: 0,
+                slot: slot.to_string(),
+                content: content.to_string(),
+            });
+        }
+    }
+
+    /// 局部更新：使用已注册视图 `ui_name` 的 UI 内容替换指定插槽。
+    /// 便于把每个区域的片段写成一个 .ui 文件，按名引用。
+    pub fn update_region_from_view(&self, slot: &str, ui_name: &str) {
+        if let Some(view) = WidgetFactory::create_view(ui_name) {
+            let content = view.get_ui_content().to_string();
+            self.update_region(slot, &content);
+        } else {
+            tracing::debug!("update_region_from_view: view '{}' not registered", ui_name);
         }
     }
 

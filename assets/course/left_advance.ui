@@ -1,0 +1,6 @@
+# 左侧栏片段 · 进阶课程分区（供 nav_2 联动替换 left_slot）
+Label { text: "进阶分类" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 44px padding-left: 16px v-align: center }
+Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #ebeef5 thickness: 1px }
+Button { text: "架构设计" width: match_parent height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px margin-top: 8px :hover { background-color: #66b1ff; } @click: "cat_1" }
+Button { text: "交互进阶" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_2" }
+Button { text: "机器学习" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_3" }

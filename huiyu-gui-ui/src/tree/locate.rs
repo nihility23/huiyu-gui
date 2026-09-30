@@ -1,12 +1,12 @@
-//! 布局定位模块
+﻿//! 甯冨眬瀹氫綅妯″潡
 //! 
-/// 实现组件的布局定位算法，负责根据组件属性和父容器约束，
-/// 计算每个组件的位置和尺寸。支持多种布局模式和窗口配置。
+/// 瀹炵幇缁勪欢鐨勫竷灞€瀹氫綅绠楁硶锛岃礋璐ｆ牴鎹粍浠跺睘鎬у拰鐖跺鍣ㄧ害鏉燂紝
+/// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
 
 use tracing::debug;
 use crate::tree::tokenizer::{AttrValue, Component};
 
-/// 将数值转换为像素值（根据单位类型）
+/// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
 fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     match unit {
         Some("hx") => value,
@@ -17,7 +17,7 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     }
 }
 
-/// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
+/// 鍒ゆ柇缁勪欢鏄惁涓烘诞鍔ㄧ粍浠讹紙涓嶅弬涓庡竷灞€璁＄畻锛屽彧鍦?Overlay 灞傚畾浣嶅睍绀猴級
 fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "Dialog")
 }
@@ -320,8 +320,8 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
     
     for (i, component) in components.iter().enumerate() {
         if component.tag == "Window" {
-            // Window 组件需要特殊处理：使用实际窗口尺寸作为子组件的父上下文，
-            // 而不是 Window 自身的 width/height 属性
+            // Window 缁勪欢闇€瑕佺壒娈婂鐞嗭細浣跨敤瀹為檯绐楀彛灏哄浣滀负瀛愮粍浠剁殑鐖朵笂涓嬫枃锛?
+            // 鑰屼笉鏄?Window 鑷韩鐨?width/height 灞炴€?
             let config = WindowConfig::from_component(component);
             let final_width = if width > 0 { width } else { config.width };
             let final_height = if height > 0 { height } else { config.height };
@@ -419,7 +419,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
 }
 
 fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
-    // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与父容器布局计算
+    // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
         let fx = get_attr_as_float(component, "x", 0.0);
         let fy = get_attr_as_float(component, "y", 0.0);
@@ -437,13 +437,25 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
         };
     }
 
-    let (x, y, width, mut height) = calculate_position_and_size(component, context);
+    let (x, y, mut width, mut height) = calculate_position_and_size(component, context);
     
     let id = component.id;
     let name = component.tag.clone();
     
     let has_weight = component.attributes.get("weight").is_some();
     let is_height_zero = height.abs() < 0.0001;
+    let is_width_zero = width.abs() < 0.0001;
+    
+    // 甯?weight 涓斿搴︽樉寮忎负 0锛堝 `width: 0 weight: 1`锛夛細calculate_position_and_size
+    // 鍐呯殑 get_dimension 浼氭寜鍘熷 Number(0) 鐩存帴杩斿洖 0锛屽拷鐣ョ埗瀹瑰櫒鎸夋潈閲嶇畻鍑虹殑瀹為檯瀹藉害锛?
+    // 瀵艰嚧璇ュ瓙缁勪欢锛堝強 ScrollView 杩欑被瀹瑰櫒鍐呭锛夊搴﹀缂╀负 0 鑰屼笉鍙銆備笌涓嬫柟楂樺害瀵圭О澶勭悊锛?
+    // 鍥炴敹鐖朵笂涓嬫枃锛坈ontext.parent_width 宸插惈鐖剁骇鏉冮噸鍒嗛厤缁撴灉锛変綔涓烘湁鏁堝搴︺€?
+    let mut effective_width = width;
+    if has_weight && is_width_zero && context.parent_width > 0.0 {
+        let margins = get_margins(component);
+        let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
+        effective_width = (available_width - margins.0 - margins.2).max(0.0);
+    }
     
     let mut effective_height = height;
     if has_weight && is_height_zero && context.parent_height > 0.0 {
@@ -455,12 +467,16 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
     let child_context = LayoutContext {
         parent_x: x,
         parent_y: y,
-        parent_width: width,
+        parent_width: effective_width,
         parent_height: effective_height,
         parent_padding: get_padding(component),
     };
     
     let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
+    
+    if has_weight && is_width_zero {
+        width = effective_width;
+    }
     
     if has_weight && is_height_zero {
         height = if effective_height > 0.0 {
@@ -498,7 +514,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
 
-    // 统计非浮动子组件数量（用于间距计算）
+    // 缁熻闈炴诞鍔ㄥ瓙缁勪欢鏁伴噺锛堢敤浜庨棿璺濊绠楋級
     let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
 
     let mut fixed_width = 0.0;
@@ -511,12 +527,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut match_parent_count_y = 0;
 
     for child in &parent.children {
-        // 浮动组件不参与尺寸计算
+        // 娴姩缁勪欢涓嶅弬涓庡昂瀵歌绠?
         if is_floating_component(&child.tag) {
             continue;
         }
         
-        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的尺寸计算
+        // TabPage/TabItem 鐢?TabControl 鍐呴儴绠＄悊甯冨眬锛屼笉鍙備笌鐖跺鍣ㄧ殑灏哄璁＄畻
         if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
@@ -658,7 +674,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let available_height_without_border = available_height;
     
     for (i, child) in parent.children.iter().enumerate() {
-        // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与布局偏移
+        // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庡竷灞€鍋忕Щ
         if is_floating_component(&child.tag) {
             let fx = get_attr_as_float(child, "x", 0.0);
             let fy = get_attr_as_float(child, "y", 0.0);
@@ -678,7 +694,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             continue;
         }
         
-        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的布局计算
+        // TabPage/TabItem 鐢?TabControl 鍐呴儴绠＄悊甯冨眬锛屼笉鍙備笌鐖跺鍣ㄧ殑甯冨眬璁＄畻
         if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
@@ -791,7 +807,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             debug!("DEBUG [{}] After child {}: offset_y={}, child_height={}, borders=({},{}), margins=({},{}), space={}",
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
             offset_y += child_height + child_margins.1 + child_margins.3;
-            // 仅当后续还有非浮动子组件时才添加间距
+            // 浠呭綋鍚庣画杩樻湁闈炴诞鍔ㄥ瓙缁勪欢鏃舵墠娣诲姞闂磋窛
             let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
             if has_next_non_floating {
                 offset_y += space;
@@ -825,7 +841,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     
     let mut child_sizes: Vec<(f32, f32)> = Vec::new();
     for child in &parent.children {
-        // 浮动组件不参与尺寸计算，占位保持索引对齐
+        // 娴姩缁勪欢涓嶅弬涓庡昂瀵歌绠楋紝鍗犱綅淇濇寔绱㈠紩瀵归綈
         if is_floating_component(&child.tag) {
             child_sizes.push((0.0, 0.0));
             continue;
@@ -849,7 +865,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
     
     for (i, child) in parent.children.iter().enumerate() {
-        // 浮动组件：使用自身 x/y 属性作为绝对坐标
+        // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍?
         if is_floating_component(&child.tag) {
             let fx = get_attr_as_float(child, "x", 0.0);
             let fy = get_attr_as_float(child, "y", 0.0);
@@ -977,13 +993,13 @@ fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_widt
     get_dimension(component, attr_name, available_width, available_height)
 }
 
-/// 将 CSS 风格的盒子简写值（1~4 个）展开为四边 (left, top, right, bottom)。
-/// 仅当属性为 AttrValue::Values 且全部元素都是数字时生效，否则返回 None。
-/// 值个数遵循 CSS 约定：
-/// - 1 值 → 四边相同
-/// - 2 值 → [垂直(上/下), 水平(左/右)]
-/// - 3 值 → [上, 左/右, 下]
-/// - 4 值 → [上, 右, 下, 左]
+/// 灏?CSS 椋庢牸鐨勭洅瀛愮畝鍐欏€硷紙1~4 涓級灞曞紑涓哄洓杈?(left, top, right, bottom)銆?
+/// 浠呭綋灞炴€т负 AttrValue::Values 涓斿叏閮ㄥ厓绱犻兘鏄暟瀛楁椂鐢熸晥锛屽惁鍒欒繑鍥?None銆?
+/// 鍊间釜鏁伴伒寰?CSS 绾﹀畾锛?
+/// - 1 鍊?鈫?鍥涜竟鐩稿悓
+/// - 2 鍊?鈫?[鍨傜洿(涓?涓?, 姘村钩(宸?鍙?]
+/// - 3 鍊?鈫?[涓? 宸?鍙? 涓媇
+/// - 4 鍊?鈫?[涓? 鍙? 涓? 宸
 fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
     let vs = match attr {
         AttrValue::Values(vs) => vs,
@@ -996,7 +1012,7 @@ fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
     for v in vs {
         match v {
             AttrValue::Number(n, u) => nums.push(convert_to_px(*n, u.as_deref())),
-            _ => return None, // 含非数字值，不当作盒子简写
+            _ => return None, // 鍚潪鏁板瓧鍊硷紝涓嶅綋浣滅洅瀛愮畝鍐?
         }
     }
     let (top, right, bottom, left) = match nums.len() {
@@ -1020,7 +1036,7 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "padding_bottom", 0.0));
     
     if padding_left == 0.0 && padding_top == 0.0 && padding_right == 0.0 && padding_bottom == 0.0 {
-        // 简写形式：支持 CSS 风格的 1~4 个值（如 padding: 10px 20px）
+        // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?padding: 10px 20px锛?
         if let Some(v) = component.attributes.get("padding") {
             if let Some(box4) = expand_box_shorthand(v) {
                 return box4;
@@ -1050,7 +1066,7 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "margin_bottom", 0.0));
     
     if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
-        // 简写形式：支持 CSS 风格的 1~4 个值（如 margin: 10px 20px）
+        // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?margin: 10px 20px锛?
         if let Some(v) = component.attributes.get("margin") {
             if let Some(box4) = expand_box_shorthand(v) {
                 return box4;

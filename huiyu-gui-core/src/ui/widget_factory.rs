@@ -1364,6 +1364,146 @@ impl WidgetFactory {
         None
     }
 
+    /// 局部区域更新：在当前视图的组件树中找到 `id == slot` 的节点，
+    /// 用 `content_ui` 解析出的组件替换其子节点，仅重建该子树对应的 widget，
+    /// 并把该区域标脏触发局部重绘——其余区域（header、左侧栏等）的 widget
+    /// 实例保持不变、不重建、不重绘。
+    ///
+    /// 约定：`slot` 目标节点应是一个能自绘背景+内容的 widget（推荐 ScrollView），
+    /// 其视口矩形由父布局固定（weight/match_parent），因此新内容无论高矮都在
+    /// 同一矩形内重绘，可干净覆盖旧内容，无需整屏刷新。
+    pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool {
+        // 1. 解析片段为顶层组件列表（片段即插槽的新子节点集合）。
+        let new_children: Vec<Component> = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
+
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        let view_info = match view_registry.get_mut(view_id) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let (win_w, win_h, dpi) =
+            (view_info.window_width, view_info.window_height, view_info.dpi);
+
+        // 2. 定位插槽节点，记录其子树旧组件 id（含自身），替换其 children。
+        let removed_ids: Vec<u64>;
+        let slot_id: u64;
+        {
+            let node = match Self::find_component_mut_by_id(&mut view_info.components, slot) {
+                Some(n) => n,
+                None => {
+                    tracing::debug!("update_region: slot '{}' not found in view {}", slot, view_id);
+                    return false;
+                }
+            };
+            slot_id = node.id;
+            let mut ids = Vec::new();
+            Self::collect_subtree_ids(node, &mut ids);
+            ids.push(slot_id);
+            removed_ids = ids;
+            node.children = new_children;
+        }
+
+        // 3. 以真实窗口尺寸重算整树布局（header/左侧坐标不变；仅插槽内部变化）。
+        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, win_w, win_h);
+        view_info.layout_results = new_layouts;
+
+        // 4. 清理旧子树在映射表中的残留项。
+        let removed = |id: u64| removed_ids.contains(&id);
+        view_info.callback_handlers.retain(|(wid, _), _| !removed(*wid));
+        view_info.attr_bindings.retain(|wid, _| !removed(*wid));
+        view_info.options_bindings.retain(|_, wid| !removed(*wid));
+        view_info.bindings.retain(|_, wid| !removed(*wid));
+        {
+            let mut reg = view_info.widget_registry.lock().unwrap();
+            reg.drop_widgets(&removed_ids);
+        }
+
+        // 5. 取出插槽节点及其布局，仅重建该子树 widget。
+        let slot_comp = Self::find_component_ref(&view_info.components, slot_id);
+        let slot_layout = Self::find_layout_ref(&view_info.layout_results, slot_id);
+        let (comp, lay) = match (slot_comp, slot_layout) {
+            (Some(c), Some(l)) => (c.clone(), l.clone()),
+            _ => return false,
+        };
+
+        {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            let mut reverse = HashMap::new();
+            Self::build_widgets_recursive(
+                std::slice::from_ref(&comp),
+                std::slice::from_ref(&lay),
+                &mut reg,
+                &mut view_info.callback_handlers,
+                &mut view_info.bindings,
+                &mut reverse,
+                &mut view_info.options_bindings,
+                &mut view_info.attr_bindings,
+                dpi,
+            );
+            reg.extend_reverse_bindings(reverse);
+            // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
+            reg.mark_dirty(slot_id);
+        }
+
+        tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
+        true
+    }
+
+    /// 递归查找 `id` 属性等于 `slot` 的组件节点（可变）。
+    fn find_component_mut_by_id<'a>(components: &'a mut Vec<Component>, slot: &str) -> Option<&'a mut Component> {
+        for component in components.iter_mut() {
+            let matches = match component.attributes.get("id") {
+                Some(AttrValue::String(s)) => s == slot,
+                _ => false,
+            };
+            if matches {
+                return Some(component);
+            }
+            if !component.children.is_empty() {
+                if let Some(found) = Self::find_component_mut_by_id(&mut component.children, slot) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// 收集节点所有后代组件 id（不含自身）。
+    fn collect_subtree_ids(component: &Component, out: &mut Vec<u64>) {
+        for child in &component.children {
+            out.push(child.id);
+            Self::collect_subtree_ids(child, out);
+        }
+    }
+
+    /// 按组件 id 查找组件引用。
+    fn find_component_ref<'a>(components: &'a [Component], id: u64) -> Option<&'a Component> {
+        for component in components {
+            if component.id == id {
+                return Some(component);
+            }
+            if let Some(found) = Self::find_component_ref(&component.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// 按布局 id 查找 LayoutResult 引用。
+    fn find_layout_ref<'a>(layouts: &'a [LayoutResult], id: u64) -> Option<&'a LayoutResult> {
+        for layout in layouts {
+            if layout.id == id {
+                return Some(layout);
+            }
+            if let Some(found) = Self::find_layout_ref(&layout.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     // [未使用] 整个工作区中无调用者
     // pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
     //     let registry = VIEW_REGISTRY.read().unwrap();
