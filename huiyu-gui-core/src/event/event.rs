@@ -125,6 +125,8 @@ pub enum EventType {
     Cancel,
     /// 关闭事件（Dialog 关闭按钮 / 点击蒙版）
     Close,
+    /// 表单字段校验事件（FormItem 校验完成时触发）
+    Validate,
 }
 
 impl EventType {
@@ -149,6 +151,7 @@ impl EventType {
             "confirm" => Some(EventType::Confirm),
             "cancel" => Some(EventType::Cancel),
             "close" => Some(EventType::Close),
+            "validate" => Some(EventType::Validate),
             _ => None,
         }
     }
@@ -374,6 +377,16 @@ pub enum UiMessage {
         ui_name: String, 
         /// 是否创建新窗口
         new_window: bool 
+    },
+    /// 局部区域更新消息：在当前窗口视图内，仅重建/刷新指定插槽（slot）子树，
+    /// 其余区域（如 header、左侧栏）的 widget 实例保持不变、不重绘。
+    /// - `window_id`: 目标窗口，0 表示第一个窗口
+    /// - `slot`: 目标插槽名（对应 .ui 中某组件的 `id` 属性，通常是一个 ScrollView）
+    /// - `content`: 用于替换插槽内容的新 UI 片段（作为该组件的子节点）
+    UpdateRegion {
+        window_id: WindowId,
+        slot: String,
+        content: String,
     },
     /// 为视图创建窗口消息（视图 ID）
     CreateWindowForView { view_id: u64 },

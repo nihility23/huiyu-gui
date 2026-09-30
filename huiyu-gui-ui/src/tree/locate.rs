@@ -1,12 +1,12 @@
-//! 布局定位模块
+//! 甯冨眬瀹氫綅妯″潡
 //! 
-/// 实现组件的布局定位算法，负责根据组件属性和父容器约束，
-/// 计算每个组件的位置和尺寸。支持多种布局模式和窗口配置。
+/// 瀹炵幇缁勪欢鐨勫竷灞€瀹氫綅绠楁硶锛岃礋璐ｆ牴鎹粍浠跺睘鎬у拰鐖跺鍣ㄧ害鏉燂紝
+/// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
 
 use tracing::debug;
 use crate::tree::tokenizer::{AttrValue, Component};
 
-/// 将数值转换为像素值（根据单位类型）
+/// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
 fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     match unit {
         Some("hx") => value,
@@ -17,7 +17,7 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     }
 }
 
-/// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
+/// 鍒ゆ柇缁勪欢鏄惁涓烘诞鍔ㄧ粍浠讹紙涓嶅弬涓庡竷灞€璁＄畻锛屽彧鍦?Overlay 灞傚畾浣嶅睍绀猴級
 fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "Dialog")
 }
@@ -320,8 +320,8 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
     
     for (i, component) in components.iter().enumerate() {
         if component.tag == "Window" {
-            // Window 组件需要特殊处理：使用实际窗口尺寸作为子组件的父上下文，
-            // 而不是 Window 自身的 width/height 属性
+            // Window 缁勪欢闇€瑕佺壒娈婂鐞嗭細浣跨敤瀹為檯绐楀彛灏哄浣滀负瀛愮粍浠剁殑鐖朵笂涓嬫枃锛?
+            // 鑰屼笉鏄?Window 鑷韩鐨?width/height 灞炴€?
             let config = WindowConfig::from_component(component);
             let final_width = if width > 0 { width } else { config.width };
             let final_height = if height > 0 { height } else { config.height };
@@ -418,8 +418,8 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
     }
 }
 
-fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
-    // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与父容器布局计算
+fn locate_component(component: &Component, context: &LayoutContext, _index: usize, depth: usize) -> LayoutResult {
+    // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
         let fx = get_attr_as_float(component, "x", 0.0);
         let fy = get_attr_as_float(component, "y", 0.0);
@@ -437,13 +437,25 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
         };
     }
 
-    let (x, y, width, mut height) = calculate_position_and_size(component, context);
+    let (x, y, mut width, mut height) = calculate_position_and_size(component, context);
     
     let id = component.id;
     let name = component.tag.clone();
     
     let has_weight = component.attributes.get("weight").is_some();
     let is_height_zero = height.abs() < 0.0001;
+    let is_width_zero = width.abs() < 0.0001;
+    
+    // 甯?weight 涓斿搴︽樉寮忎负 0锛堝 `width: 0 weight: 1`锛夛細calculate_position_and_size
+    // 鍐呯殑 get_dimension 浼氭寜鍘熷 Number(0) 鐩存帴杩斿洖 0锛屽拷鐣ョ埗瀹瑰櫒鎸夋潈閲嶇畻鍑虹殑瀹為檯瀹藉害锛?
+    // 瀵艰嚧璇ュ瓙缁勪欢锛堝強 ScrollView 杩欑被瀹瑰櫒鍐呭锛夊搴﹀缂╀负 0 鑰屼笉鍙銆備笌涓嬫柟楂樺害瀵圭О澶勭悊锛?
+    // 鍥炴敹鐖朵笂涓嬫枃锛坈ontext.parent_width 宸插惈鐖剁骇鏉冮噸鍒嗛厤缁撴灉锛変綔涓烘湁鏁堝搴︺€?
+    let mut effective_width = width;
+    if has_weight && is_width_zero && context.parent_width > 0.0 {
+        let margins = get_margins(component);
+        let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
+        effective_width = (available_width - margins.0 - margins.2).max(0.0);
+    }
     
     let mut effective_height = height;
     if has_weight && is_height_zero && context.parent_height > 0.0 {
@@ -455,12 +467,16 @@ fn locate_component(component: &Component, context: &LayoutContext, index: usize
     let child_context = LayoutContext {
         parent_x: x,
         parent_y: y,
-        parent_width: width,
+        parent_width: effective_width,
         parent_height: effective_height,
         parent_padding: get_padding(component),
     };
     
     let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
+    
+    if has_weight && is_width_zero {
+        width = effective_width;
+    }
     
     if has_weight && is_height_zero {
         height = if effective_height > 0.0 {
@@ -488,8 +504,16 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_box_layout(parent, context, depth);
     }
 
+    if parent.tag == "GridLayout" {
+        return calculate_grid_layout(parent, context, depth);
+    }
+
     if parent.tag == "List" {
         return calculate_list_layout(parent, context, depth);
+    }
+
+    if parent.tag == "Form" {
+        return calculate_form_layout(parent, context, depth);
     }
     
     let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
@@ -498,7 +522,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
 
-    // 统计非浮动子组件数量（用于间距计算）
+    // 缁熻闈炴诞鍔ㄥ瓙缁勪欢鏁伴噺锛堢敤浜庨棿璺濊绠楋級
     let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
 
     let mut fixed_width = 0.0;
@@ -511,12 +535,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut match_parent_count_y = 0;
 
     for child in &parent.children {
-        // 浮动组件不参与尺寸计算
+        // 娴姩缁勪欢涓嶅弬涓庡昂瀵歌绠?
         if is_floating_component(&child.tag) {
             continue;
         }
         
-        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的尺寸计算
+        // TabPage/TabItem 鐢?TabControl 鍐呴儴绠＄悊甯冨眬锛屼笉鍙備笌鐖跺鍣ㄧ殑灏哄璁＄畻
         if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
@@ -658,7 +682,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let available_height_without_border = available_height;
     
     for (i, child) in parent.children.iter().enumerate() {
-        // 浮动组件：使用自身 x/y 属性作为绝对坐标，不参与布局偏移
+        // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庡竷灞€鍋忕Щ
         if is_floating_component(&child.tag) {
             let fx = get_attr_as_float(child, "x", 0.0);
             let fy = get_attr_as_float(child, "y", 0.0);
@@ -678,7 +702,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             continue;
         }
         
-        // TabPage/TabItem 由 TabControl 内部管理布局，不参与父容器的布局计算
+        // TabPage/TabItem 鐢?TabControl 鍐呴儴绠＄悊甯冨眬锛屼笉鍙備笌鐖跺鍣ㄧ殑甯冨眬璁＄畻
         if child.tag == "TabPage" || child.tag == "TabItem" {
             continue;
         }
@@ -791,7 +815,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             debug!("DEBUG [{}] After child {}: offset_y={}, child_height={}, borders=({},{}), margins=({},{}), space={}",
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
             offset_y += child_height + child_margins.1 + child_margins.3;
-            // 仅当后续还有非浮动子组件时才添加间距
+            // 浠呭綋鍚庣画杩樻湁闈炴诞鍔ㄥ瓙缁勪欢鏃舵墠娣诲姞闂磋窛
             let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
             if has_next_non_floating {
                 offset_y += space;
@@ -810,6 +834,150 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     (results, actual_height)
 }
 
+/// 将 Form 级配置（label-width / label-position / inline / show-message /
+/// hide-required-asterisk）下沉到其直接子 FormItem 上未显式设置的项。
+/// 这样布局引擎与 widget 构建都能从 FormItem 自身读到一致的有效值，
+/// 无需在两者间传递父容器上下文。
+pub fn propagate_form_attrs(tree: &mut Vec<Component>) {
+    for node in tree.iter_mut() {
+        if node.tag == "Form" {
+            let lw = node.attributes.get("label-width").cloned();
+            let lp = node.attributes.get("label-position").cloned();
+            let inline = node.attributes.get("inline").cloned();
+            let show_msg = node.attributes.get("show-message").cloned();
+            let hide_ast = node.attributes.get("hide-required-asterisk").cloned();
+            for item in node.children.iter_mut() {
+                if item.tag != "FormItem" {
+                    continue;
+                }
+                if let Some(v) = lw.clone() {
+                    item.attributes.entry("label-width".to_string()).or_insert(v);
+                }
+                if let Some(v) = lp.clone() {
+                    item.attributes.entry("label-position".to_string()).or_insert(v);
+                }
+                if let Some(v) = inline.clone() {
+                    item.attributes.entry("inline".to_string()).or_insert(v);
+                }
+                if let Some(v) = show_msg.clone() {
+                    item.attributes.entry("show-message".to_string()).or_insert(v);
+                }
+                if let Some(v) = hide_ast.clone() {
+                    item.attributes.entry("hide-required-asterisk".to_string()).or_insert(v);
+                }
+            }
+        }
+        propagate_form_attrs(&mut node.children);
+    }
+}
+
+/// 计算 Form 容器的直接子级（FormItem）布局。
+/// Form 为纵向（或 inline 横向）容器，每个 FormItem 占一行；行内按 label-width
+/// 与 label-position 划分出标签区与字段区，字段子组件经 locate_component 定位到
+/// 标签右侧/下方的内容区。FormItem 组件自身负责渲染标签文本、必填星号与错误提示。
+fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let padding = context.parent_padding;
+    let borders = get_borders(parent);
+    let available_width = (context.parent_width - padding.0 - padding.2 - borders.0 - borders.2).max(0.0);
+    let start_x = context.parent_x + padding.0 + borders.0;
+    let start_y = context.parent_y + padding.1 + borders.1;
+
+    let inline = matches!(parent.attributes.get("inline"), Some(AttrValue::Bool(true)));
+    let gap = get_attr_as_float(parent, "space", 0.0).max(get_attr_as_float(parent, "gap", 0.0));
+
+    let mut results = Vec::new();
+    let mut cur_x = start_x;
+    let mut cur_y = start_y;
+    let mut max_row_height = 0.0f32;
+
+    for child in &parent.children {
+        if is_floating_component(&child.tag) {
+            let fx = get_attr_as_float(child, "x", 0.0);
+            let fy = get_attr_as_float(child, "y", 0.0);
+            let fw = get_attr_as_float(child, "width", 200.0);
+            let fh = get_attr_as_float(child, "height", 150.0);
+            results.push(LayoutResult { id: child.id, name: child.tag.clone(), x: fx, y: fy, width: fw, height: fh, children: Vec::new() });
+            continue;
+        }
+
+        if child.tag != "FormItem" {
+            let ctx = LayoutContext {
+                parent_x: cur_x,
+                parent_y: cur_y,
+                parent_width: available_width,
+                parent_height: 0.0,
+                parent_padding: (0.0, 0.0, 0.0, 0.0),
+            };
+            let r = locate_component(child, &ctx, results.len(), depth);
+            let (rw, rh) = (r.width, r.height);
+            max_row_height = max_row_height.max(rh);
+            results.push(r);
+            if inline {
+                cur_x += rw + if gap > 0.0 { gap } else { 18.0 };
+            } else {
+                cur_y += rh + if gap > 0.0 { gap } else { 6.0 };
+            }
+            continue;
+        }
+
+        let lw = get_attr_as_float(child, "label-width", 80.0);
+        let label_position = get_attr_as_string(child, "label-position").unwrap_or_else(|| "right".to_string());
+        let field = child.children.iter().find(|c| !is_floating_component(&c.tag));
+
+        let field_h = field.map(|f| get_dimension(f, "height", available_width, 34.0)).unwrap_or(34.0).max(28.0);
+        let label_h = if label_position == "top" { 26.0 } else { 0.0 };
+        let error_h = 20.0;
+        let auto_row_h = get_attr_as_float(child, "height", 0.0);
+        let row_h = if auto_row_h > 0.0 { auto_row_h } else { label_h + field_h + error_h + 6.0 };
+
+        let row_w = if inline {
+            let field_w = field.map(|f| get_dimension(f, "width", available_width, 220.0)).unwrap_or(220.0);
+            let content_w = if label_position == "top" { field_w } else { lw + field_w };
+            (content_w + 16.0).max(120.0)
+        } else {
+            available_width
+        };
+
+        let (fx, fy, fw, fh) = if label_position == "top" {
+            (cur_x, cur_y + label_h, row_w, field_h)
+        } else {
+            (cur_x + lw, cur_y, (row_w - lw).max(0.0), field_h)
+        };
+
+        let mut child_results = Vec::new();
+        if let Some(f) = field {
+            let fctx = LayoutContext {
+                parent_x: fx,
+                parent_y: fy,
+                parent_width: fw,
+                parent_height: fh,
+                parent_padding: get_padding(f),
+            };
+            child_results.push(locate_component(f, &fctx, 0, depth));
+        }
+
+        results.push(LayoutResult {
+            id: child.id,
+            name: child.tag.clone(),
+            x: cur_x,
+            y: cur_y,
+            width: row_w,
+            height: row_h,
+            children: child_results,
+        });
+
+        max_row_height = max_row_height.max(row_h);
+        if inline {
+            cur_x += row_w + if gap > 0.0 { gap } else { 18.0 };
+        } else {
+            cur_y += row_h + if gap > 0.0 { gap } else { 6.0 };
+        }
+    }
+
+    let actual_height = if inline { max_row_height } else { cur_y - start_y };
+    (results, actual_height)
+}
+
 fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
     let parent_borders = get_borders(parent);
     let parent_padding = context.parent_padding;
@@ -825,7 +993,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     
     let mut child_sizes: Vec<(f32, f32)> = Vec::new();
     for child in &parent.children {
-        // 浮动组件不参与尺寸计算，占位保持索引对齐
+        // 娴姩缁勪欢涓嶅弬涓庡昂瀵歌绠楋紝鍗犱綅淇濇寔绱㈠紩瀵归綈
         if is_floating_component(&child.tag) {
             child_sizes.push((0.0, 0.0));
             continue;
@@ -849,7 +1017,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
     
     for (i, child) in parent.children.iter().enumerate() {
-        // 浮动组件：使用自身 x/y 属性作为绝对坐标
+        // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍?
         if is_floating_component(&child.tag) {
             let fx = get_attr_as_float(child, "x", 0.0);
             let fy = get_attr_as_float(child, "y", 0.0);
@@ -899,7 +1067,114 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     (results, max_child_height)
 }
 
-fn calculate_list_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+// GridLayout: arrange non-floating children into an equal-cell grid (row-major flow).
+// Attributes:
+//   columns / cols : number of columns (default: derived from rows, or 1 row of all children)
+//   rows           : number of rows (optional)
+//   space / gap / spacing : gap between cells
+//   column-width / col-width : fixed cell width (optional)
+//   row-height              : fixed cell height (optional)
+fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let parent_borders = get_borders(parent);
+    let parent_padding = context.parent_padding;
+    let available_width = context.parent_width - parent_padding.0 - parent_padding.2 - parent_borders.0 - parent_borders.2;
+    let available_height = context.parent_height - parent_padding.1 - parent_padding.3 - parent_borders.1 - parent_borders.3;
+
+    let start_x = context.parent_x + parent_padding.0 + parent_borders.0;
+    let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
+
+    let space = get_attr_as_float(parent, "space", 0.0)
+        .max(get_attr_as_float(parent, "gap", 0.0))
+        .max(get_attr_as_float(parent, "spacing", 0.0));
+
+    // Collect grid cells (non-floating children participate in the grid flow).
+    let cell_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+
+    let columns = get_attr_as_float(parent, "columns", 0.0)
+        .max(get_attr_as_float(parent, "cols", 0.0)) as usize;
+    let rows_attr = get_attr_as_float(parent, "rows", 0.0) as usize;
+
+    let cols = if columns > 0 {
+        columns
+    } else if rows_attr > 0 {
+        if rows_attr >= cell_count { cell_count.max(1) } else { (cell_count + rows_attr - 1) / rows_attr }
+    } else {
+        cell_count.max(1)
+    };
+    let rows = if rows_attr > 0 {
+        rows_attr
+    } else {
+        (cell_count + cols - 1) / cols
+    };
+
+    let col_w = get_attr_as_float(parent, "column-width", 0.0)
+        .max(get_attr_as_float(parent, "col-width", 0.0));
+    let row_h = get_attr_as_float(parent, "row-height", 0.0);
+
+    let cell_width = if col_w > 0.0 {
+        col_w
+    } else if cols > 0 {
+        ((available_width - space * (cols.saturating_sub(1)) as f32) / cols as f32).max(0.0)
+    } else {
+        0.0
+    };
+    let cell_height = if row_h > 0.0 {
+        row_h
+    } else if rows > 0 {
+        ((available_height - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0)
+    } else {
+        0.0
+    };
+
+    let mut results = Vec::new();
+    let mut grid_index = 0usize;
+
+    for child in &parent.children {
+        // Floating component: use its own x/y as absolute coordinates.
+        if is_floating_component(&child.tag) {
+            let fx = get_attr_as_float(child, "x", 0.0);
+            let fy = get_attr_as_float(child, "y", 0.0);
+            let fw = get_attr_as_float(child, "width", 200.0);
+            let fh = get_attr_as_float(child, "height", 150.0);
+            results.push(LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: fx,
+                y: fy,
+                width: fw,
+                height: fh,
+                children: Vec::new(),
+            });
+            continue;
+        }
+
+        let r = grid_index / cols;
+        let c = grid_index % cols;
+        let x = start_x + c as f32 * (cell_width + space);
+        let y = start_y + r as f32 * (cell_height + space);
+
+        let child_context = LayoutContext {
+            parent_x: x,
+            parent_y: y,
+            parent_width: cell_width,
+            parent_height: cell_height,
+            parent_padding: get_padding(child),
+        };
+
+        let child_result = locate_component(child, &child_context, grid_index, depth);
+        results.push(child_result);
+        grid_index += 1;
+    }
+
+    let total_height = if rows > 0 {
+        rows as f32 * cell_height + space * (rows.saturating_sub(1)) as f32
+    } else {
+        0.0
+    };
+    (results, total_height)
+}
+
+fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: usize) -> (Vec<LayoutResult>, f32) {
     let mut results = Vec::new();
 
     for child in &parent.children {
@@ -973,17 +1248,13 @@ fn get_dimension(component: &Component, attr_name: &str, available_width: f32, a
     }
 }
 
-fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_width: f32, available_height: f32, _dpi: f32) -> f32 {
-    get_dimension(component, attr_name, available_width, available_height)
-}
-
-/// 将 CSS 风格的盒子简写值（1~4 个）展开为四边 (left, top, right, bottom)。
-/// 仅当属性为 AttrValue::Values 且全部元素都是数字时生效，否则返回 None。
-/// 值个数遵循 CSS 约定：
-/// - 1 值 → 四边相同
-/// - 2 值 → [垂直(上/下), 水平(左/右)]
-/// - 3 值 → [上, 左/右, 下]
-/// - 4 值 → [上, 右, 下, 左]
+/// 灏?CSS 椋庢牸鐨勭洅瀛愮畝鍐欏€硷紙1~4 涓級灞曞紑涓哄洓杈?(left, top, right, bottom)銆?
+/// 浠呭綋灞炴€т负 AttrValue::Values 涓斿叏閮ㄥ厓绱犻兘鏄暟瀛楁椂鐢熸晥锛屽惁鍒欒繑鍥?None銆?
+/// 鍊间釜鏁伴伒寰?CSS 绾﹀畾锛?
+/// - 1 鍊?鈫?鍥涜竟鐩稿悓
+/// - 2 鍊?鈫?[鍨傜洿(涓?涓?, 姘村钩(宸?鍙?]
+/// - 3 鍊?鈫?[涓? 宸?鍙? 涓媇
+/// - 4 鍊?鈫?[涓? 鍙? 涓? 宸
 fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
     let vs = match attr {
         AttrValue::Values(vs) => vs,
@@ -996,7 +1267,7 @@ fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
     for v in vs {
         match v {
             AttrValue::Number(n, u) => nums.push(convert_to_px(*n, u.as_deref())),
-            _ => return None, // 含非数字值，不当作盒子简写
+            _ => return None, // 鍚潪鏁板瓧鍊硷紝涓嶅綋浣滅洅瀛愮畝鍐?
         }
     }
     let (top, right, bottom, left) = match nums.len() {
@@ -1020,7 +1291,7 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "padding_bottom", 0.0));
     
     if padding_left == 0.0 && padding_top == 0.0 && padding_right == 0.0 && padding_bottom == 0.0 {
-        // 简写形式：支持 CSS 风格的 1~4 个值（如 padding: 10px 20px）
+        // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?padding: 10px 20px锛?
         if let Some(v) = component.attributes.get("padding") {
             if let Some(box4) = expand_box_shorthand(v) {
                 return box4;
@@ -1035,10 +1306,6 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
     (padding_left, padding_top, padding_right, padding_bottom)
 }
 
-fn get_padding_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_padding(component)
-}
-
 fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
     let margin_left = get_attr_as_float(component, "margin-left", 0.0)
         .max(get_attr_as_float(component, "margin_left", 0.0));
@@ -1050,7 +1317,7 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
         .max(get_attr_as_float(component, "margin_bottom", 0.0));
     
     if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
-        // 简写形式：支持 CSS 风格的 1~4 个值（如 margin: 10px 20px）
+        // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?margin: 10px 20px锛?
         if let Some(v) = component.attributes.get("margin") {
             if let Some(box4) = expand_box_shorthand(v) {
                 return box4;
@@ -1065,10 +1332,6 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
     (margin_left, margin_top, margin_right, margin_bottom)
 }
 
-fn get_margins_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_margins(component)
-}
-
 fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f32 {
     match component.attributes.get(attr_name) {
         Some(AttrValue::Number(value, unit)) => {
@@ -1076,14 +1339,6 @@ fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f3
         }
         _ => default,
     }
-}
-
-fn get_attr_as_float_with_dpi(component: &Component, attr_name: &str, default: f32, _dpi: f32) -> f32 {
-    get_attr_as_float(component, attr_name, default)
-}
-
-fn get_font_size(component: &Component) -> f32 {
-    get_attr_as_float(component, "font_size", 14.0)
 }
 
 fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
@@ -1115,17 +1370,13 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     (border_left, border_top, border_right, border_bottom)
 }
 
-fn get_borders_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_borders(component)
-}
-
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     let tag = component.tag.as_str();
     
     let font_size = get_attr_as_float(component, "font_size", 14.0);
     let margins = get_margins(component);
     let paddings = get_padding(component);
-    let borders = get_borders(component);
+    let _borders = get_borders(component);
     
     match tag {
         "Label" => {
@@ -1159,7 +1410,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
-        "HLayout" | "VLayout" | "BoxLayout" => {
+        "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" => {
             let children = &component.children;
             if dimension == "width" {
                 if tag == "HLayout" {

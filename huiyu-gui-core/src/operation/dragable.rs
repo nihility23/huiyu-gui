@@ -3,5 +3,6 @@
 
 /// 可拖拽 trait
 /// 实现此 trait 的组件支持拖拽操作
+#[allow(dead_code)]
 trait Dragable{
 }

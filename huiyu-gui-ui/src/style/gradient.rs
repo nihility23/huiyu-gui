@@ -68,7 +68,7 @@ pub struct Gradient{
     pub rates: Vec<f32>,
 }
 impl From<&str> for Gradient {
-    fn from(s: &str) -> Gradient {
+    fn from(_s: &str) -> Gradient {
         Gradient{
             x1: 0,
             x2: 0,

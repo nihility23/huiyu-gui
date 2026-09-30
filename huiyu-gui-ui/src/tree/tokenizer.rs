@@ -331,12 +331,6 @@ impl Parser {
         tok
     }
 
-    fn unconsume(&mut self) {
-        if self.pos > 0 {
-            self.pos -= 1;
-        }
-    }
-
     fn expect(&mut self, expected: Token) {
         let got = self.consume();
         if got != expected {

@@ -94,7 +94,7 @@ impl AnyListItemData {
 }
 
 impl ListItemData for AnyListItemData {
-    fn get_value(&self, field_name: &str) -> Option<String> {
+    fn get_value(&self, _field_name: &str) -> Option<String> {
         Some(self.display_value())
     }
 
@@ -186,6 +186,7 @@ pub struct List {
     /// 当前悬停的项索引（可选）
     hovered_index: Option<usize>,
     /// 是否处于按下状态
+    #[allow(dead_code)]
     is_pressed: bool,
 
     // 滚动条拖动状态
@@ -253,6 +254,7 @@ impl List {
     }
 
     /// 获取指定索引的数据项的指定字段值
+    #[allow(dead_code)]
     fn get_item_value(&self, index: usize, field_name: &str) -> Option<String> {
         self.data.get(index).and_then(|item| item.get_value(field_name))
     }
@@ -277,6 +279,7 @@ impl List {
         matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
     }
 
+    #[allow(dead_code)]
     fn is_wrap_content(&self, component: &Component, key: &str) -> bool {
         matches!(component.attributes.get(key), Some(AttrValue::WrapContent))
     }
@@ -365,7 +368,7 @@ impl List {
     }
 
     /// 计算HLayout中每个子组件的水平位置和宽度
-    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, item_y: f32, item_height: f32) -> Vec<(f32, f32, &'a Component)> {
+    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, _item_y: f32, item_height: f32) -> Vec<(f32, f32, &'a Component)> {
         // (x, width, component)
         let mut positions = Vec::new();
         let total_width = self.width;
@@ -404,7 +407,7 @@ impl List {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
 
-            let h = if self.is_match_parent(child, "height") {
+            let _h = if self.is_match_parent(child, "height") {
                 item_height
             } else {
                 self.get_attr_px(child, "height").unwrap_or(item_height)

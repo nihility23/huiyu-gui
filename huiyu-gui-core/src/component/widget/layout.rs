@@ -1,5 +1,5 @@
 //! 布局容器控件模块
-//! 提供通用的布局容器组件，支持垂直布局、水平布局和盒式布局
+//! 提供通用的布局容器组件，支持垂直布局、水平布局、盒式布局和网格布局
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -21,6 +21,8 @@ pub enum LayoutType {
     HLayout,
     /// 盒式布局：灵活的盒子模型布局
     BoxLayout,
+    /// 网格布局：子组件按等宽等高单元格行列排布
+    GridLayout,
 }
 
 /// 布局容器结构体

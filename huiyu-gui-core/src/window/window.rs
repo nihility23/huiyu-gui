@@ -7,7 +7,6 @@ use std::time::Instant;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
-use crate::component::layout::layout_base::LayoutNode;
 use crate::ui::{WidgetFactory, ViewId};
 use huiyu_gui_ui::tree::locate::WindowConfig;
 
@@ -126,8 +125,6 @@ pub struct Window{
     pub surface: Surface<WindowItem,WindowItem>,
     /// 渲染器实例
     pub render: Box<dyn Render>,
-    /// 布局根节点
-    pub root : LayoutNode,
     /// 窗口属性配置
     pub window_attr: WindowAttr,
     /// 关联的视图 ID（可选）

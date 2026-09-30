@@ -232,7 +232,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             #field_name_str => Some(Box::new(self.#field_ident.clone()) as Box<dyn ::std::any::Any + Send + Sync>),
         });
 
-        let (variant, extract_expr, wrap_expr) = match ty_str.as_str() {
+        let (_variant, extract_expr, wrap_expr) = match ty_str.as_str() {
             "bool" => ("Bool", quote! { if let ::huiyu_gui_common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Bool(self.#field_ident) }),
             "i8" => ("I8", quote! { if let ::huiyu_gui_common::Value::I8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I8(self.#field_ident) }),
             "i16" => ("I16", quote! { if let ::huiyu_gui_common::Value::I16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I16(self.#field_ident) }),
@@ -262,7 +262,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     }
 
     let key_method = match (&key_field_ident, &key_field_type_str) {
-        (Some(ident), Some(ty_str)) => {
+        (Some(ident), Some(_ty_str)) => {
             // 根据字段类型生成对应的 key() 方法
             quote! {
                 pub fn key(&self) -> String {
@@ -653,7 +653,7 @@ fn type_to_string(ty: &Type) -> String {
     fn push_type(ty: &Type, s: &mut String) {
         match ty {
             Type::Path(p) => {
-                for (i, seg) in p.path.segments.iter().enumerate() {
+                for (_i, seg) in p.path.segments.iter().enumerate() {
                     if !s.is_empty() { s.push_str(" :: "); }
                     s.push_str(&seg.ident.to_string());
                     // 保留泛型参数，如 ItemValue<Data> → ItemValue<Data>
@@ -760,6 +760,7 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
 }
 
 /// 从泛型类型字符串中提取内部类型参数，如 "ItemValue<Data>" → "Data"
+#[allow(dead_code)]
 fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
     let prefix = format!("{} <", type_name);
     let alt_prefix = format!("{}<", type_name);
@@ -931,7 +932,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    let _get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 
@@ -1157,8 +1158,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    /// 为每个 Vec<T> 字段生成 get_field_as_any_vec 的 match arm
-    /// 跳过 Select 选项类型（OptionSel 等），它们走 get_select_options 路径
+    // 为每个 Vec<T> 字段生成 get_field_as_any_vec 的 match arm
+    // 跳过 Select 选项类型（OptionSel 等），它们走 get_select_options 路径
     let get_any_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();

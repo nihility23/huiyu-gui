@@ -77,6 +77,7 @@ impl TreeView {
         self.root_nodes.push(node);
     }
 
+    #[allow(dead_code)]
     fn count_visible_nodes(&self) -> usize {
         let mut count = 0;
         for node in &self.root_nodes {
@@ -85,6 +86,7 @@ impl TreeView {
         count
     }
 
+    #[allow(dead_code)]
     fn count_visible_children(&self, node: &TreeNode) -> usize {
         if !node.is_expanded {
             return 0;

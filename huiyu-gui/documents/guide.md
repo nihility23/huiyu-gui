@@ -9,6 +9,7 @@
 | 组件 | 说明 |
 |------|------|
 | [Button 按钮](button.md) | 常见的操作按钮 |
+| [Link 文字链接](link.md) | 文字形式的超链接操作 |
 | [Border 边框](border.md) | 边框与圆角样式说明 |
 | [Color 色彩](color.md) | 框架内置主题色 |
 | [Container 布局容器](container.md) | 用于布局的容器组件（HLayout / VLayout / BoxLayout） |
@@ -26,6 +27,7 @@
 | [Select 选择器](select.md) | 下拉选择组件 |
 | [Switch 开关](switch.md) | 常见的开关组件 |
 | [Slider 滑块](slider.md) | 拖动滑块改变数值 |
+| [Form 表单](form.md) | 带标签布局与自动校验的表单容器（Form / FormItem） |
 
 ## 数据与展示
 

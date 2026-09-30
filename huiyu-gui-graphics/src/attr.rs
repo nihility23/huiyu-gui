@@ -57,7 +57,7 @@ impl StrokeAttr {
         self
     }
 
-    pub fn is_equal(&self, other : &Self) -> bool{
+    pub fn is_equal(&self, _other : &Self) -> bool{
         false
     }
 

@@ -228,8 +228,8 @@ impl Tooltip {
     /// 计算箭头位置和方向
     fn get_arrow_info(&self, tooltip_x: f32, tooltip_y: f32) -> ArrowInfo {
         let (tw, th) = self.get_tooltip_size();
-        let target_cx = self.x + self.target_width / 2.0;
-        let target_cy = self.y + self.target_height / 2.0;
+        let _target_cx = self.x + self.target_width / 2.0;
+        let _target_cy = self.y + self.target_height / 2.0;
 
         match self.direction {
             TooltipDirection::Top | TooltipDirection::TopLeft | TooltipDirection::TopRight => {

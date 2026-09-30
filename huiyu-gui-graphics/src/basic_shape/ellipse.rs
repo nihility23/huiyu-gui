@@ -25,6 +25,7 @@ pub struct EllipseA {
 }
 
 /// 椭圆形状的内部包装结构
+#[allow(dead_code)]
 struct EllipseShape {
     /// 椭圆几何数据
     ellipse: Ellipse,

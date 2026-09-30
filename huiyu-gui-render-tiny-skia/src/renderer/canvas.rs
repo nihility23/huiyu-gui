@@ -13,6 +13,7 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 /// 
 /// 基于像素图（Pixmap）的画布实现，
 /// 支持状态栈管理以保存和恢复绘制状态。
+#[allow(dead_code)]
 pub struct TinySkiaCanvas {
     /// 像素图缓冲区
     pixmap: Pixmap,
@@ -36,29 +37,29 @@ impl TinySkiaCanvas {
 }
 
 impl CanvasImplTrait for TinySkiaCanvas {
-    fn change_state(&mut self, canvas_state: &CanvasState) {
+    fn change_state(&mut self, _canvas_state: &CanvasState) {
     }
 }
 
 impl CanvasTrait for TinySkiaCanvas{
 
-    fn resize(&mut self, width: u32, height: u32) {
+    fn resize(&mut self, _width: u32, _height: u32) {
         todo!()
     }
 
-    fn rotate(&mut self, angle: f32) {
+    fn rotate(&mut self, _angle: f32) {
         todo!()
     }
 
-    fn translate(&mut self, x: i32, y: i32) {
+    fn translate(&mut self, _x: i32, _y: i32) {
         todo!()
     }
 
-    fn scale(&mut self, factor_x: f32, factor_y: f32) {
+    fn scale(&mut self, _factor_x: f32, _factor_y: f32) {
         todo!()
     }
 
-    fn clear(&mut self, x: i32, y: i32, width: u32, height: u32) {
+    fn clear(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {
         todo!()
     }
 
@@ -66,59 +67,59 @@ impl CanvasTrait for TinySkiaCanvas{
         todo!()
     }
 
-    fn draw_attr(&mut self, draw_attr: &DrawAttr) {
+    fn draw_attr(&mut self, _draw_attr: &DrawAttr) {
         todo!()
     }
 
-    fn color_style(&mut self, color_style: &ColorStyle) {
+    fn color_style(&mut self, _color_style: &ColorStyle) {
         todo!()
     }
 
-    fn draw_path(&mut self, path: &Path) {
+    fn draw_path(&mut self, _path: &Path) {
         todo!()
     }
 
-    fn draw_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
+    fn draw_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {
         todo!()
     }
 
-    fn draw_triangle(&mut self, x1: u32, y1: u32, x2: u32, y2: u32, x3: u32, y3: u32) {
+    fn draw_triangle(&mut self, _x1: u32, _y1: u32, _x2: u32, _y2: u32, _x3: u32, _y3: u32) {
         todo!()
     }
 
-    fn draw_polygon(&mut self, vec: Vec<(u32, u32)>) {
+    fn draw_polygon(&mut self, _vec: Vec<(u32, u32)>) {
         todo!()
     }
 
-    fn draw_circle(&mut self, center_x: i32, center_y: i32, radius: u32) {
+    fn draw_circle(&mut self, _center_x: i32, _center_y: i32, _radius: u32) {
         todo!()
     }
 
-    fn draw_line(&mut self, x1: u32, y1: u32, x2: u32, y2: u32) {
+    fn draw_line(&mut self, _x1: u32, _y1: u32, _x2: u32, _y2: u32) {
         todo!()
     }
 
-    fn draw_arc(&mut self, center_x: i32, center_y: i32, radius: u32, start_angle: f32, end_angle: f32) {
+    fn draw_arc(&mut self, _center_x: i32, _center_y: i32, _radius: u32, _start_angle: f32, _end_angle: f32) {
         todo!()
     }
 
-    fn draw_ellipse(&mut self, center_x: i32, center_y: i32, radius_a: u32, radius_b: u32) {
+    fn draw_ellipse(&mut self, _center_x: i32, _center_y: i32, _radius_a: u32, _radius_b: u32) {
         todo!()
     }
 
-    fn draw_ellipse_a(&mut self, x: i32, y: i32, width: u32, height: u32) {
+    fn draw_ellipse_a(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {
         todo!()
     }
 
-    fn draw_sector(&mut self, center_x: i32, center_y: i32, radius: u32, start_angle: f32, end_angle: f32) {
+    fn draw_sector(&mut self, _center_x: i32, _center_y: i32, _radius: u32, _start_angle: f32, _end_angle: f32) {
         todo!()
     }
 
-    fn draw_text(&mut self, x: i32, y: i32, text: &str, width: u32, height: u32) {
+    fn draw_text(&mut self, _x: i32, _y: i32, _text: &str, _width: u32, _height: u32) {
         todo!()
     }
 
-    fn draw_image(&mut self, x: i32, y: i32, width: u32, height: u32, image: &Image) {
+    fn draw_image(&mut self, _x: i32, _y: i32, _width: u32, _height: u32, _image: &Image) {
         todo!()
     }
 

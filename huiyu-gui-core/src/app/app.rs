@@ -13,7 +13,6 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::component::layout::layout_base::LayoutNode;
 use crate::event::{Event, InnerEvent, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
@@ -436,7 +435,7 @@ impl Application {
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
-            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+            UiMessage::NavigateToView { window_id, ui_name, new_window: _ } => {
                 let actual_window_id = if window_id == 0 {
                     let windows_read = windows.read().await;
                     windows_read.keys().next().copied()
@@ -482,7 +481,7 @@ impl Application {
                                 }
 
                                 {
-                                    let mut windows_write = windows.write().await;
+                                    let windows_write = windows.write().await;
                                     if let Some(window) = windows_write.get(&actual_window_id) {
                                         let mut win = window.lock().unwrap();
                                         win.view_id = Some(new_view_id);
@@ -498,6 +497,28 @@ impl Application {
                                     WidgetFactory::set_first_render_done(new_view_id);
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            UiMessage::UpdateRegion { window_id, slot, content } => {
+                let actual_window_id = if window_id == 0 {
+                    let windows_read = windows.read().await;
+                    windows_read.keys().next().copied()
+                } else {
+                    Some(window_id)
+                };
+
+                if let Some(actual_window_id) = actual_window_id {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&actual_window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+
+                    if let Some(view_id) = view_id {
+                        if WidgetFactory::update_region(view_id, &slot, &content) {
+                            // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
+                            Self::render_dirty_window(windows, actual_window_id).await;
                         }
                     }
                 }
@@ -559,7 +580,7 @@ impl Application {
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         let t1 = std::time::Instant::now();
                         if has_overlay {
-                            let mut registry = widget_registry.lock().unwrap();
+                            let registry = widget_registry.lock().unwrap();
                             win.render.save_background();
                             registry.render_overlays(win.render.as_mut());
                         }
@@ -585,7 +606,7 @@ impl Application {
                             win.render.restore_background();
                             win.render.clear_saved_background();
                             // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
-                            let mut registry = widget_registry.lock().unwrap();
+                            let registry = widget_registry.lock().unwrap();
                             registry.render_dirty_widgets_only(win.render.as_mut());
                             if has_notifications {
                                 registry.render_notifications(win.render.as_mut());
@@ -604,7 +625,7 @@ impl Application {
                         // Overlay 新增 → 渲染脏组件 + flush到pixmap + 保存背景 + 渲染 overlay
                         // flush_shapes 确保脏组件已渲染到 pixmap，save_background 保存的是正确状态
                         let mut win = window.lock().unwrap();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.flush_shapes();
@@ -619,7 +640,7 @@ impl Application {
                         // 不渲染任何基础层组件，保证性能
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
@@ -629,7 +650,7 @@ impl Application {
                         // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + flush到pixmap + 重新保存背景 + 渲染 overlay
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.flush_shapes();
@@ -642,7 +663,7 @@ impl Application {
                     } else {
                         // 无 Overlay → 增量渲染
                         let t0 = std::time::Instant::now();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         let t1 = std::time::Instant::now();
@@ -707,6 +728,31 @@ impl Application {
                 ui_name: ui_name.to_string(),
                 new_window: is_window_root,
             });
+        }
+    }
+
+    /// 局部更新当前窗口视图中的某个插槽区域（不刷新 header/左侧等其它区域）。
+    ///
+    /// - `slot`：目标插槽名，对应 .ui 中某组件（推荐 ScrollView）的 `id` 属性。
+    /// - `content`：替换插槽内容的新 UI 片段（作为该组件的子节点）。
+    pub fn update_region(&self, slot: &str, content: &str) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::UpdateRegion {
+                window_id: 0,
+                slot: slot.to_string(),
+                content: content.to_string(),
+            });
+        }
+    }
+
+    /// 局部更新：使用已注册视图 `ui_name` 的 UI 内容替换指定插槽。
+    /// 便于把每个区域的片段写成一个 .ui 文件，按名引用。
+    pub fn update_region_from_view(&self, slot: &str, ui_name: &str) {
+        if let Some(view) = WidgetFactory::create_view(ui_name) {
+            let content = view.get_ui_content().to_string();
+            self.update_region(slot, &content);
+        } else {
+            tracing::debug!("update_region_from_view: view '{}' not registered", ui_name);
         }
     }
 
@@ -834,6 +880,8 @@ impl Application {
                                     let mut win = window.lock().unwrap();
                                     widget_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
                                 }
+                                // 失焦触发的 Blur/Change 事件需驱动表单自动校验
+                                registry.run_form_validation(&mut widget_events);
                             }
                         }
                         
@@ -974,6 +1022,8 @@ impl Application {
                                     }
                                     // 处理 Select filterable 模式下的 overlay 重注册
                                     registry.process_overlay_reregister();
+                                    // 键入产生的 Change 事件需驱动表单自动校验
+                                    registry.run_form_validation(&mut widget_events);
                                 }
                                 
                                 WidgetFactory::sync_bindings_to_view(view_id).await;
@@ -1025,14 +1075,25 @@ impl Application {
                         win.view_id
                     };
 
+                    let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_dbclick(pos.x, pos.y);
+                            widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
                         }
                     }
 
                     Self::render_dirty_window(windows, window_id).await;
+
+                    if !widget_events.is_empty() {
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                        Self::render_dirty_window(windows, window_id).await;
+                    }
                 }
             }
             _ => {}
@@ -1228,7 +1289,6 @@ impl ApplicationHandler<UserEvent> for Application {
                     r.set_scale_factor(scale_factor);
                     r
                 },
-                root: LayoutNode::None,
                 view_id: Some(view_id),
                 needs_full_redraw: true,
             };
@@ -1659,7 +1719,6 @@ impl ApplicationHandler<UserEvent> for Application {
                             r.set_scale_factor(scale_factor);
                             r
                         },
-                        root: LayoutNode::None,
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                     };

@@ -809,6 +809,105 @@ impl ZooModel {
 - 标记中心对齐内容右上角、各溢出半个尺寸（Element 风格）；`Badge` 与相邻组件建议保留 ≥ 40px 间距，避免标记与兄弟组件重叠。
 - `hidden: true` 或 `value` 为空时仅渲染内容，视觉上等同普通容器。
 
+### 7.24 Link（文字链接）
+
+仿 Element UI Link：文字形式的超链接，悬停自动变色。
+
+```qml
+Link {
+    text: "查看更多"
+    width: 90px
+    height: 32px
+    type: "primary"        # default/primary/success/info/danger/warning
+    underline: true        # 是否显示下划线（默认 true）
+    disabled: false        # 禁用置灰、不可点击
+    @click: "on_link_click"
+}
+```
+
+| 属性 | 说明 |
+|------|------|
+| `text` | 链接文字 |
+| `type` | 语义主题色：`default` / `primary` / `success` / `info` / `danger` / `warning` |
+| `underline` | 是否显示下划线（默认 `true`） |
+| `disabled` | 是否禁用（置灰、不可点击、无下划线） |
+| `icon` | 文字前的图标字形 |
+| `href` | 跳转地址（仅数据记录，由业务在回调中处理） |
+| `color` | 显式文字颜色（覆盖 `type`） |
+| `font-size` | 字号 |
+
+- 事件：`@click`（禁用状态不触发）。
+
+### 7.25 Form / FormItem（表单）
+
+仿 Element UI Form：`Form` 容器负责标签宽度/位置/行内排列布局，`FormItem` 渲染单个字段的标签、必填星号与校验错误，并包裹一个输入控件。
+
+```qml
+Form {
+    width: 400px
+    height: wrap_content
+    label-width: 90px          # 标签区宽度（下发给所有 FormItem）
+    label-position: right      # left / right / top
+
+    FormItem {
+        label: "名称"
+        prop: "name"
+        required: true
+        Input { width: match_parent height: 36px placeholder: "请输入名称" }
+    }
+    FormItem {
+        label: "邮箱"
+        prop: "email"
+        type: "email"          # 类型校验：number/email/url/phone/date
+        Input { width: match_parent height: 36px }
+    }
+    FormItem {
+        label: "年龄"
+        prop: "age"
+        type: "number"
+        min: 0
+        max: 150
+        message: "年龄需在 0~150 之间"
+        Input { width: match_parent height: 36px }
+    }
+    HLayout {
+        space: 12px
+        Button { text: "提交" @click: "on_submit" }
+        Button { text: "重置" @click: "on_reset" }
+    }
+}
+```
+
+```rust
+#[callback]
+async fn on_submit(&mut self) {
+    let ok = huiyu_gui_core::ui::widget_factory::WidgetFactory::validate_form_by_ui_name(&self.ui_name);
+    debug!("[form] validate = {}", ok);
+}
+#[callback]
+async fn on_reset(&mut self) {
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
+}
+```
+
+| 层级 | 属性 | 说明 |
+|------|------|------|
+| `Form` | `label-width` | 标签区宽度（默认 80），下发给 FormItem |
+| `Form` | `label-position` | `left` / `right` / `top`（默认 right），下发 |
+| `Form` | `inline` | 表单项横向排列 |
+| `Form` | `show-message` / `hide-required-asterisk` | 错误提示 / 必填星号开关，下发 |
+| `FormItem` | `label` / `prop` | 标签文本 / 字段绑定名 |
+| `FormItem` | `required` | 必填（空值报错） |
+| `FormItem` | `type` | 类型校验：`number`/`email`/`url`/`phone`/`date` |
+| `FormItem` | `pattern` | 正则校验 |
+| `FormItem` | `min` / `max` | 数值或长度范围 |
+| `FormItem` | `min-length` / `max-length` | 字符长度范围 |
+| `FormItem` | `message` | 自定义错误消息 |
+
+- 自动校验：字段失焦（`@blur`）/ 值改变（`@change`）时按规则校验并在字段下方显示红字错误，并在对应 `FormItem` 上派发 `@validate` 事件（`event.value` 是否通过、`event.item_data` 为 prop、`event.old_value` 为错误消息）。
+- 命令式 API（`WidgetFactory::*_by_ui_name`）：`validate_form_by_ui_name`（整体校验，返回是否全通过）、`reset_form_fields_by_ui_name`（还原初始值并清除错误）、`clear_form_validate_by_ui_name`（仅清除错误提示）。
+- 支持字段控件：`Input` / `TextArea` / `Select` / `CheckBox` / `Switch`。
+
 ---
 
 ## 8. 典型模式小结

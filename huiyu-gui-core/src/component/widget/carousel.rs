@@ -221,7 +221,7 @@ impl Widget for Carousel {
 
         // 左箭头
         let prev_btn_color = if self.hover_prev { Color::rgba(100, 100, 115, 220) } else { Color::rgba(70, 70, 85, 180) };
-        let prev_rect = Rectangle::new((self.x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
+        let _prev_rect = Rectangle::new((self.x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32);
         let prev_radius = Radius::new_with_same(Unit::Px(4));
         let prev_rounded = Rectangle::new_with_radius((self.x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32, prev_radius);
         render.draw_shape(Shape::Rectangle(ShapeAttr(prev_rounded,

@@ -73,6 +73,7 @@ pub trait CanvasTrait{
 }
 
 /// 画布状态，保存当前绘图上下文的所有状态信息
+#[allow(dead_code)]
 #[derive(Clone)]
 pub struct CanvasState{
     /// 当前绘制属性（描边/填充等）

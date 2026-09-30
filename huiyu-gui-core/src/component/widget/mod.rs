@@ -4,6 +4,8 @@
 
 pub mod widget_trait;
 pub mod button;
+pub mod link;
+pub mod form;
 pub mod canvas;
 pub mod label;
 pub mod input;
@@ -49,6 +51,8 @@ pub mod sprite_animation;
 pub mod frame_animation;
 pub mod property_animation;
 pub mod badge;
+pub mod qr_code;
+pub mod barcode;
 
 /// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};

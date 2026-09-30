@@ -423,13 +423,60 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
+    /// 例如侧边 List 的 @click 回调中调用 `set_stacked_page_by_ui_name(&self.ui_name, index)`。
+    pub fn set_stacked_page_by_ui_name(_ui_name: &str, index: usize) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.set_stacked_page(index);
+        }
+    }
+
+    /// 校验当前视图的表单（仿 Element Form.validate()）：对每个字段执行规则校验，
+    /// 写入/清除错误提示并标脏重绘；返回整体是否全部通过。供提交按钮回调调用。
+    pub fn validate_form_by_ui_name(_ui_name: &str) -> bool {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut all_ok = true;
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.has_form() && !reg.validate_all_forms() {
+                all_ok = false;
+            }
+        }
+        all_ok
+    }
+
+    /// 重置当前视图表单的所有字段到初始值并清除错误（仿 Element Form.resetFields()）。
+    pub fn reset_form_fields_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.reset_all_form_fields();
+        }
+    }
+
+    /// 清除当前视图表单的所有校验提示但保留字段值（仿 Element Form.clearValidate()）。
+    pub fn clear_form_validate_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            reg.clear_all_form_validate();
+        }
+    }
+
     pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        let (mut components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
         if was_cached {
             tracing::debug!("register_view: cache hit for '{}'", ui_name);
         }
+        huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         let view_name = std::any::type_name::<V>().to_string();
@@ -439,10 +486,11 @@ impl WidgetFactory {
     pub async fn register_view_from_box(view: Box<dyn View>) -> ViewId {
         let ui_content = view.get_ui_content();
         let ui_name = view.get_ui_name().to_string();
-        let (components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        let (mut components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
         if was_cached {
             tracing::debug!("register_view_from_box: cache hit for '{}'", ui_name);
         }
+        huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
@@ -838,6 +886,7 @@ impl WidgetFactory {
             // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
             let scroll_offsets = widget_registry.get_all_scroll_offsets();
+            let stacked_selections = widget_registry.get_all_stacked_selections();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -945,6 +994,9 @@ impl WidgetFactory {
 
             // 6. 最后恢复滚动偏移：必须在 List/Tree/Table 数据回填之后，
             // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
+            // 6.5 先恢复 StackedWidget/Tab 选中页，再恢复滚动偏移（后者依赖各页组件已创建）
+            widget_registry.restore_stacked_selections(&stacked_selections);
+
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
@@ -1364,6 +1416,146 @@ impl WidgetFactory {
         None
     }
 
+    /// 局部区域更新：在当前视图的组件树中找到 `id == slot` 的节点，
+    /// 用 `content_ui` 解析出的组件替换其子节点，仅重建该子树对应的 widget，
+    /// 并把该区域标脏触发局部重绘——其余区域（header、左侧栏等）的 widget
+    /// 实例保持不变、不重建、不重绘。
+    ///
+    /// 约定：`slot` 目标节点应是一个能自绘背景+内容的 widget（推荐 ScrollView），
+    /// 其视口矩形由父布局固定（weight/match_parent），因此新内容无论高矮都在
+    /// 同一矩形内重绘，可干净覆盖旧内容，无需整屏刷新。
+    pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool {
+        // 1. 解析片段为顶层组件列表（片段即插槽的新子节点集合）。
+        let new_children: Vec<Component> = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
+
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        let view_info = match view_registry.get_mut(view_id) {
+            Some(v) => v,
+            None => return false,
+        };
+
+        let (win_w, win_h, dpi) =
+            (view_info.window_width, view_info.window_height, view_info.dpi);
+
+        // 2. 定位插槽节点，记录其子树旧组件 id（含自身），替换其 children。
+        let removed_ids: Vec<u64>;
+        let slot_id: u64;
+        {
+            let node = match Self::find_component_mut_by_id(&mut view_info.components, slot) {
+                Some(n) => n,
+                None => {
+                    tracing::debug!("update_region: slot '{}' not found in view {}", slot, view_id);
+                    return false;
+                }
+            };
+            slot_id = node.id;
+            let mut ids = Vec::new();
+            Self::collect_subtree_ids(node, &mut ids);
+            ids.push(slot_id);
+            removed_ids = ids;
+            node.children = new_children;
+        }
+
+        // 3. 以真实窗口尺寸重算整树布局（header/左侧坐标不变；仅插槽内部变化）。
+        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, win_w, win_h);
+        view_info.layout_results = new_layouts;
+
+        // 4. 清理旧子树在映射表中的残留项。
+        let removed = |id: u64| removed_ids.contains(&id);
+        view_info.callback_handlers.retain(|(wid, _), _| !removed(*wid));
+        view_info.attr_bindings.retain(|wid, _| !removed(*wid));
+        view_info.options_bindings.retain(|_, wid| !removed(*wid));
+        view_info.bindings.retain(|_, wid| !removed(*wid));
+        {
+            let mut reg = view_info.widget_registry.lock().unwrap();
+            reg.drop_widgets(&removed_ids);
+        }
+
+        // 5. 取出插槽节点及其布局，仅重建该子树 widget。
+        let slot_comp = Self::find_component_ref(&view_info.components, slot_id);
+        let slot_layout = Self::find_layout_ref(&view_info.layout_results, slot_id);
+        let (comp, lay) = match (slot_comp, slot_layout) {
+            (Some(c), Some(l)) => (c.clone(), l.clone()),
+            _ => return false,
+        };
+
+        {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            let mut reverse = HashMap::new();
+            Self::build_widgets_recursive(
+                std::slice::from_ref(&comp),
+                std::slice::from_ref(&lay),
+                &mut reg,
+                &mut view_info.callback_handlers,
+                &mut view_info.bindings,
+                &mut reverse,
+                &mut view_info.options_bindings,
+                &mut view_info.attr_bindings,
+                dpi,
+            );
+            reg.extend_reverse_bindings(reverse);
+            // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
+            reg.mark_dirty(slot_id);
+        }
+
+        tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
+        true
+    }
+
+    /// 递归查找 `id` 属性等于 `slot` 的组件节点（可变）。
+    fn find_component_mut_by_id<'a>(components: &'a mut Vec<Component>, slot: &str) -> Option<&'a mut Component> {
+        for component in components.iter_mut() {
+            let matches = match component.attributes.get("id") {
+                Some(AttrValue::String(s)) => s == slot,
+                _ => false,
+            };
+            if matches {
+                return Some(component);
+            }
+            if !component.children.is_empty() {
+                if let Some(found) = Self::find_component_mut_by_id(&mut component.children, slot) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// 收集节点所有后代组件 id（不含自身）。
+    fn collect_subtree_ids(component: &Component, out: &mut Vec<u64>) {
+        for child in &component.children {
+            out.push(child.id);
+            Self::collect_subtree_ids(child, out);
+        }
+    }
+
+    /// 按组件 id 查找组件引用。
+    fn find_component_ref<'a>(components: &'a [Component], id: u64) -> Option<&'a Component> {
+        for component in components {
+            if component.id == id {
+                return Some(component);
+            }
+            if let Some(found) = Self::find_component_ref(&component.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// 按布局 id 查找 LayoutResult 引用。
+    fn find_layout_ref<'a>(layouts: &'a [LayoutResult], id: u64) -> Option<&'a LayoutResult> {
+        for layout in layouts {
+            if layout.id == id {
+                return Some(layout);
+            }
+            if let Some(found) = Self::find_layout_ref(&layout.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     // [未使用] 整个工作区中无调用者
     // pub fn update_window_view_id(window_id: u64, old_view_id: ViewId, new_view_id: ViewId) -> bool {
     //     let registry = VIEW_REGISTRY.read().unwrap();
@@ -1475,6 +1667,12 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
+            } else if component.tag == "StackedWidget" || component.tag == "QStackedWidget" || component.tag == "StackedLayout" {
+                // StackedWidget 复用 TabControl，其每个子节点作为一个页面由内部延迟创建，
+                // 不走主递归（避免重复创建），但仍需注册内部子组件的绑定与回调
+                if !component.children.is_empty() {
+                    Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                }
             } else if component.tag == "Badge" {
                 // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
                 if !component.children.is_empty() {
@@ -1491,6 +1689,14 @@ impl WidgetFactory {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
                         Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
                     }
+                }
+            }
+
+            // FormItem：将其字段子控件与表单项关联，供失焦/变更自动校验与整体校验/重置使用。
+            // 字段控件在注册表中的 id 即其 component.id（布局以其 id 落位）。
+            if component.tag == "FormItem" {
+                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                    registry.register_form_item(layout.id, field.id);
                 }
             }
         }
@@ -1535,6 +1741,56 @@ impl WidgetFactory {
     /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
     /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
     /// callback_handlers，否则 ScrollView 冒泡的事件在 trigger_event_with_callback 中查不到 handler。
+    /// 递归注册 StackedWidget 各页面内部子组件的绑定信息
+    /// StackedWidget 复用 TabControl，页面内容组件由内部延迟创建（CachedWidget），
+    /// 不进 WidgetRegistry；但它们的 data/options/{{}} 绑定与 @event 回调仍需以
+    /// component.id 注册，以便数据同步与事件查找到目标（与 ScrollView 内部同模式）。
+    fn register_stacked_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut HashMap<String, u64>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+                continue;
+            }
+
+            for (attr_name, attr_value) in &component.attributes {
+                if let Some(event_name) = attr_name.strip_prefix('@') {
+                    if event_name != "click" {
+                        if let AttrValue::String(handler) = attr_value {
+                            if event_name == "filter-method" {
+                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                            } else if let Some(event_type) = EventType::from_str(event_name) {
+                                callback_handlers.insert((component.id, event_type), handler.clone());
+                            }
+                        }
+                    }
+                }
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.insert(field_name.clone(), component.id);
+                    } else {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                    }
+                }
+            }
+
+            if component.tag == "Badge" && !component.children.is_empty() {
+                Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+
+            if !component.children.is_empty() {
+                Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+        }
+    }
+
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -1685,7 +1941,7 @@ impl WidgetFactory {
         tracing::debug!("render_layout_component called for tag={}", tag);
         
         match tag {
-            "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" => {
+            "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" | "GridLayout" => {
                 Self::render_layout(render, component, layout);
             }
             _ => {

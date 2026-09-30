@@ -6,6 +6,7 @@
 /// 
 /// 用于在布局过程中限制组件的尺寸范围，
 /// 确保组件不会小于最小值或超过最大值。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct Constraints{
     /// 最大宽度约束
