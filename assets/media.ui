@@ -1,0 +1,51 @@
+VLayout {
+    width: match_parent
+    height: match_parent
+    padding: 16px
+    space: 12px
+    background-color: #1e1e24
+
+    Label {
+        text: "视频 / 音频播放"
+        font-size: 22px
+        color: #eaeaea
+        width: match_parent
+        height: 32px
+    }
+
+    // 视频：MP4(H.264+AAC) 或裸 .h264，自动播放、循环；无控制条
+    Video {
+        src: "assets/movie.mp4"
+        autoplay: true
+        loop: true
+        volume: 1.0
+        fit: contain
+        background-color: #000000
+        width: match_parent
+        height: 0
+        weight: 3
+        @time: "on_video_time"
+        @ended: "on_video_ended"
+    }
+
+    // 音频：mp3/wav/flac/ogg/mp4，不可见，仅播放
+    Audio {
+        src: "assets/bgm.mp3"
+        autoplay: false
+        loop: false
+        volume: 0.8
+        @time: "on_audio_time"
+        @ended: "on_audio_ended"
+    }
+
+    HLayout {
+        width: match_parent
+        height: 40px
+        space: 10px
+
+        Button { text: "播放视频" width: 120px height: 34px @click: "play_video" }
+        Button { text: "暂停视频" width: 120px height: 34px @click: "pause_video" }
+        Button { text: "播放音乐" width: 120px height: 34px @click: "play_audio" }
+        Button { text: "停止音乐" width: 120px height: 34px @click: "stop_audio" }
+    }
+}

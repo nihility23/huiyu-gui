@@ -127,6 +127,10 @@ pub enum EventType {
     Close,
     /// 表单字段校验事件（FormItem 校验完成时触发）
     Validate,
+    /// 播放进度事件（Audio/Video 播放中周期性触发，携带当前位置秒数）
+    Time,
+    /// 播放结束事件（Audio/Video 播放到末尾时触发）
+    Ended,
 }
 
 impl EventType {
@@ -152,6 +156,8 @@ impl EventType {
             "cancel" => Some(EventType::Cancel),
             "close" => Some(EventType::Close),
             "validate" => Some(EventType::Validate),
+            "time" => Some(EventType::Time),
+            "ended" => Some(EventType::Ended),
             _ => None,
         }
     }

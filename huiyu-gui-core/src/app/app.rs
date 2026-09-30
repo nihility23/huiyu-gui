@@ -31,6 +31,7 @@ use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
 
@@ -41,8 +42,35 @@ static INIT: Once = Once::new();
 pub type WindowMap = Arc<RwLock<HashMap<u64, Arc<std::sync::Mutex<Window>>>>>;
 /// UI 消息发送端，用于向事件循环发送 UI 消息
 pub type UiSender = mpsc::UnboundedSender<UiMessage>;
-/// UI 消息接收端，用于从通道接收 UI 消息
+/// UI 消息接收端，用于从事件通道接收 UI 消息
 pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
+
+/// 将 winit 功能键（NamedKey）映射为组件层约定的按键名称字符串。
+///
+/// 组件的 `handle_key_event` 依赖 "Enter"/"Backspace"/"ArrowLeft" 等固定名称，而
+/// `Key::to_text()` 对这些功能键返回控制字符（Enter→"\r"、Backspace→"\x08"）或 None
+/// （方向键/Delete/Home/End），无法用于名称匹配，故需显式映射。
+/// 注意：Space 不在此列——它应作为普通字符经 `to_text()`（返回 " "）走 `handle_char_input`。
+fn named_key_to_name(key: &Key) -> Option<&'static str> {
+    if let Key::Named(named) = key {
+        let name = match named {
+            NamedKey::Enter => "Enter",
+            NamedKey::Backspace => "Backspace",
+            NamedKey::Delete => "Delete",
+            NamedKey::ArrowLeft => "ArrowLeft",
+            NamedKey::ArrowRight => "ArrowRight",
+            NamedKey::ArrowUp => "ArrowUp",
+            NamedKey::ArrowDown => "ArrowDown",
+            NamedKey::Home => "Home",
+            NamedKey::End => "End",
+            NamedKey::Tab => "Tab",
+            NamedKey::Escape => "Escape",
+            _ => return None,
+        };
+        return Some(name);
+    }
+    None
+}
 
 /// 应用程序核心结构体（单例模式）
 /// 
@@ -1024,51 +1052,59 @@ impl Application {
                 }
             }
             InnerEvent::KeyPressEvent(_, key) => {
-                if let Some(text) = key.to_text() {
-                    if !text.is_empty() {
-                        let is_special_key = matches!(text, "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "Tab" | "Enter" | "Escape");
-                        
-                        let windows_read = windows.read().await;
-                        let window = windows_read.get(&window_id).cloned();
-                        drop(windows_read);
-                        
-                        if let Some(window) = window {
-                            let view_id = {
-                                let win = window.lock().unwrap();
-                                win.view_id
-                            };
-                            
-                            let mut widget_events = Vec::new();
-                            if let Some(view_id) = view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                    let mut registry = widget_registry.lock().unwrap();
-                                    if is_special_key {
-                                        widget_events = registry.handle_key_event(text);
-                                    } else {
-                                        for c in text.chars() {
-                                            if !c.is_control() {
-                                                let mut events = registry.handle_char_input(c);
-                                                widget_events.append(&mut events);
-                                            }
-                                        }
+                // 功能键分发修正：winit 的 Key::to_text() 对 Enter 返回 "\r"、对 Delete/
+                // 方向键/Home/End 返回 None，与组件层约定的 "Enter"/"ArrowLeft" 等名称永不匹配，
+                // 导致回车（多行换行）及全部导航键此前被静默丢弃。故先把 NamedKey 显式映射为
+                // 名称字符串走 handle_key_event；其余按键（含空格）再用 to_text 取可打印字符走
+                // handle_char_input。
+                let named = named_key_to_name(&key);
+                let input_chars: Vec<char> = if named.is_some() {
+                    Vec::new()
+                } else {
+                    key.to_text()
+                        .map(|t| t.chars().filter(|c| !c.is_control()).collect())
+                        .unwrap_or_default()
+                };
+
+                if named.is_some() || !input_chars.is_empty() {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+
+                        let mut widget_events = Vec::new();
+                        if let Some(view_id) = view_id {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                if let Some(name) = named {
+                                    widget_events = registry.handle_key_event(name);
+                                } else {
+                                    for c in input_chars {
+                                        let mut events = registry.handle_char_input(c);
+                                        widget_events.append(&mut events);
                                     }
-                                    // 处理 Select filterable 模式下的 overlay 重注册
-                                    registry.process_overlay_reregister();
-                                    // 键入产生的 Change 事件需驱动表单自动校验
-                                    registry.run_form_validation(&mut widget_events);
                                 }
-                                
-                                WidgetFactory::sync_bindings_to_view(view_id).await;
+                                // 处理 Select filterable 模式下的 overlay 重注册
+                                registry.process_overlay_reregister();
+                                // 键入产生的 Change 事件需驱动表单自动校验
+                                registry.run_form_validation(&mut widget_events);
                             }
-                            
-                            Self::render_dirty_window(windows, window_id).await;
-                            
-                            if !widget_events.is_empty() {
-                                if let Some(view_id) = view_id {
-                                    let view_registry = WidgetFactory::get_view_registry();
-                                    for widget_event in widget_events {
-                                        view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
-                                    }
+
+                            WidgetFactory::sync_bindings_to_view(view_id).await;
+                        }
+
+                        Self::render_dirty_window(windows, window_id).await;
+
+                        if !widget_events.is_empty() {
+                            if let Some(view_id) = view_id {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for widget_event in widget_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
                                 }
                             }
                         }

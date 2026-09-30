@@ -381,6 +381,8 @@ impl WidgetRegistry {
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some()
             {
                 self.anim_widget_ids.insert(id);
             }
@@ -913,6 +915,47 @@ impl WidgetRegistry {
                                     Some(handler.clone()),
                                 ));
                             }
+                        }
+                    }
+                    // Video：读取最新帧驱动重绘，派发 @time/@ended
+                    if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                        has_anim = true;
+                        let info = video.tick();
+                        if info.frame_changed {
+                            self.dirty_widgets.insert(id);
+                        }
+                        if video.has_time_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Time,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                        if info.ended_edge && video.has_ended_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Ended,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                    }
+                    // Audio：检测进度与结束，派发 @time/@ended
+                    if let Some(audio) = w.as_any_mut().downcast_mut::<crate::component::widget::audio::Audio>() {
+                        has_anim = true;
+                        let info = audio.tick();
+                        if audio.has_time_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Time,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                        if info.ended_edge && audio.has_ended_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Ended,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
                         }
                     }
                 }
@@ -4437,6 +4480,58 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
+        "Video" => {
+            let mut video = crate::component::widget::video::Video::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // 先设控制属性，最后设 src 触发加载（加载时读取当前 autoplay/loop/volume/fps）
+            if let Some(fit) = get_attr_string(component, "fit") {
+                video.set_attr("fit", &fit);
+            }
+            if let Some(bg) = get_attr_string(component, "background-color") {
+                video.set_attr("background-color", &bg);
+            }
+            if let Some(v) = get_attr_bool(component, "autoplay") {
+                video.set_attr("autoplay", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_bool(component, "loop") {
+                video.set_attr("loop", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_float(component, "volume") {
+                video.set_attr("volume", &v.to_string());
+            }
+            if let Some(v) = get_attr_float(component, "fps") {
+                video.set_attr("fps", &v.to_string());
+            }
+            video.has_time_cb = component.attributes.contains_key("@time");
+            video.has_ended_cb = component.attributes.contains_key("@ended");
+            if let Some(src) = get_attr_string(component, "src") {
+                video.set_attr("src", &src);
+            }
+            tracing::debug!("Created Video");
+            Some(Arc::new(Mutex::new(Box::new(video) as Box<dyn Widget>)))
+        }
+        "Audio" => {
+            let mut audio = crate::component::widget::audio::Audio::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(v) = get_attr_bool(component, "autoplay") {
+                audio.set_attr("autoplay", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_bool(component, "loop") {
+                audio.set_attr("loop", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_float(component, "volume") {
+                audio.set_attr("volume", &v.to_string());
+            }
+            audio.has_time_cb = component.attributes.contains_key("@time");
+            audio.has_ended_cb = component.attributes.contains_key("@ended");
+            if let Some(src) = get_attr_string(component, "src") {
+                audio.set_attr("src", &src);
+            }
+            tracing::debug!("Created Audio");
+            Some(Arc::new(Mutex::new(Box::new(audio) as Box<dyn Widget>)))
         }
         "QrCode" | "QRCode" | "Qrcode" => {
             let mut qr = crate::component::widget::qr_code::QrCode::new(
