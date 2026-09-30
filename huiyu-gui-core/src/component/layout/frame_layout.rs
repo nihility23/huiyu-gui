@@ -10,5 +10,6 @@ pub struct FrameLayout{
     /// 布局基础属性，包含尺寸、边距、内边距等通用属性
     pub layout_base: LayoutBase,
     /// 存储的布局元素列表
+    #[allow(dead_code)]
     layout_vec: Vec<Layout>,
 }

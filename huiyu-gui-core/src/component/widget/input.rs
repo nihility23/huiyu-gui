@@ -312,6 +312,7 @@ impl Input {
             .unwrap_or(self.text.len())
     }
 
+    #[allow(dead_code)]
     fn byte_to_char_index(&self, byte_idx: usize) -> usize {
         self.text.char_indices()
             .position(|(idx, _)| idx >= byte_idx)
@@ -426,7 +427,7 @@ impl Input {
         tracing::debug!("set_cursor_from_click: cursor set to {} (char position)", best_pos);
     }
     
-    pub fn start_drag_selection(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {
+    pub fn start_drag_selection(&mut self, _render: &dyn huiyu_gui_graphics::render::Render) {
         self.is_dragging = true;
         self.drag_start_cursor = self.cursor;
         self.selection_start = Some(self.cursor);
@@ -498,7 +499,7 @@ impl Input {
 
 impl Input {
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        use huiyu_gui_graphics::attr::StrokeAttr;
+        
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
         

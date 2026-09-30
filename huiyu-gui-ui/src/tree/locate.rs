@@ -418,7 +418,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
     }
 }
 
-fn locate_component(component: &Component, context: &LayoutContext, index: usize, depth: usize) -> LayoutResult {
+fn locate_component(component: &Component, context: &LayoutContext, _index: usize, depth: usize) -> LayoutResult {
     // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
         let fx = get_attr_as_float(component, "x", 0.0);
@@ -1026,7 +1026,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     (results, total_height)
 }
 
-fn calculate_list_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: usize) -> (Vec<LayoutResult>, f32) {
     let mut results = Vec::new();
 
     for child in &parent.children {
@@ -1100,10 +1100,6 @@ fn get_dimension(component: &Component, attr_name: &str, available_width: f32, a
     }
 }
 
-fn get_dimension_with_dpi(component: &Component, attr_name: &str, available_width: f32, available_height: f32, _dpi: f32) -> f32 {
-    get_dimension(component, attr_name, available_width, available_height)
-}
-
 /// 灏?CSS 椋庢牸鐨勭洅瀛愮畝鍐欏€硷紙1~4 涓級灞曞紑涓哄洓杈?(left, top, right, bottom)銆?
 /// 浠呭綋灞炴€т负 AttrValue::Values 涓斿叏閮ㄥ厓绱犻兘鏄暟瀛楁椂鐢熸晥锛屽惁鍒欒繑鍥?None銆?
 /// 鍊间釜鏁伴伒寰?CSS 绾﹀畾锛?
@@ -1162,10 +1158,6 @@ fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
     (padding_left, padding_top, padding_right, padding_bottom)
 }
 
-fn get_padding_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_padding(component)
-}
-
 fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
     let margin_left = get_attr_as_float(component, "margin-left", 0.0)
         .max(get_attr_as_float(component, "margin_left", 0.0));
@@ -1192,10 +1184,6 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
     (margin_left, margin_top, margin_right, margin_bottom)
 }
 
-fn get_margins_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_margins(component)
-}
-
 fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f32 {
     match component.attributes.get(attr_name) {
         Some(AttrValue::Number(value, unit)) => {
@@ -1203,14 +1191,6 @@ fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f3
         }
         _ => default,
     }
-}
-
-fn get_attr_as_float_with_dpi(component: &Component, attr_name: &str, default: f32, _dpi: f32) -> f32 {
-    get_attr_as_float(component, attr_name, default)
-}
-
-fn get_font_size(component: &Component) -> f32 {
-    get_attr_as_float(component, "font_size", 14.0)
 }
 
 fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
@@ -1242,17 +1222,13 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     (border_left, border_top, border_right, border_bottom)
 }
 
-fn get_borders_with_dpi(component: &Component, _dpi: f32) -> (f32, f32, f32, f32) {
-    get_borders(component)
-}
-
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     let tag = component.tag.as_str();
     
     let font_size = get_attr_as_float(component, "font_size", 14.0);
     let margins = get_margins(component);
     let paddings = get_padding(component);
-    let borders = get_borders(component);
+    let _borders = get_borders(component);
     
     match tag {
         "Label" => {

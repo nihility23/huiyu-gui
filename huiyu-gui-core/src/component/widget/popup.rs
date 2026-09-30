@@ -2,7 +2,6 @@
 //! 轻量级弹出内容面板，通过 Overlay 层渲染，可覆盖兄弟组件
 
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn};
-use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -108,7 +107,7 @@ impl Popup {
         let content = self.content.clone();
         let show_shadow = self.show_shadow;
         let padding = self.padding;
-        let border_radius = self.border_radius;
+        let _border_radius = self.border_radius;
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
             let theme = crate::theme::get_theme();

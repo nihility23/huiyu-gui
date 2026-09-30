@@ -22,7 +22,7 @@ pub enum Background{
 }
 
 impl From<&str> for Background {
-    fn from(s: &str) -> Background {
+    fn from(_s: &str) -> Background {
         // if Color::is_color(s.trim()) {
         //     return
         // }

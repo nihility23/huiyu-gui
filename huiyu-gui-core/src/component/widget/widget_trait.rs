@@ -754,7 +754,7 @@ impl WidgetRegistry {
                 }
             }
             // 触发 @finished 回调
-            if let Some(handler) = on_finished {
+            if let Some(_handler) = on_finished {
                 let event = crate::event::event::Event::new(
                     crate::event::event::EventType::Triggered,
                     *anim_id,
@@ -1011,7 +1011,6 @@ impl WidgetRegistry {
             }
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    let mut need_render = false;
                     if input.is_focused {
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
                         let changed = input.text != input.text_on_focus;
@@ -1021,11 +1020,9 @@ impl WidgetRegistry {
                         if changed {
                             events.push(Event::new(EventType::Change, *id).with_value(cur));
                         }
-                        need_render = true;
                     }
                     if input.is_hovered {
                         input.is_hovered = false;
-                        need_render = true;
                     }
                     // 始终将 Input 加入 dirty_widgets，确保重新渲染
                     // 即使 is_focused/is_hovered 已经是 false，屏幕上可能仍显示旧的蓝色边框
@@ -1608,7 +1605,7 @@ impl WidgetRegistry {
                                     self.dirty_widgets.insert(*id);
                                     if !handler_name.is_empty() {
                                         // 有 @click handler，生成 Click 事件
-                                        let mut event = Event::new(EventType::Click, *id)
+                                        let event = Event::new(EventType::Click, *id)
                                             .with_value(handler_name);
                                         events.push(event);
                                     }
@@ -1623,7 +1620,7 @@ impl WidgetRegistry {
                                 if let Some(handler_name) = scroll.handle_content_click(x, y, render) {
                                     self.dirty_widgets.insert(*id);
                                     if !handler_name.is_empty() {
-                                        let mut event = Event::new(EventType::Click, *id)
+                                        let event = Event::new(EventType::Click, *id)
                                             .with_value(handler_name);
                                         events.push(event);
                                     }
@@ -1719,7 +1716,7 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_mouse_release(&mut self, render: &mut dyn Render) -> Vec<Event> {
+    pub fn handle_mouse_release(&mut self, _render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -1801,6 +1798,7 @@ impl WidgetRegistry {
         /// Overlay 操作（延迟执行，避免借用冲突）
         enum OverlayAction {
             Register(OverlayEntry),
+            #[allow(dead_code)]
             Unregister(u64),
         }
         let mut any_dragging = false;
@@ -2413,7 +2411,6 @@ impl WidgetRegistry {
                     table.handle_mouse_move(x, y);
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    use crate::operation::hoverable::Hoverable;
                     tab.handle_mouse_move(x, y);
                     // Tab hover 变化不标记 dirty，因为标题栏 hover 效果不值得重绘整个内容区域
                     // hover 效果会在下次 Tab 因其他原因被渲染时更新
@@ -2542,7 +2539,7 @@ impl WidgetRegistry {
     }
 
     pub fn handle_key_event(&mut self, key: &str) -> Vec<Event> {
-        use winit::keyboard::NamedKey;
+        
         
         let mut events = Vec::new();
 
@@ -2769,7 +2766,7 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, _delta_x: f32, delta_y: f32) {
         // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
         // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
 
@@ -3198,7 +3195,7 @@ impl WidgetRegistry {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                let was_empty = tree.root_count() == 0;
+                                let _was_empty = tree.root_count() == 0;
                                 tree.set_data_from_items(items);
                                 self.needs_full_render = true;
                                 tracing::debug!("[TREE_DATA] Set on Tree in TabControl, root_count={}", tree.root_count());
@@ -5303,10 +5300,6 @@ fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     }
 }
 
-fn get_attr_float_with_dpi(component: &Component, key: &str, _dpi: f32) -> Option<f32> {
-    get_attr_float(component, key)
-}
-
 fn get_attr_url(component: &Component, key: &str) -> Option<String> {
     match component.attributes.get(key) {
         Some(AttrValue::Url(u)) => Some(u.clone()),
@@ -5323,7 +5316,7 @@ fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
 }
 
 fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color::Color> {
-    use huiyu_gui_ui::style::color::Color;
+    
     
     match component.attributes.get(key) {
         Some(AttrValue::Color(c)) => parse_color(c),
@@ -5333,7 +5326,7 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
 }
 
 fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::color::Color)> {
-    use huiyu_gui_ui::style::color::Color;
+    
     
     match component.attributes.get("border") {
         Some(AttrValue::Border(width, _style, color)) => {

@@ -183,6 +183,7 @@ impl Notification {
     }
 
     /// 获取消息类型对应的主题色
+    #[allow(dead_code)]
     fn get_theme_color(&self) -> Color {
         match self.message_type {
             MessageType::Info => Color::rgb(100, 150, 250),
@@ -193,6 +194,7 @@ impl Notification {
     }
 
     /// 获取消息类型对应的图标
+    #[allow(dead_code)]
     fn get_icon(&self) -> &str {
         match self.message_type {
             MessageType::Info => "i",

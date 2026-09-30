@@ -216,7 +216,7 @@ impl Label {
         tracing::debug!("Label::render called: x={}, y={}, w={}, h={}, text='{}'", 
                        self.x, self.y, self.width, self.height, self.text);
 
-        let theme = crate::theme::get_theme();
+        let _theme = crate::theme::get_theme();
 
         let has_background = self.background_color.is_some();
         let actual_border_width = self.border_width.unwrap_or(0.0);

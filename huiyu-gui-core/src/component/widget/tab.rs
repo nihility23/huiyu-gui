@@ -17,7 +17,6 @@ use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr};
 use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 /// 缓存的布局位置信息
 struct CachedLayout {
@@ -543,8 +542,8 @@ impl TabControl {
 
     /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id) 元组
     fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<(WidgetPtr, u64)> {
-        use crate::component::widget::widget_trait::create_widget;
-        use huiyu_gui_ui::tree::locate::LayoutResult;
+        
+        
 
         let mut widgets = Vec::new();
 
@@ -559,10 +558,9 @@ impl TabControl {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
-            let mut match_parent_h_count = 0usize;
             for child in &template.children {
                 if self.is_match_parent(child, "height") {
-                    match_parent_h_count += 1;
+                    // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
                     total_weight += w;
                 } else {
@@ -625,10 +623,9 @@ impl TabControl {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
-            let mut match_parent_h_count = 0usize;
             for child in &template.children {
                 if self.is_match_parent(child, "height") {
-                    match_parent_h_count += 1;
+                    // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
                     total_weight += w;
                 } else {
@@ -690,7 +687,7 @@ impl TabControl {
         // 先尝试查找
         {
             let pages = self.pages.borrow();
-            for (page_idx, page) in pages.iter().enumerate() {
+            for (_page_idx, page) in pages.iter().enumerate() {
                 if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
                     return Some(widget_ptr.clone());
                 }
@@ -1091,7 +1088,7 @@ impl TabControl {
         &self,
         layout: &'a Component,
         item_x: f32,
-        item_y: f32,
+        _item_y: f32,
         item_w: f32,
         item_h: f32,
     ) -> Vec<(f32, f32, f32, &'a Component)> {
@@ -1260,10 +1257,9 @@ impl TabControl {
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
-            let mut match_parent_h_count = 0usize;
             for child in &template.children {
                 if self.is_match_parent(child, "height") {
-                    match_parent_h_count += 1;
+                    // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
                     total_weight += w;
                 } else {

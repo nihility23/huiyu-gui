@@ -7,6 +7,7 @@ pub struct CanvasContext{
 }
 
 /// 画笔，用于描述线条绘制的样式属性
+#[allow(dead_code)]
 pub struct Pen{
     /// 线条宽度（像素）
     line_width: i32,
@@ -31,9 +32,10 @@ impl Default for Pen{
     }
 }
 
+#[allow(dead_code)]
 impl Pen{
     /// 设置线条宽度（链式调用）
-    fn line_width(mut self,line_width:i32) -> Self{
+    fn line_width(mut self,line_width: i32) -> Self {
         self.line_width = line_width;
         self
     }

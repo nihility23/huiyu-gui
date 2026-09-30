@@ -352,6 +352,7 @@ impl AnyTreeItemData {
     }
 
     /// 创建带子节点的 AnyTreeItemData
+    #[allow(dead_code)]
     pub fn new_with_children(inner: Box<dyn std::any::Any + Send + Sync>, children: Vec<Box<dyn TreeItemData>>) -> Self {
         Self {
             inner: std::sync::Arc::from(inner),
@@ -373,6 +374,7 @@ impl AnyTreeItemData {
 
 /// 尝试从 Box<dyn Any> 中提取子节点
 /// 使用递归 downcast 尝试常见类型
+#[allow(dead_code)]
 fn extract_children_from_any(any: &dyn std::any::Any) -> Vec<Box<dyn TreeItemData>> {
     // 由于我们无法在运行时判断类型是否实现了 TreeItemData，
     // 这里返回空列表。子节点将在 InternalTreeNode::from_data 中通过
@@ -465,6 +467,7 @@ impl TreeItemData for AnyTreeItemData {
 
 /// Arc 包装器，用于在 clone_any 中传递 Arc 引用
 /// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
+#[allow(dead_code)]
 #[derive(Clone)]
 struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
@@ -519,6 +522,7 @@ impl InternalTreeNode {
     }
 
     /// 根据扁平索引查找节点路径（不可变遍历）
+    #[allow(dead_code)]
     fn find_path_by_flat_index(&self, target: usize, current: &mut usize) -> Option<Vec<usize>> {
         if *current == target {
             return Some(Vec::new());
@@ -666,6 +670,7 @@ pub struct Tree {
     /// 当前悬停的行索引（扁平化后的可见行号）
     hovered_row_index: Option<usize>,
     /// 是否处于按下状态
+    #[allow(dead_code)]
     is_pressed: bool,
 
     // 滚动条拖动状态
@@ -1103,6 +1108,7 @@ impl Tree {
     /// - $key / {{key}} → 当前节点 key
     /// - $name / {{name}} → display_value
     /// - {{field_name}} → 数据项的字段值（通过 TreeItemData::get_value）
+    #[allow(dead_code)]
     fn resolve_template(&self, text: &str, index: usize, key: &str, display_value: &str) -> String {
         let mut result = text.to_string();
         result = result.replace("$index", &index.to_string());
@@ -1186,7 +1192,7 @@ impl Tree {
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
-            let h = if self.is_match_parent(child, "height") {
+            let _h = if self.is_match_parent(child, "height") {
                 item_h
             } else {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
@@ -1509,7 +1515,7 @@ impl Tree {
         depth: usize,
         is_hovered: bool,
         is_selected: bool,
-        key: &str,
+        _key: &str,
         display_value: &str,
         has_children: bool,
         is_expanded: bool,
@@ -1677,10 +1683,10 @@ impl Tree {
         let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
         let item_y = self.y - self.scroll_offset + row_index as f32 * item_height;
 
-        let (_, _, display) = self.get_node_at_row_index(row_index)?;
+        let (_, _, _display) = self.get_node_at_row_index(row_index)?;
 
         // 计算当前行的深度以确定内容起始 X 坐标
-        let (path, key, _) = self.get_node_at_row_index(row_index)?;
+        let (path, _key, _) = self.get_node_at_row_index(row_index)?;
         let depth = path.len();
         let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0;
         let content_w = self.width - (content_start_x - self.x);

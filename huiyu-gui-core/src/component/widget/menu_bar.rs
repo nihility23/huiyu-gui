@@ -1,4 +1,3 @@
-use crate::component::widget::common::Alignment;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -133,14 +132,14 @@ impl MenuBar {
 
         if let Some(menu_idx) = self.open_menu_index {
             if let Some(submenu) = &self.menus[menu_idx].submenu {
-                let menu_width = (self.menus[menu_idx].label.len() as f32) * 10.0 + 20.0;
+                let _menu_width = (self.menus[menu_idx].label.len() as f32) * 10.0 + 20.0;
                 let menu_x = self.x + (0..menu_idx).map(|i| {
                     (self.menus[i].label.len() as f32) * 10.0 + 20.0
                 }).sum::<f32>();
                 let menu_y = self.y + self.height;
                 
                 let mut item_y = menu_y;
-                for (i, item) in submenu.iter().enumerate() {
+                for (i, _item) in submenu.iter().enumerate() {
                     if mx >= menu_x && mx <= menu_x + 150.0 && item_y >= item_y && my <= item_y + 25.0 {
                         return Some((menu_idx, Some(i)));
                     }

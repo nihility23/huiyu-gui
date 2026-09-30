@@ -2,8 +2,6 @@
 //! 支持模态/非模态对话框，通过 Overlay 层渲染，可覆盖兄弟组件
 
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn};
-use crate::component::widget::button::Button;
-use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -199,10 +197,10 @@ impl Dialog {
         let content = self.content.clone();
         let is_modal = self.is_modal;
         let title_bar_height = self.title_bar_height;
-        let button_area_height = self.button_area_height;
-        let is_hovered = self.is_hovered;
-        let is_dragging = self.is_dragging;
-        let border_radius = self.border_radius;
+        let _button_area_height = self.button_area_height;
+        let _is_hovered = self.is_hovered;
+        let _is_dragging = self.is_dragging;
+        let _border_radius = self.border_radius;
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
             let theme = crate::theme::get_theme();

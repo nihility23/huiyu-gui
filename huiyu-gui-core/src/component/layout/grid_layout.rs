@@ -2,7 +2,6 @@
 //! 提供基于网格系统的布局功能，将空间划分为行和列的网格来组织子组件
 
 use crate::component::layout::layout_base::{LayoutBase, LayoutNode};
-use huiyu_gui_ui::layout::layout::WidgetBase;
 
 /// 网格布局结构体
 /// 将可用空间按照指定的行数和列数划分成网格单元

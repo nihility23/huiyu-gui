@@ -1,7 +1,7 @@
 //! 线性布局模块
 //! 提供线性排列的布局功能，支持水平和垂直两个方向的子组件排列
 
-use crate::component::layout::layout_base::{Layout, LayoutBase, LayoutMode, LayoutNode};
+use crate::component::layout::layout_base::{LayoutBase, LayoutMode, LayoutNode};
 use huiyu_gui_ui::style::orientation::Orientation;
 use huiyu_gui_ui::style::position::Position;
 use huiyu_gui_ui::style::size::Size;
@@ -23,7 +23,7 @@ pub struct LinearLayout{
 impl Drawable for LinearLayout{
     /// 测量布局及其子组件的尺寸
     /// 根据给定的宽度和高度约束模式计算所需的尺寸
-    fn measure(&mut self, width_mode: LayoutMode, height_mode: LayoutMode) -> Size {
+    fn measure(&mut self, _width_mode: LayoutMode, _height_mode: LayoutMode) -> Size {
         // 计算宽高
         
         

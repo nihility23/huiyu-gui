@@ -56,7 +56,7 @@ pub fn draw_fill_path(
     );
 }
 
-fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint {
+fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint<'_> {
     let mut paint = Paint::default();
     paint.anti_alias = true;
     match color_style {
@@ -72,7 +72,7 @@ fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint {
 }
 
 
-fn create_tiny_skia_gradient(gradient: &Gradient)-> Option<Shader>{
+fn create_tiny_skia_gradient(_gradient: &Gradient)-> Option<Shader<'_>>{
     // 定义\平渐\
     // LinearGradient::new(
     //     Point::from_xy(x, y),
@@ -87,6 +87,7 @@ fn create_tiny_skia_gradient(gradient: &Gradient)-> Option<Shader>{
     None
 }
 
+#[allow(dead_code)]
 fn arc_to(
     path: &mut PathBuilder,
     x1: f32,

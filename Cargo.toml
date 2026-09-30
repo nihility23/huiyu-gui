@@ -1,5 +1,5 @@
 [workspace]
-name="huiyu-gui"
+resolver = "2"
 members = [
     "huiyu-gui-core",
     "huiyu-gui-example",
@@ -35,12 +35,6 @@ opt-level = 3
 version = "0.1.0"
 edition = "2024"
 authors = ["Nihility23"]
-build = false
-autolib = false
-autobins = false
-autoexamples = false
-autotests = false
-autobenches = false
 description = "Cross Platform Gui By Rust"
 readme = "ReadMe.md"
 keywords = [

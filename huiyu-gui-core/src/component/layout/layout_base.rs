@@ -1,7 +1,6 @@
 //! 布局基础模块
 //! 定义布局系统的基础类型和枚举，包括布局类型、布局节点、基础属性等核心数据结构
 
-use huiyu_gui_ui::style::bounds::Bounds;
 use huiyu_gui_ui::style::gravity::Gravity;
 use huiyu_gui_ui::style::margin::Margin;
 use huiyu_gui_ui::style::padding::Padding;

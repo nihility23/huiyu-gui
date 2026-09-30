@@ -299,6 +299,7 @@ impl TableItemData for AnyTableItemData {
 
 /// Arc 包装器，用于在 clone_any 中传递 Arc 引用
 /// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
+#[allow(dead_code)]
 #[derive(Clone)]
 struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
@@ -637,6 +638,7 @@ impl Table {
     // ========== 可见行计算 ==========
 
     /// 获取可见行数（不含表头）
+    #[allow(dead_code)]
     fn visible_count(&self) -> usize {
         self.data.len()
     }
@@ -658,6 +660,7 @@ impl Table {
     }
 
     /// 最大水平滚动偏移量
+    #[allow(dead_code)]
     fn get_max_scroll_offset_x(&self) -> f32 {
         let total_width = self.total_content_width();
         if total_width > self.width {
@@ -807,7 +810,7 @@ impl Table {
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
-            let h = if self.is_match_parent(child, "height") {
+            let _h = if self.is_match_parent(child, "height") {
                 item_h
             } else {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
@@ -1165,8 +1168,8 @@ impl Table {
         let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * item_height;
 
         let row_data = self.data.get(row)?;
-        let key = row_data.key();
-        let display = row_data.display_value();
+        let _key = row_data.key();
+        let _display = row_data.display_value();
 
         let child_positions = self.calc_hlayout_child_positions(template, self.x - self.scroll_offset_x, item_y, self.width, item_height);
         for (child_x, _child_y, child_width, child) in child_positions {

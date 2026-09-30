@@ -436,7 +436,7 @@ impl Application {
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
-            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+            UiMessage::NavigateToView { window_id, ui_name, new_window: _ } => {
                 let actual_window_id = if window_id == 0 {
                     let windows_read = windows.read().await;
                     windows_read.keys().next().copied()
@@ -482,7 +482,7 @@ impl Application {
                                 }
 
                                 {
-                                    let mut windows_write = windows.write().await;
+                                    let windows_write = windows.write().await;
                                     if let Some(window) = windows_write.get(&actual_window_id) {
                                         let mut win = window.lock().unwrap();
                                         win.view_id = Some(new_view_id);
@@ -581,7 +581,7 @@ impl Application {
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         let t1 = std::time::Instant::now();
                         if has_overlay {
-                            let mut registry = widget_registry.lock().unwrap();
+                            let registry = widget_registry.lock().unwrap();
                             win.render.save_background();
                             registry.render_overlays(win.render.as_mut());
                         }
@@ -607,7 +607,7 @@ impl Application {
                             win.render.restore_background();
                             win.render.clear_saved_background();
                             // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
-                            let mut registry = widget_registry.lock().unwrap();
+                            let registry = widget_registry.lock().unwrap();
                             registry.render_dirty_widgets_only(win.render.as_mut());
                             if has_notifications {
                                 registry.render_notifications(win.render.as_mut());
@@ -626,7 +626,7 @@ impl Application {
                         // Overlay 新增 → 渲染脏组件 + flush到pixmap + 保存背景 + 渲染 overlay
                         // flush_shapes 确保脏组件已渲染到 pixmap，save_background 保存的是正确状态
                         let mut win = window.lock().unwrap();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.flush_shapes();
@@ -641,7 +641,7 @@ impl Application {
                         // 不渲染任何基础层组件，保证性能
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
@@ -651,7 +651,7 @@ impl Application {
                         // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + flush到pixmap + 重新保存背景 + 渲染 overlay
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
                         win.render.flush_shapes();
@@ -664,7 +664,7 @@ impl Application {
                     } else {
                         // 无 Overlay → 增量渲染
                         let t0 = std::time::Instant::now();
-                        let mut registry = widget_registry.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         let t1 = std::time::Instant::now();

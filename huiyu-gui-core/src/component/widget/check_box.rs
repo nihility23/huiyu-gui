@@ -157,6 +157,7 @@ impl CheckBox {
         self.set_checked(!self.checked);
     }
 
+    #[allow(dead_code)]
     fn contains_point(&self, mx: f32, my: f32) -> bool {
         mx >= self.x && mx <= self.x + self.width + (self.label.len() as f32 * 8.0) + 5.0 &&
             my >= self.y && my <= self.y + self.height
@@ -170,7 +171,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         use huiyu_gui_graphics::basic_shape::line::Line;
         use huiyu_gui_graphics::basic_shape::point::Point;
         use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-        use huiyu_gui_ui::style::color::Color;
+        
         use huiyu_gui_ui::style::color_style::ColorStyle;
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
@@ -278,7 +279,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
 
         if self.checked {
             use huiyu_gui_graphics::attr::StrokeAttr;
-            use huiyu_gui_ui::style::font::{Font, FontWeight};
+            
 
             let check_color = if self.is_disabled {
                 theme.checkbox_text_disabled

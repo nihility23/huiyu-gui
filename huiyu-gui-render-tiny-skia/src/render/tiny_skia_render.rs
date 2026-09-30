@@ -11,19 +11,17 @@ use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 use huiyu_gui_graphics::basic_shape::line::Line;
-use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::polygon::Polygon;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::sector::Sector;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::basic_shape::triangle::Triangle;
 use huiyu_gui_graphics::layer::Layer;
-use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Rect, Shader, SpreadMode, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Shader, Transform};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, Mutex};
+use std::sync::{RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
@@ -819,6 +817,7 @@ impl TinySkiaRender {
     }
 
     /// 无裁剪区域的描边路径绘制
+    #[allow(dead_code)]
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
         let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
@@ -834,6 +833,7 @@ impl TinySkiaRender {
         );
     }
 
+    #[allow(dead_code)]
     fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
         let transform = self.scale_transform();
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);

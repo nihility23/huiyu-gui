@@ -76,7 +76,7 @@ impl ToolBar {
         }
 
         let mut x_offset = self.x + self.spacing;
-        for (i, btn) in self.buttons.iter().enumerate() {
+        for (_i, btn) in self.buttons.iter().enumerate() {
             if mx >= x_offset && mx <= x_offset + self.button_width {
                 return Some(btn.id);
             }

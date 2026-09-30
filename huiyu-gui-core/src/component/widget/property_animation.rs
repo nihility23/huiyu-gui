@@ -212,7 +212,7 @@ impl PropertyAnimation {
         self.start_time = 0;
         self.elapsed_before_pause = 0;
         self.progress = 0.0;
-        let (from, to) = if self.reverse { (self.to, self.from) } else { (self.from, self.to) };
+        let (from, _to) = if self.reverse { (self.to, self.from) } else { (self.from, self.to) };
         self.current_value = from;
     }
 

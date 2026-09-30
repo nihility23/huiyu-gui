@@ -57,10 +57,10 @@ struct CachedWidget {
     height: f32,
 }
 
-/// 嵌套判定线程局部：进入某个 ScrollView 的 `render` 时置位，退出时恢复。
-/// 用于区分「顶层 ScrollView」（用整页上一帧 front_buffer 平移复用）与
-/// 「嵌套在祖先 ScrollView 内的 ScrollView」（必须用当前主缓冲区自我平移，
-/// 否则会被父滚动的像素覆盖而钉在原位）。线程局部在渲染调用栈中自动递归生效。
+// 嵌套判定线程局部：进入某个 ScrollView 的 `render` 时置位，退出时恢复。
+// 用于区分「顶层 ScrollView」（用整页上一帧 front_buffer 平移复用）与
+// 「嵌套在祖先 ScrollView 内的 ScrollView」（必须用当前主缓冲区自我平移，
+// 否则会被父滚动的像素覆盖而钉在原位）。线程局部在渲染调用栈中自动递归生效。
 thread_local! {
     static IN_SCROLLVIEW: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
@@ -583,7 +583,7 @@ impl ScrollView {
         // 滚动条"外挂"到窗口最右边缘（viewport_width>0 时），否则回退组件右边缘。
         // 使用独立列宽，不覆盖内容。
         let scrollbar_x = self.scrollbar_base_x() - SCROLLBAR_W + SCROLLBAR_PAD;
-        let scrollbar_width = SCROLLBAR_W - SCROLLBAR_PAD * 2.0;
+        let _scrollbar_width = SCROLLBAR_W - SCROLLBAR_PAD * 2.0;
         let track_y = self.y + 2.0;
         let track_h = content_h - 4.0;
         let thumb_h = (content_h / total * track_h).max(20.0);
@@ -2099,7 +2099,7 @@ impl Widget for ScrollView {
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
             let reused = render.can_reuse_frame();
             if reused {
-                let bg = if let Some(ref bg) = self.background_color {
+                let _bg = if let Some(ref bg) = self.background_color {
                     *bg
                 } else {
                     theme.surface_color
