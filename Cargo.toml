@@ -87,3 +87,4 @@ proc-macro2 = "1.0"
 cosmic-text = "0.14"
 notify = "8.0.0"
 logos = "0.15"
+qrcode = { version = "0.14", default-features = false }

@@ -193,6 +193,45 @@ Window {
 
         }
 
+        # Row 5.5: QrCode / Barcode
+        HLayout {
+            width: match_parent
+            height: 180px
+            space: 24px
+            QrCode {
+                width: 160px
+                height: 160px
+                data: "https://gitee.com/nihility123/huiyu-gui"
+                level: M
+                color: #1e1e23
+                background-color: #ffffff
+            }
+            QrCode {
+                width: 160px
+                height: 160px
+                data: "Huiyu GUI"
+                level: H
+                color: #409EFF
+                background-color: #f0f5ff
+            }
+            Barcode {
+                width: 280px
+                height: 160px
+                data: "HUIYU-2026"
+                color: #1e1e23
+                background-color: #ffffff
+                show-text: true
+            }
+            Barcode {
+                width: 220px
+                height: 160px
+                data: "1234567890"
+                color: #c0392b
+                background-color: #fffaf7
+                show-text: true
+            }
+        }
+
         # Row 6: Badge - wraps content, mark at top-right corner (Element style)
         HLayout {
             width: match_parent
@@ -298,6 +337,57 @@ Window {
             height: 20px
             orientation: horizontal
             style: solid
+        }
+
+        # Section: GridLayout - equal-cell grid, 3 columns auto-flow
+        VLayout {
+            width: match_parent
+            space: 4px
+            Label {
+                text: "GridLayout (3 columns)"
+                font-size: 14px
+                color: #9095a2
+                height: 24px
+                width: match_parent
+            }
+            GridLayout {
+                width: match_parent
+                height: 220px
+                columns: 3
+                space: 8px
+                padding: 8px
+                background-color: #26262c
+                Button {
+                    text: "Cell 1"
+                    width: match_parent
+                    height: match_parent
+                }
+                Button {
+                    text: "Cell 2"
+                    width: match_parent
+                    height: match_parent
+                }
+                Button {
+                    text: "Cell 3"
+                    width: match_parent
+                    height: match_parent
+                }
+                Button {
+                    text: "Cell 4"
+                    width: match_parent
+                    height: match_parent
+                }
+                Button {
+                    text: "Cell 5"
+                    width: match_parent
+                    height: match_parent
+                }
+                Button {
+                    text: "Cell 6"
+                    width: match_parent
+                    height: match_parent
+                }
+            }
         }
 
         # Section: Collapse

@@ -4021,6 +4021,62 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
         }
+        "QrCode" | "QRCode" | "Qrcode" => {
+            let mut qr = crate::component::widget::qr_code::QrCode::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(level) = get_attr_string(component, "level") {
+                qr.ec_level = match level.to_uppercase().as_str() {
+                    "L" => qrcode::EcLevel::L,
+                    "Q" => qrcode::EcLevel::Q,
+                    "H" => qrcode::EcLevel::H,
+                    _ => qrcode::EcLevel::M,
+                };
+            }
+            if let Some(qz) = get_attr_float(component, "quiet-zone") {
+                qr.quiet_zone = qz as u32;
+            }
+            if let Some(c) = get_attr_color(component, "color") {
+                qr.color = c;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                qr.background_color = bg;
+            }
+            // data 放最后设置，触发按最终等级/内容编码
+            if let Some(data) = get_attr_string(component, "data")
+                .or_else(|| get_attr_string(component, "value"))
+                .or_else(|| get_attr_string(component, "text")) {
+                qr.set_data(&data);
+            }
+            tracing::debug!("Created QrCode at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(qr) as Box<dyn Widget>)))
+        }
+        "Barcode" | "BarCode" | "BARCODE" => {
+            let mut bar = crate::component::widget::barcode::Barcode::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(c) = get_attr_color(component, "color") {
+                bar.color = c;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                bar.background_color = bg;
+            }
+            if let Some(st) = get_attr_bool(component, "show-text") {
+                bar.show_text = st;
+            }
+            if let Some(fs) = get_attr_float(component, "font-size") {
+                bar.font_size = fs;
+            }
+            if let Some(data) = get_attr_string(component, "data")
+                .or_else(|| get_attr_string(component, "value"))
+                .or_else(|| get_attr_string(component, "text")) {
+                bar.set_data(&data);
+            }
+            tracing::debug!("Created Barcode at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(bar) as Box<dyn Widget>)))
+        }
         "Slider" => {
             let mut slider = crate::component::widget::slider::Slider::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -4629,6 +4685,29 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             
             tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        "GridLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::GridLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created GridLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
         "CheckBox" => {

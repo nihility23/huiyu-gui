@@ -1,4 +1,4 @@
-﻿//! 甯冨眬瀹氫綅妯″潡
+//! 甯冨眬瀹氫綅妯″潡
 //! 
 /// 瀹炵幇缁勪欢鐨勫竷灞€瀹氫綅绠楁硶锛岃礋璐ｆ牴鎹粍浠跺睘鎬у拰鐖跺鍣ㄧ害鏉燂紝
 /// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
@@ -504,6 +504,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_box_layout(parent, context, depth);
     }
 
+    if parent.tag == "GridLayout" {
+        return calculate_grid_layout(parent, context, depth);
+    }
+
     if parent.tag == "List" {
         return calculate_list_layout(parent, context, depth);
     }
@@ -915,6 +919,113 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     (results, max_child_height)
 }
 
+// GridLayout: arrange non-floating children into an equal-cell grid (row-major flow).
+// Attributes:
+//   columns / cols : number of columns (default: derived from rows, or 1 row of all children)
+//   rows           : number of rows (optional)
+//   space / gap / spacing : gap between cells
+//   column-width / col-width : fixed cell width (optional)
+//   row-height              : fixed cell height (optional)
+fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let parent_borders = get_borders(parent);
+    let parent_padding = context.parent_padding;
+    let available_width = context.parent_width - parent_padding.0 - parent_padding.2 - parent_borders.0 - parent_borders.2;
+    let available_height = context.parent_height - parent_padding.1 - parent_padding.3 - parent_borders.1 - parent_borders.3;
+
+    let start_x = context.parent_x + parent_padding.0 + parent_borders.0;
+    let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
+
+    let space = get_attr_as_float(parent, "space", 0.0)
+        .max(get_attr_as_float(parent, "gap", 0.0))
+        .max(get_attr_as_float(parent, "spacing", 0.0));
+
+    // Collect grid cells (non-floating children participate in the grid flow).
+    let cell_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+
+    let columns = get_attr_as_float(parent, "columns", 0.0)
+        .max(get_attr_as_float(parent, "cols", 0.0)) as usize;
+    let rows_attr = get_attr_as_float(parent, "rows", 0.0) as usize;
+
+    let cols = if columns > 0 {
+        columns
+    } else if rows_attr > 0 {
+        if rows_attr >= cell_count { cell_count.max(1) } else { (cell_count + rows_attr - 1) / rows_attr }
+    } else {
+        cell_count.max(1)
+    };
+    let rows = if rows_attr > 0 {
+        rows_attr
+    } else {
+        (cell_count + cols - 1) / cols
+    };
+
+    let col_w = get_attr_as_float(parent, "column-width", 0.0)
+        .max(get_attr_as_float(parent, "col-width", 0.0));
+    let row_h = get_attr_as_float(parent, "row-height", 0.0);
+
+    let cell_width = if col_w > 0.0 {
+        col_w
+    } else if cols > 0 {
+        ((available_width - space * (cols.saturating_sub(1)) as f32) / cols as f32).max(0.0)
+    } else {
+        0.0
+    };
+    let cell_height = if row_h > 0.0 {
+        row_h
+    } else if rows > 0 {
+        ((available_height - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0)
+    } else {
+        0.0
+    };
+
+    let mut results = Vec::new();
+    let mut grid_index = 0usize;
+
+    for child in &parent.children {
+        // Floating component: use its own x/y as absolute coordinates.
+        if is_floating_component(&child.tag) {
+            let fx = get_attr_as_float(child, "x", 0.0);
+            let fy = get_attr_as_float(child, "y", 0.0);
+            let fw = get_attr_as_float(child, "width", 200.0);
+            let fh = get_attr_as_float(child, "height", 150.0);
+            results.push(LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: fx,
+                y: fy,
+                width: fw,
+                height: fh,
+                children: Vec::new(),
+            });
+            continue;
+        }
+
+        let r = grid_index / cols;
+        let c = grid_index % cols;
+        let x = start_x + c as f32 * (cell_width + space);
+        let y = start_y + r as f32 * (cell_height + space);
+
+        let child_context = LayoutContext {
+            parent_x: x,
+            parent_y: y,
+            parent_width: cell_width,
+            parent_height: cell_height,
+            parent_padding: get_padding(child),
+        };
+
+        let child_result = locate_component(child, &child_context, grid_index, depth);
+        results.push(child_result);
+        grid_index += 1;
+    }
+
+    let total_height = if rows > 0 {
+        rows as f32 * cell_height + space * (rows.saturating_sub(1)) as f32
+    } else {
+        0.0
+    };
+    (results, total_height)
+}
+
 fn calculate_list_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
     let mut results = Vec::new();
 
@@ -1175,7 +1286,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
-        "HLayout" | "VLayout" | "BoxLayout" => {
+        "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" => {
             let children = &component.children;
             if dimension == "width" {
                 if tag == "HLayout" {

@@ -1825,7 +1825,7 @@ impl WidgetFactory {
         tracing::debug!("render_layout_component called for tag={}", tag);
         
         match tag {
-            "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" => {
+            "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" | "GridLayout" => {
                 Self::render_layout(render, component, layout);
             }
             _ => {
