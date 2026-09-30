@@ -609,7 +609,7 @@ impl ScrollView {
             return cached.clone();
         }
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -1019,12 +1019,11 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
-                // TextArea：同上，设置焦点并定位光标
+                // TextArea：设置焦点并开始拖拽选区（按下即定位光标，后续拖拽扩展选区）
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if !textarea.is_readonly {
                         textarea.set_focused(true);
-                        textarea.set_cursor_from_click(mx, adjusted_y, render);
-                        textarea.clear_selection();
+                        textarea.start_drag_selection(mx, adjusted_y, render);
                         self.clear_other_input_focus(&widget_ptr);
                         *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
                         self.mark_child_dirty(&widget_ptr);
@@ -1370,7 +1369,7 @@ impl ScrollView {
     /// 实时更新值、登记局部重绘，并把值变化以 (id, value) 冒泡给 registry 用于派发
     /// `@input`（内部组件的 @event handler 以 component.id 注册，template_id 与之相等）。
     /// 与 `handle_content_mouse_move` 不同：拖拽时鼠标可能移出容器 bounds，故不做 is_inside 早退。
-    pub fn handle_content_drag(&mut self, mx: f32, my: f32) -> (bool, Vec<(u64, f32)>) {
+    pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &dyn Render) -> (bool, Vec<(u64, f32)>) {
         // 内容空间坐标：y 需加回滚动偏移；拖拽中不做 bounds 早退
         let adjusted_y = my + self.scroll_offset;
         let mut any_dragging = false;
@@ -1400,6 +1399,26 @@ impl ScrollView {
                         if slider.value != old_value {
                             let tid = self.template_id_of(widget_ptr);
                             inputs.push((tid, slider.value));
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
+                // Input：拖拽选区
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging && !input.is_disabled {
+                        any_dragging = true;
+                        if input.update_drag_selection(mx, render) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
+                // TextArea：拖拽选区
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_dragging {
+                        any_dragging = true;
+                        if textarea.update_drag_selection(mx, adjusted_y, render) {
                             self.mark_child_dirty(widget_ptr);
                         }
                     }
@@ -1435,6 +1454,20 @@ impl ScrollView {
                     if slider.is_dragging {
                         use crate::operation::clickable::Clickable;
                         slider.handle_mouse_release();
+                        any_released = true;
+                    }
+                }
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        input.end_drag_selection();
+                        self.mark_child_dirty(widget_ptr);
+                        any_released = true;
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_dragging {
+                        textarea.end_drag_selection();
+                        self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
                 }
@@ -1559,7 +1592,7 @@ impl ScrollView {
     }
 
     /// 转发按键事件到内容组件
-    pub fn handle_key_event(&mut self, key: &str) -> bool {
+    pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(mut w) = wp.lock() {
@@ -1577,20 +1610,8 @@ impl ScrollView {
                         if handled { self.mark_child_dirty(wp); return true; }
                     }
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
-                        let handled = match key {
-                            "Backspace" => { textarea.backspace(); true }
-                            "Delete" => { textarea.delete(); true }
-                            "ArrowLeft" => { textarea.move_cursor_left(); true }
-                            "ArrowRight" => { textarea.move_cursor_right(); true }
-                            "ArrowUp" => { textarea.move_cursor_up(); true }
-                            "ArrowDown" => { textarea.move_cursor_down(); true }
-                            "Home" => { textarea.move_cursor_home(); true }
-                            "End" => { textarea.move_cursor_end(); true }
-                            "Enter" => { textarea.insert_newline(); true }
-                            _ => false,
-                        };
-                        if handled { self.mark_child_dirty(wp); return true; }
+                    if textarea.is_focused {
+                        if textarea.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
                     }
                 }
             }

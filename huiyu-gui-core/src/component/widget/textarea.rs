@@ -11,6 +11,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::rect::Rect;
 use huiyu_gui_graphics::render::Render;
 use crate::component::widget::widget_trait::Widget;
+use crate::event::KeyMods;
 use std::cell::Cell;
 
 /// 多行文本输入框结构体
@@ -35,6 +36,14 @@ pub struct TextArea {
     pub selection_start: Option<usize>,
     /// 选择结束位置
     pub selection_end: Option<usize>,
+    /// 是否正在鼠标拖拽选择
+    pub is_dragging: bool,
+    /// 拖拽选择的锚点（按下时光标位置）
+    pub drag_start_cursor: usize,
+    /// 是否正在拖拽滚动条滑块
+    pub is_scrollbar_dragging: bool,
+    /// 滚动条拖拽时指针相对滑块顶部的偏移
+    pub scrollbar_drag_offset: f32,
     pub font_size: f32,
     pub font_family: String,
     pub font_weight: String,
@@ -88,6 +97,10 @@ impl Default for TextArea {
             cursor: 0,
             selection_start: None,
             selection_end: None,
+            is_dragging: false,
+            drag_start_cursor: 0,
+            is_scrollbar_dragging: false,
+            scrollbar_drag_offset: 0.0,
             font_size: 13.0,
             font_family: "sans-serif".to_string(),
             font_weight: "normal".to_string(),
@@ -528,15 +541,31 @@ impl TextArea {
         self.cursor = global_idx.min(self.text.chars().count());
     }
 
-    pub fn move_cursor_left(&mut self) {
-        if self.cursor > 0 { self.cursor -= 1; }
+    /// 将光标移到指定位置：shift=true 时以当前锚点扩展选区，否则清除选区
+    fn set_cursor_pos(&mut self, new_cursor: usize, shift: bool) {
+        let len = self.text.chars().count();
+        let new_cursor = new_cursor.min(len);
+        if shift {
+            let anchor = self.selection_start.unwrap_or(self.cursor);
+            self.cursor = new_cursor;
+            self.selection_start = Some(anchor);
+            self.selection_end = Some(new_cursor);
+        } else {
+            self.cursor = new_cursor;
+            self.selection_start = None;
+            self.selection_end = None;
+        }
     }
 
-    pub fn move_cursor_right(&mut self) {
-        if self.cursor < self.text.chars().count() { self.cursor += 1; }
+    pub fn move_cursor_left(&mut self, shift: bool) {
+        self.set_cursor_pos(self.cursor.saturating_sub(1), shift);
     }
 
-    pub fn move_cursor_up(&mut self) {
+    pub fn move_cursor_right(&mut self, shift: bool) {
+        self.set_cursor_pos(self.cursor + 1, shift);
+    }
+
+    pub fn move_cursor_up(&mut self, shift: bool) {
         let (line, col) = self.cursor_line_col();
         if line > 0 {
             // 移到上一行同列位置
@@ -551,11 +580,11 @@ impl TextArea {
                 }
                 new_idx += l.chars().count() + 1;
             }
-            self.cursor = new_idx;
+            self.set_cursor_pos(new_idx, shift);
         }
     }
 
-    pub fn move_cursor_down(&mut self) {
+    pub fn move_cursor_down(&mut self, shift: bool) {
         let (line, col) = self.cursor_line_col();
         let lines = self.get_lines();
         if line < lines.len() - 1 {
@@ -569,11 +598,11 @@ impl TextArea {
                 }
                 new_idx += l.chars().count() + 1;
             }
-            self.cursor = new_idx;
+            self.set_cursor_pos(new_idx, shift);
         }
     }
 
-    pub fn move_cursor_home(&mut self) {
+    pub fn move_cursor_home(&mut self, shift: bool) {
         let (line, _) = self.cursor_line_col();
         let lines = self.get_lines();
         let mut idx = 0;
@@ -581,10 +610,10 @@ impl TextArea {
             if i == line { break; }
             idx += l.chars().count() + 1;
         }
-        self.cursor = idx;
+        self.set_cursor_pos(idx, shift);
     }
 
-    pub fn move_cursor_end(&mut self) {
+    pub fn move_cursor_end(&mut self, shift: bool) {
         let (line, _) = self.cursor_line_col();
         let lines = self.get_lines();
         let mut idx = 0;
@@ -595,7 +624,124 @@ impl TextArea {
             }
             idx += l.chars().count() + 1;
         }
-        self.cursor = idx;
+        self.set_cursor_pos(idx, shift);
+    }
+
+    /// 全选
+    pub fn select_all(&mut self) {
+        let len = self.text.chars().count();
+        self.cursor = len;
+        self.selection_start = Some(0);
+        self.selection_end = Some(len);
+    }
+
+    /// 在光标处插入一段字符串（先删除现有选区），用于粘贴
+    pub fn insert_str(&mut self, s: &str) {
+        if self.is_readonly { return; }
+        if self.selection_start.is_some() && self.selection_end.is_some() {
+            self.delete_selection();
+        }
+        let byte_idx = self.char_index_to_byte(self.cursor);
+        self.text.insert_str(byte_idx, s);
+        self.cursor += s.chars().count();
+    }
+
+    /// 粘贴文本
+    pub fn paste(&mut self, s: &str) {
+        self.insert_str(s);
+    }
+
+    /// 开始鼠标拖拽选择：定位光标并记录锚点
+    pub fn start_drag_selection(&mut self, click_x: f32, click_y: f32, render: &dyn Render) {
+        self.is_dragging = true;
+        self.set_cursor_from_click(click_x, click_y, render);
+        self.drag_start_cursor = self.cursor;
+        self.selection_start = Some(self.cursor);
+        self.selection_end = Some(self.cursor);
+    }
+
+    /// 拖拽过程中更新选区，返回选区是否发生变化
+    pub fn update_drag_selection(&mut self, click_x: f32, click_y: f32, render: &dyn Render) -> bool {
+        if !self.is_dragging {
+            return false;
+        }
+        let old_selection_end = self.selection_end;
+        self.set_cursor_from_click(click_x, click_y, render);
+        let new_selection_end = Some(self.cursor);
+        if old_selection_end != new_selection_end {
+            self.selection_start = Some(self.drag_start_cursor);
+            self.selection_end = new_selection_end;
+            return true;
+        }
+        false
+    }
+
+    /// 结束拖拽选择，返回最终选中的文本（若有）
+    pub fn end_drag_selection(&mut self) -> Option<String> {
+        if !self.is_dragging {
+            return None;
+        }
+        self.is_dragging = false;
+        let selected = self.get_selected_text();
+        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
+            if start == end {
+                self.selection_start = None;
+                self.selection_end = None;
+                return None;
+            }
+        }
+        selected
+    }
+
+    /// 可视区高度（去除内边距与边框）
+    fn visible_height(&self) -> f32 {
+        let border_w = self.border_width.unwrap_or(1.0);
+        self.height - self.padding_top - self.padding_bottom - 2.0 * border_w
+    }
+
+    /// 计算滚动条几何：返回 (x, 宽度, 轨道顶部, 轨道高, 滑块高, 滑块顶部)；无需滚动时 None
+    fn scrollbar_geom(&self, render: &dyn Render) -> Option<(f32, f32, f32, f32, f32, f32)> {
+        let content_h = self.content_height(render);
+        let track_h = self.visible_height();
+        if content_h <= track_h {
+            return None;
+        }
+        let scrollbar_w = 6.0;
+        let x = self.x + self.width - scrollbar_w - 4.0;
+        let border_w = self.border_width.unwrap_or(1.0);
+        let track_top = self.y + self.padding_top + border_w;
+        let thumb_h = (track_h / content_h * track_h).max(20.0);
+        let max_scroll = content_h - track_h;
+        let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
+        Some((x, scrollbar_w, track_top, track_h, thumb_h, thumb_y))
+    }
+
+    /// 点击是否落在滚动条滑块上
+    pub fn scrollbar_thumb_hit(&self, x: f32, y: f32, render: &dyn Render) -> bool {
+        if let Some((sx, sw, _tt, _th, thumb_h, ty)) = self.scrollbar_geom(render) {
+            x >= sx - 3.0 && x <= sx + sw + 3.0 && y >= ty && y <= ty + thumb_h
+        } else {
+            false
+        }
+    }
+
+    /// 开始拖拽滚动条滑块
+    pub fn begin_scrollbar_drag(&mut self, y: f32, render: &dyn Render) {
+        if let Some((_, _, _, _, _, thumb_y)) = self.scrollbar_geom(render) {
+            self.is_scrollbar_dragging = true;
+            self.scrollbar_drag_offset = y - thumb_y;
+        }
+    }
+
+    /// 拖拽滚动条滑块更新 scroll_y
+    pub fn scroll_from_drag(&mut self, y: f32, render: &dyn Render) {
+        if let Some((_x, _w, track_top, track_h, thumb_h, _ty)) = self.scrollbar_geom(render) {
+            let content_h = self.content_height(render);
+            let max_scroll = (content_h - track_h).max(0.0);
+            let denom = (track_h - thumb_h).max(1.0);
+            let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
+            self.scroll_y = ratio * max_scroll;
+        }
     }
 
     pub fn get_selected_text(&self) -> Option<String> {
@@ -613,6 +759,76 @@ impl TextArea {
         self.selection_start = None;
         self.selection_end = None;
     }
+
+    /// 集中处理 TextArea 的键盘事件（含修饰键），返回是否已处理（需重绘）
+    pub fn handle_key(&mut self, key: &str, mods: KeyMods) -> bool {
+        let shift = mods.shift;
+        match key {
+            "ArrowLeft" => { self.move_cursor_left(shift); true }
+            "ArrowRight" => { self.move_cursor_right(shift); true }
+            "ArrowUp" => { self.move_cursor_up(shift); true }
+            "ArrowDown" => { self.move_cursor_down(shift); true }
+            "Home" => { self.move_cursor_home(shift); true }
+            "End" => { self.move_cursor_end(shift); true }
+            "Backspace" => { if self.is_readonly { false } else { self.backspace(); true } }
+            "Delete" => { if self.is_readonly { false } else { self.delete(); true } }
+            "Enter" => { if self.is_readonly { false } else { self.insert_newline(); true } }
+            "Ctrl+a" => { self.select_all(); true }
+            "Ctrl+c" => {
+                if let Some(t) = self.get_selected_text() { clipboard_put(&t); }
+                true
+            }
+            "Ctrl+x" => {
+                if self.is_readonly { return false; }
+                if let Some(t) = self.get_selected_text() {
+                    clipboard_put(&t);
+                    self.delete_selection();
+                    true
+                } else {
+                    false
+                }
+            }
+            "Ctrl+v" => {
+                if self.is_readonly { return false; }
+                if let Some(t) = clipboard_get() {
+                    let t = t.replace("\r\n", "\n").replace('\r', "\n");
+                    self.insert_str(&t);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+thread_local! {
+    /// 剪贴板句柄（arboard::Clipboard 非 Send，按线程惰性持有）
+    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
+        std::cell::RefCell::new(None);
+}
+
+/// 惰性初始化剪贴板并在其上执行闭包
+fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
+    CLIPBOARD.with(|c| {
+        let mut borrow = c.borrow_mut();
+        if borrow.is_none() {
+            *borrow = arboard::Clipboard::new().ok();
+        }
+        borrow.as_mut().map(|cb| f(cb))
+    })
+}
+
+/// 读取剪贴板文本
+fn clipboard_get() -> Option<String> {
+    with_clipboard(|cb| cb.get_text().ok()).flatten()
+}
+
+/// 写入剪贴板文本
+fn clipboard_put(text: &str) {
+    let text = text.to_string();
+    let _ = with_clipboard(move |cb| { let _ = cb.set_text(text); });
 }
 
 impl Widget for TextArea {

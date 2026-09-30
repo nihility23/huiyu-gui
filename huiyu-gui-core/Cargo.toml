@@ -36,6 +36,7 @@ image = { workspace = true }
 qrcode = { workspace = true }
 rodio = { workspace = true }
 rust_h264 = { workspace = true }
+arboard = { workspace = true }
 
 [features]
 default = ["tiny-skia"]

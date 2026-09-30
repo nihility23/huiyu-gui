@@ -279,12 +279,25 @@ impl Event {
     }
 }
 
+/// 键盘修饰键状态快照
+/// 在 winit 主线程从 `ModifierChanged` 事件维护的快照中读取后，随 `KeyPressEvent` 一起传递到组件层，
+/// 供 Ctrl+C/V/X/A、Shift+方向键扩选等快捷键判定。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyMods {
+    /// Ctrl（Windows/Linux Ctrl 或 macOS Command）
+    pub ctrl: bool,
+    /// Shift
+    pub shift: bool,
+    /// Alt
+    pub alt: bool,
+}
+
 /// 内部事件枚举
 /// 定义了系统底层的各种输入和窗口事件
 #[derive(Clone, Debug)]
 pub enum InnerEvent {
-    /// 按键按下事件（窗口ID，按键）
-    KeyPressEvent(WindowId, Key),
+    /// 按键按下事件（窗口ID，按键，修饰键状态）
+    KeyPressEvent(WindowId, Key, KeyMods),
     /// 按键释放事件（窗口ID，按键）
     KeyReleaseEvent(WindowId, Key),
     

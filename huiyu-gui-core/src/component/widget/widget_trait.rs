@@ -1632,8 +1632,11 @@ impl WidgetRegistry {
                     } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         let was_focused = textarea.is_focused;
                         textarea.set_focused(true);
-                        textarea.set_cursor_from_click(x, y, render);
-                        textarea.clear_selection();
+                        if textarea.scrollbar_thumb_hit(x, y, render) {
+                            textarea.begin_scrollbar_drag(y, render);
+                        } else {
+                            textarea.start_drag_selection(x, y, render);
+                        }
                         self.dirty_widgets.insert(*id);
                         if !was_focused {
                             events.push(Event::new(EventType::Focus, *id));
@@ -2007,6 +2010,21 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_scrollbar_dragging {
+                        textarea.is_scrollbar_dragging = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if textarea.is_dragging {
+                        if let Some(selected_text) = textarea.end_drag_selection() {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Select, *id).with_value(selected_text));
+                        } else {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
                         list.handle_mouse_released();
@@ -2089,6 +2107,19 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // TextArea: 滚动条拖拽 / 拖拽选区
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_scrollbar_dragging {
+                            any_dragging = true;
+                            textarea.scroll_from_drag(y, render);
+                            self.dirty_widgets.insert(drag_id);
+                        } else if textarea.is_dragging {
+                            any_dragging = true;
+                            if textarea.update_drag_selection(x, y, render) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
                     // List
                     if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                         if list.is_scrolling() {
@@ -2141,7 +2172,7 @@ impl WidgetRegistry {
                             }
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
-                            let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                            let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
                             if inner_dragging {
                                 any_dragging = true;
                                 self.dirty_widgets.insert(drag_id);
@@ -2193,6 +2224,21 @@ impl WidgetRegistry {
                     if input.is_dragging {
                         any_dragging = true;
                         if input.update_drag_selection(x, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_scrollbar_dragging {
+                        any_dragging = true;
+                        textarea.scroll_from_drag(y, render);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
+                    } else if textarea.is_dragging {
+                        any_dragging = true;
+                        if textarea.update_drag_selection(x, y, render) {
                             self.dirty_widgets.insert(*id);
                         }
                         self.dragging_widget_id = Some(*id);
@@ -2252,7 +2298,7 @@ impl WidgetRegistry {
                         }
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
-                        let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                        let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
                         if inner_dragging {
                             any_dragging = true;
                             self.dirty_widgets.insert(*id);
@@ -2801,7 +2847,7 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_key_event(&mut self, key: &str) -> Vec<Event> {
+    pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> Vec<Event> {
         
         
         let mut events = Vec::new();
@@ -2953,20 +2999,8 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
-                        let handled = match key {
-                            "Backspace" => { textarea.backspace(); true }
-                            "Delete" => { textarea.delete(); true }
-                            "ArrowLeft" => { textarea.move_cursor_left(); true }
-                            "ArrowRight" => { textarea.move_cursor_right(); true }
-                            "ArrowUp" => { textarea.move_cursor_up(); true }
-                            "ArrowDown" => { textarea.move_cursor_down(); true }
-                            "Home" => { textarea.move_cursor_home(); true }
-                            "End" => { textarea.move_cursor_end(); true }
-                            "Enter" => { textarea.insert_newline(); true }
-                            _ => false,
-                        };
-                        if handled {
+                    if textarea.is_focused {
+                        if textarea.handle_key(key, mods) {
                             self.dirty_widgets.insert(*id);
                             let value = textarea.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
@@ -2975,7 +3009,7 @@ impl WidgetRegistry {
                 }
                 // TabControl: 转发按键事件到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.handle_key_event(key) {
+                    if tab.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
                         for (tid, row, field, value) in tab.take_inner_table_commits() {
@@ -2987,7 +3021,7 @@ impl WidgetRegistry {
                 }
                 // ScrollView: 转发按键事件到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                    if scroll.handle_key_event(key) {
+                    if scroll.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
                     }
@@ -3884,6 +3918,57 @@ impl WidgetRegistry {
             }
         }
         None
+    }
+
+    /// 收集主注册表中**全部** Canvas 的 id（多画布场景需逐个绘制）
+    pub fn find_all_canvas_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some() {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
+    /// 用于 update_region 片段创建的多个 Canvas——它们位于插槽 ScrollView 内部缓存，不进主注册表；
+    /// 先收集后锁外回调（避免同时持有多把 widget 锁），绘制后标脏各自宿主 ScrollView。
+    /// 返回命中并绘制的 Canvas 数量。
+    pub fn with_all_inner_canvases_mut<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        // (宿主 ScrollView id, Canvas widget 指针)；同一 ScrollView 内可能有多个 Canvas
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_canvas = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_canvas {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, canvas_ptr) in found {
+            if let Ok(mut w) = canvas_ptr.lock() {
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    f(canvas);
+                    count += 1;
+                }
+            }
+            self.mark_dirty(scroll_id);
+        }
+        count
     }
 
     /// 在 ScrollView 等组件的内部缓存 widget 中查找 Canvas 并执行绘制操作。
@@ -5758,6 +5843,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
+            // 传递 UI 声明的 id 名，供多画布场景按 id 分发各自的绘制逻辑
+            if let Some(id) = get_attr_string(component, "id") {
+                canvas.id = id;
+            }
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 canvas.background_color = Some(bg_color);
             }

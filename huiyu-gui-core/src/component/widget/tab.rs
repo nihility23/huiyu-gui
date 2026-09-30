@@ -274,7 +274,7 @@ impl TabControl {
     }
 
     /// 转发按键事件到内容组件
-    pub fn handle_key_event(&mut self, key: &str) -> bool {
+    pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
@@ -293,20 +293,8 @@ impl TabControl {
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
-                        let handled = match key {
-                            "Backspace" => { textarea.backspace(); true }
-                            "Delete" => { textarea.delete(); true }
-                            "ArrowLeft" => { textarea.move_cursor_left(); true }
-                            "ArrowRight" => { textarea.move_cursor_right(); true }
-                            "ArrowUp" => { textarea.move_cursor_up(); true }
-                            "ArrowDown" => { textarea.move_cursor_down(); true }
-                            "Home" => { textarea.move_cursor_home(); true }
-                            "End" => { textarea.move_cursor_end(); true }
-                            "Enter" => { textarea.insert_newline(); true }
-                            _ => false,
-                        };
-                        if handled { return true; }
+                    if textarea.is_focused {
+                        if textarea.handle_key(key, mods) { return true; }
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {

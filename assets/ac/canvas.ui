@@ -1,11 +1,20 @@
-# 片段：画布 Canvas（自定义绘制，代码经 WidgetFactory::update_canvas_by_ui_name 编程绘制）
+# 片段：画布 Canvas（多个自定义绘制示例，绘制逻辑见 AcCanvas::paint_all，按 canvas.id 分发）
 VLayout {
     width: match_parent
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Canvas 画布（代码自定义绘制）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "画布内容由回调 draw_demo_canvas 经 WidgetFactory::update_canvas_by_ui_name 编程绘制（矩形 / 圆 / 线 / 文本）；切换到本页时也会自动绘制一次。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
-    Canvas { id: demo_canvas width: 420px height: 240px background-color: #1e1e23 border-width: 1 border-color: #409EFF border-radius: 8px }
-    Button { text: "重新绘制画布" width: 140px height: 38px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "draw_demo_canvas" }
+    Label { text: "Canvas 画布（代码自定义绘制 · 多示例）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "每个画布拥有独立 id，重绘时经 WidgetFactory::update_all_canvases 遍历全部 Canvas 并按 id 分发到 AcCanvas 的绘制函数；切换到本页时自动绘制一次。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+
+    Label { text: "示例 1：基本几何图形" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Canvas { id: canvas_shapes width: 420px height: 180px background-color: #1e1e23 border-width: 1 border-color: #409EFF border-radius: 8px }
+
+    Label { text: "示例 2：彩色点阵" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Canvas { id: canvas_dots width: 420px height: 160px background-color: #23231e border-width: 1 border-color: #67C23A border-radius: 8px }
+
+    Label { text: "示例 3：柱状图" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Canvas { id: canvas_bars width: 420px height: 200px background-color: #1e231e border-width: 1 border-color: #E6A23C border-radius: 8px }
+
+    Button { text: "重新绘制全部画布" width: 160px height: 38px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "draw_demo_canvas" }
 }

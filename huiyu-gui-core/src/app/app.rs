@@ -13,7 +13,7 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::event::{Event, InnerEvent, Pos, UiMessage};
+use crate::event::{Event, InnerEvent, KeyMods, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -110,6 +110,9 @@ pub struct Application {
     /// 此时 `try_read()` 返回 WouldBlock。用该缓存兜底可避免对 try_read().unwrap() 触发
     /// TryLockError panic（详见 read_scale_factor）。
     cached_scale_factor: f32,
+    /// 最近一次修饰键状态快照（由 winit ModifierChanged 事件维护）。
+    /// winit 0.30 的 KeyEvent 不携带 modifiers，需借此字段在按下键时读取当前 Ctrl/Shift/Alt。
+    current_modifiers: KeyMods,
 }
 
 impl Application {
@@ -128,6 +131,7 @@ impl Application {
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
             cached_scale_factor: 1.0,
+            current_modifiers: KeyMods::default(),
         }
     }
     
@@ -1051,14 +1055,27 @@ impl Application {
                     }
                 }
             }
-            InnerEvent::KeyPressEvent(_, key) => {
+            InnerEvent::KeyPressEvent(_, key, mods) => {
                 // 功能键分发修正：winit 的 Key::to_text() 对 Enter 返回 "\r"、对 Delete/
                 // 方向键/Home/End 返回 None，与组件层约定的 "Enter"/"ArrowLeft" 等名称永不匹配，
                 // 导致回车（多行换行）及全部导航键此前被静默丢弃。故先把 NamedKey 显式映射为
                 // 名称字符串走 handle_key_event；其余按键（含空格）再用 to_text 取可打印字符走
                 // handle_char_input。
+                //
+                // Ctrl 组合键（c/v/x/a/z 等）作为命令而非文本：编码成 "Ctrl+x" 形式的名称下发，
+                // 且不进入字符插入分支，避免把 'c' 当正文敲入。
+                let ctrl_cmd: Option<String> = if mods.ctrl && !mods.alt {
+                    match &key {
+                        Key::Character(s) => {
+                            s.chars().next().map(|c| format!("Ctrl+{}", c.to_ascii_lowercase()))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let named = named_key_to_name(&key);
-                let input_chars: Vec<char> = if named.is_some() {
+                let input_chars: Vec<char> = if named.is_some() || ctrl_cmd.is_some() {
                     Vec::new()
                 } else {
                     key.to_text()
@@ -1066,7 +1083,7 @@ impl Application {
                         .unwrap_or_default()
                 };
 
-                if named.is_some() || !input_chars.is_empty() {
+                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);
@@ -1082,7 +1099,9 @@ impl Application {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 if let Some(name) = named {
-                                    widget_events = registry.handle_key_event(name);
+                                    widget_events = registry.handle_key_event(name, mods);
+                                } else if let Some(cmd) = &ctrl_cmd {
+                                    widget_events = registry.handle_key_event(cmd, mods);
                                 } else {
                                     for c in input_chars {
                                         let mut events = registry.handle_char_input(c);
@@ -1623,9 +1642,30 @@ impl ApplicationHandler<UserEvent> for Application {
                 }
             }
             WindowEvent::KeyboardInput { device_id: _, event, is_synthetic: _ } => {
-                if event.state == ElementState::Pressed {
+                // winit 0.30 的 KeyEvent 不携带 modifiers，也无 ModifierChanged 事件可用；
+                // 改为从修饰键自身的按下/释放 KeyboardInput 维护 current_modifiers 快照。
+                let pressed = event.state == ElementState::Pressed;
+                match event.logical_key {
+                    Key::Named(NamedKey::Control) => {
+                        self.current_modifiers.ctrl = pressed;
+                    }
+                    Key::Named(NamedKey::Shift) => {
+                        self.current_modifiers.shift = pressed;
+                    }
+                    Key::Named(NamedKey::Alt) => {
+                        self.current_modifiers.alt = pressed;
+                    }
+                    // macOS Command(Meta) 视作 Ctrl
+                    Key::Named(NamedKey::Meta) => {
+                        self.current_modifiers.ctrl = pressed;
+                    }
+                    _ => {}
+                }
+                if pressed {
                     if let Some(sender) = &self.ui_sender {
-                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key)));
+                        // 采集修饰键快照，随按键事件下发供快捷键判定
+                        let mods = self.current_modifiers;
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
                     }
                 }
             }

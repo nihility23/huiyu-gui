@@ -19,6 +19,7 @@
 use tracing::debug;
 use huiyu_gui_common::{value, Value};
 use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
 use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -224,9 +225,9 @@ impl AllComponents {
 
     /// 每次脏渲染收尾：若当前正等待「画布」页就绪，则尝试绘制一次。
     /// update_region 消息在回调返回后才处理，故 Canvas 要到片段重建后的渲染收尾才存在；
-    /// 绘制成功（命中内部缓存 Canvas）才复位标志，避免过早清空导致空白。
+    /// 绘制命中才复位标志，避免过早清空导致空白。
     async fn on_update(&mut self) {
-        if self.canvas_dirty && Self::paint_canvas() {
+        if self.canvas_dirty && AcCanvas::paint_all() {
             self.canvas_dirty = false;
             Application::get_instance().request_redraw();
         }
@@ -251,42 +252,11 @@ impl AllComponents {
         Application::get_instance().navigate_to_view_in_place("examples_home");
     }
 
-    /// 编程绘制演示画布（矩形 / 圆 / 线 / 文本）。
-    /// Canvas 位于 content_slot 插槽的 ScrollView 内部缓存中，
-    /// 由 update_canvas_by_ui_name 的兜底路径命中并标脏宿主区域。
-    fn paint_canvas() -> bool {
-        WidgetFactory::update_canvas_by_ui_name("all_components", |canvas| {
-            canvas.clear_shapes();
-            if canvas.width < 2.0 || canvas.height < 2.0 {
-                return;
-            }
-            let (x, y, w, h) = (canvas.x, canvas.y, canvas.width, canvas.height);
-            let white = Color::rgb(255, 255, 255);
-
-            // 标题文本
-            canvas.draw_text((x + 16.0) as i32, (y + 30.0) as i32, "Canvas 自定义绘制".to_string(), 16.0, white);
-            // 半透明装饰圆
-            canvas.draw_circle(x + w * 0.80, y + h * 0.30, w * 0.16, Color::rgba(64, 158, 255, 220));
-            // 彩色矩形 + 描边矩形
-            canvas.draw_rect((x + 20.0) as i32, (y + 60.0) as i32, 90, 60, Color::rgb(103, 194, 58));
-            canvas.draw_rect_with_border(
-                (x + 130.0) as i32, (y + 60.0) as i32, 90, 60,
-                Color::rgba(245, 108, 108, 60), Color::rgb(245, 108, 108), 2.0,
-            );
-            // 对角线
-            canvas.draw_line(
-                (x + 20.0) as i32, (y + h - 30.0) as i32,
-                (x + w - 20.0) as i32, (y + h - 30.0) as i32,
-                Color::rgba(255, 255, 255, 120), 2.0,
-            );
-        })
-    }
-
-    /// 「画布」页按钮：手动重绘
+    /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）
     #[callback]
     async fn draw_demo_canvas(&mut self) {
-        self.canvas_dirty = false;
-        if Self::paint_canvas() {
+        if AcCanvas::paint_all() {
+            self.canvas_dirty = false;
             Application::get_instance().request_redraw();
         }
     }
@@ -502,6 +472,106 @@ impl AcTooltip {}
 pub struct AcCanvas;
 #[huiyu_gui_macros::view_impl]
 impl AcCanvas {}
+
+/// AcCanvas 片段的绘制逻辑：片段 View 实例不驻留（update_region 仅取 UI 文本），
+/// 故重绘由宿主触发（on_update / 按钮回调），具体绘制实现全部写在这里，
+/// 按 canvas.id 分发到各自的示例函数。
+impl AcCanvas {
+    /// 重绘入口：遍历全部 Canvas，按 id 分发到三个示例绘制函数。
+    /// 返回三个示例画布是否全部命中并完成绘制。
+    pub fn paint_all() -> bool {
+        let mut hit = 0usize;
+        WidgetFactory::update_all_canvases(|canvas| match canvas.id.as_str() {
+            "canvas_shapes" => { hit += 1; Self::paint_shapes(canvas); }
+            "canvas_dots" => { hit += 1; Self::paint_dots(canvas); }
+            "canvas_bars" => { hit += 1; Self::paint_bars(canvas); }
+            _ => {}
+        });
+        hit == 3
+    }
+
+    /// 示例 1：基本几何图形（文本 / 填充矩形 / 描边矩形 / 圆 / 直线）
+    fn paint_shapes(canvas: &mut Canvas) {
+        canvas.clear_shapes();
+        if canvas.width < 2.0 || canvas.height < 2.0 {
+            return;
+        }
+        let (x, y, w, h) = (canvas.x, canvas.y, canvas.width, canvas.height);
+        let white = Color::rgb(255, 255, 255);
+
+        canvas.draw_text((x + 14.0) as i32, (y + 26.0) as i32, "基本图形".to_string(), 14.0, white);
+        canvas.draw_rect((x + 16.0) as i32, (y + 48.0) as i32, 90, 56, Color::rgb(103, 194, 58));
+        canvas.draw_rect_with_border(
+            (x + 122.0) as i32, (y + 48.0) as i32, 90, 56,
+            Color::rgba(245, 108, 108, 60), Color::rgb(245, 108, 108), 2.0,
+        );
+        canvas.draw_circle(x + w - 70.0, y + h * 0.45, 34.0, Color::rgba(64, 158, 255, 220));
+        canvas.draw_line(
+            (x + 16.0) as i32, (y + h - 24.0) as i32,
+            (x + w - 16.0) as i32, (y + h - 24.0) as i32,
+            Color::rgba(255, 255, 255, 120), 2.0,
+        );
+    }
+
+    /// 示例 2：彩色点阵（圆点按列从蓝到绿线性过渡，按行逐渐变小）
+    fn paint_dots(canvas: &mut Canvas) {
+        canvas.clear_shapes();
+        if canvas.width < 2.0 || canvas.height < 2.0 {
+            return;
+        }
+        let (x, y, w, h) = (canvas.x, canvas.y, canvas.width, canvas.height);
+        canvas.draw_text((x + 14.0) as i32, (y + 24.0) as i32, "点阵色彩过渡".to_string(), 14.0, Color::rgb(255, 255, 255));
+
+        let cols = 12usize;
+        let rows = 4usize;
+        let mx = 28.0f32;
+        let gap_x = (w - mx * 2.0) / (cols as f32 - 1.0);
+        let top = y + 48.0f32;
+        let gap_y = (h - 68.0).max(1.0) / (rows as f32 - 1.0);
+        for c in 0..cols {
+            // 颜色从蓝 #409EFF 过渡到绿 #67C23A
+            let t = c as f32 / (cols as f32 - 1.0);
+            let r = (64.0 + (103.0 - 64.0) * t) as u8;
+            let g = (158.0 + (194.0 - 158.0) * t) as u8;
+            let b = (255.0 + (58.0 - 255.0) * t) as u8;
+            for row in 0..rows {
+                canvas.draw_circle(
+                    x + mx + c as f32 * gap_x,
+                    top + row as f32 * gap_y,
+                    5.5 - row as f32 * 0.8,
+                    Color::rgb(r, g, b),
+                );
+            }
+        }
+    }
+
+    /// 示例 3：柱状图（基线 + 不等高矩形 + 数值/坐标轴文本）
+    fn paint_bars(canvas: &mut Canvas) {
+        canvas.clear_shapes();
+        if canvas.width < 2.0 || canvas.height < 2.0 {
+            return;
+        }
+        let (x, y, w, h) = (canvas.x, canvas.y, canvas.width, canvas.height);
+        let white = Color::rgb(255, 255, 255);
+        canvas.draw_text((x + 14.0) as i32, (y + 24.0) as i32, "柱状图".to_string(), 14.0, white);
+
+        let data: [(&str, u32); 6] = [("一", 60), ("二", 110), ("三", 80), ("四", 140), ("五", 95), ("六", 125)];
+        let base = (y + h - 34.0) as i32;
+        let max_v = 150.0f32;
+        let mx = 30.0f32;
+        let bw = 34.0f32;
+        let gap = (w - mx * 2.0 - bw * data.len() as f32) / (data.len() as f32 - 1.0);
+        // 基线
+        canvas.draw_line(x as i32 + 12, base, (x + w - 12.0) as i32, base, Color::rgba(255, 255, 255, 90), 1.0);
+        for (i, (label, v)) in data.iter().enumerate() {
+            let bx = (x + mx + i as f32 * (bw + gap)) as i32;
+            let bh = (*v as f32 / max_v * (h - 86.0)) as i32;
+            canvas.draw_rect(bx, base - bh, bw as i32, bh, Color::rgb(230, 162, 60));
+            canvas.draw_text(bx + (bw / 2.0) as i32 - 9, base - bh - 7, v.to_string(), 11.0, white);
+            canvas.draw_text(bx + (bw / 2.0) as i32 - 5, base + 16, label.to_string(), 11.0, Color::rgba(255, 255, 255, 160));
+        }
+    }
+}
 
 /// 片段：网格布局
 #[view("ac/grid.ui")]

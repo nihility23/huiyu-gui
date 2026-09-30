@@ -436,6 +436,41 @@ impl WidgetFactory {
         false
     }
 
+    /// 遍历所有视图中的**全部** Canvas（主注册表 + 插槽 ScrollView 内部缓存两路都扫），
+    /// 每个 Canvas 各回调一次，供多画布场景按 `canvas.id` 分发各自的绘制逻辑。
+    /// 返回回调实际访问到的 Canvas 数量。
+    pub fn update_all_canvases<F>(mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut count = 0usize;
+        // 1. 主注册表路径：逐视图把所有主注册表 Canvas 回调一遍
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            for canvas_id in reg.find_all_canvas_ids() {
+                if let Some(widget_ptr) = reg.get(canvas_id) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                            f(canvas);
+                            count += 1;
+                        }
+                    }
+                }
+                reg.mark_dirty(canvas_id);
+            }
+        }
+        // 2. 内部缓存路径：update_region 片段创建的 Canvas 位于插槽 ScrollView 内部，不进主注册表，
+        //    与主注册表无交集（不会重复绘制），无论主注册表是否命中都要扫描
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            count += reg.with_all_inner_canvases_mut(&mut f);
+        }
+        count
+    }
+
     /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
     /// 例如侧边 List 的 @click 回调中调用 `set_stacked_page_by_ui_name(&self.ui_name, index)`。
     pub fn set_stacked_page_by_ui_name(_ui_name: &str, index: usize) {

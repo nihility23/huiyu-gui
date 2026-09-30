@@ -17,6 +17,8 @@ use huiyu_gui_ui::style::font::Font;
 /// 画布结构体
 /// 存储绘制命令列表，render 时通过 Render trait 输出
 pub struct Canvas {
+    /// UI 中声明的 id 名（多画布场景按此分发各自的绘制逻辑）
+    pub id: String,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -34,6 +36,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
+            id: String::new(),
             x, y, width, height,
             background_color: None,
             border_color: None,
@@ -179,6 +182,7 @@ impl Widget for Canvas {
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         use crate::component::widget::widget_trait::parse_color;
         match attr_name {
+            "id" => self.id = value.to_string(),
             "background-color" => self.background_color = parse_color(value),
             "border-color" => self.border_color = parse_color(value),
             _ => {}
