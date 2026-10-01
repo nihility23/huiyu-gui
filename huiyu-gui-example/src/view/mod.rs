@@ -8,6 +8,8 @@
 //! - `all_components`: 全部组件展示视图（含各组件分类片段）
 
 pub mod examples;
+pub mod launcher;
 pub mod course_home;
 pub mod all_components;
 pub mod exam;
+pub mod appointment;
