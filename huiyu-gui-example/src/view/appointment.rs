@@ -45,6 +45,7 @@ pub struct AppointmentHome;
 #[huiyu_gui_macros::view_impl]
 impl AppointmentHome {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
+    #[callback] pub async fn back_to_launcher(&mut self) { nav_home("ac/launcher"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
     #[callback] pub async fn goto_appointment_doctor_form(&mut self) { nav("appointment/appointment_doctor_form"); }
     #[callback] pub async fn goto_appointment_notice_form(&mut self) { nav("appointment/appointment_notice_form"); }

@@ -12,6 +12,7 @@ use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::ellipse::{Ellipse, EllipseA};
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::polygon::Polygon;
+use huiyu_gui_graphics::basic_shape::polyline::Polyline;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::sector::Sector;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -352,6 +353,33 @@ impl TinySkiaRender {
         }
         path_builder.close();
         let path = path_builder.finish().unwrap();
+        self.draw_path(&path, draw_attr);
+    }
+
+    /// 绘制折线路径：多条子路径（线段/折线）合并为单个矢量路径，一次 stroke 完成。
+    /// 相比逐条 draw_line，避免每段各自的 PathBuilder 构建、pixmap 写锁获取与脏区登记。
+    fn draw_polyline(&self, polyline: &Polyline, draw_attr: &DrawAttr) {
+        let mut path_builder = PathBuilder::new();
+        let mut has_seg = false;
+        for sub in polyline.subpaths.iter() {
+            // 不足 2 点的子路径无法构成线段，跳过
+            if sub.len() < 2 {
+                continue;
+            }
+            path_builder.move_to(sub[0].x as f32, sub[0].y as f32);
+            for p in sub.iter().skip(1) {
+                path_builder.line_to(p.x as f32, p.y as f32);
+            }
+            has_seg = true;
+        }
+        if !has_seg {
+            return;
+        }
+        // 开放折线：不调用 close()，避免首尾相连
+        let path = match path_builder.finish() {
+            Some(path) => path,
+            None => return,
+        };
         self.draw_path(&path, draw_attr);
     }
 
@@ -1181,6 +1209,7 @@ impl Render for TinySkiaRender {
                     match shape {
                         Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
                         Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                        Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
                         Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
                         Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
                         Shape::Line(line) => self.draw_line(&(line.0), &line.1),
@@ -1247,6 +1276,7 @@ impl Render for TinySkiaRender {
                         match shape {
                             Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
                             Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                            Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
                             Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
                             Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
                             Shape::Line(line) => self.draw_line(&(line.0), &line.1),

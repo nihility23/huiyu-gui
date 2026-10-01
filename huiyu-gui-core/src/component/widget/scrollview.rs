@@ -1000,6 +1000,21 @@ impl ScrollView {
                     self.mark_child_dirty(&widget_ptr);
                     return Some(String::new());
                 }
+                // 内部 Table：下拉选项点选、滚动条、编辑提交等逻辑全在 handle_mouse_pressed 内完成；
+                // 点选后收集 last_committed 冒泡 @change。
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.handle_mouse_pressed(mx, adjusted_y);
+                    if let Some((row, field, value)) = table.take_last_committed() {
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value),
+                        );
+                    }
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
+                }
                 // Input：设置焦点并根据点击位置定位光标（内容被包进 ScrollView 后，
                 // 事件由 ScrollView 转发，在此处理 focus/光标，否则点击无法聚焦、没有光标）
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -1580,6 +1595,36 @@ impl ScrollView {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if let Some((row, field, value)) = table.take_last_committed() {
                         out.push((tid, row, field, value));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 失焦提交：对内部处于编辑态的 Table 调用 commit_edit 并收集变更记录。
+    /// 点击落在表格外部时由顶层派发器调用（传入屏幕坐标 mx/my），确保编辑单元格被提交并发出 @change。
+    /// 例外：某表格下拉选项面板展开且点击落在面板上时跳过提交，交由 handle_content_click 转发的
+    /// handle_mouse_pressed 完成选项选中。
+    pub fn commit_inner_table_edits(&mut self, mx: f32, my: f32) -> Vec<(u64, usize, String, String)> {
+        let mut out = Vec::new();
+        let adjusted_y = my + self.scroll_offset;
+        let tables: Vec<(u64, WidgetPtr)> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table")
+                .map(|c| (c.template_id, c.widget.clone()))
+                .collect()
+        };
+        for (tid, wp) in tables {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(mx, adjusted_y)) {
+                        table.commit_edit();
+                        if let Some((row, field, value)) = table.take_last_committed() {
+                            out.push((tid, row, field, value));
+                        }
+                        self.mark_child_dirty(&wp);
+                        self.needs_full_redraw.set(true);
                     }
                 }
             }

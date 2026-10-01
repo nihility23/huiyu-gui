@@ -137,12 +137,40 @@ Chart {
 | series-name | 主系列名（图例） | string | — | 柱状 |
 | series-name2 | 第二系列名（图例） | string | — | 折线 |
 | show-value | 是否显示数据点数值文本 | boolean | true / false | true |
+| value-position | 数值标签位置（详见下文） | string | outside / inside | outside |
 
 说明：
 
 - 数值轴上限自动规整到 1/2/5×10ⁿ 刻度，网格分 4 格；类目过密时 X 轴标签自动抽稀。
 - `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）。
 - 饼图从正上方起逆时针切分；雷达图顶点自正上方起均分。
+
+## 数值显示（show-value / value-position）
+
+所有图表类型均可经 `show-value` 开关在数据标记旁显示实际数值。`value-position` 配置位置：
+
+| value-position | 柱状图 bar / bar-line | 条形图 hbar | 饼图 pie | 折线 / 雷达 / 散点 |
+|------|------|------|------|------|
+| outside | 柱顶上方 | 条右端外侧 | 弧缘外 | 数据点上方 |
+| inside | 柱体内部顶端（白字） | 条内部右端（白字） | 扇面内部（白字） | 同 outside（内侧无意义） |
+
+- `inside` 用于柱体/条形/扇区等面积型标记；当柱高或条长不足以容纳文本时，自动退化为外侧显示，避免数值被裁切。
+- 内侧数值以白色文本绘制，与系列填充色形成对比；`value-position` 解析大小写不敏感，`inside`/`inner`/`in` 均视为内侧，其余为外侧。
+- 散点、折线等点型标记不区分内外侧，数值统一显示在标记上方；数据点密集时可设 `show-value: false` 关闭以避免拥挤。
+
+```qml
+// 数值置于柱体里面
+Chart {
+    type: "bar"
+    title: "季度销售额（柱内）"
+    categories: "一季度,二季度,三季度,四季度"
+    values: "120,200,150,230"
+    show-value: true
+    value-position: "inside"
+    width: 430px
+    height: 260px
+}
+```
 
 ## Chart Methods（Rust 侧动态更新）
 

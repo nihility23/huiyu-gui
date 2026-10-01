@@ -1617,6 +1617,44 @@ impl WidgetRegistry {
         // 因为循环持有 self.widgets 的不可变借用，不能在其中调用 self.register_overlay）
         let mut scroll_inner_regs: Vec<(u64, Option<WidgetPtr>, OverlayEntry)> = Vec::new();
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
+        // 失焦前置提交：任意按下都先提交仍在编辑中的表格单元格（无论点击落在何处），
+        // 并发出 @change。顶层 Table 直接提交；嵌套在 ScrollView/TabControl 内的表格
+        // 经容器冒泡提交。原 Table 分支仅在点击落进表格内时提交，导致点击别处不提交——此处补齐。
+        // 例外：枚举列的下拉选项面板展开且点击落在面板上时不提交，留给点击处理选选项。
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
+                        table.commit_edit();
+                        if let Some((row, field, value)) = table.take_last_committed() {
+                            events.push(Event::new(EventType::Change, *id)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                    }
+                }
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    for (tid, row, field, value) in scroll.commit_inner_table_edits(x, y) {
+                        events.push(Event::new(EventType::Change, tid)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                    }
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    for (tid, row, field, value) in tab.commit_inner_table_edits(x, y) {
+                        events.push(Event::new(EventType::Change, tid)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                    }
+                }
+            }
+        }
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -1835,14 +1873,10 @@ impl WidgetRegistry {
                             self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                            // 点击时如果正在编辑，先提交编辑
-                            if table.is_editing() {
+                            // 点击时如果正在编辑（且点击不在下拉选项面板上），先提交编辑；
+                            // 面板上的点击留给 handle_mouse_pressed 完成选项选中+提交
+                            if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
                                 table.commit_edit();
-                            }
-                            if let Some((row, field, value)) = table.take_last_committed() {
-                                events.push(Event::new(EventType::Change, *id)
-                                    .with_item(row, format!("{}={}", field, value))
-                                    .with_value(value));
                             }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
                                 let data_str = click_info.key.clone();
@@ -1864,6 +1898,12 @@ impl WidgetRegistry {
                                     }
                                     events.push(child_event);
                                 }
+                            }
+                            // 下拉选项点选提交（handle_mouse_pressed 内完成）后收集变更发出 @change
+                            if let Some((row, field, value)) = table.take_last_committed() {
+                                events.push(Event::new(EventType::Change, *id)
+                                    .with_item(row, format!("{}={}", field, value))
+                                    .with_value(value));
                             }
                             self.dirty_widgets.insert(*id);
                         }
@@ -5710,7 +5750,33 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(false) || table_editable;
-                        table.add_column_with_editable(&field, &title, width, editable);
+                        // 列级纵向合并：merge: true 时相邻同值单元格合并显示
+                        let merge = match child.attributes.get("merge") {
+                            Some(AttrValue::Bool(b)) => *b,
+                            Some(AttrValue::String(s)) => s != "false" && s != "0",
+                            Some(AttrValue::Number(n, _)) => *n != 0.0,
+                            _ => false,
+                        };
+                        // 列级下拉枚举选项：options: "在职,离职,休假"（逗号分隔字符串）
+                        // 或 options: A B C（CSS 简写多值，逐个非空 token 作为一项）
+                        let options: Vec<String> = match child.attributes.get("options") {
+                            Some(AttrValue::String(s)) => s
+                                .split(',')
+                                .map(|t| t.trim().to_string())
+                                .filter(|t| !t.is_empty())
+                                .collect(),
+                            Some(AttrValue::Values(vs)) => vs
+                                .iter()
+                                .flat_map(|v| match v {
+                                    AttrValue::String(s) => s.split(',').map(|t| t.trim().to_string()).collect::<Vec<_>>(),
+                                    AttrValue::Number(n, _) => vec![n.to_string()],
+                                    _ => vec![],
+                                })
+                                .filter(|t| !t.is_empty())
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        table.add_column_full(&field, &title, width, editable, merge, options);
                     }
                     "TableRowLayout" => {
                         // 行模板（类似 TreeItemLayout）
@@ -6034,7 +6100,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             Some(Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)))
         }
         "Chart" => {
-            use crate::component::widget::chart::{Chart, ChartType, split_list, split_numbers, split_points};
+            use crate::component::widget::chart::{Chart, ChartType, ValuePosition, split_list, split_numbers, split_points};
             let mut chart = Chart::new(layout.x, layout.y, layout.width, layout.height);
 
             if let Some(t) = get_attr_string(component, "type") {
@@ -6072,6 +6138,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(sv) = get_attr_bool(component, "show-value") {
                 chart.show_value = sv;
+            }
+            if let Some(vp) = get_attr_string(component, "value-position") {
+                chart.value_position = ValuePosition::from_str(&vp);
             }
 
             tracing::debug!("Created Chart type={:?} at ({}, {}) size ({}, {}), values={:?}, categories={:?}",

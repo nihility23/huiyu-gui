@@ -961,6 +961,44 @@ impl TabControl {
         out
     }
 
+    /// 失焦提交：对各页内部处于编辑态的 Table 调用 commit_edit 并收集变更记录。
+    /// 点击落在表格外部时由顶层派发器调用，确保编辑单元格被提交并发出 @change。
+    /// 若点击落在展开的下拉面板上则跳过提交（留给点选处理）。
+    pub fn commit_inner_table_edits(&mut self, mx: f32, my: f32) -> Vec<(u64, usize, String, String)> {
+        let mut out = Vec::new();
+        let adjusted_y = my + self.scroll_offset;
+        let mut pages = self.pages.borrow_mut();
+        for page in pages.iter_mut() {
+            for c in page.cached_widgets.iter_mut() {
+                if let Ok(mut w) = c.widget.lock() {
+                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                        if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(mx, adjusted_y)) {
+                            table.commit_edit();
+                            if let Some((row, field, value)) = table.take_last_committed() {
+                                out.push((c.template_id, row, field, value));
+                            }
+                        }
+                    }
+                }
+            }
+            for (i, id) in page.content_widget_ids.iter().enumerate() {
+                if let Some(w) = page.content_widgets.get(i) {
+                    if let Ok(mut ww) = w.lock() {
+                        if let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                            if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(mx, adjusted_y)) {
+                                table.commit_edit();
+                                if let Some((row, field, value)) = table.take_last_committed() {
+                                    out.push((*id, row, field, value));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn find_click_handler_for_button(&self, btn: &crate::component::widget::button::Button) -> Option<String> {
         let pages = self.pages.borrow();
         if self.selected_index >= pages.len() {

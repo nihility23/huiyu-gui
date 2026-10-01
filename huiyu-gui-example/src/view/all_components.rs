@@ -97,10 +97,11 @@ pub struct AcTableData {
     pub name: String,
     pub age: u32,
     pub city: String,
+    pub status: String,
 }
 impl AcTableData {
-    pub fn new(name: &str, age: u32, city: &str) -> AcTableData {
-        AcTableData { name: name.to_string(), age, city: city.to_string() }
+    pub fn new(name: &str, age: u32, city: &str, status: &str) -> AcTableData {
+        AcTableData { name: name.to_string(), age, city: city.to_string(), status: status.to_string() }
     }
 }
 
@@ -211,15 +212,15 @@ impl AllComponents {
                 AcTreeData::new(3, "子节点 B"),
             ]);
 
-        // Table 演示数据
-        self.table_data.push(AcTableData::new("张三", 28, "北京"));
-        self.table_data.push(AcTableData::new("李四", 35, "上海"));
-        self.table_data.push(AcTableData::new("王五", 22, "广州"));
-        self.table_data.push(AcTableData::new("赵六", 41, "深圳"));
-        self.table_data.push(AcTableData::new("孙七", 30, "杭州"));
-        self.table_data.push(AcTableData::new("周八", 26, "成都"));
-        self.table_data.push(AcTableData::new("吴九", 33, "南京"));
-        self.table_data.push(AcTableData::new("郑十", 29, "武汉"));
+        // Table 演示数据（行0-1 同城、行3-4 同城/同状态，用于演示合并列效果）
+        self.table_data.push(AcTableData::new("张三", 28, "北京", "在职"));
+        self.table_data.push(AcTableData::new("李四", 35, "北京", "在职"));
+        self.table_data.push(AcTableData::new("王五", 22, "上海", "离职"));
+        self.table_data.push(AcTableData::new("赵六", 41, "上海", "在职"));
+        self.table_data.push(AcTableData::new("孙七", 30, "深圳", "在职"));
+        self.table_data.push(AcTableData::new("周八", 26, "深圳", "休假"));
+        self.table_data.push(AcTableData::new("吴九", 33, "南京", "离职"));
+        self.table_data.push(AcTableData::new("郑十", 29, "武汉", "在职"));
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
@@ -248,10 +249,10 @@ impl AllComponents {
         }
     }
 
-    /// 返回示例首页（当前窗口内原地替换，不新建窗口）
+    /// 返回首页（回到启动时的首页 ac/launcher，当前窗口内原地替换，不新建窗口）
     #[callback]
     pub async fn goto_examples_home(&mut self) {
-        Application::get_instance().navigate_to_view_in_place("ac/examples_home");
+        Application::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）

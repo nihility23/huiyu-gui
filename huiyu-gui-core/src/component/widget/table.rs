@@ -318,6 +318,10 @@ pub struct TableColumn {
     pub align: Alignment,
     /// 是否可编辑（双击进入编辑模式）
     pub editable: bool,
+    /// 是否纵向合并相邻同值单元格（rowspan 效果：连续相同值只显示一次并垂直居中）
+    pub merge: bool,
+    /// 枚举选项：非空时该列为下拉选择列，编辑时弹出选项列表而非自由文本
+    pub options: Vec<String>,
 }
 
 impl TableColumn {
@@ -328,6 +332,8 @@ impl TableColumn {
             width,
             align: Alignment::Start,
             editable: false,
+            merge: false,
+            options: Vec::new(),
         }
     }
 
@@ -338,6 +344,18 @@ impl TableColumn {
 
     pub fn with_editable(mut self, editable: bool) -> Self {
         self.editable = editable;
+        self
+    }
+
+    /// 设为纵向合并列（相邻同值单元格合并显示）
+    pub fn with_merge(mut self, merge: bool) -> Self {
+        self.merge = merge;
+        self
+    }
+
+    /// 设为下拉选择列（枚举值选项）
+    pub fn with_options(mut self, options: Vec<String>) -> Self {
+        self.options = options;
         self
     }
 }
@@ -453,6 +471,13 @@ pub struct Table {
     editing_text: String,
     /// 最近一次提交编辑的变更记录 (row, field, value)，供事件派发器读取后发出 @change
     pub last_committed: Option<(usize, String, String)>,
+    /// 编辑覆盖缓存：(row_index, field) → 已提交的新值。
+    /// 绑定的行数据多为不可变 Arc 或仅提供 getter 的 FieldGettable，`set_value` 无法真正写回，
+    /// 故在表格内缓存已提交值；渲染单元格与再次进入编辑时优先读取该缓存，保证编辑后单元格
+    /// 立即显示新值。重新设置数据（set_data* / clear_data）时清空。
+    edit_overrides: HashMap<(usize, String), String>,
+    /// 下拉选择列编辑时是否展开选项面板（当前编辑列为枚举列时置 true）
+    pub dropdown_open: bool,
 }
 
 impl Table {
@@ -490,16 +515,28 @@ impl Table {
             editing_col: None,
             editing_text: String::new(),
             last_committed: None,
+            edit_overrides: HashMap::new(),
+            dropdown_open: false,
         }
     }
 
     // ========== 数据设置 ==========
+
+    /// 重新绑定数据时退出编辑态并清空编辑覆盖缓存（行索引与数据已对应新集合）
+    fn reset_edit_state_on_rebind(&mut self) {
+        self.edit_overrides.clear();
+        self.editing_row = None;
+        self.editing_col = None;
+        self.editing_text = String::new();
+        self.dropdown_open = false;
+    }
 
     /// 设置表格数据，从泛型列表构建
     pub fn set_data<T: TableItemData + 'static>(&mut self, items: Vec<T>) {
         self.data = items.into_iter()
             .map(|item| Box::new(item) as Box<dyn TableItemData>)
             .collect();
+        self.reset_edit_state_on_rebind();
         // 如果有排序列，重新排序
         if self.sort_column.is_some() {
             self.apply_sort();
@@ -509,6 +546,7 @@ impl Table {
     /// 从 Box<dyn TableItemData> 列表设置表格数据
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TableItemData>>) {
         self.data = items;
+        self.reset_edit_state_on_rebind();
         if self.sort_column.is_some() {
             self.apply_sort();
         }
@@ -523,6 +561,7 @@ impl Table {
                 Box::new(any_table_item) as Box<dyn TableItemData>
             })
             .collect();
+        self.reset_edit_state_on_rebind();
         if self.sort_column.is_some() {
             self.apply_sort();
         }
@@ -532,6 +571,7 @@ impl Table {
     /// 清空所有数据
     pub fn clear_data(&mut self) {
         self.data.clear();
+        self.reset_edit_state_on_rebind();
         self.selected_row = None;
         self.selected_col = None;
     }
@@ -555,35 +595,28 @@ impl Table {
 
     /// 添加列定义
     pub fn add_column(&mut self, field: &str, title: &str, width: f32) {
-        self.columns.push(TableColumn {
-            field: field.to_string(),
-            title: title.to_string(),
-            width,
-            align: Alignment::Start,
-            editable: false,
-        });
+        self.columns.push(TableColumn::new(field, title, width));
     }
 
     /// 添加带对齐方式的列定义
     pub fn add_column_with_align(&mut self, field: &str, title: &str, width: f32, align: Alignment) {
-        self.columns.push(TableColumn {
-            field: field.to_string(),
-            title: title.to_string(),
-            width,
-            align,
-            editable: false,
-        });
+        self.columns.push(TableColumn::new(field, title, width).with_alignment(align));
     }
 
     /// 添加带编辑属性的列定义
     pub fn add_column_with_editable(&mut self, field: &str, title: &str, width: f32, editable: bool) {
-        self.columns.push(TableColumn {
-            field: field.to_string(),
-            title: title.to_string(),
-            width,
-            align: Alignment::Start,
-            editable,
-        });
+        self.columns.push(TableColumn::new(field, title, width).with_editable(editable));
+    }
+
+    /// 添加列定义（可指定纵向合并与下拉枚举选项）
+    /// options 非空时该列为下拉选择列；merge 为 true 时相邻同值单元格纵向合并。
+    pub fn add_column_full(&mut self, field: &str, title: &str, width: f32, editable: bool, merge: bool, options: Vec<String>) {
+        self.columns.push(
+            TableColumn::new(field, title, width)
+                .with_editable(editable)
+                .with_merge(merge)
+                .with_options(options),
+        );
     }
 
     /// 设置行布局模板（从 UI 文件的 TableRowLayout 解析而来）
@@ -776,7 +809,10 @@ impl Table {
                 if field_name == "index" || field_name == "key" || field_name == "name" {
                     break;
                 }
-                let replacement = row_data.get_value(field_name).unwrap_or_default();
+                let replacement = self.edit_overrides.get(&(index, field_name.to_string()))
+                    .cloned()
+                    .or_else(|| row_data.get_value(field_name))
+                    .unwrap_or_default();
                 result = format!("{}{}{}", &result[..start], replacement, &result[start + 2 + end + 2..]);
             } else {
                 break;
@@ -981,6 +1017,22 @@ impl Table {
     /// 返回被点击行的 Some(TableClickInfo)，
     /// 如果使用了模板且点击了子组件（如 Button），额外返回 handler 名
     pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<TableClickInfo> {
+        // 下拉选项面板优先：命中选项→选中并提交；点击面板外其他区域→先提交关闭再继续常规处理
+        if self.dropdown_open {
+            if let Some(idx) = self.dropdown_option_index(mx, my) {
+                if let Some(col) = self.editing_col {
+                    if let Some(opt) = self.columns[col].options.get(idx).cloned() {
+                        self.editing_text = opt;
+                        self.commit_edit();
+                    }
+                }
+                return None;
+            }
+            if !self.is_point_on_scrollbar_y(mx, my) && !self.is_point_on_scrollbar_x(mx, my) {
+                self.commit_edit();
+            }
+        }
+
         // 检查是否点击了垂直滚动条
         if self.is_point_on_scrollbar_y(mx, my) {
             self.is_dragging_scrollbar_y = true;
@@ -1101,12 +1153,22 @@ impl Table {
 
         // 检查该列是否可编辑
         if col_index < self.columns.len() && self.columns[col_index].editable {
-            let cell_text = self.data[row_index].get_value(&self.columns[col_index].field)
-                .unwrap_or_else(|| self.data[row_index].display_value());
+            let cell_text = self.cell_text(row_index, &self.columns[col_index].field, &*self.data[row_index]);
             self.editing_row = Some(row_index);
             self.editing_col = Some(col_index);
             self.editing_text = cell_text;
+            // 枚举列（options 非空）：展开下拉选项面板；否则为自由文本编辑
+            self.dropdown_open = !self.columns[col_index].options.is_empty();
         }
+    }
+
+    /// 读取单元格显示文本：优先返回编辑覆盖缓存中的已提交值，
+    /// 否则回退到行数据自身的 get_value(field)，再回退到 display_value。
+    fn cell_text(&self, row_idx: usize, field: &str, row_data: &dyn TableItemData) -> String {
+        if let Some(v) = self.edit_overrides.get(&(row_idx, field.to_string())) {
+            return v.clone();
+        }
+        row_data.get_value(field).unwrap_or_else(|| row_data.display_value())
     }
 
     /// 确认编辑，将编辑文本写回数据
@@ -1116,12 +1178,16 @@ impl Table {
                 let field = self.columns[col].field.clone();
                 let value = self.editing_text.clone();
                 self.data[row].set_value(&field, &value);
+                // 绑定数据多为不可变 Arc / 仅提供 getter 的 FieldGettable，set_value 常为空操作，
+                // 故在表格内缓存已提交值，渲染与再次编辑时优先读取，确保编辑后单元格立即显示新值。
+                self.edit_overrides.insert((row, field.clone()), value.clone());
                 self.last_committed = Some((row, field, value));
             }
         }
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
+        self.dropdown_open = false;
     }
 
     /// 取出并清空最近一次编辑提交记录（供事件派发器读取以发出 @change）
@@ -1134,6 +1200,7 @@ impl Table {
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
+        self.dropdown_open = false;
     }
 
     /// 处理编辑状态下的键盘输入
@@ -1151,12 +1218,28 @@ impl Table {
                 self.cancel_edit();
                 true
             }
-            "Backspace" => {
+            "Backspace" if !self.dropdown_open => {
                 self.editing_text.pop();
                 true
             }
-            "Delete" => {
+            "Delete" if !self.dropdown_open => {
                 self.editing_text.clear();
+                true
+            }
+            // 下拉枚举列：↑/↓ 在选项间移动高亮，Enter 提交
+            "ArrowDown" | "ArrowUp" if self.dropdown_open => {
+                if let Some(col) = self.editing_col {
+                    let opts = &self.columns[col].options;
+                    if !opts.is_empty() {
+                        let cur = opts.iter().position(|o| *o == self.editing_text).unwrap_or(0);
+                        let next = if key == "ArrowDown" {
+                            (cur + 1) % opts.len()
+                        } else {
+                            (cur + opts.len() - 1) % opts.len()
+                        };
+                        self.editing_text = opts[next].clone();
+                    }
+                }
                 true
             }
             _ => false,
@@ -1167,6 +1250,10 @@ impl Table {
     pub fn handle_edit_char(&mut self, c: char) -> bool {
         if self.editing_row.is_none() {
             return false;
+        }
+        // 下拉枚举列不接受自由文本输入（只能通过选项点击/方向键选择）
+        if self.dropdown_open {
+            return true;
         }
         if !c.is_control() {
             self.editing_text.push(c);
@@ -1179,6 +1266,100 @@ impl Table {
     /// 检查是否正在编辑
     pub fn is_editing(&self) -> bool {
         self.editing_row.is_some()
+    }
+
+    /// 计算某列在指定单元格 x 起点（考虑水平滚动偏移）
+    fn col_x(&self, col_idx: usize) -> f32 {
+        let mut x = self.x - self.scroll_offset_x;
+        for i in 0..col_idx.min(self.columns.len()) {
+            x += self.columns[i].width;
+        }
+        x
+    }
+
+    /// 下拉选项面板的整体矩形 (x, y, width, height)；未展开或当前列非枚举列时返回 None。
+    /// 优先在编辑单元格下方展开；下方空间不足则向上翻转。
+    pub fn dropdown_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        if !self.dropdown_open {
+            return None;
+        }
+        let row = self.editing_row?;
+        let col = self.editing_col?;
+        let c = self.columns.get(col)?;
+        if c.options.is_empty() {
+            return None;
+        }
+        let item_h = self.row_height;
+        let w = c.width.max(120.0);
+        let h = item_h * c.options.len() as f32 + 4.0;
+        let x = self.col_x(col);
+        let cell_y = self.y + self.header_height + (row as f32) * self.row_height - self.scroll_offset_y;
+        // 默认在单元格下方；若超出表格底边则翻到上方
+        let mut y = cell_y + self.row_height;
+        if y + h > self.y + self.height {
+            y = (cell_y - h).max(self.y + self.header_height);
+        }
+        Some((x, y, w, h))
+    }
+
+    /// 点击是否落在下拉面板范围内（用于失焦前置提交时判定是否应保留编辑态）
+    pub fn dropdown_hit(&self, mx: f32, my: f32) -> bool {
+        match self.dropdown_rect() {
+            Some((x, y, w, h)) => mx >= x && mx <= x + w && my >= y && my <= y + h,
+            None => false,
+        }
+    }
+
+    /// 点击命中的下拉选项索引；未命中返回 None
+    fn dropdown_option_index(&self, mx: f32, my: f32) -> Option<usize> {
+        let (x, y, w, h) = self.dropdown_rect()?;
+        if !(mx >= x && mx <= x + w && my >= y && my <= y + h) {
+            return None;
+        }
+        let top_pad = 2.0;
+        let rel = my - y - top_pad;
+        if rel < 0.0 {
+            return None;
+        }
+        let idx = (rel / self.row_height).floor() as usize;
+        let col = self.editing_col?;
+        if idx < self.columns[col].options.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    /// 该单元格在其合并列中是否属于“连续相同值”组的非首行（需隐藏文本）。
+    /// 返回 (is_group_start, group_row_count)。非合并列恒返回 (true, 1)。
+    fn merge_run(&self, row_idx: usize, col_idx: usize) -> (bool, usize) {
+        if col_idx >= self.columns.len() || row_idx >= self.data.len() {
+            return (true, 1);
+        }
+        let col = &self.columns[col_idx];
+        if !col.merge {
+            return (true, 1);
+        }
+        let field = col.field.clone();
+        let cur = self.cell_text(row_idx, &field, &*self.data[row_idx]);
+        // 非组首：上一行同列值相同
+        if row_idx > 0 {
+            let prev = self.cell_text(row_idx - 1, &field, &*self.data[row_idx - 1]);
+            if prev == cur {
+                return (false, 1);
+            }
+        }
+        // 组首：向下统计相同值连续行数
+        let mut count = 1usize;
+        while row_idx + count < self.data.len() {
+            let nxt = self.cell_text(row_idx + count, &field, &*self.data[row_idx + count]);
+            if nxt == cur {
+                count += 1;
+            } else {
+                break;
+            }
+        }
+        (true, count)
     }
 
     /// 检测是否点击了模板中的子组件（如带 @click 的 Button）
@@ -1483,19 +1664,29 @@ impl Table {
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
-                // 光标
-                let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
-                let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
-                let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
-            } else {
-                // 获取单元格值：优先使用 get_value(field)，回退到 display_value
-                let cell_text = row_data.get_value(&col.field)
-                    .unwrap_or_else(|| row_data.display_value());
+                if col.options.is_empty() {
+                    // 自由文本编辑：绘制光标
+                    let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+                    let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
+                    let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
+                } else {
+                    // 下拉枚举列：右侧绘制 ▼ 箭头提示可选项
+                    let arrow_x = x_offset + col.width - 20.0;
+                    let arrow = Text::new(arrow_x as i32, text_y as i32, "▼".to_string())
+                        .with_font(Font::new(theme.font_family.clone(), 10.0));
+                    let arrow_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
+                    render.draw_shape(Shape::Text(ShapeAttr(arrow, arrow_attr)));
+                }
+            } else if !col.merge {
+                // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
+                // （合并列的文本在行循环后由 render_merged_cells 统一绘制，
+                // 避免跨组居中文本被后续行的行背景覆盖）
+                let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
 
                 let font_size = 13.0;
 
-                // 文本对齐
+                    // 文本对齐
                 let text_x = match col.align {
                     Alignment::Start => x_offset + 10.0,
                     Alignment::Center => {
@@ -1531,6 +1722,104 @@ impl Table {
             render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, draw_attr)));
 
             x_offset += col.width;
+        }
+    }
+
+    /// 合并列单元格覆盖绘制：在全部数据行（含行背景）绘制完成后统一进行，
+    /// 使跨组居中的文本不被后续行的背景覆盖。仅处理 merge 列的每个连续组组首。
+    fn render_merged_cells(&self, render: &mut dyn Render) {
+        if self.columns.iter().all(|c| !c.merge) || self.data.is_empty() {
+            return;
+        }
+        let theme = crate::theme::get_theme();
+        let start_row = (self.scroll_offset_y / self.row_height).floor() as usize;
+        let available_height = self.height - self.header_height;
+        let visible_rows = (available_height / self.row_height).ceil() as usize + 1;
+        let end_row = (start_row + visible_rows).min(self.data.len());
+
+        for row_idx in start_row..end_row {
+            let row_y = self.y + self.header_height + (row_idx as f32) * self.row_height - self.scroll_offset_y;
+            let row_data = &self.data[row_idx];
+            for (col_idx, col) in self.columns.iter().enumerate() {
+                if !col.merge {
+                    continue;
+                }
+                // 正在编辑的单元格由行内编辑框绘制，不在此覆盖
+                if self.editing_row == Some(row_idx) && self.editing_col == Some(col_idx) {
+                    continue;
+                }
+                let (group_start, group_rows) = self.merge_run(row_idx, col_idx);
+                if !group_start {
+                    continue;
+                }
+                let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
+                let font_size = 13.0;
+                let x_offset = self.col_x(col_idx);
+                let text_x = match col.align {
+                    Alignment::Start => x_offset + 10.0,
+                    Alignment::Center => {
+                        let text_width = cell_text.len() as f32 * font_size * 0.6;
+                        x_offset + (col.width - text_width) / 2.0
+                    }
+                    Alignment::End => {
+                        let text_width = cell_text.len() as f32 * font_size * 0.6;
+                        x_offset + col.width - text_width - 10.0
+                    }
+                    Alignment::Stretch => x_offset + 10.0,
+                };
+                // 跨整组垂直居中
+                let block_h = self.row_height * group_rows as f32;
+                let text_y = row_y + (block_h - font_size) / 2.0;
+                let text_color = theme.list_item_text_color;
+                let text = Text::new(text_x as i32, text_y as i32, cell_text)
+                    .with_font(Font::new(theme.font_family.clone(), font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            }
+        }
+    }
+
+    /// 渲染下拉选项面板（枚举列编辑中，dropdown_open 为 true 时）
+    fn render_dropdown(&self, render: &mut dyn Render) {
+        let (x, y, w, h) = match self.dropdown_rect() {
+            Some(r) => r,
+            None => return,
+        };
+        let col_idx = match self.editing_col {
+            Some(c) => c,
+            None => return,
+        };
+        let opts = &self.columns[col_idx].options;
+        let theme = crate::theme::get_theme();
+
+        // 面板背景 + 边框
+        let panel = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+        let panel_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))))
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.border_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(panel, panel_attr)));
+
+        let item_h = self.row_height;
+        let font_size = 13.0;
+        for (i, opt) in opts.iter().enumerate() {
+            let iy = y + 2.0 + (i as f32) * item_h;
+            let selected = *opt == self.editing_text;
+            if selected {
+                let hl = Rectangle::new((x + 1.0) as i32, iy as i32, (w - 2.0) as i32, item_h as i32);
+                let hl_color = Color::rgba(
+                    theme.primary_color.red,
+                    theme.primary_color.green,
+                    theme.primary_color.blue,
+                    40,
+                );
+                let hl_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(hl_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(hl, hl_attr)));
+            }
+            let text = Text::new((x + 10.0) as i32, (iy + (item_h - font_size) / 2.0) as i32, opt.clone())
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let tcolor = if selected { theme.primary_color } else { theme.list_item_text_color };
+            let tattr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tcolor)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, tattr)));
         }
     }
 
@@ -1677,8 +1966,16 @@ impl Widget for Table {
             }
         }
 
+        // 合并列单元格：行循环后统一绘制，避免跨组居中文本被后续行背景覆盖
+        if has_data && !has_template {
+            self.render_merged_cells(render);
+        }
+
         self.draw_scrollbar_y(render);
         self.draw_scrollbar_x(render);
+
+        // 下拉选项面板置顶绘制（受表格裁剪约束）
+        self.render_dropdown(render);
 
         // 恢复裁剪区域
         render.pop_clip();

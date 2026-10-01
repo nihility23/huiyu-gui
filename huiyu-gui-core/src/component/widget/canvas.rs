@@ -8,6 +8,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::polyline::Polyline;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_ui::style::color::Color;
@@ -29,6 +30,9 @@ pub struct Canvas {
     pub border_radius: f32,
     /// 存储的绘制命令
     shapes: Vec<Shape>,
+    /// 绘制内容烘焙时的画布原点（滚动时据此平移 shapes，使其跟随画布移动）
+    painted_x: f32,
+    painted_y: f32,
     /// 是否需要重绘
     pub dirty: bool,
 }
@@ -43,18 +47,32 @@ impl Canvas {
             border_width: None,
             border_radius: 0.0,
             shapes: Vec::new(),
+            painted_x: x,
+            painted_y: y,
             dirty: true,
+        }
+    }
+
+    /// 锁定绘制原点：首条 shape 烘焙时记录当前画布位置，供 render 平移对齐。
+    /// （on_update/按钮重绘发生在布局位置，滚动只发生在 render 期间，故此处取到的是未滚动坐标。）
+    fn mark_paint_origin(&mut self) {
+        if self.shapes.is_empty() {
+            self.painted_x = self.x;
+            self.painted_y = self.y;
         }
     }
 
     /// 清除所有绘制命令
     pub fn clear_shapes(&mut self) {
         self.shapes.clear();
+        self.painted_x = self.x;
+        self.painted_y = self.y;
         self.dirty = true;
     }
 
     /// 绘制矩形
     pub fn draw_rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Color) {
+        self.mark_paint_origin();
         let rect = Rectangle::new(x, y, width, height);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
@@ -66,6 +84,7 @@ impl Canvas {
 
     /// 绘制带边框的矩形
     pub fn draw_rect_with_border(&mut self, x: i32, y: i32, width: i32, height: i32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+        self.mark_paint_origin();
         let rect = Rectangle::new(x, y, width, height);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)))
@@ -78,6 +97,7 @@ impl Canvas {
 
     /// 绘制圆形
     pub fn draw_circle(&mut self, center_x: f32, center_y: f32, radius: f32, color: Color) {
+        self.mark_paint_origin();
         let circle = Circle::new(center_x, center_y, radius);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
@@ -89,6 +109,7 @@ impl Canvas {
 
     /// 绘制线段
     pub fn draw_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, color: Color, width: f32) {
+        self.mark_paint_origin();
         let line = Line {
             p1: Point::new(x1, y1),
             p2: Point::new(x2, y2),
@@ -105,6 +126,7 @@ impl Canvas {
 
     /// 绘制文本
     pub fn draw_text(&mut self, x: i32, y: i32, text: String, font_size: f32, color: Color) {
+        self.mark_paint_origin();
         let text_shape = Text::new(x, y, text)
             .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
         let draw_attr = DrawAttr::new()
@@ -115,8 +137,49 @@ impl Canvas {
         self.dirty = true;
     }
 
+    /// 绘制折线路径：将一组依次连接的点作为单个 Shape 提交，一次 stroke 完成整条折线。
+    /// 相比逐段调用 `draw_line`，避免每段各自的 PathBuilder 构建、pixmap 写锁获取与脏区登记，
+    /// 显著降低折线图、坐标轴、连续轮廓等大量线段的绘制开销。
+    ///
+    /// - `points`：依次连接的顶点序列（至少 2 点，少于 2 点不产生任何绘制）。
+    /// - `color` / `width`：整条折线统一的描边颜色与线宽。
+    pub fn draw_path(&mut self, points: &[Point], color: Color, width: f32) {
+        if points.len() < 2 {
+            return;
+        }
+        self.mark_paint_origin();
+        let draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Polyline(
+            huiyu_gui_graphics::shape::ShapeAttr(Polyline::from_points(points.to_vec()), draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制多条折线/线段：每个子序列是一条独立折线，全部合并为单个 Shape 一次 stroke 完成。
+    /// 适合网格线、刻度线等由多条互不相连线段组成的场景。
+    /// 不足 2 点的子序列会被自动忽略；若全部无效则不产生任何绘制。
+    pub fn draw_paths(&mut self, subpaths: &[&[Point]], color: Color, width: f32) {
+        let subpaths: Vec<Vec<Point>> = subpaths
+            .iter()
+            .filter(|s| s.len() >= 2)
+            .map(|s| s.to_vec())
+            .collect();
+        if subpaths.is_empty() {
+            return;
+        }
+        self.mark_paint_origin();
+        let draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Polyline(
+            huiyu_gui_graphics::shape::ShapeAttr(Polyline::new(subpaths), draw_attr)
+        ));
+        self.dirty = true;
+    }
+
     /// 添加任意 Shape
     pub fn add_shape(&mut self, shape: Shape) {
+        self.mark_paint_origin();
         self.shapes.push(shape);
         self.dirty = true;
     }
@@ -147,10 +210,16 @@ impl Widget for Canvas {
             ));
         }
 
-        // 绘制所有存储的形状
+        // 绘制所有存储的形状：
+        // 1) 按 (当前位置 - 烘焙原点) 平移，使内容随 ScrollView 滚动与背景/边框同步位移；
+        // 2) 裁剪到画布自身矩形，兜底防止绘制内容溢出到相邻区域。
+        let dx = self.x - self.painted_x;
+        let dy = self.y - self.painted_y;
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
         for shape in &self.shapes {
-            render.draw_shape(shape.clone());
+            render.draw_shape(shape.clone().translate(dx, dy));
         }
+        render.pop_clip();
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
