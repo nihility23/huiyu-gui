@@ -1510,6 +1510,43 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // FileDialog：模态文件对话框，点击 Overlay 即关闭（取消）
+                    if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::file_dialog::FileDialog>() {
+                        if dlg.is_visible {
+                            dlg.set_result_cancel();
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            self.needs_full_render = true;
+                            events.push(Event::new(EventType::Close, hit_source_id));
+                        }
+                    }
+                    // MessageBox：模态消息框，点击 Overlay 即关闭（确认）
+                    if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::message_dialog::MessageBox>() {
+                        if dlg.is_visible {
+                            dlg.set_result(crate::component::widget::message_dialog::MessageBoxResult::Ok);
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            self.needs_full_render = true;
+                            events.push(Event::new(EventType::Confirm, hit_source_id));
+                        }
+                    }
+                    // ProgressDialog：模态进度框，点击 Overlay 即取消关闭
+                    if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::progress_dialog::ProgressDialog>() {
+                        if dlg.is_visible {
+                            dlg.cancel();
+                            dlg.hide();
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            self.needs_full_render = true;
+                            events.push(Event::new(EventType::Cancel, hit_source_id));
+                        }
+                    }
+                    // AnimalDialog：模态动物选择框，点击 Overlay 即关闭
+                    if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::animal_dialog::AnimalDialog>() {
+                        if dlg.is_visible {
+                            dlg.hide();
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            self.needs_full_render = true;
+                            events.push(Event::new(EventType::Close, hit_source_id));
+                        }
+                    }
                 }
             }
             // 延迟执行 Overlay 操作
@@ -4195,6 +4232,198 @@ impl WidgetRegistry {
         }
     }
 
+    /// 查找第一个 FileDialog 类型的 widget id
+    pub fn find_file_dialog_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::file_dialog::FileDialog>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找第一个 MessageBox 类型的 widget id
+    pub fn find_message_box_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::message_dialog::MessageBox>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找第一个 ProgressDialog 类型的 widget id
+    pub fn find_progress_dialog_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::progress_dialog::ProgressDialog>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找第一个 AnimalDialog 类型的 widget id
+    pub fn find_animal_dialog_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::animal_dialog::AnimalDialog>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 显示 FileDialog（注册 Overlay）
+    pub fn show_file_dialog(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::file_dialog::FileDialog>() {
+                    dlg.show();
+                    overlay_entry = Some(dlg.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 FileDialog（注销 Overlay）
+    pub fn hide_file_dialog(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::file_dialog::FileDialog>() {
+                    dlg.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 显示 MessageBox（注册 Overlay）
+    pub fn show_message_box(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::message_dialog::MessageBox>() {
+                    dlg.show();
+                    overlay_entry = Some(dlg.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 MessageBox（注销 Overlay）
+    pub fn hide_message_box(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::message_dialog::MessageBox>() {
+                    dlg.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 显示 ProgressDialog（注册 Overlay）
+    pub fn show_progress_dialog(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::progress_dialog::ProgressDialog>() {
+                    dlg.show();
+                    overlay_entry = Some(dlg.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 ProgressDialog（注销 Overlay）
+    pub fn hide_progress_dialog(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::progress_dialog::ProgressDialog>() {
+                    dlg.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 显示 AnimalDialog（注册 Overlay）
+    pub fn show_animal_dialog(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::animal_dialog::AnimalDialog>() {
+                    dlg.show();
+                    overlay_entry = Some(dlg.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 AnimalDialog（注销 Overlay）
+    pub fn hide_animal_dialog(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::animal_dialog::AnimalDialog>() {
+                    dlg.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.needs_full_render = true;
+        }
+    }
+
     /// 显示 Popup（注册 Overlay）
     pub fn show_popup(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -6147,11 +6376,254 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 chart.chart_type, layout.x, layout.y, layout.width, layout.height, chart.values, chart.categories);
             Some(Arc::new(Mutex::new(Box::new(chart) as Box<dyn Widget>)))
         }
+        "Breadcrumb" => {
+            use crate::component::widget::breadcrumb::Breadcrumb;
+            let mut bc = Breadcrumb::new(layout.x, layout.y);
+            bc.widget_width = layout.width.max(200.0);
+            bc.widget_height = if layout.height > 1.0 { layout.height } else { 30.0 };
+            if let Some(sep) = get_attr_string(component, "separator") {
+                bc.set_separator(&sep);
+            }
+            for child in &component.children {
+                if child.tag == "BreadcrumbItem" {
+                    let label = get_attr_string(child, "label").unwrap_or_default();
+                    let href = get_attr_string(child, "href");
+                    if !label.is_empty() {
+                        bc.add_item(&label, href.as_deref());
+                    }
+                }
+            }
+            tracing::debug!("Created Breadcrumb with {} items", bc.get_item_count());
+            Some(Arc::new(Mutex::new(Box::new(bc) as Box<dyn Widget>)))
+        }
+        "Steps" => {
+            use crate::component::widget::steps::Steps;
+            let mut steps = Steps::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 80.0 });
+            for child in &component.children {
+                if child.tag == "Step" {
+                    let label = get_attr_string(child, "label").unwrap_or_default();
+                    if !label.is_empty() {
+                        steps.add_step(&label);
+                    }
+                }
+            }
+            if let Some(cur) = get_attr_float(component, "current") {
+                steps.go_to_step(cur as usize);
+            }
+            Some(Arc::new(Mutex::new(Box::new(steps) as Box<dyn Widget>)))
+        }
+        "MenuBar" => {
+            use crate::component::widget::menu_bar::{MenuBar, MenuItem};
+            let mut mb = MenuBar::new(layout.x, layout.y, layout.width.max(200.0));
+            mb.height = if layout.height > 1.0 { layout.height } else { 30.0 };
+            for child in &component.children {
+                if child.tag == "Menu" {
+                    let label = get_attr_string(child, "label").unwrap_or_default();
+                    let mut item = MenuItem::new(&label);
+                    if let Some(sc) = get_attr_string(child, "shortcut") {
+                        item = item.with_shortcut(&sc);
+                    }
+                    let mut submenu: Vec<MenuItem> = Vec::new();
+                    for sub in &child.children {
+                        if sub.tag == "MenuItem" {
+                            let sl = get_attr_string(sub, "label").unwrap_or_default();
+                            let mut sitem = MenuItem::new(&sl);
+                            if let Some(sc) = get_attr_string(sub, "shortcut") {
+                                sitem = sitem.with_shortcut(&sc);
+                            }
+                            submenu.push(sitem);
+                        }
+                    }
+                    if !submenu.is_empty() {
+                        item = item.with_submenu(submenu);
+                    }
+                    mb.add_menu(item);
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(mb) as Box<dyn Widget>)))
+        }
+        "ToolBar" => {
+            use crate::component::widget::tool_bar::ToolBar;
+            let mut tb = ToolBar::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 40.0 });
+            let mut idx = 0usize;
+            for child in &component.children {
+                if child.tag == "ToolButton" {
+                    let label = get_attr_string(child, "label").unwrap_or_default();
+                    let icon = get_attr_string(child, "icon").and_then(|s| s.chars().next());
+                    match icon {
+                        Some(ic) => tb.add_button_with_icon(&label, ic, idx),
+                        None => tb.add_button(&label, idx),
+                    }
+                    idx += 1;
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(tb) as Box<dyn Widget>)))
+        }
+        "StatusBar" => {
+            use crate::component::widget::status_bar::StatusBar;
+            use crate::component::widget::common::Alignment;
+            let mut sb = StatusBar::new(layout.x, layout.y, layout.width.max(200.0));
+            if layout.height > 1.0 { sb.height = layout.height; }
+            for child in &component.children {
+                if child.tag == "StatusPanel" {
+                    let content = get_attr_string(child, "content").unwrap_or_default();
+                    let pw = get_attr_float(child, "panel-width").unwrap_or(100.0);
+                    match get_attr_string(child, "align").as_deref() {
+                        Some("center") => sb.add_panel_with_align(&content, pw, Alignment::Center),
+                        Some("end") | Some("right") => sb.add_panel_with_align(&content, pw, Alignment::End),
+                        Some("start") | Some("left") => sb.add_panel_with_align(&content, pw, Alignment::Start),
+                        _ => sb.add_panel(&content, pw),
+                    }
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(sb) as Box<dyn Widget>)))
+        }
+        "Picker" => {
+            use crate::component::widget::picker::{Picker, PickerType};
+            let type_str = get_attr_string(component, "type").unwrap_or_else(|| "date".to_string());
+            let picker_type = match type_str.as_str() {
+                "color" => PickerType::Color,
+                "time" => PickerType::Time,
+                "datetime" => PickerType::DateTime,
+                "date" => PickerType::Date,
+                other => PickerType::Custom(other.to_string()),
+            };
+            let mut picker = Picker::new(
+                layout.x, layout.y,
+                if layout.width > 1.0 { layout.width } else { 200.0 },
+                if layout.height > 1.0 { layout.height } else { 36.0 },
+                picker_type,
+            );
+            if let Some(title) = get_attr_string(component, "title") {
+                picker = picker.with_title(&title);
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                picker.set_value(&value);
+            }
+            Some(Arc::new(Mutex::new(Box::new(picker) as Box<dyn Widget>)))
+        }
+        "Upload" => {
+            use crate::component::widget::upload::UploadComponent;
+            let mut up = UploadComponent::new(
+                layout.x, layout.y,
+                layout.width.max(200.0),
+                if layout.height > 1.0 { layout.height } else { 120.0 },
+            );
+            if let Some(mf) = get_attr_float(component, "max-files") {
+                up.max_files = mf as usize;
+            }
+            if let Some(accept) = get_attr_string(component, "accept") {
+                let exts: Vec<&str> = accept.split(',').map(|s| s.trim()).collect();
+                up.set_allowed_extensions(exts);
+            }
+            Some(Arc::new(Mutex::new(Box::new(up) as Box<dyn Widget>)))
+        }
+        "TreeView" => {
+            use crate::component::widget::tree_view::TreeView;
+            let mut tv = TreeView::new(
+                layout.x, layout.y,
+                layout.width.max(200.0),
+                if layout.height > 1.0 { layout.height } else { 200.0 },
+            );
+            for child in &component.children {
+                if child.tag == "TreeNode" {
+                    tv.add_root(build_tree_node(child));
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(tv) as Box<dyn Widget>)))
+        }
+        "FileDialog" => {
+            use crate::component::widget::file_dialog::{FileDialog, FileDialogMode};
+            let w = if layout.width > 1.0 { layout.width } else { 480.0 };
+            let h = if layout.height > 1.0 { layout.height } else { 360.0 };
+            let mut fd = FileDialog::new(layout.x, layout.y, w, h);
+            if let Some(t) = get_attr_string(component, "title") {
+                fd = fd.with_title(&t);
+            }
+            let mode = get_attr_string(component, "mode").unwrap_or_else(|| "open".to_string());
+            fd.mode = match mode.as_str() {
+                "save" => FileDialogMode::Save,
+                "directory" => FileDialogMode::Directory,
+                _ => FileDialogMode::Open,
+            };
+            if let Some(filters) = get_attr_string(component, "filters") {
+                for f in filters.split(',') {
+                    let f = f.trim();
+                    if !f.is_empty() { fd.add_filter(f); }
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(fd) as Box<dyn Widget>)))
+        }
+        "MessageBox" => {
+            use crate::component::widget::message_dialog::MessageBox;
+            use crate::component::widget::common::MessageType;
+            let w = if layout.width > 1.0 { layout.width } else { 400.0 };
+            let h = if layout.height > 1.0 { layout.height } else { 200.0 };
+            let mut mb = MessageBox::new(layout.x, layout.y, w, h);
+            if let Some(t) = get_attr_string(component, "title") { mb = mb.with_title(&t); }
+            if let Some(m) = get_attr_string(component, "message") { mb = mb.with_message(&m); }
+            if let Some(mt) = get_attr_string(component, "type") {
+                mb = mb.with_type(match mt.as_str() {
+                    "warning" => MessageType::Warning,
+                    "error" => MessageType::Error,
+                    "success" => MessageType::Success,
+                    _ => MessageType::Info,
+                });
+            }
+            Some(Arc::new(Mutex::new(Box::new(mb) as Box<dyn Widget>)))
+        }
+        "ProgressDialog" => {
+            use crate::component::widget::progress_dialog::ProgressDialog;
+            let w = if layout.width > 1.0 { layout.width } else { 420.0 };
+            let h = if layout.height > 1.0 { layout.height } else { 180.0 };
+            let mut pd = ProgressDialog::new(layout.x, layout.y, w, h);
+            if let Some(t) = get_attr_string(component, "title") { pd = pd.with_title(&t); }
+            if let Some(m) = get_attr_string(component, "message") { pd = pd.with_message(&m); }
+            let min = get_attr_float(component, "min").unwrap_or(0.0);
+            let max = get_attr_float(component, "max").unwrap_or(100.0);
+            pd.set_range(min, max);
+            if let Some(p) = get_attr_float(component, "progress") { pd.set_progress(p); }
+            Some(Arc::new(Mutex::new(Box::new(pd) as Box<dyn Widget>)))
+        }
+        "AnimalDialog" => {
+            use crate::component::widget::animal_dialog::AnimalDialog;
+            let w = if layout.width > 1.0 { layout.width } else { 420.0 };
+            let h = if layout.height > 1.0 { layout.height } else { 360.0 };
+            let mut ad = AnimalDialog::new(layout.x, layout.y, w, h);
+            if let Some(t) = get_attr_string(component, "title") { ad = ad.with_title(&t); }
+            for child in &component.children {
+                if child.tag == "AnimalOption" {
+                    let name = get_attr_string(child, "name").unwrap_or_default();
+                    let icon = get_attr_string(child, "icon").and_then(|s| s.chars().next()).unwrap_or('?');
+                    let desc = get_attr_string(child, "description").unwrap_or_default();
+                    if !name.is_empty() {
+                        ad.add_animal(&name, icon, &desc);
+                    }
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(ad) as Box<dyn Widget>)))
+        }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
         }
     }
+}
+
+/// 递归将 DSL TreeNode 子节点构建树视图数据节点
+fn build_tree_node(component: &Component) -> crate::component::widget::tree_view::TreeNode {
+    use crate::component::widget::tree_view::TreeNode;
+    let label = get_attr_string(component, "label").unwrap_or_default();
+    let mut node = TreeNode::new(&label);
+    if let Some(icon) = get_attr_string(component, "icon").and_then(|s| s.chars().next()) {
+        node = node.with_icon(icon);
+    }
+    for child in &component.children {
+        if child.tag == "TreeNode" {
+            node.add_child(build_tree_node(child));
+        }
+    }
+    node
 }
 
 /// 递归收集 Badge 的子组件树（前序遍历），为每个子组件调用 create_widget

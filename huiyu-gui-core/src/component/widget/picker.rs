@@ -2,6 +2,7 @@
 //! 提供下拉选择器组件，支持颜色、日期、时间等多种选择类型
 
 use crate::component::widget::common::LayoutDirection;
+use crate::component::widget::widget_trait::Widget;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -170,4 +171,31 @@ impl Picker {
         };
         render.draw_shape(Shape::Text(ShapeAttr(arrow_text_obj, arrow_text_draw_attr)));
     }
+}
+
+impl Widget for Picker {
+    fn render(&self, render: &mut dyn Render) {
+        Picker::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

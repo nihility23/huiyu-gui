@@ -7,6 +7,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
 
 #[derive(Clone, PartialEq)]
 pub enum MenuItemType {
@@ -307,4 +308,31 @@ impl MenuBar {
             }
         }
     }
+}
+
+impl Widget for MenuBar {
+    fn render(&self, render: &mut dyn Render) {
+        MenuBar::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

@@ -105,8 +105,8 @@ impl AcTableData {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 24 页）
-const PAGES: [&str; 24] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 33 页）
+const PAGES: [&str; 33] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -131,6 +131,15 @@ const PAGES: [&str; 24] = [
     "ac/chart",
     "ac/grid",
     "ac/dialog",
+    "ac/carousel",
+    "ac/form",
+    "ac/nested_scrollview",
+    "ac/media",
+    "ac/animation",
+    "ac/nav_api",
+    "ac/chrome_api",
+    "ac/data_api",
+    "ac/dialog_api",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -153,6 +162,10 @@ pub struct AllComponents {
     pub badge_count: String,
     /// 切到「画布」页后置位；片段重建、Canvas 就绪并完成绘制后复位
     pub canvas_dirty: bool,
+    /// Audio 状态显示
+    pub audio_status: String,
+    /// FrameAnimation 帧计数
+    pub frame_count: u64,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -161,7 +174,7 @@ impl AllComponents {
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
 
-        // 分类项顺序 == PAGES 顺序（共 24 页）
+        // 分类项顺序 == PAGES 顺序（共 33 页）
         for title in [
             "总览 Overview",
             "按钮 Button",
@@ -187,6 +200,15 @@ impl AllComponents {
             "图表 Chart",
             "网格布局 GridLayout",
             "弹窗与通知 Dialog/Popup",
+            "轮播 Carousel",
+            "表单 Form",
+            "嵌套滚动 ScrollView",
+            "音视频 Audio/Video",
+            "动画 Animation",
+            "面包屑/步骤条 Breadcrumb/Steps",
+            "菜单/工具/状态栏 Menu/Tool/Status",
+            "选择器/上传/树表 Picker/Upload/TreeView",
+            "专用对话框 Dialogs",
         ] {
             self.categories.push(ComponentItem::new(title));
         }
@@ -224,6 +246,8 @@ impl AllComponents {
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
+        self.audio_status = "就绪".to_string();
+        self.frame_count = 0;
     }
 
     /// 每次脏渲染收尾：若当前正等待「画布」页就绪，则尝试绘制一次。
@@ -346,6 +370,54 @@ impl AllComponents {
     async fn on_dialog_cancel(&mut self) { debug!("[AllComponents] Dialog canceled"); }
     #[callback]
     async fn on_dialog_close(&mut self) { debug!("[AllComponents] Dialog closed"); }
+
+    // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
+    #[callback]
+    async fn show_file_dlg(&mut self) {
+        WidgetFactory::show_file_dialog_by_ui_name(&self.ui_name);
+    }
+    #[callback]
+    async fn show_msg_box(&mut self) {
+        WidgetFactory::show_message_box_by_ui_name(&self.ui_name);
+    }
+    #[callback]
+    async fn show_progress_dlg(&mut self) {
+        WidgetFactory::show_progress_dialog_by_ui_name(&self.ui_name);
+    }
+    #[callback]
+    async fn show_animal_dlg(&mut self) {
+        WidgetFactory::show_animal_dialog_by_ui_name(&self.ui_name);
+    }
+
+    // ===== 表单 =====
+    #[callback]
+    async fn on_form_submit(&mut self) {
+        let ok = WidgetFactory::validate_form_by_ui_name(&self.ui_name);
+        debug!("[AllComponents] Form validate: {}", ok);
+    }
+    #[callback]
+    async fn on_form_reset(&mut self) {
+        WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
+        debug!("[AllComponents] Form reset");
+    }
+
+    // ===== 音视频 =====
+    #[callback]
+    async fn audio_play(&mut self) {
+        self.audio_status = "播放中...(无实际音频文件)".to_string();
+        debug!("[AllComponents] Audio play triggered");
+    }
+    #[callback]
+    async fn audio_pause(&mut self) {
+        self.audio_status = "已暂停".to_string();
+        debug!("[AllComponents] Audio pause triggered");
+    }
+
+    // ===== 帧动画 =====
+    #[callback]
+    async fn on_frame_tick(&mut self) {
+        self.frame_count = self.frame_count.wrapping_add(1);
+    }
 }
 
 // ============ 分类内容片段（仅提供 .ui 文本，经 update_region_from_view 注入 content_slot） ============
@@ -594,6 +666,60 @@ pub struct AcDialog;
 #[huiyu_gui_macros::view_impl]
 impl AcDialog {}
 
+/// 片段：轮播
+#[view("ac/carousel.ui")]
+pub struct AcCarousel;
+#[huiyu_gui_macros::view_impl]
+impl AcCarousel {}
+
+/// 片段：表单
+#[view("ac/form.ui")]
+pub struct AcForm;
+#[huiyu_gui_macros::view_impl]
+impl AcForm {}
+
+/// 片段：嵌套滚动
+#[view("ac/nested_scrollview.ui")]
+pub struct AcNestedScrollview;
+#[huiyu_gui_macros::view_impl]
+impl AcNestedScrollview {}
+
+/// 片段：音视频
+#[view("ac/media.ui")]
+pub struct AcMedia;
+#[huiyu_gui_macros::view_impl]
+impl AcMedia {}
+
+/// 片段：动画
+#[view("ac/animation.ui")]
+pub struct AcAnimation;
+#[huiyu_gui_macros::view_impl]
+impl AcAnimation {}
+
+/// 片段：导航与步骤 API
+#[view("ac/nav_api.ui")]
+pub struct AcNavApi;
+#[huiyu_gui_macros::view_impl]
+impl AcNavApi {}
+
+/// 片段：菜单/工具/状态栏 API
+#[view("ac/chrome_api.ui")]
+pub struct AcChromeApi;
+#[huiyu_gui_macros::view_impl]
+impl AcChromeApi {}
+
+/// 片段：选择器/上传/树表 API
+#[view("ac/data_api.ui")]
+pub struct AcDataApi;
+#[huiyu_gui_macros::view_impl]
+impl AcDataApi {}
+
+/// 片段：专用对话框 API
+#[view("ac/dialog_api.ui")]
+pub struct AcDialogApi;
+#[huiyu_gui_macros::view_impl]
+impl AcDialogApi {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -607,6 +733,8 @@ mod tests {
             "ac/choice", "ac/select", "ac/slider", "ac/progress", "ac/image", "ac/code",
             "ac/badge", "ac/divider", "ac/collapse", "ac/list_tree", "ac/table", "ac/tab",
             "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
+            "ac/carousel", "ac/form", "ac/nested_scrollview", "ac/media", "ac/animation",
+            "ac/nav_api", "ac/chrome_api", "ac/data_api", "ac/dialog_api",
         ];
         for name in names {
             assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);

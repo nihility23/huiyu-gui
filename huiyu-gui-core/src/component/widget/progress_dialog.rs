@@ -8,6 +8,7 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::{Widget, OverlayEntry, OverlayRenderFn, OverlayClickFn};
 
 /// 进度对话框结构体
 /// 用于显示长时间运行操作的进度，包含进度条和状态信息
@@ -231,4 +232,61 @@ impl ProgressDialog {
             render.draw_shape(Shape::Text(ShapeAttr(percent_text, percent_draw_attr)));
         }
     }
+}
+
+impl ProgressDialog {
+    /// 创建 Overlay 条目
+    pub fn create_overlay_entry(&self, source_id: u64, window_width: f32, window_height: f32) -> OverlayEntry {
+        let bounds = (0.0, 0.0, window_width, window_height);
+        let width = self.width; let height = self.height;
+        let x = (window_width - width) / 2.0; let y = (window_height - height) / 2.0;
+        let title = self.title.clone();
+        let message = self.message.clone();
+        let percentage = self.get_percentage();
+        let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn huiyu_gui_graphics::render::Render| {
+            let mask_rect = Rectangle::new(0, 0, window_width as i32, window_height as i32);
+            let mask_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 180))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, mask_attr)));
+            let dialog_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let dialog_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(50, 50, 55))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, dialog_attr)));
+            let title_text = Text::new((x + 10.0) as i32, (y + 22.0) as i32, title.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
+            let title_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_attr)));
+            let msg_text = Text::new((x + 20.0) as i32, (y + 60.0) as i32, message.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let msg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
+            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_attr)));
+            // 进度条
+            let bar_x = x + 20.0; let bar_y = y + 90.0; let bar_w = width - 40.0; let bar_h = 20.0;
+            let bg_rect = Rectangle::new(bar_x as i32, bar_y as i32, bar_w as i32, bar_h as i32);
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(40, 40, 45))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
+            let fill_w = (bar_w * percentage / 100.0) as i32;
+            if fill_w > 0 {
+                let fill_rect = Rectangle::new(bar_x as i32, bar_y as i32, fill_w, bar_h as i32);
+                let fill_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(100, 150, 250))));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect, fill_attr)));
+            }
+        });
+        let click_fn: OverlayClickFn = Box::new(move |_mx: f32, _my: f32| -> bool {
+            // 模态遮罩：捕获窗口内全部点击（点击任意处关闭对话框）
+            true
+        });
+        OverlayEntry { source_id, render_fn, click_fn, bounds }
+    }
+}
+
+impl Widget for ProgressDialog {
+    fn render(&self, _render: &mut dyn huiyu_gui_graphics::render::Render) {
+        // ProgressDialog 通过 Overlay 层渲染
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
+    fn set_size(&mut self, width: f32, height: f32) { self.width = width; self.height = height; }
+    fn get_position(&self) -> (f32, f32) { (self.x, self.y) }
+    fn get_size(&self) -> (f32, f32) { (self.width, self.height) }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

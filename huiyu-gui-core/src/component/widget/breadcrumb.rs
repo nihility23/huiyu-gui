@@ -7,6 +7,7 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
 
 /// 面包屑导航项结构体
 /// 表示导航路径中的一个节点，包含显示文本和可选的链接地址
@@ -35,6 +36,10 @@ pub struct Breadcrumb {
     pub x: f32,
     /// 组件的y坐标位置
     pub y: f32,
+    /// 组件宽度
+    pub widget_width: f32,
+    /// 组件高度
+    pub widget_height: f32,
     /// 导航项列表
     items: Vec<BreadcrumbItem>,
     /// 导航项之间的分隔符（默认为"›"）
@@ -47,6 +52,8 @@ impl Breadcrumb {
     pub fn new(x: f32, y: f32) -> Self {
         Self {
             x, y,
+            widget_width: 400.0,
+            widget_height: 30.0,
             items: Vec::new(),
             separator: "›".to_string(),
         }
@@ -130,4 +137,31 @@ impl Breadcrumb {
             }
         }
     }
+}
+
+impl Widget for Breadcrumb {
+    fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        Breadcrumb::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.widget_width = width;
+        self.widget_height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.widget_width, self.widget_height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

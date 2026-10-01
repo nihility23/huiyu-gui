@@ -6,6 +6,7 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
 
 pub enum UploadStatus {
     Idle,
@@ -166,4 +167,31 @@ impl UploadComponent {
             render.draw_shape(Shape::Text(ShapeAttr(error_text_obj, error_text_draw_attr)));
         }
     }
+}
+
+impl Widget for UploadComponent {
+    fn render(&self, render: &mut dyn Render) {
+        UploadComponent::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

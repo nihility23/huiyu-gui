@@ -401,6 +401,54 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
+    pub fn show_file_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_file_dialog_id() {
+                reg.show_file_dialog(id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 显示 MessageBox（注册 Overlay 模态浮层）。
+    pub fn show_message_box_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_message_box_id() {
+                reg.show_message_box(id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 显示 ProgressDialog（注册 Overlay 模态浮层）。
+    pub fn show_progress_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_progress_dialog_id() {
+                reg.show_progress_dialog(id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 显示 AnimalDialog（注册 Overlay 模态浮层）。
+    pub fn show_animal_dialog_by_ui_name(_ui_name: &str) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_animal_dialog_id() {
+                reg.show_animal_dialog(id);
+            }
+        }
+    }
+
     /// 获取指定 view 中 Canvas 组件的可变引用，执行绘制操作并标记脏。
     /// 先查主注册表；找不到则回退到 ScrollView 内部缓存
     /// （update_region 片段创建的 Canvas 位于插槽 ScrollView 内部，不进主注册表）。
