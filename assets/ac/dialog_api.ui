@@ -1,0 +1,21 @@
+# 片段：专用对话框（已集成为 DSL 组件，Overlay 模态渲染）
+# 4 个对话框浮层定义在 shell 根部 all_components.ui，由下方按钮触发；点击对话框任意处关闭。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "FileDialog / MessageBox / ProgressDialog / AnimalDialog" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "专用对话框组件，Overlay 模态渲染。浮层声明在 shell 根部，由下方按钮触发，点击任意处关闭。" font-size: 14px color: #e6a23c width: match_parent height: 40px }
+
+    HLayout { width: match_parent height: wrap_content space: 12px
+        Button { text: "打开文件对话框" width: 160px height: 38px @click: "show_file_dlg" }
+        Button { text: "消息框" width: 110px height: 38px @click: "show_msg_box" }
+    }
+    HLayout { width: match_parent height: wrap_content space: 12px
+        Button { text: "进度框" width: 110px height: 38px @click: "show_progress_dlg" }
+        Button { text: "动物选择框" width: 130px height: 38px background-color: #409eff color: #ffffff @click: "show_animal_dlg" }
+    }
+
+    Label { text: "已支持 DSL 声明：FileDialog(mode/title/filters) / MessageBox(title/message/type) / ProgressDialog(title/message/min/max) / AnimalDialog + AnimalOption(name/icon/description)。" font-size: 13px color: #909399 width: match_parent height: 44px }
+}

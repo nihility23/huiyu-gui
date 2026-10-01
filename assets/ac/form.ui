@@ -1,0 +1,42 @@
+# 片段：表单 Form（Form/FormItem + 校验规则 + 提交/重置按钮）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Form 表单" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Form {
+        width: 420px
+        height: wrap_content
+        label-width: 90px
+        space: 8px
+        FormItem {
+            label: "姓名"
+            prop: "name"
+            required: true
+            Input { width: match_parent height: 36px placeholder: "请输入姓名" }
+        }
+        FormItem {
+            label: "邮箱"
+            prop: "email"
+            type: "email"
+            Input { width: match_parent height: 36px placeholder: "请输入邮箱" }
+        }
+        FormItem {
+            label: "年龄"
+            prop: "age"
+            type: "number"
+            min: 0
+            max: 150
+            message: "年龄需在 0~150 之间"
+            Input { width: match_parent height: 36px placeholder: "0-150" }
+        }
+    }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Button { text: "提交" width: 100px height: 36px background-color: #409eff color: #ffffff @click: "on_form_submit" }
+        Button { text: "重置" width: 100px height: 36px @click: "on_form_reset" }
+    }
+}

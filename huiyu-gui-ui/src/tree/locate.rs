@@ -19,7 +19,7 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
 
 /// 鍒ゆ柇缁勪欢鏄惁涓烘诞鍔ㄧ粍浠讹紙涓嶅弬涓庡竷灞€璁＄畻锛屽彧鍦?Overlay 灞傚畾浣嶅睍绀猴級
 fn is_floating_component(tag: &str) -> bool {
-    matches!(tag, "Popup" | "Dialog")
+    matches!(tag, "Popup" | "Dialog" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
 }
 
 #[derive(Debug, Clone, Default)]

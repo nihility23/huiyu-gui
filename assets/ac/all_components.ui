@@ -135,4 +135,45 @@ VLayout {
         @cancel: "on_dialog_cancel"
         @close: "on_dialog_close"
     }
+
+    # ===== 专用对话框（Overlay 层渲染，供「专用对话框」页按钮触发，点击任意处关闭）=====
+    FileDialog {
+        x: 0
+        y: 0
+        width: 480
+        height: 360
+        title: "选择文件"
+        mode: "open"
+        filters: "*.txt,*.png,*.jpg"
+    }
+    MessageBox {
+        x: 0
+        y: 0
+        width: 400
+        height: 200
+        title: "提示"
+        message: "操作成功完成！"
+        type: "success"
+    }
+    ProgressDialog {
+        x: 0
+        y: 0
+        width: 420
+        height: 180
+        title: "处理中"
+        message: "请稍候..."
+        min: 0
+        max: 100
+        progress: 45
+    }
+    AnimalDialog {
+        x: 0
+        y: 0
+        width: 420
+        height: 360
+        title: "选择动物"
+        AnimalOption { name: "猫" icon: "C" description: "可爱的家猫" }
+        AnimalOption { name: "狗" icon: "D" description: "忠诚的伙伴" }
+        AnimalOption { name: "鸟" icon: "B" description: "会飞的小鸟" }
+    }
 }

@@ -1,0 +1,29 @@
+# 片段：嵌套滚动 ScrollView（演示独立滚动容器）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "ScrollView 滚动容器" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "下方为定高 280px 的 ScrollView，内容超出时可滚动：" font-size: 14px color: #606266 width: match_parent height: 24px }
+    ScrollView {
+        width: match_parent
+        height: 280px
+        space: 8px
+        border-width: 1px
+        border-color: #e4e7ed
+        border-radius: 6px
+        Label { text: "—— 内容区域 ——" font-size: 14px color: #909399 width: match_parent height: 28px h-align: center }
+        Label { text: "第 1 行：ScrollView 将超出视口的内容滚动显示" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 2 行：支持滚轮、拖拽滚动条交互" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 3 行：内部可嵌套任意组件" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Button { text: "第 4 行：按钮" width: match_parent height: 34px }
+        Label { text: "第 5 行：继续更多内容..." font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 6 行：内容超出 280px 视口高度" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 7 行：右侧自动出现外挂滚动条" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 8 行：输入框同样可以在内部使用" font-size: 14px color: #303133 width: match_parent height: 32px }
+        Input { width: match_parent height: 36px placeholder: "内部输入框示例" }
+        Label { text: "第 9 行：接近底部了..." font-size: 14px color: #303133 width: match_parent height: 32px }
+        Label { text: "第 10 行：最后一行内容" font-size: 14px color: #303133 width: match_parent height: 32px }
+    }
+}

@@ -1,0 +1,36 @@
+# 片段：动画 SpriteAnimation / PropertyAnimation / FrameAnimation
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Animation 动画" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "SpriteAnimation 精灵动画（占位色块逐帧变化）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    SpriteAnimation {
+        width: 120px
+        height: 120px
+        columns: 4
+        rows: 3
+        total-frames: 12
+        fps: 12
+        loop: true
+        auto-play: true
+    }
+    Label { text: "PropertyAnimation 属性动画（按钮水平往复位移）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Button { id: "anim_btn" text: "被动画" width: 80px height: 34px }
+    PropertyAnimation {
+        target: "anim_btn"
+        property: "x"
+        from: 30
+        to: 250
+        duration: 1000
+        easing: "ease-in-out"
+        loop: true
+        auto-start: true
+    }
+    Label { text: "FrameAnimation 帧动画（每帧驱动计数）: {{frame_count}}" font-size: 15px color: #606266 width: match_parent height: 26px }
+    FrameAnimation {
+        running: true
+        @triggered: "on_frame_tick"
+    }
+}

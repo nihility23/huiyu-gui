@@ -6,6 +6,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color_style::ColorStyle;
+use crate::component::widget::widget_trait::Widget;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum StepStatus {
@@ -195,4 +196,31 @@ impl Steps {
             }
         }
     }
+}
+
+impl Widget for Steps {
+    fn render(&self, render: &mut dyn Render) {
+        Steps::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

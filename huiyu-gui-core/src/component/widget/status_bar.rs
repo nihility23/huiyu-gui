@@ -3,6 +3,7 @@
 //! 提供窗口底部状态栏组件，支持多面板布局、对齐方式和临时消息显示。
 
 use crate::component::widget::common::Alignment;
+use crate::component::widget::widget_trait::Widget;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -160,4 +161,31 @@ impl StatusBar {
             x_offset += panel.width;
         }
     }
+}
+
+impl Widget for StatusBar {
+    fn render(&self, render: &mut dyn Render) {
+        StatusBar::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
