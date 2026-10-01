@@ -104,8 +104,8 @@ impl AcTableData {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 23 页）
-const PAGES: [&str; 23] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 24 页）
+const PAGES: [&str; 24] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -127,6 +127,7 @@ const PAGES: [&str; 23] = [
     "ac/date",
     "ac/tooltip",
     "ac/canvas",
+    "ac/chart",
     "ac/grid",
     "ac/dialog",
 ];
@@ -159,7 +160,7 @@ impl AllComponents {
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
 
-        // 分类项顺序 == PAGES 顺序（共 23 页）
+        // 分类项顺序 == PAGES 顺序（共 24 页）
         for title in [
             "总览 Overview",
             "按钮 Button",
@@ -182,6 +183,7 @@ impl AllComponents {
             "日期/日历 DatePicker",
             "文字提示 Tooltip",
             "画布 Canvas",
+            "图表 Chart",
             "网格布局 GridLayout",
             "弹窗与通知 Dialog/Popup",
         ] {
@@ -473,6 +475,12 @@ pub struct AcCanvas;
 #[huiyu_gui_macros::view_impl]
 impl AcCanvas {}
 
+/// 片段：图表
+#[view("ac/chart.ui")]
+pub struct AcChart;
+#[huiyu_gui_macros::view_impl]
+impl AcChart {}
+
 /// AcCanvas 片段的绘制逻辑：片段 View 实例不驻留（update_region 仅取 UI 文本），
 /// 故重绘由宿主触发（on_update / 按钮回调），具体绘制实现全部写在这里，
 /// 按 canvas.id 分发到各自的示例函数。
@@ -597,7 +605,7 @@ mod tests {
             "ac/overview", "ac/button", "ac/label", "ac/link", "ac/input", "ac/textarea",
             "ac/choice", "ac/select", "ac/slider", "ac/progress", "ac/image", "ac/code",
             "ac/badge", "ac/divider", "ac/collapse", "ac/list_tree", "ac/table", "ac/tab",
-            "ac/date", "ac/tooltip", "ac/canvas", "ac/grid", "ac/dialog",
+            "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
         ];
         for name in names {
             assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);

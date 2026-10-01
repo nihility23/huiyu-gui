@@ -7,6 +7,7 @@ pub mod button;
 pub mod link;
 pub mod form;
 pub mod canvas;
+pub mod chart;
 pub mod label;
 pub mod input;
 pub mod check_box;
