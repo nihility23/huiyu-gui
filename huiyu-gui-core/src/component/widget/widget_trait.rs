@@ -552,7 +552,7 @@ impl WidgetRegistry {
             return Some(t.text.clone());
         }
         if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-            return Some(s.get_selected_value().unwrap_or_default().to_string());
+            return Some(s.get_selected_value_string());
         }
         if let Some(c) = w.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
             return Some(if c.checked { "true".to_string() } else { String::new() });
@@ -1425,6 +1425,13 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
                         }
+                        // 多选：选项切换后下拉保持展开，派发 @change 并以新快照重注册 Overlay 刷新高亮
+                        if let Some(cv) = select.take_pending_change() {
+                            events.push(Event::new(EventType::Change, hit_source_id).with_value(cv));
+                            if select.is_expanded {
+                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(hit_source_id)));
+                            }
+                        }
                         // Select 仍在展开状态时无需重新注册 overlay
                         // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
                     }
@@ -1535,6 +1542,13 @@ impl WidgetRegistry {
                             self.select_just_collapsed = true;
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
+                            }
+                        }
+                        // 多选：选项切换（此路径通常不发生，防御性处理）
+                        if let Some(cv) = select.take_pending_change() {
+                            events.push(Event::new(EventType::Change, select_id).with_value(cv));
+                            if select.is_expanded {
+                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id)));
                             }
                         }
                     }
@@ -1750,6 +1764,14 @@ impl WidgetRegistry {
                                 // Select 展开，注册 Overlay
                                 let overlay = select.create_overlay_entry(*id);
                                 overlay_actions.push(OverlayAction::Register(overlay));
+                            }
+                            // 多选：选项切换后保持展开，派发 @change 并重注册 Overlay 刷新高亮
+                            if let Some(cv) = select.take_pending_change() {
+                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                if select.is_expanded {
+                                    let overlay = select.create_overlay_entry(*id);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
                             }
                         }
                         if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -2885,16 +2907,24 @@ impl WidgetRegistry {
                                     .or(select.filtered_indices.first().copied());
                                 if let Some(orig_idx) = target_idx {
                                     if select.filtered_indices.contains(&orig_idx) {
-                                        let old_index = select.selected_index;
-                                        select.selected_index = orig_idx;
-                                        select.is_expanded = false;
-                                        select.reset_filter_state();
-                                        self.select_just_collapsed = true;
-                                        if old_index != orig_idx {
-                                            events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                        if select.is_multiple {
+                                            // 多选：切换该项并保持展开
+                                            select.toggle_option(orig_idx);
+                                            if let Some(cv) = select.take_pending_change() {
+                                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                            }
+                                        } else {
+                                            let old_index = select.selected_index;
+                                            select.selected_index = orig_idx;
+                                            select.is_expanded = false;
+                                            select.reset_filter_state();
+                                            self.select_just_collapsed = true;
+                                            if old_index != orig_idx {
+                                                events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                            }
                                         }
                                     }
-                                } else {
+                                } else if !select.is_multiple {
                                     // 没有匹配选项，收起
                                     select.is_expanded = false;
                                     select.reset_filter_state();
@@ -3023,7 +3053,14 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
                         events.push(Event::new(EventType::Input, *id));
+                        // 内部 Table Enter 提交：以对应 Table 的 template_id 发出 @change
+                        for (tid, row, field, value) in scroll.take_inner_table_commits() {
+                            events.push(Event::new(EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
                     }
                 }
                 // Table: 编辑模式下的键盘处理
@@ -3202,6 +3239,18 @@ impl WidgetRegistry {
                     if tab.handle_content_dbclick(x, y) {
                         self.dirty_widgets.insert(*id);
                         self.needs_full_render = true;
+                    }
+                }
+                // ScrollView: 将双击转发到内容插槽内的可编辑 Table
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_mouse_dbclick(x, y) {
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                        for (tid, row, field, value) in scroll.take_inner_table_commits() {
+                            events.push(Event::new(EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
                     }
                 }
             }
@@ -3646,6 +3695,68 @@ impl WidgetRegistry {
             }
         }
         false
+    }
+
+    /// 应用某 Select 的多选选中索引集合（重建恢复用）。
+    pub fn set_select_selected_indices(&mut self, widget_id: u64, indices: Vec<usize>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_multiple {
+                        select.set_selected_indices(indices);
+                        self.dirty_widgets.insert(widget_id);
+                        return true;
+                    }
+                }
+            }
+        }
+        // 顶层 widgets 找不到：下钻 ScrollView 内部缓存（内部 Select 不注册到顶层）
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                                if select.is_multiple {
+                                    select.set_selected_indices(indices);
+                                    self.needs_full_render = true;
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 收集所有多选 Select 当前选中的原始索引集合（顶层与 ScrollView 内部），供重建后恢复。
+    pub fn get_all_select_multi_states(&self) -> Vec<(u64, Vec<usize>)> {
+        let mut out = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_multiple && !select.selected_set.is_empty() {
+                        out.push((*id, select.selected_set.clone()));
+                    }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(select) = iw.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                if select.is_multiple && !select.selected_set.is_empty() {
+                                    out.push((iid, select.selected_set.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn get_all_select_states(&self) -> Vec<(u64, usize)> {
@@ -5402,8 +5513,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 select.border_radius = border_radius;
             }
-            if let Some(filterable) = get_attr_bool(component, "filterable") {
+            if let Some(filterable) = get_attr_bool(component, "filterable")
+                .or_else(|| get_attr_bool(component, "searchable")) {
                 select.is_filterable = filterable;
+            }
+            if let Some(multiple) = get_attr_bool(component, "multiple") {
+                select.is_multiple = multiple;
             }
 
             if !component.hover_attributes.is_empty() {

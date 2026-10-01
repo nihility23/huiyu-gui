@@ -10,3 +10,4 @@
 pub mod examples;
 pub mod course_home;
 pub mod all_components;
+pub mod exam;

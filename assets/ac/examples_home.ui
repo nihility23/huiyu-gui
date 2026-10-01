@@ -124,6 +124,30 @@ Window {
                     :hover { color: #409EFF; background-color: #ecf5ff; }
                     @click: "goto_all_components"
                 }
+                Button {
+                    text: "体检医生"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_exam_home"
+                }
+                Button {
+                    text: "体检导检"
+                    width: 100px
+                    height: 36px
+                    font-size: 14px
+                    color: #606266
+                    background-color: #ffffff
+                    border-width: 0
+                    border-radius: 6px
+                    :hover { color: #409EFF; background-color: #ecf5ff; }
+                    @click: "goto_exam_guide_home"
+                }
             }
         }
         Divider {

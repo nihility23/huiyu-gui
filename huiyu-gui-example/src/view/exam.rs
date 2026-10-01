@@ -1,0 +1,241 @@
+//! 健康体检系统示例
+//!
+//! 基于 DSL `.ui` 文件搭建的多页面体检系统，包含两类角色工作台：
+//!
+//! 医生（张明）：
+//! - `exam/exam_home`          : 医生首页（Window 根，统计卡 + 排队人员网格）
+//! - `exam/exam_appointment`   : 预约周视图
+//! - `exam/exam_appointment_list` : 预约列表表格
+//! - `exam/exam_schedule`      : 我的排班
+//! - `exam/exam_report`        : 报告列表
+//! - `exam/exam_settings`      : 设置（个人信息）
+//!
+//! 导检员（王丽）：
+//! - `exam/exam_guide_home`    : 导检员首页（Window 根，各科室排队柱状图）
+//! - `exam/exam_personnel`     : 人员今日预约
+//! - `exam/exam_department`    : 科室排队情况 + 调度弹窗
+//!
+//! 导航约定：两个首页（`exam_home` / `exam_guide_home`）根为 `Window`，
+//! 通过 `navigate_to_view_in_place` 复用当前窗口返回；其余页面根为 `VLayout`，
+//! 通过 `navigate_to_view` 在当前窗口内原地替换内容。
+
+use tracing::debug;
+use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::component::widget::common::MessageType;
+use huiyu_gui_macros::view;
+
+/// 导航到指定视图（目标为 VLayout 根时在当前窗口内原地替换）
+fn nav(ui_name: &str) {
+    debug!("navigate to exam view: {}", ui_name);
+    Application::get_instance().navigate_to_view(ui_name);
+}
+
+/// 返回首页（目标为 Window 根，复用当前窗口不新建窗口）
+fn nav_home(ui_name: &str) {
+    debug!("navigate in place to exam home: {}", ui_name);
+    Application::get_instance().navigate_to_view_in_place(ui_name);
+}
+
+// ===================== 医生端 =====================
+
+/// 医生首页
+#[view("exam/exam_home.ui")]
+pub struct ExamHome;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamHome {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback]
+    pub async fn fill_report(&mut self) {
+        debug!("exam home: fill report");
+        Application::notification("填写报告", "已打开报告填写页", MessageType::Info, 2000);
+    }
+    #[callback]
+    pub async fn call_number(&mut self) {
+        debug!("exam home: call number");
+        Application::notification("叫号", "已呼叫当前排队人员", MessageType::Success, 2000);
+    }
+}
+
+/// 预约周视图
+#[view("exam/exam_appointment.ui")]
+pub struct ExamAppointment;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamAppointment {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_appointment_list(&mut self) { nav("exam/exam_appointment_list"); }
+    #[callback] pub async fn switch_day(&mut self) { debug!("appointment: switch to day view"); }
+    #[callback] pub async fn switch_week(&mut self) { debug!("appointment: switch to week view"); }
+    #[callback] pub async fn prev_week(&mut self) { debug!("appointment: previous week"); }
+    #[callback] pub async fn next_week(&mut self) { debug!("appointment: next week"); }
+}
+
+/// 预约列表表格
+#[view("exam/exam_appointment_list.ui")]
+pub struct ExamAppointmentList;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamAppointmentList {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+}
+
+/// 我的排班
+#[view("exam/exam_schedule.ui")]
+pub struct ExamSchedule;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamSchedule {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+}
+
+/// 报告列表
+#[view("exam/exam_report.ui")]
+pub struct ExamReport;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamReport {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn filter_all(&mut self) { debug!("report: filter all"); }
+    #[callback] pub async fn filter_done(&mut self) { debug!("report: filter done"); }
+    #[callback] pub async fn filter_undone(&mut self) { debug!("report: filter undone"); }
+    #[callback]
+    pub async fn view_report(&mut self) {
+        debug!("report: view detail");
+        Application::notification("查看报告", "已打开体检报告详情", MessageType::Info, 2000);
+    }
+}
+
+/// 设置（个人信息）
+#[view("exam/exam_settings.ui")]
+pub struct ExamSettings;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamSettings {
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_password(&mut self) { debug!("settings: change password"); }
+    #[callback] pub async fn goto_logout(&mut self) { debug!("settings: logout"); }
+    #[callback]
+    pub async fn save_profile(&mut self) {
+        debug!("settings: save profile");
+        Application::notification("个人信息", "保存成功", MessageType::Success, 2000);
+    }
+}
+
+// ===================== 导检员端 =====================
+
+/// 导检员首页（柱状图）
+#[view("exam/exam_guide_home.ui")]
+pub struct ExamGuideHome;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamGuideHome {
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+}
+
+/// 人员今日预约
+#[view("exam/exam_personnel.ui")]
+pub struct ExamPersonnel;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamPersonnel {
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn dispatch(&mut self) { debug!("personnel: dispatch"); }
+    #[callback]
+    pub async fn start_exam(&mut self) {
+        debug!("personnel: start exam");
+        Application::notification("开始体检", "已通知人员开始体检", MessageType::Success, 2000);
+    }
+    #[callback] pub async fn in_exam(&mut self) { debug!("personnel: exam in progress"); }
+    #[callback]
+    pub async fn confirm_done(&mut self) {
+        debug!("personnel: confirm done");
+        Application::notification("确认完成", "该人员体检已完成", MessageType::Success, 2000);
+    }
+}
+
+/// 科室排队情况 + 调度弹窗
+#[view("exam/exam_department.ui")]
+pub struct ExamDepartment;
+
+#[huiyu_gui_macros::view_impl]
+impl ExamDepartment {
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback]
+    pub async fn confirm_dispatch(&mut self) {
+        debug!("department: confirm dispatch");
+        Application::notification("调度", "已将人员调往外科", MessageType::Success, 2000);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+
+    #[test]
+    fn exam_views_are_registered() {
+        for name in [
+            "exam/exam_home",
+            "exam/exam_appointment",
+            "exam/exam_appointment_list",
+            "exam/exam_schedule",
+            "exam/exam_report",
+            "exam/exam_settings",
+            "exam/exam_guide_home",
+            "exam/exam_personnel",
+            "exam/exam_department",
+        ] {
+            let v = WidgetFactory::create_view(name)
+                .unwrap_or_else(|| panic!("view '{}' not registered", name));
+            assert!(!v.get_ui_content().trim().is_empty(), "view '{}' empty content", name);
+        }
+    }
+
+    #[test]
+    fn exam_home_and_guide_are_window_roots() {
+        // 首页根为 Window，可独立启动；其余页面根为 VLayout，原地替换。
+        assert!(WidgetFactory::check_ui_is_window_root("exam/exam_home"));
+        assert!(WidgetFactory::check_ui_is_window_root("exam/exam_guide_home"));
+        assert!(!WidgetFactory::check_ui_is_window_root("exam/exam_appointment"));
+        assert!(!WidgetFactory::check_ui_is_window_root("exam/exam_department"));
+    }
+}

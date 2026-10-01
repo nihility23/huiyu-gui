@@ -962,6 +962,7 @@ impl WidgetFactory {
             widget_registry.set_window_size(win_w, win_h);
             
             let select_states = widget_registry.get_all_select_states();
+            let select_multi_states = widget_registry.get_all_select_multi_states();
             let select_options = widget_registry.get_all_select_options();
             // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
@@ -988,6 +989,13 @@ impl WidgetFactory {
             for (widget_id, options) in select_options {
                 if widget_registry.set_select_options(widget_id, options) {
                     tracing::debug!("Restored select options for widget id={}", widget_id);
+                }
+            }
+
+            // 恢复多选 Select 的选中索引集合（需在 options 回填之后，索引才有意义）
+            for (widget_id, indices) in select_multi_states {
+                if widget_registry.set_select_selected_indices(widget_id, indices) {
+                    tracing::debug!("Restored multi-select widget {} selected indices", widget_id);
                 }
             }
 

@@ -6,5 +6,8 @@ VLayout {
     padding: 28px
     Label { text: "Select 下拉选择" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Select { width: 240px height: 40px font-size: 15px placeholder: "请选择" options: {{options}} @change: "on_select_change" }
+    Select { width: 240px height: 40px font-size: 15px placeholder: "可搜索" searchable: true options: {{options}} @change: "on_select_change" }
+    Select { width: 240px height: 40px font-size: 15px placeholder: "可多选" multiple: true options: {{options}} @change: "on_select_change" }
+    Select { width: 240px height: 40px font-size: 15px placeholder: "搜索+多选" searchable: true multiple: true options: {{options}} @change: "on_select_change" }
     Select { width: 240px height: 40px font-size: 15px placeholder: "禁用" disabled: true options: {{options}} }
 }

@@ -10,6 +10,7 @@ VLayout {
         height: 260px
         data: {{table_data}}
         border-width: 1
+        editable: true
         border-color: #e4e7ed
         Column { field: "name" title: "姓名" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }

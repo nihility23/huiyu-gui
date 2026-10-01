@@ -1062,6 +1062,13 @@ impl ScrollView {
                         } else {
                             self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
                         }
+                        // 多选：选项切换后保持展开，冒泡 @change（Overlay 已在上一步重注册）
+                        if let Some(cv) = select.take_pending_change() {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                    .with_value(cv),
+                            );
+                        }
                         return Some(String::new());
                     }
                 }
@@ -1526,6 +1533,60 @@ impl ScrollView {
         any_released
     }
 
+    /// 处理内容区域双击：转发给命中的可编辑 Table（进入编辑 / 提交上一编辑）。
+    /// 内部 Table 不进 registry 顶层 widgets，顶层 handle_mouse_dbclick 遍历不到，
+    /// 必须由 ScrollView 冒泡转发——否则 ScrollView 内的表格双击无法进入编辑态。
+    pub fn handle_mouse_dbclick(&mut self, mx: f32, my: f32) -> bool {
+        if !self.is_inside(mx, my) {
+            return false;
+        }
+        self.ensure_content_widgets();
+        self.prepare_layout();
+        // c.x/c.y 为内容空间坐标，屏幕 my 需 +scroll_offset 折算为内容 y 才能命中
+        let adjusted_y = my + self.scroll_offset;
+        let matched: Option<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().find(|c| {
+                c.tag == "Table"
+                    && mx >= c.x && mx <= c.x + c.width
+                    && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+            }).map(|c| c.widget.clone())
+        };
+        if let Some(widget_ptr) = matched {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.handle_mouse_dbclick(mx, adjusted_y);
+                    self.mark_child_dirty(&widget_ptr);
+                    self.needs_full_redraw.set(true);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 取出内部 Table 最近一次提交编辑的记录 (table_template_id, row, field, value)，
+    /// 供 registry 以对应 Table 的 component.id 发出 @change（与 TabControl 同模式）。
+    pub fn take_inner_table_commits(&mut self) -> Vec<(u64, usize, String, String)> {
+        let mut out = Vec::new();
+        let tables: Vec<(u64, WidgetPtr)> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table")
+                .map(|c| (c.template_id, c.widget.clone()))
+                .collect()
+        };
+        for (tid, wp) in tables {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if let Some((row, field, value)) = table.take_last_committed() {
+                        out.push((tid, row, field, value));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// 设置内部缓存子组件的属性并登记局部重绘
     /// 供 registry.set_widget_attr 兜底：{{}} 绑定推送到 ScrollView 内部组件时使用。
     /// 除一级缓存组件外，还穿透 Badge 查找其内部持有的子组件（二级）。
@@ -1588,6 +1649,21 @@ impl ScrollView {
                 }
             }
         }
+        // 内部 Table 编辑态：把字符喂给正在编辑的单元格（Table 编辑不占用 focused_child）
+        let tables: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
+        };
+        for wp in tables {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() && table.handle_edit_char(c) {
+                        self.mark_child_dirty(&wp);
+                        return true;
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -1612,6 +1688,22 @@ impl ScrollView {
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
                         if textarea.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
+                    }
+                }
+            }
+        }
+        // 内部 Table 编辑态：Enter 提交 / Esc 取消 / Backspace·Delete 编辑单元格文本
+        let tables: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
+        };
+        for wp in tables {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() && table.handle_edit_key(key) {
+                        self.mark_child_dirty(&wp);
+                        self.needs_full_redraw.set(true);
+                        return true;
                     }
                 }
             }
@@ -1657,6 +1749,24 @@ impl ScrollView {
                     if textarea.is_focused && !textarea.is_readonly {
                         textarea.commit_ime_text(text);
                         self.mark_child_dirty(wp);
+                        return true;
+                    }
+                }
+            }
+        }
+        // 内部 Table 编辑态：把 IME 提交的文本逐字符喂给正在编辑的单元格
+        let tables: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
+        };
+        for wp in tables {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_editing() {
+                        for ch in text.chars() {
+                            table.handle_edit_char(ch);
+                        }
+                        self.mark_child_dirty(&wp);
                         return true;
                     }
                 }
