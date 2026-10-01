@@ -5,6 +5,7 @@ use crate::basic_shape::ellipse::{Ellipse, EllipseA};
 use crate::basic_shape::image_data::ImageData;
 use crate::basic_shape::line::Line;
 use crate::basic_shape::polygon::Polygon;
+use crate::basic_shape::polyline::Polyline;
 use crate::basic_shape::rectangle::Rectangle;
 use crate::basic_shape::sector::Sector;
 use crate::basic_shape::triangle::Triangle;
@@ -21,6 +22,7 @@ pub enum Shape{
     Triangle(ShapeAttr<Triangle>),
     Circle(ShapeAttr<Circle>),
     Polygon(ShapeAttr<Polygon>),
+    Polyline(ShapeAttr<Polyline>),
     Sector(ShapeAttr<Sector>),
     Text(ShapeAttr<Text>),
     Image(ImageData),
@@ -38,6 +40,7 @@ impl Shape {
             Shape::Triangle(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Triangle(attr) }
             Shape::Circle(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Circle(attr) }
             Shape::Polygon(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Polygon(attr) }
+            Shape::Polyline(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Polyline(attr) }
             Shape::Sector(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Sector(attr) }
             Shape::Text(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Text(attr) }
             Shape::Image(mut img) => { img.clip = Some(clip); Shape::Image(img) }
@@ -70,6 +73,12 @@ impl Shape {
             Shape::Polygon(mut a) => {
                 for p in a.0.points.iter_mut() { p.x += ix; p.y += iy; }
                 Shape::Polygon(a)
+            }
+            Shape::Polyline(mut a) => {
+                for sub in a.0.subpaths.iter_mut() {
+                    for p in sub.iter_mut() { p.x += ix; p.y += iy; }
+                }
+                Shape::Polyline(a)
             }
             Shape::Sector(mut a) => { a.0.center.x += ix; a.0.center.y += iy; Shape::Sector(a) }
             Shape::Text(mut a) => { a.0.x += ix; a.0.y += iy; Shape::Text(a) }

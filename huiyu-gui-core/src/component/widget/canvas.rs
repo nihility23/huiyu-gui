@@ -8,6 +8,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::polyline::Polyline;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_ui::style::color::Color;
@@ -132,6 +133,46 @@ impl Canvas {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         self.shapes.push(Shape::Text(
             huiyu_gui_graphics::shape::ShapeAttr(text_shape, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制折线路径：将一组依次连接的点作为单个 Shape 提交，一次 stroke 完成整条折线。
+    /// 相比逐段调用 `draw_line`，避免每段各自的 PathBuilder 构建、pixmap 写锁获取与脏区登记，
+    /// 显著降低折线图、坐标轴、连续轮廓等大量线段的绘制开销。
+    ///
+    /// - `points`：依次连接的顶点序列（至少 2 点，少于 2 点不产生任何绘制）。
+    /// - `color` / `width`：整条折线统一的描边颜色与线宽。
+    pub fn draw_path(&mut self, points: &[Point], color: Color, width: f32) {
+        if points.len() < 2 {
+            return;
+        }
+        self.mark_paint_origin();
+        let draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Polyline(
+            huiyu_gui_graphics::shape::ShapeAttr(Polyline::from_points(points.to_vec()), draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制多条折线/线段：每个子序列是一条独立折线，全部合并为单个 Shape 一次 stroke 完成。
+    /// 适合网格线、刻度线等由多条互不相连线段组成的场景。
+    /// 不足 2 点的子序列会被自动忽略；若全部无效则不产生任何绘制。
+    pub fn draw_paths(&mut self, subpaths: &[&[Point]], color: Color, width: f32) {
+        let subpaths: Vec<Vec<Point>> = subpaths
+            .iter()
+            .filter(|s| s.len() >= 2)
+            .map(|s| s.to_vec())
+            .collect();
+        if subpaths.is_empty() {
+            return;
+        }
+        self.mark_paint_origin();
+        let draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Polyline(
+            huiyu_gui_graphics::shape::ShapeAttr(Polyline::new(subpaths), draw_attr)
         ));
         self.dirty = true;
     }
