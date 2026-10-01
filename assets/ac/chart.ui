@@ -5,7 +5,7 @@ VLayout {
     space: 14px
     padding: 28px
     Label { text: "Chart 图表组件（数据驱动 · 自包含渲染）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "只需声明 categories / values / values2 / points / colors 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line 七种类型。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "只需声明 categories / values / values2 / points / colors 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line 七种类型。可用 show-value 开关数值显示，value-position(outside/inside) 配置数值位置（柱体上面/柱体里面）。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
 
     Label { text: "1. 柱状图 bar 与 条形统计图 hbar" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     HLayout {
@@ -15,6 +15,8 @@ VLayout {
             title: "季度销售额"
             categories: "一季度,二季度,三季度,四季度"
             values: "120,200,150,230"
+            show-value: true
+            value-position: "outside"
             width: 430px
             height: 260px
         }
@@ -23,6 +25,33 @@ VLayout {
             title: "编程语言热度"
             categories: "Java,Rust,Go,Python,C++"
             values: "85,72,64,90,58"
+            show-value: true
+            value-position: "outside"
+            width: 430px
+            height: 260px
+        }
+    }
+
+    Label { text: "1b. 数值位置：柱体里面 value-position: inside" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 16px
+        Chart {
+            type: "bar"
+            title: "季度销售额（柱内）"
+            categories: "一季度,二季度,三季度,四季度"
+            values: "120,200,150,230"
+            show-value: true
+            value-position: "inside"
+            width: 430px
+            height: 260px
+        }
+        Chart {
+            type: "hbar"
+            title: "编程语言热度（条内）"
+            categories: "Java,Rust,Go,Python,C++"
+            values: "85,72,64,90,58"
+            show-value: true
+            value-position: "inside"
             width: 430px
             height: 260px
         }
@@ -54,6 +83,8 @@ VLayout {
             title: "内容消费占比"
             categories: "短视频,长视频,直播,游戏,其他"
             values: "35,25,18,15,7"
+            show-value: true
+            value-position: "inside"
             width: 430px
             height: 280px
         }
@@ -65,6 +96,7 @@ VLayout {
         title: "投入-产出样本分布"
         points: "5,12;8,24;11,18;14,32;17,28;20,45;23,38;26,52;30,44;35,60;40,55;12,15;18,36;28,49"
         series-name: "样本点"
+        show-value: false
         width: 876px
         height: 260px
     }

@@ -3,6 +3,9 @@
 //! 雷达图(radar)、饼图(pie)、散点图(scatter)与柱线叠加图(bar-line)。
 //! 数据经 DSL 字符串属性（categories/values/values2/points/colors）声明，
 //! render 内部完成比例换算与全部绘制，无需宿主代码参与（自包含渲染，仿 Progress）。
+//! 各类型均可经 `show-value` 开关显示实际数值，并经 `value-position`
+//! （outside/inside）配置数值标签位置：柱状/条形可置于柱体上面或柱体里面，
+//! 其余图表在数据标记旁显示数值。
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::circle::Circle;
@@ -49,6 +52,25 @@ impl ChartType {
             "scatter" | "dot" => ChartType::Scatter,
             "bar-line" | "barline" | "overlay" => ChartType::BarLine,
             _ => ChartType::Bar,
+        }
+    }
+}
+
+/// 数值标签位置（相对数据标记，`value-position` 属性驱动）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ValuePosition {
+    /// 标记外侧：柱顶上方 / 条形右端外 / 数据点上方
+    Outside,
+    /// 标记内侧：柱体内部顶端 / 条形内部右端（以对比色绘制，空间不足时退化为外侧）
+    Inside,
+}
+
+impl ValuePosition {
+    /// 从 DSL 字符串解析数值位置（大小写不敏感，`_` 与 `-` 等价）
+    pub fn from_str(s: &str) -> ValuePosition {
+        match s.to_lowercase().replace('_', "-").as_str() {
+            "inside" | "inner" | "in" => ValuePosition::Inside,
+            _ => ValuePosition::Outside,
         }
     }
 }
@@ -101,6 +123,8 @@ pub struct Chart {
     pub series_name2: Option<String>,
     /// 是否在数据点旁显示数值文本
     pub show_value: bool,
+    /// 数值标签位置（柱体上面/条形右端=Outside，柱体里面/条形内部=Inside）
+    pub value_position: ValuePosition,
 }
 
 impl Chart {
@@ -119,6 +143,7 @@ impl Chart {
             series_name: None,
             series_name2: None,
             show_value: true,
+            value_position: ValuePosition::Outside,
         }
     }
 
@@ -269,6 +294,8 @@ const AXIS_COLOR: Color = Color { red: 192, green: 196, blue: 204, alpha: 255 };
 const GRID_COLOR: Color = Color { red: 228, green: 231, blue: 237, alpha: 255 };
 const LABEL_COLOR: Color = Color { red: 96, green: 98, blue: 102, alpha: 255 };
 const TITLE_COLOR: Color = Color { red: 48, green: 49, blue: 51, alpha: 255 };
+/// 标记内侧数值文本色（白色，与系列填充色形成对比）
+const INSIDE_VALUE_COLOR: Color = Color { red: 255, green: 255, blue: 255, alpha: 255 };
 
 /// 绘制标题（顶部居中）
 fn draw_title(render: &mut dyn Render, x: f32, y: f32, w: f32, title: &str) {
@@ -351,6 +378,33 @@ impl Chart {
         }
     }
 
+    /// 柱状图数值标签：Outside 画在柱顶上方，Inside 画在柱体内部顶端（白字），
+    /// 柱高不足以容纳文本时自动退化为外侧，避免数值被裁切。
+    fn draw_bar_value(&self, render: &mut dyn Render, cx: f32, bar_top: f32, bar_h: f32, text: String) {
+        match self.value_position {
+            ValuePosition::Inside if bar_h >= 18.0 => {
+                draw_text_center(render, cx, bar_top + 4.0, text, 10.0, INSIDE_VALUE_COLOR);
+            }
+            _ => {
+                draw_text_center(render, cx, bar_top - 14.0, text, 10.0, LABEL_COLOR);
+            }
+        }
+    }
+
+    /// 条形图数值标签：Outside 画在条右端外侧，Inside 画在条内部右端（白字），
+    /// 条长不足以容纳文本时自动退化为外侧。
+    fn draw_hbar_value(&self, render: &mut dyn Render, bar_left: f32, cy: f32, bar_w: f32, text: String) {
+        let tw = render.get_text_width(&text, 10.0);
+        match self.value_position {
+            ValuePosition::Inside if bar_w >= tw + 10.0 => {
+                draw_text(render, bar_left + bar_w - tw - 5.0, cy - 7.0, text, 10.0, INSIDE_VALUE_COLOR);
+            }
+            _ => {
+                draw_text(render, bar_left + bar_w + 5.0, cy - 7.0, text, 10.0, LABEL_COLOR);
+            }
+        }
+    }
+
     /// 柱状图 / 柱线叠加图（overlay=true 时叠加 values2 折线与图例）
     fn render_bar(&self, render: &mut dyn Render, overlay: bool) {
         let plot = self.plot_area(48.0, 26.0);
@@ -376,7 +430,7 @@ impl Chart {
             let bx = centers[i] - bw / 2.0;
             fill_rect(render, bx, plot.bottom - bh, bw, bh, color);
             if self.show_value {
-                draw_text_center(render, centers[i], plot.bottom - bh - 14.0, fmt_num(*v), 10.0, LABEL_COLOR);
+                self.draw_bar_value(render, centers[i], plot.bottom - bh, bh, fmt_num(*v));
             }
         }
         draw_category_labels(render, &plot, &self.categories, &centers);
@@ -420,7 +474,7 @@ impl Chart {
                 draw_text_right(render, plot.left - 6.0, cy - 7.0, label.clone(), 10.0, LABEL_COLOR);
             }
             if self.show_value {
-                draw_text(render, plot.left + bw + 5.0, cy - 7.0, fmt_num(*v), 10.0, LABEL_COLOR);
+                self.draw_hbar_value(render, plot.left, cy, bw, fmt_num(*v));
             }
         }
     }
@@ -444,6 +498,12 @@ impl Chart {
             .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
             .collect();
         draw_polyline(render, &centers, &ys, self.palette(0));
+        // 数值标签：每个数据点上方（与柱状图一致复用位置语义，Inside 对折线无意义仍按外侧）
+        if self.show_value {
+            for (i, v) in self.values.iter().enumerate() {
+                draw_text_center(render, centers[i], ys[i] - 16.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
+        }
         draw_category_labels(render, &plot, &self.categories, &centers);
     }
 
@@ -492,6 +552,13 @@ impl Chart {
             let p2 = &data_pts[(i + 1) % data_pts.len()];
             stroke_line(render, p1.x as f32, p1.y as f32, p2.x as f32, p2.y as f32, color, 2.0);
             fill_circle(render, p1.x as f32, p1.y as f32, 3.0, color);
+        }
+        // 数值标签：各数据顶点上方
+        if self.show_value {
+            for (i, v) in self.values.iter().enumerate().take(n) {
+                let p = vertex(i, v.max(0.0) / axis_max * radius);
+                draw_text_center(render, p.x as f32, p.y as f32 - 14.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
         }
 
         // 轴端类目标签（按方位调整对齐方式）
@@ -543,6 +610,25 @@ impl Chart {
                 let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
                 render.draw_shape(Shape::Sector(ShapeAttr(sector, attr)));
 
+                // 数值：沿扇区中线方向绘制（Inside 画在扇面内部白字，Outside 画在弧缘外）
+                if self.show_value {
+                    let mid = (start + end) / 2.0;
+                    match self.value_position {
+                        ValuePosition::Inside => {
+                            let lr = radius * 0.62;
+                            let vx = cx + lr * mid.cos();
+                            let vy = cy - lr * mid.sin() - 6.0;
+                            draw_text_center(render, vx, vy, fmt_num(*v), 11.0, INSIDE_VALUE_COLOR);
+                        }
+                        ValuePosition::Outside => {
+                            let lr = radius + 14.0;
+                            let vx = cx + lr * mid.cos();
+                            let vy = cy - lr * mid.sin() - 6.0;
+                            draw_text_center(render, vx, vy, fmt_num(*v), 10.0, LABEL_COLOR);
+                        }
+                    }
+                }
+
                 // 图例：色块 + 类目名(百分比)
                 fill_rect(render, lx, ly, 10.0, 10.0, color);
                 let label = self.categories.get(i).cloned().unwrap_or_else(|| fmt_num(*v));
@@ -582,6 +668,9 @@ impl Chart {
             let sx = plot.left + (px.max(0.0) / x_max).min(1.0) * plot.w();
             let sy = plot.bottom - (py.max(0.0) / y_max).min(1.0) * plot.h();
             fill_circle(render, sx, sy, 4.0, Self::alpha(color, 200));
+            if self.show_value {
+                draw_text_center(render, sx, sy - 14.0, fmt_num(*py), 9.0, LABEL_COLOR);
+            }
         }
         if self.series_name.is_some() {
             self.draw_legend(render, plot.right);
@@ -663,6 +752,10 @@ impl Widget for Chart {
             "values2" => self.values2 = split_numbers(value),
             "points" => self.points = split_points(value),
             "colors" => self.colors = split_list(value).iter().filter_map(|s| parse_color(s)).collect(),
+            "show-value" | "show_value" => {
+                self.show_value = matches!(value.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on")
+            }
+            "value-position" | "value_position" => self.value_position = ValuePosition::from_str(value),
             "background-color" => {
                 if let Some(c) = parse_color(value) {
                     self.background_color = c;
@@ -727,6 +820,15 @@ mod tests {
         assert_eq!(split_list("a, b ,,c"), vec!["a", "b", "c"]);
         assert_eq!(split_numbers("1, 2.5, x, 3"), vec![1.0, 2.5, 3.0]);
         assert_eq!(split_points("1,2; 3,4"), vec![(1.0, 2.0), (3.0, 4.0)]);
+    }
+
+    #[test]
+    fn value_position_from_str_aliases() {
+        assert_eq!(ValuePosition::from_str("inside"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_str("inner"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_str("IN"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_str("outside"), ValuePosition::Outside);
+        assert_eq!(ValuePosition::from_str("anything"), ValuePosition::Outside);
     }
 
     #[test]
