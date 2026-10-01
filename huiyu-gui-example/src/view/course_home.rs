@@ -65,6 +65,13 @@ impl CourseHome {
         debug!("course home: open_course");
         Application::notification("课程中心", "已加入学习计划", MessageType::Success, 2500);
     }
+
+    /// 返回首页（回到启动时的首页 ac/launcher，当前窗口内原地替换，不新建窗口）
+    #[callback]
+    pub async fn back_to_launcher(&mut self) {
+        debug!("course home: back to launcher");
+        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
 }
 
 // ===================== 区域内容片段（仅提供 .ui 文本，不作为独立界面渲染） =====================

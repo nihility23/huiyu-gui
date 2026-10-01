@@ -44,6 +44,7 @@ Window {
 
             # 顶部白色栏
             HLayout { width: match_parent height: 64px space: 0 background-color: #ffffff
+                Button { text: "← 返回首页" width: wrap_content height: 36px margin-left: 24px font-size: 14px color: #2b6cf5 background-color: #ffffff border: 1px solid #2b6cf5 border-radius: 6px :hover { background-color: #ecf5ff; } @click: "back_to_launcher" }
                 BoxLayout { width: 0 height: match_parent weight: 1 }
                 BoxLayout { width: wrap_content height: match_parent h-align: end v-align: center padding-right: 24px
                     BoxLayout { width: 36px height: 36px background-color: #2b6cf5 border-radius: 18px h-align: center v-align: center

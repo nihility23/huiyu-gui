@@ -36,7 +36,7 @@ VLayout {
             v-align: center
         }
         Button {
-            text: "← 返回示例首页"
+            text: "← 返回首页"
             width: wrap_content
             height: 34px
             font-size: 14px

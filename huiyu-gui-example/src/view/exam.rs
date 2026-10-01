@@ -45,6 +45,7 @@ pub struct ExamHome;
 #[huiyu_gui_macros::view_impl]
 impl ExamHome {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
+    #[callback] pub async fn back_to_launcher(&mut self) { nav_home("ac/launcher"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
     #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
     #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
