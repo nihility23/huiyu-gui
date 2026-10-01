@@ -53,6 +53,11 @@ pub mod property_animation;
 pub mod badge;
 pub mod qr_code;
 pub mod barcode;
+pub mod audio_host;
+pub mod mp4_demux;
+pub mod video_player;
+pub mod video;
+pub mod audio;
 
 /// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};

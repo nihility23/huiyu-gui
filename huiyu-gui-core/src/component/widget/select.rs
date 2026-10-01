@@ -73,8 +73,14 @@ pub struct Select {
     pub placeholder: String,
     /// 文本颜色（可选，支持颜色字符串解析）
     pub color: Option<String>,
-    /// 是否可过滤（展开时显示搜索输入框）
+    /// 是否可搜索/过滤（展开时显示搜索输入框；等价于 searchable）
     pub is_filterable: bool,
+    /// 是否多选（点击选项切换选中态、下拉保持展开，主体显示已选项拼接）
+    pub is_multiple: bool,
+    /// 多选模式下选中的原始索引集合（升序去重）
+    pub selected_set: Vec<usize>,
+    /// 待派发的 @change 值（多选切换后写入，由事件派发层取出）
+    pending_change: Option<String>,
     /// 过滤文本（搜索输入框中的文字）
     pub filter_text: String,
     /// 过滤方法回调名（通过 @filter-method 设置，为 None 时使用默认过滤）
@@ -120,6 +126,9 @@ impl Select {
             placeholder: String::new(),
             color: None,
             is_filterable: false,
+            is_multiple: false,
+            selected_set: Vec::new(),
+            pending_change: None,
             filter_text: String::new(),
             filter_method: None,
             filtered_indices: Vec::new(),
@@ -226,6 +235,75 @@ impl Select {
         self.options.get(self.selected_index).map(|opt| opt.label.as_str())
     }
 
+    /// 判断某个原始索引选项当前是否处于选中态（统一处理单选/多选）
+    pub fn is_option_selected(&self, orig_idx: usize) -> bool {
+        if self.is_multiple {
+            self.selected_set.contains(&orig_idx)
+        } else {
+            orig_idx == self.selected_index
+        }
+    }
+
+    /// 多选：切换某选项的选中状态，下拉保持展开，并记录待派发的 @change 值
+    pub fn toggle_option(&mut self, orig_idx: usize) {
+        if orig_idx >= self.options.len() {
+            return;
+        }
+        match self.selected_set.iter().position(|&i| i == orig_idx) {
+            Some(pos) => { self.selected_set.remove(pos); }
+            None => {
+                self.selected_set.push(orig_idx);
+                self.selected_set.sort();
+            }
+        }
+        self.pending_change = Some(self.get_selected_value_string());
+    }
+
+    /// 取出并清空待派发的 @change 值（多选模式；单选模式返回 None）
+    pub fn take_pending_change(&mut self) -> Option<String> {
+        self.pending_change.take()
+    }
+
+    /// 多选：当前选中的值列表（单选时返回单元素列表）
+    pub fn get_selected_values(&self) -> Vec<String> {
+        if self.is_multiple {
+            self.selected_set.iter()
+                .filter_map(|&i| self.options.get(i).map(|o| o.value.clone()))
+                .collect()
+        } else {
+            self.get_selected_value().map(|s| s.to_string()).map(|v| vec![v]).unwrap_or_default()
+        }
+    }
+
+    /// 当前应作为 @change / 表单值提交字符串：多选为逗号拼接的值，单选为选中项值
+    pub fn get_selected_value_string(&self) -> String {
+        if self.is_multiple {
+            self.selected_set.iter()
+                .filter_map(|&i| self.options.get(i).map(|o| o.value.clone()))
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            self.get_selected_value().unwrap_or_default().to_string()
+        }
+    }
+
+    /// 多选：当前选中项的标签列表（用于主体文本显示）
+    fn selected_labels(&self) -> Vec<String> {
+        self.selected_set.iter()
+            .filter_map(|&i| self.options.get(i).map(|o| o.label.clone()))
+            .collect()
+    }
+
+    /// 设置多选选中的原始索引集合（供外部/回显使用）
+    pub fn set_selected_indices(&mut self, indices: Vec<usize>) {
+        let mut set: Vec<usize> = indices.into_iter()
+            .filter(|&i| i < self.options.len())
+            .collect();
+        set.sort();
+        set.dedup();
+        self.selected_set = set;
+    }
+
     pub fn select_by_index(&mut self, index: usize) {
         if index < self.options.len() {
             self.selected_index = index;
@@ -244,6 +322,7 @@ impl Select {
     pub fn clear(&mut self) {
         self.options.clear();
         self.selected_index = 0;
+        self.selected_set.clear();
         self.is_expanded = false;
     }
 
@@ -252,6 +331,7 @@ impl Select {
         if self.selected_index >= self.options.len() {
             self.selected_index = 0;
         }
+        self.selected_set.retain(|&i| i < self.options.len());
         self.update_filtered_indices();
     }
 
@@ -353,7 +433,14 @@ impl Clickable for Select {
                 let clicked_display_index = ((my - list_y + scroll) / item_h) as usize;
                 if clicked_display_index < visible_count {
                     // 通过 filtered_indices 映射回原始索引
-                    self.selected_index = self.filtered_indices[clicked_display_index];
+                    let orig_idx = self.filtered_indices[clicked_display_index];
+                    if self.is_multiple {
+                        // 多选：切换选中态，下拉保持展开，不重置过滤
+                        self.toggle_option(orig_idx);
+                        self.is_pressed = true;
+                        return true;
+                    }
+                    self.selected_index = orig_idx;
                     self.is_expanded = false;
                     self.is_pressed = true;
                     self.reset_filter_state();
@@ -463,6 +550,13 @@ impl Widget for Select {
             "color" => self.color = Some(value.to_string()),
             "border-color" => self.border_color = Some(value.to_string()),
             "filterable" => self.is_filterable = value == "true" || value == "1",
+            "searchable" => self.is_filterable = value == "true" || value == "1",
+            "multiple" => {
+                self.is_multiple = value == "true" || value == "1";
+                if !self.is_multiple {
+                    self.selected_set.clear();
+                }
+            }
             "filter-method" => self.filter_method = Some(value.to_string()),
             _ => {}
         }
@@ -604,6 +698,26 @@ impl Select {
                     .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_cursor_color)));
                 render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
             }
+        } else if self.is_multiple {
+            // 多选：主体显示已选项标签拼接（无选中时显示占位符）
+            let labels = self.selected_labels();
+            let (disp, is_placeholder) = if labels.is_empty() {
+                (
+                    if self.placeholder.is_empty() { "请选择".to_string() } else { self.placeholder.clone() },
+                    true,
+                )
+            } else {
+                (labels.join(", "), false)
+            };
+            let text = Text::new(text_x as i32, text_y as i32, disp)
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
+            let color = if is_placeholder {
+                theme.input_placeholder_color
+            } else {
+                theme.select_option_text_color
+            };
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else if !self.options.is_empty() {
             // 非过滤模式：显示选中项文本
             let text = Text::new(
@@ -697,14 +811,25 @@ impl Select {
             let option_y = list_y + (display_idx as f32) * item_h;
             let option = &self.options[orig_idx];
 
-            if Some(orig_idx) == self.hovered_index || orig_idx == self.selected_index {
+            if Some(orig_idx) == self.hovered_index || self.is_option_selected(orig_idx) {
                 let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
             }
 
+            // 多选：为已选项绘制勾选标记
+            if self.is_multiple && self.is_option_selected(orig_idx) {
+                let check = Text::new(
+                    (self.x + 8.0) as i32,
+                    (option_y + (item_h - self.font_size) / 2.0) as i32,
+                    "✓".to_string(),
+                ).with_font(Font::new(theme.font_family.clone(), self.font_size));
+                let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
+            }
+
             let text = Text::new(
-                (self.x + 8.0) as i32,
+                (self.x + if self.is_multiple { 26.0 } else { 8.0}) as i32,
                 (option_y + (item_h - self.font_size) / 2.0) as i32,
                 option.label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -739,6 +864,8 @@ impl Select {
         let font_size = self.font_size;
         let is_expanded = self.is_expanded;
         let filtered_indices = self.filtered_indices.clone();
+        let is_multiple = self.is_multiple;
+        let selected_set = self.selected_set.clone();
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
@@ -792,14 +919,30 @@ impl Select {
                     }
                     let option = &options[orig_idx];
 
-                    if Some(orig_idx) == hovered_index || orig_idx == selected_index {
+                    let is_selected = if is_multiple {
+                        selected_set.contains(&orig_idx)
+                    } else {
+                        orig_idx == selected_index
+                    };
+                    if Some(orig_idx) == hovered_index || is_selected {
                         let option_rect = Rectangle::new(x as i32, option_y as i32, width as i32, item_h_val as i32);
                         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                         render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                     }
 
+                    // 多选：为已选项绘制勾选标记
+                    if is_multiple && is_selected {
+                        let check = Text::new(
+                            (x + 10.0) as i32,
+                            (option_y + (item_h_val - font_size) / 2.0) as i32,
+                            "✓".to_string(),
+                        ).with_font(Font::new(theme.font_family.clone(), font_size));
+                        let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                        render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
+                    }
+
                     let text = Text::new(
-                        (x + 10.0) as i32,
+                        (x + if is_multiple { 28.0 } else { 10.0 }) as i32,
                         (option_y + (item_h_val - font_size) / 2.0) as i32,
                         option.label.clone(),
                     ).with_font(Font::new(theme.font_family.clone(), font_size));

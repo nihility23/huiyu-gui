@@ -1,0 +1,13 @@
+# 片段：输入框 Input
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "Input 输入框" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Input { placeholder: "基本输入框" width: 320px height: 40px font-size: 15px @change: "on_input_change" }
+    Input { placeholder: "可清除" clearable: true width: 320px height: 40px font-size: 15px value: "点我可清除" }
+    Input { placeholder: "密码框" password: true show-password: true width: 320px height: 40px font-size: 15px }
+    Input { placeholder: "只读" readonly: true width: 320px height: 40px font-size: 15px value: "只读内容不可编辑" }
+    Input { placeholder: "禁用" disabled: true width: 320px height: 40px font-size: 15px }
+}

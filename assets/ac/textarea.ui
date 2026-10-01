@@ -1,0 +1,10 @@
+# 片段：多行文本 TextArea
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "TextArea 多行文本" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    TextArea { placeholder: "请输入多行内容…（回车可换行）" rows: 4 width: 420px font-size: 15px }
+    TextArea { placeholder: "只读多行" readonly: true rows: 3 width: 420px font-size: 15px value: "第一行：这是只读的多行文本。\n第二行：演示换行效果。\n第三行：内容会自动换行。" }
+}

@@ -292,6 +292,17 @@ impl List {
     }
 
     pub fn set_item_layout_template(&mut self, template: Component) {
+        // 行高必须与绘制几何一致：render 用模板自身的 height 属性（如 ListItemLayout 内层
+        // HLayout height:44px）作为行高，而 get_clicked_item_index / 滞轮 / 滚动条范围计算
+        // 均用 self.item_height。若两者不一致（默认 item_height=50 vs 模板 44），点击索引
+        // 会被压缩，表现为“点下面的、上面的选中”（串一个身位）。这里把 item_height 同步为
+        // 模板实际高度，使所有基于 item_height 的计算与 render 对齐。模板未显式高度时保留原值。
+        let resolved = self
+            .get_attr_px(&template, "height")
+            .or_else(|| template.children.first().and_then(|c| self.get_attr_px(c, "height")));
+        if let Some(h) = resolved {
+            self.item_height = h;
+        }
         self.item_layout_template = Some(template);
     }
 

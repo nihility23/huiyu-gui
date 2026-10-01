@@ -1,0 +1,138 @@
+# 全部组件示例（All Components）shell
+# 左侧 List 罗列组件分类；点击分类 → Application::update_region_from_view 仅重建
+# 右侧 content_slot（ScrollView）子树。ScrollView 内部原生支持点击/悬停/聚焦/键盘输入，
+# 且整页只有一层滚动容器，不存在双重滚动。
+# 根为 VLayout（非 Window），从示例首页 examples_home 经 navigate_to_view 在当前窗口内原地进入。
+VLayout {
+    width: match_parent
+    height: match_parent
+    background-color: #f0f2f5
+    space: 0
+
+    # ===== 顶部标题栏 =====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 6px
+        v-align: center
+        padding-left: 16px
+        background-color: #ffffff
+        Label {
+            text: "全部组件示例 All Components"
+            font-size: 18px
+            font-weight: bold
+            color: #303133
+            width: wrap_content
+            height: match_parent
+            v-align: center
+        }
+        Label {
+            text: "左侧选择组件分类 · 右侧区域展示对应组件并可交互（局部子树刷新）"
+            font-size: 13px
+            color: #909399
+            width: 0
+            height: match_parent
+            weight: 1
+            v-align: center
+        }
+        Button {
+            text: "← 返回示例首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: #ffffff
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF; background-color: #ecf5ff; }
+            @click: "goto_examples_home"
+        }
+    }
+    Divider {
+        width: match_parent
+        height: 1px
+        orientation: horizontal
+        style: solid
+        color: #e4e7ed
+        thickness: 1px
+    }
+
+    # ===== 主体：左侧分类列表 + 右侧内容插槽 =====
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+
+        # 左侧：组件分类列表（点击回调 on_select_category → update_region 切换右侧内容）
+        List {
+            width: 220px
+            height: match_parent
+            background-color: #ffffff
+            data: {{categories}}
+            @click: "on_select_category"
+            ListItemLayout {
+                HLayout {
+                    height: 44px
+                    width: match_parent
+                    padding-left: 16px
+                    v-align: center
+                    Label {
+                        text: $name
+                        font-size: 15px
+                        color: #303133
+                        width: match_parent
+                        height: match_parent
+                        v-align: center
+                    }
+                }
+            }
+        }
+
+        # 右侧：内容插槽。update_region 目标节点（id: content_slot），
+        # 默认展示总览（与 ac/overview.ui 片段内容一致）。
+        ScrollView {
+            id: "content_slot"
+            width: 0
+            height: match_parent
+            weight: 1
+            background-color: #ffffff
+            border-left-width: 1
+            border-left-color: #e4e7ed
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                padding: 28px
+                Label { text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold color: #1f2329 width: match_parent height: 40px }
+                Label { text: "本页面汇集框架 DSL 支持的全部可视组件。左侧为分类导航，点击任意分类即可在右侧查看该组件的用法与交互演示。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
+                Label { text: "涵盖：Button / Label / Link / Input / TextArea / CheckBox / Switch / Radio / Select / Slider / Progress / Loading / Image / QrCode / Barcode / Badge / Divider / Splitter / Collapse / List / Tree / Table / Tab / DatePicker / Calendar / Tooltip / Canvas / GridLayout / Dialog / Popup / Notification 等。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+            }
+        }
+    }
+
+    # ===== 浮层（Overlay 层渲染，供「弹窗与通知」页按钮触发）=====
+    Popup {
+        x: 360
+        y: 200
+        width: 280
+        height: 160
+        content: "这是一个 Popup 弹出面板，点击外部区域关闭。"
+        shadow: true
+        close-on-click-outside: true
+        visible: false
+    }
+    Dialog {
+        x: 360
+        y: 220
+        width: 380
+        height: 240
+        title: "Dialog 对话框"
+        content: "这是一个模态对话框示例。"
+        modal: true
+        visible: false
+        @confirm: "on_dialog_confirm"
+        @cancel: "on_dialog_cancel"
+        @close: "on_dialog_close"
+    }
+}

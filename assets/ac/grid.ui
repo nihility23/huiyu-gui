@@ -1,0 +1,54 @@
+# 片段：网格布局 GridLayout
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 18px
+    padding: 28px
+    Label { text: "GridLayout 网格布局（3 列）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    GridLayout {
+        width: match_parent
+        height: 220px
+        columns: 3
+        space: 8px
+        padding: 8px
+        background-color: #f5f7fa
+        Button { text: "Cell 1" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "Cell 2" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "Cell 3" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "Cell 4" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "Cell 5" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "Cell 6" width: match_parent height: match_parent @click: "on_button_click" }
+    }
+    Label { text: "四列网格（标签内容）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: match_parent
+        height: 160px
+        columns: 4
+        space: 10px
+        padding: 10px
+        background-color: #eef2f7
+        Label { text: "A" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "B" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "C" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "D" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "E" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "F" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "G" width: match_parent height: match_parent font-size: 20px }
+        Label { text: "H" width: match_parent height: match_parent font-size: 20px }
+    }
+    Label { text: "两列混合内容网格" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: match_parent
+        height: 200px
+        columns: 2
+        space: 10px
+        padding: 10px
+        background-color: #fafbfc
+        Button { text: "确定" width: match_parent height: match_parent @click: "on_button_click" }
+        Button { text: "取消" width: match_parent height: match_parent @click: "on_button_click" }
+        Input { placeholder: "用户名" width: match_parent height: match_parent }
+        Input { placeholder: "密码" width: match_parent height: match_parent }
+        Label { text: "备注信息" width: match_parent height: match_parent font-size: 16px }
+        Switch { width: match_parent height: match_parent }
+    }
+}

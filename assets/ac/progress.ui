@@ -1,0 +1,16 @@
+# 片段：进度与加载 Progress / Loading
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 16px
+    padding: 28px
+    Label { text: "Progress 进度条 / Loading 加载" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Progress { width: 360px height: 20px value: 60 min: 0 max: 100 show-percentage: true }
+    Progress { width: 360px height: 20px value: 100 min: 0 max: 100 status: success show-percentage: true }
+    Progress { width: 360px height: 20px value: 40 min: 0 max: 100 status: warning show-percentage: true }
+    HLayout { width: match_parent height: 60px space: 24px v-align: center
+        Loading { width: 50px height: 50px size: small }
+        Loading { width: 60px height: 60px size: medium }
+        Loading { width: 70px height: 70px size: large }
+    }
+}

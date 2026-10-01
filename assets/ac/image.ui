@@ -1,0 +1,14 @@
+# 片段：图片 Image（不同 fit 模式）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Image 图片（不同 fit 模式）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout { width: match_parent height: 140px space: 12px
+        Image { width: 160px height: 120px src: "assets/image/a.jpg" fit: fill }
+        Image { width: 160px height: 120px src: "assets/image/a.jpg" fit: contain }
+        Image { width: 160px height: 120px src: "assets/image/a.jpg" fit: cover }
+        Image { width: 160px height: 120px src: "assets/image/a.jpg" fit: scale-down }
+    }
+}

@@ -1904,7 +1904,9 @@ impl Tree {
         } else if let Some(ref bg) = self.background_color {
             *bg
         } else {
-            Color::rgb(40, 42, 48)
+            // 未显式设置背景时用浅色 surface_color，与整体 Tree 背景（render 里同为
+            // surface_color）保持一致；旧硬编码深色 rgb(40,42,48) 与浅色主题脱节。
+            theme.surface_color
         };
 
         let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, row_h as i32);

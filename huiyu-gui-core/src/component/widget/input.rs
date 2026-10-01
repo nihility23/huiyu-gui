@@ -694,9 +694,17 @@ impl Input {
     }
     
     fn render_clear_button(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        if !self.is_clearable || self.is_disabled || !self.is_hovered || self.text.is_empty() {
+        // 悬停或聚焦时才显示清除按钮（与 is_clear_button_clicked 命中判定配合）
+        if !self.is_clearable || self.is_disabled || self.text.is_empty() {
             return;
         }
+        if !self.is_hovered && !self.is_focused {
+            return;
+        }
+
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
 
         let theme = crate::theme::get_theme();
 
@@ -704,54 +712,39 @@ impl Input {
         let clear_btn_x = self.x + self.width - clear_btn_size - 8.0;
         let clear_btn_y = self.y + (self.height - clear_btn_size) / 2.0;
 
+        // 背景圆形按钮
         let clear_bg_color = theme.input_clear_button_bg;
-        let bg_rect = Rectangle {
-            x: clear_btn_x as i32,
-            y: clear_btn_y as i32,
-            width: clear_btn_size as i32,
-            height: clear_btn_size as i32,
-            radius: None,
-        };
-        let bg_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(clear_bg_color),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
-        
+        let bg_circle = huiyu_gui_graphics::basic_shape::circle::Circle::new(
+            clear_btn_x + clear_btn_size / 2.0,
+            clear_btn_y + clear_btn_size / 2.0,
+            clear_btn_size / 2.0,
+        );
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(clear_bg_color)));
+        render.draw_shape(Shape::Circle(huiyu_gui_graphics::shape::ShapeAttr(bg_circle, bg_draw_attr)));
+
+        // × 图标：两条对角线
         let x_color = theme.input_clear_x_color;
-        let x_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(x_color),
-            }),
-            clip_mask: None,
-            transform: None,
+        let line_width = 1.6f32;
+        let pad = 4.5f32;
+        let x_draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(line_width as u32).color_style(ColorStyle::Color(x_color)));
+
+        let diag1 = Line {
+            p1: Point::new((clear_btn_x + pad) as i32, (clear_btn_y + pad) as i32),
+            p2: Point::new((clear_btn_x + clear_btn_size - pad) as i32, (clear_btn_y + clear_btn_size - pad) as i32),
+            width: line_width,
+            color: x_color,
         };
-        
-        let padding = 4.0f32;
-        let line_width = 2.0f32;
-        
-        let line1 = Rectangle {
-            x: (clear_btn_x + padding) as i32,
-            y: (clear_btn_y + padding) as i32,
-            width: line_width as i32,
-            height: (clear_btn_size - 2.0 * padding) as i32,
-            radius: None,
+        render.draw_shape(Shape::Line(huiyu_gui_graphics::shape::ShapeAttr(diag1, x_draw_attr.clone())));
+
+        let diag2 = Line {
+            p1: Point::new((clear_btn_x + clear_btn_size - pad) as i32, (clear_btn_y + pad) as i32),
+            p2: Point::new((clear_btn_x + pad) as i32, (clear_btn_y + clear_btn_size - pad) as i32),
+            width: line_width,
+            color: x_color,
         };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(line1, x_draw_attr.clone())));
-        
-        let line2 = Rectangle {
-            x: (clear_btn_x + clear_btn_size - padding - line_width) as i32,
-            y: (clear_btn_y + padding) as i32,
-            width: line_width as i32,
-            height: (clear_btn_size - 2.0 * padding) as i32,
-            radius: None,
-        };
-        render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(line2, x_draw_attr)));
+        render.draw_shape(Shape::Line(huiyu_gui_graphics::shape::ShapeAttr(diag2, x_draw_attr)));
     }
     
     pub fn is_clear_button_clicked(&self, click_x: f32, click_y: f32) -> bool {

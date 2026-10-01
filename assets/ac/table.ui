@@ -1,0 +1,19 @@
+# 片段：表格 Table（data 绑定模型字段，列 field 经 FieldAccessor 读取）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Table 表格" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        width: match_parent
+        height: 260px
+        data: {{table_data}}
+        border-width: 1
+        editable: true
+        border-color: #e4e7ed
+        Column { field: "name" title: "姓名" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 200 }
+    }
+}

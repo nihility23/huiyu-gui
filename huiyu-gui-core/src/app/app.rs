@@ -13,7 +13,7 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::event::{Event, InnerEvent, Pos, UiMessage};
+use crate::event::{Event, InnerEvent, KeyMods, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -31,6 +31,7 @@ use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
 
@@ -41,8 +42,35 @@ static INIT: Once = Once::new();
 pub type WindowMap = Arc<RwLock<HashMap<u64, Arc<std::sync::Mutex<Window>>>>>;
 /// UI 消息发送端，用于向事件循环发送 UI 消息
 pub type UiSender = mpsc::UnboundedSender<UiMessage>;
-/// UI 消息接收端，用于从通道接收 UI 消息
+/// UI 消息接收端，用于从事件通道接收 UI 消息
 pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
+
+/// 将 winit 功能键（NamedKey）映射为组件层约定的按键名称字符串。
+///
+/// 组件的 `handle_key_event` 依赖 "Enter"/"Backspace"/"ArrowLeft" 等固定名称，而
+/// `Key::to_text()` 对这些功能键返回控制字符（Enter→"\r"、Backspace→"\x08"）或 None
+/// （方向键/Delete/Home/End），无法用于名称匹配，故需显式映射。
+/// 注意：Space 不在此列——它应作为普通字符经 `to_text()`（返回 " "）走 `handle_char_input`。
+fn named_key_to_name(key: &Key) -> Option<&'static str> {
+    if let Key::Named(named) = key {
+        let name = match named {
+            NamedKey::Enter => "Enter",
+            NamedKey::Backspace => "Backspace",
+            NamedKey::Delete => "Delete",
+            NamedKey::ArrowLeft => "ArrowLeft",
+            NamedKey::ArrowRight => "ArrowRight",
+            NamedKey::ArrowUp => "ArrowUp",
+            NamedKey::ArrowDown => "ArrowDown",
+            NamedKey::Home => "Home",
+            NamedKey::End => "End",
+            NamedKey::Tab => "Tab",
+            NamedKey::Escape => "Escape",
+            _ => return None,
+        };
+        return Some(name);
+    }
+    None
+}
 
 /// 应用程序核心结构体（单例模式）
 /// 
@@ -82,6 +110,9 @@ pub struct Application {
     /// 此时 `try_read()` 返回 WouldBlock。用该缓存兜底可避免对 try_read().unwrap() 触发
     /// TryLockError panic（详见 read_scale_factor）。
     cached_scale_factor: f32,
+    /// 最近一次修饰键状态快照（由 winit ModifierChanged 事件维护）。
+    /// winit 0.30 的 KeyEvent 不携带 modifiers，需借此字段在按下键时读取当前 Ctrl/Shift/Alt。
+    current_modifiers: KeyMods,
 }
 
 impl Application {
@@ -100,6 +131,7 @@ impl Application {
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
             cached_scale_factor: 1.0,
+            current_modifiers: KeyMods::default(),
         }
     }
     
@@ -435,7 +467,7 @@ impl Application {
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
             }
-            UiMessage::NavigateToView { window_id, ui_name, new_window: _ } => {
+            UiMessage::NavigateToView { window_id, ui_name, new_window } => {
                 let actual_window_id = if window_id == 0 {
                     let windows_read = windows.read().await;
                     windows_read.keys().next().copied()
@@ -450,7 +482,7 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
-                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name).await {
+                        if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -517,6 +549,10 @@ impl Application {
 
                     if let Some(view_id) = view_id {
                         if WidgetFactory::update_region(view_id, &slot, &content) {
+                            // 片段子树重建后重新推送模型数据：数据绑定字段（Select options /
+                            // List / Tree / Table）与 {{}} 属性绑定，否则新组件为空壳。
+                            WidgetFactory::sync_view_data(view_id).await;
+                            WidgetFactory::apply_attr_bindings(view_id).await;
                             // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
                             Self::render_dirty_window(windows, actual_window_id).await;
                         }
@@ -728,6 +764,34 @@ impl Application {
                 ui_name: ui_name.to_string(),
                 new_window: is_window_root,
             });
+        }
+    }
+
+    /// 在当前窗口内原地导航到指定视图：即使目标视图根为 `Window` 也**不新建窗口**，
+    /// 而是把当前窗口的内容替换为该视图（`Window` 作为透明容器仅渲染其内部主体）。
+    /// 适用于「返回首页」等需要复用同一窗口的场景。
+    pub fn navigate_to_view_in_place(&self, ui_name: &str) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id: 0,
+                ui_name: ui_name.to_string(),
+                new_window: false,
+            });
+        }
+    }
+
+    /// 请求对当前（第一个）窗口执行一次全量重绘。
+    ///
+    /// 典型用法：在视图 `on_render` 中通过 `update_canvas_by_ui_name` 向 `Canvas` 填充
+    /// 自定义绘制图元后，由于原地导航路径的 `on_render` 在 `present()` 之后才被调用，
+    /// 新图元不会立刻出现在已提交的首帧上；调用本方法投递一次 `RenderRequest` 触发
+    /// 下一次全量渲染，从而把 `Canvas` 图元可靠刷到屏幕。该重绘不会再次回调 `on_render`，
+    /// 因此不会形成绘制循环。
+    pub fn request_redraw(&self) {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_current_window_id() {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
         }
     }
 
@@ -991,52 +1055,75 @@ impl Application {
                     }
                 }
             }
-            InnerEvent::KeyPressEvent(_, key) => {
-                if let Some(text) = key.to_text() {
-                    if !text.is_empty() {
-                        let is_special_key = matches!(text, "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End" | "Tab" | "Enter" | "Escape");
-                        
-                        let windows_read = windows.read().await;
-                        let window = windows_read.get(&window_id).cloned();
-                        drop(windows_read);
-                        
-                        if let Some(window) = window {
-                            let view_id = {
-                                let win = window.lock().unwrap();
-                                win.view_id
-                            };
-                            
-                            let mut widget_events = Vec::new();
-                            if let Some(view_id) = view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                    let mut registry = widget_registry.lock().unwrap();
-                                    if is_special_key {
-                                        widget_events = registry.handle_key_event(text);
-                                    } else {
-                                        for c in text.chars() {
-                                            if !c.is_control() {
-                                                let mut events = registry.handle_char_input(c);
-                                                widget_events.append(&mut events);
-                                            }
-                                        }
+            InnerEvent::KeyPressEvent(_, key, mods) => {
+                // 功能键分发修正：winit 的 Key::to_text() 对 Enter 返回 "\r"、对 Delete/
+                // 方向键/Home/End 返回 None，与组件层约定的 "Enter"/"ArrowLeft" 等名称永不匹配，
+                // 导致回车（多行换行）及全部导航键此前被静默丢弃。故先把 NamedKey 显式映射为
+                // 名称字符串走 handle_key_event；其余按键（含空格）再用 to_text 取可打印字符走
+                // handle_char_input。
+                //
+                // Ctrl 组合键（c/v/x/a/z 等）作为命令而非文本：编码成 "Ctrl+x" 形式的名称下发，
+                // 且不进入字符插入分支，避免把 'c' 当正文敲入。
+                let ctrl_cmd: Option<String> = if mods.ctrl && !mods.alt {
+                    match &key {
+                        Key::Character(s) => {
+                            s.chars().next().map(|c| format!("Ctrl+{}", c.to_ascii_lowercase()))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let named = named_key_to_name(&key);
+                let input_chars: Vec<char> = if named.is_some() || ctrl_cmd.is_some() {
+                    Vec::new()
+                } else {
+                    key.to_text()
+                        .map(|t| t.chars().filter(|c| !c.is_control()).collect())
+                        .unwrap_or_default()
+                };
+
+                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+
+                        let mut widget_events = Vec::new();
+                        if let Some(view_id) = view_id {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                if let Some(name) = named {
+                                    widget_events = registry.handle_key_event(name, mods);
+                                } else if let Some(cmd) = &ctrl_cmd {
+                                    widget_events = registry.handle_key_event(cmd, mods);
+                                } else {
+                                    for c in input_chars {
+                                        let mut events = registry.handle_char_input(c);
+                                        widget_events.append(&mut events);
                                     }
-                                    // 处理 Select filterable 模式下的 overlay 重注册
-                                    registry.process_overlay_reregister();
-                                    // 键入产生的 Change 事件需驱动表单自动校验
-                                    registry.run_form_validation(&mut widget_events);
                                 }
-                                
-                                WidgetFactory::sync_bindings_to_view(view_id).await;
+                                // 处理 Select filterable 模式下的 overlay 重注册
+                                registry.process_overlay_reregister();
+                                // 键入产生的 Change 事件需驱动表单自动校验
+                                registry.run_form_validation(&mut widget_events);
                             }
-                            
-                            Self::render_dirty_window(windows, window_id).await;
-                            
-                            if !widget_events.is_empty() {
-                                if let Some(view_id) = view_id {
-                                    let view_registry = WidgetFactory::get_view_registry();
-                                    for widget_event in widget_events {
-                                        view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
-                                    }
+
+                            WidgetFactory::sync_bindings_to_view(view_id).await;
+                        }
+
+                        Self::render_dirty_window(windows, window_id).await;
+
+                        if !widget_events.is_empty() {
+                            if let Some(view_id) = view_id {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for widget_event in widget_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
                                 }
                             }
                         }
@@ -1555,9 +1642,30 @@ impl ApplicationHandler<UserEvent> for Application {
                 }
             }
             WindowEvent::KeyboardInput { device_id: _, event, is_synthetic: _ } => {
-                if event.state == ElementState::Pressed {
+                // winit 0.30 的 KeyEvent 不携带 modifiers，也无 ModifierChanged 事件可用；
+                // 改为从修饰键自身的按下/释放 KeyboardInput 维护 current_modifiers 快照。
+                let pressed = event.state == ElementState::Pressed;
+                match event.logical_key {
+                    Key::Named(NamedKey::Control) => {
+                        self.current_modifiers.ctrl = pressed;
+                    }
+                    Key::Named(NamedKey::Shift) => {
+                        self.current_modifiers.shift = pressed;
+                    }
+                    Key::Named(NamedKey::Alt) => {
+                        self.current_modifiers.alt = pressed;
+                    }
+                    // macOS Command(Meta) 视作 Ctrl
+                    Key::Named(NamedKey::Meta) => {
+                        self.current_modifiers.ctrl = pressed;
+                    }
+                    _ => {}
+                }
+                if pressed {
                     if let Some(sender) = &self.ui_sender {
-                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key)));
+                        // 采集修饰键快照，随按键事件下发供快捷键判定
+                        let mods = self.current_modifiers;
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
                     }
                 }
             }

@@ -47,15 +47,29 @@ Select {
 }
 ```
 
-### 可搜索（filterable）
+### 可搜索（filterable / searchable）
 
-开启 `filterable` 后，展开下拉时可通过输入过滤选项。
+开启 `filterable`（或等价别名 `searchable`）后，展开下拉时可通过输入过滤选项。
 
 ```qml
 Select {
     width: 220px
     options: {{options}}
     filterable: true
+    @change: "on_select_change"
+}
+```
+
+### 可多选（multiple）
+
+开启 `multiple` 后，点击选项不再收起下拉，而是切换该项的选中状态，可同时选中多个；主体区域以逗号拼接显示全部已选项的 label，`@change` 在每次切换后立即派发，`event.value` 为已选中 value 的逗号拼接串。可与 `filterable` 组合使用（搜索 + 多选）。
+
+```qml
+Select {
+    width: 240px
+    placeholder: "可多选"
+    multiple: true
+    options: {{options}}
     @change: "on_select_change"
 }
 ```
@@ -67,6 +81,8 @@ Select {
 | options / data | 选项集合，绑定 `#[derive(SelectOption)]` 的 `Vec` 模型字段 | — | — | — |
 | font-size | 文字字号 | number (px) | — | 14 |
 | filterable | 是否可搜索过滤 | boolean | true / false | false |
+| searchable | filterable 的别名，是否可搜索 | boolean | true / false | false |
+| multiple | 是否可多选 | boolean | true / false | false |
 | background-color | 背景色 | string | 颜色值 | 主题色 |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
@@ -86,7 +102,7 @@ Select {
 
 | 事件名 | 触发时机 | 回调参数 |
 |--------|----------|----------|
-| @change | 展开下拉后**选中项发生改变**、下拉收起时触发 | `event.value` = 选中项 value（字符串） |
+| @change | 单选：选中项改变且下拉收起时触发；多选：每次点击切换选项后立即触发 | `event.value` = 选中项 value（多选为逗号拼接串） |
 | @input | `filterable` 模式下，过滤框文本改变（键入/编辑键）时触发 | `event.value` = 当前 `filter_text` |
 | @filter | `filterable` 且设置了 `@filter-method` 时，随 @input 一并派发，用于自定义过滤 | `event.value` = 当前 `filter_text` |
 

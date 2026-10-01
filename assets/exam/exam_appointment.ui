@@ -1,0 +1,172 @@
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部紫色标题栏 =====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 0
+        background-color: #5a5a9e
+        padding-left: 20px
+        padding-right: 20px
+        BoxLayout { width: wrap_content height: match_parent h-align: start v-align: center
+            Label { text: "🏥" font-size: 20px width: wrap_content height: match_parent v-align: center color: #ffffff }
+            Label { text: "  健康体检系统" font-size: 18px font-weight: bold color: #ffffff width: wrap_content height: match_parent v-align: center }
+        }
+        BoxLayout { width: 0 height: match_parent weight: 1 h-align: end v-align: center
+            Label { text: "内科 ▾" font-size: 14px color: #ffffff width: wrap_content height: match_parent v-align: center }
+            Label { text: "    🔔" font-size: 16px color: #ffffff width: wrap_content height: match_parent v-align: center }
+        }
+    }
+
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+
+        # 左侧导航栏（预约激活）
+        VLayout { width: 96px height: match_parent space: 6px padding-top: 18px background-color: #ffffff border-width: 0
+            BoxLayout { width: match_parent height: 64px h-align: center v-align: center
+                BoxLayout { width: 52px height: 52px background-color: #5a5a9e border-radius: 26px h-align: center v-align: center
+                    Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                }
+            }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_appointment" }
+            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+        }
+
+        # 右侧内容
+        ScrollView { width: 0 height: match_parent weight: 1 space: 0 background-color: #f0f2f5
+            VLayout { width: match_parent height: wrap_content space: 16px padding: 20px
+
+                # 二级菜单标题
+                Label { text: "预约列表" font-size: 20px font-weight: bold color: #303133 width: match_parent height: 32px }
+
+                # 视图切换标签 + 周翻页
+                HLayout { width: match_parent height: 44px space: 24px v-align: center
+                    Button { text: "天" width: 60px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "switch_day" }
+                    Button { text: "周" width: 60px height: 36px font-size: 14px font-weight: bold color: #409EFF background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "switch_week" }
+                    Button { text: "预约列表" width: 90px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "goto_exam_appointment_list" }
+                    BoxLayout { width: 0 height: match_parent weight: 1 h-align: end v-align: center
+                        Button { text: "上一周" width: 80px height: 34px font-size: 13px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF; border-color: #409EFF; } @click: "prev_week" }
+                        Button { text: "下一周" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "next_week" }
+                    }
+                }
+
+                # 星期卡片 - 第 1 行（周一 ~ 周四）
+                HLayout { width: match_parent height: 130px space: 16px
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期一" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-18" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "18人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "12人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期二" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-19" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "20人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "10人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期三" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-20" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "15人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "8人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期四" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-21" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "22人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "14人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                }
+
+                # 星期卡片 - 第 2 行（周五 ~ 周日）
+                HLayout { width: match_parent height: 130px space: 16px
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期五" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-22" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "18人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "6人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期六" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-23" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "10人" font-size: 16px font-weight: bold color: #409EFF width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "0人" font-size: 16px font-weight: bold color: #c0c4cc width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 6px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                        Label { text: "星期日" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+                        Label { text: "2019-11-24" font-size: 12px color: #909399 width: match_parent height: 18px }
+                        HLayout { width: match_parent height: 0 weight: 1 space: 20px v-align: center
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "0人" font-size: 16px font-weight: bold color: #c0c4cc width: wrap_content height: 24px }
+                                Label { text: "上午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                            VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                                Label { text: "0人" font-size: 16px font-weight: bold color: #c0c4cc width: wrap_content height: 24px }
+                                Label { text: "下午" font-size: 12px color: #909399 width: wrap_content height: 18px }
+                            }
+                        }
+                    }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: transparent border-width: 0 }
+                }
+            }
+        }
+    }
+}

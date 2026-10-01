@@ -111,6 +111,13 @@ pub struct Tooltip {
     pub window_width: f32,
     /// 窗口高度（用于边界检测）
     pub window_height: f32,
+    /// 目标区域背景色：设置后 Tooltip 会把自身 x/y/width/height 画成一个可见的悬停
+    /// 目标框（用于演示/需要显式锚点区的场景）；None 时目标区域保持不可见。
+    pub target_bg_color: Option<Color>,
+    /// 目标区域内居中显示的文本（配合 target_bg_color 使用，可为空）
+    pub target_text: String,
+    /// 目标区域文字颜色
+    pub target_text_color: Color,
 }
 
 impl Tooltip {
@@ -139,6 +146,9 @@ impl Tooltip {
             max_width: 300.0,
             window_width: 800.0,
             window_height: 600.0,
+            target_bg_color: None,
+            target_text: String::new(),
+            target_text_color: Color::rgb(255, 255, 255),
         }
     }
 
@@ -179,14 +189,22 @@ impl Tooltip {
         self.fade_in_progress.min(1.0)
     }
 
+    /// 按字符估算文本像素宽度（CJK 全角字符≈fs，ASCII≈0.55fs）。
+    /// 旧实现用 `str::len()`（字节数）估算，UTF-8 下一个中文占 3 字节，
+    /// 会把宽度放大到实际 2~3 倍，导致气泡尺寸虚高、居中的文本反而偏到左上角。
+    fn measure_text(text: &str, fs: f32) -> f32 {
+        text.chars()
+            .map(|c| if (c as u32) > 0x2E7F { fs } else { fs * 0.55 })
+            .sum()
+    }
+
     /// 估算提示框尺寸
     fn get_tooltip_size(&self) -> (f32, f32) {
-        let char_width = self.font_size * 0.6;
-        let text_width = (self.text.len() as f32 * char_width).min(self.max_width);
-        let lines = ((self.text.len() as f32 * char_width) / self.max_width).ceil() as i32;
+        let text_width = Self::measure_text(&self.text, self.font_size);
+        let lines = (text_width / self.max_width).ceil() as i32;
         let lines = lines.max(1);
         let height = lines as f32 * (self.font_size + 2.0);
-        (text_width + self.padding_h * 2.0, height + self.padding_v * 2.0)
+        (text_width.min(self.max_width) + self.padding_h * 2.0, height + self.padding_v * 2.0)
     }
 
     /// 根据方向计算提示框位置，带边界检测自动翻转
@@ -326,9 +344,14 @@ impl Tooltip {
             let alpha = (opacity * 255.0) as u8;
 
             // 重新计算位置（因为闭包中无法持有 &self）
-            let char_width = font_size * 0.6;
-            let text_width = (text.len() as f32 * char_width).min(max_width);
-            let lines = ((text.len() as f32 * char_width) / max_width).ceil() as i32;
+            // CJK 感知的文本宽度估算（与 Self::measure_text 保持一致）：
+            // 旧实现用 text.len()（UTF-8 字节数，中文≈3字节）会把宽度放大约 3 倍，
+            // 导致气泡虚宽、左侧对齐绘制的文本看起来偏到左上而非居中。
+            let est_w: f32 = text.chars()
+                .map(|c| if (c as u32) > 0x2E7F { font_size } else { font_size * 0.55 })
+                .sum();
+            let text_width = est_w.min(max_width);
+            let lines = (est_w / max_width).ceil() as i32;
             let lines = lines.max(1);
             let tt_h = lines as f32 * (font_size + 2.0);
             let tt_w = text_width + padding_h * 2.0;
@@ -444,7 +467,8 @@ impl Tooltip {
             // 绘制文本
             let tc = Color::rgba(text_color.red, text_color.green, text_color.blue, alpha);
             let text_x = tx + padding_h;
-            let text_y = ty + padding_v + font_size;
+            // Text.y 为文本左上角，气泡内垂直居中应为 顶部 + (高 - 字号)/2
+            let text_y = ty + (tt_h - font_size) / 2.0;
             let text_shape = Text::new(text_x as i32, text_y as i32, text.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tc)));
@@ -472,6 +496,29 @@ struct ArrowInfo {
 
 impl Widget for Tooltip {
     fn render(&self, render: &mut dyn Render) {
+        // 可见目标框：把悬停锚点区域画出来（否则目标区不可见，用户不知道在哪里悬停）。
+        if let Some(bg) = self.target_bg_color {
+            let rect = Rectangle::new(self.x as i32, self.y as i32, self.target_width as i32, self.target_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(
+                rect,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))),
+            )));
+            if !self.target_text.is_empty() {
+                let c = self.target_text_color;
+                let tfs = self.font_size + 2.0;
+                let tw = render.get_text_width(&self.target_text, tfs);
+                let tx = self.x + (self.target_width - tw) / 2.0;
+                // Text.y 为文本左上角，目标框内垂直居中应为 顶部 + (高 - 字号)/2
+                let ty = self.y + (self.target_height - tfs) / 2.0;
+                let text_shape = Text::new(tx as i32, ty as i32, self.target_text.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), tfs));
+                render.draw_shape(Shape::Text(ShapeAttr(
+                    text_shape,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))),
+                )));
+            }
+        }
+
         if !self.is_visible {
             return;
         }
@@ -512,10 +559,12 @@ impl Widget for Tooltip {
         let arrow_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(ac)));
         render.draw_shape(Shape::Triangle(ShapeAttr(tri, arrow_draw_attr)));
 
-        // 绘制文本
+        // 绘制文本（在气泡内水平/垂直居中）
         let tc = Color::rgba(self.text_color.red, self.text_color.green, self.text_color.blue, alpha);
-        let text_x = tx + self.padding_h;
-        let text_y = ty + self.padding_v + self.font_size;
+        let text_w = Self::measure_text(&self.text, self.font_size).min(self.max_width);
+        let text_x = tx + (tw - text_w) / 2.0;
+        // Text.y 为文本左上角，气泡内垂直居中应为 顶部 + (高 - 字号)/2
+        let text_y = ty + (th - self.font_size) / 2.0;
         let text_shape = Text::new(text_x as i32, text_y as i32, self.text.clone())
             .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
         let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tc)));

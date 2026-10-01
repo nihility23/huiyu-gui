@@ -1,0 +1,22 @@
+# 片段：链接 Link
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 10px
+    padding: 28px
+    Label { text: "Link 文字链接" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout { width: match_parent height: wrap_content space: 20px v-align: center
+        Link { text: "默认" type: "default" width: 80px height: 28px @click: "on_link_click" }
+        Link { text: "主要" type: "primary" width: 80px height: 28px @click: "on_link_click" }
+        Link { text: "成功" type: "success" width: 80px height: 28px @click: "on_link_click" }
+        Link { text: "信息" type: "info" width: 80px height: 28px @click: "on_link_click" }
+        Link { text: "危险" type: "danger" width: 80px height: 28px @click: "on_link_click" }
+        Link { text: "警告" type: "warning" width: 80px height: 28px @click: "on_link_click" }
+    }
+    HLayout { width: match_parent height: wrap_content space: 20px v-align: center
+        Link { text: "无下划线" underline: false type: "primary" width: 100px height: 28px @click: "on_link_click" }
+        Link { text: "已禁用" disabled: true width: 100px height: 28px }
+        Link { text: "带图标" icon: "✎" type: "primary" width: 100px height: 28px @click: "on_link_click" }
+        Link { text: "自定义色" color: "#ff5500" width: 100px height: 28px @click: "on_link_click" }
+    }
+}

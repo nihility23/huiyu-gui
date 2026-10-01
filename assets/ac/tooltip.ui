@@ -1,0 +1,10 @@
+# 片段：文字提示 Tooltip
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Tooltip 文字提示" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "将鼠标悬停在下方蓝色区域，会在其上方弹出提示气泡。" font-size: 14px color: #909399 width: match_parent height: 26px }
+    Tooltip { width: 220 height: 60 background-color: #409EFF target-text: "悬停此区域查看提示" target-text-color: #ffffff text: "这是一个文字提示 Tooltip" direction: top delay: 300 }
+}

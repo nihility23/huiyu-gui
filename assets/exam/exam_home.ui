@@ -1,0 +1,294 @@
+Window {
+    title: "健康体检系统 - 医生工作台"
+    width: 1280px
+    height: 800px
+    min-width: 1000px
+    min-height: 640px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部紫色标题栏 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 0
+            background-color: #5a5a9e
+            padding-left: 20px
+            padding-right: 20px
+            BoxLayout {
+                width: wrap_content
+                height: match_parent
+                h-align: start
+                v-align: center
+                Label { text: "🏥" font-size: 20px width: wrap_content height: match_parent v-align: center color: #ffffff }
+                Label { text: "  健康体检系统" font-size: 18px font-weight: bold color: #ffffff width: wrap_content height: match_parent v-align: center }
+            }
+            BoxLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                h-align: end
+                v-align: center
+                Label { text: "内科 ▾" font-size: 14px color: #ffffff width: wrap_content height: match_parent v-align: center }
+                Label { text: "    🔔" font-size: 16px color: #ffffff width: wrap_content height: match_parent v-align: center }
+            }
+        }
+
+        # ===== 主体：左侧导航 + 右侧内容 =====
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 0
+
+            # 左侧窄导航栏
+            VLayout {
+                width: 96px
+                height: match_parent
+                space: 6px
+                padding-top: 18px
+                background-color: #ffffff
+                border-width: 0
+
+                BoxLayout {
+                    width: match_parent
+                    height: 64px
+                    h-align: center
+                    v-align: center
+                    BoxLayout {
+                        width: 52px
+                        height: 52px
+                        background-color: #5a5a9e
+                        border-radius: 26px
+                        h-align: center
+                        v-align: center
+                        Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                    }
+                }
+
+                Button { text: "首页" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_home" }
+                Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_appointment" }
+                Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
+                Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
+                Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+            }
+
+            # 右侧内容区
+            ScrollView {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 0
+                background-color: #f0f2f5
+
+                VLayout {
+                    width: match_parent
+                    height: wrap_content
+                    space: 16px
+                    padding: 20px
+
+                    # 欢迎卡片
+                    HLayout {
+                        width: match_parent
+                        height: 72px
+                        space: 16px
+                        background-color: #ffffff
+                        border: 1px solid #e4e7ed
+                        border-radius: 10px
+                        padding-left: 20px
+                        padding-right: 20px
+                        v-align: center
+                        BoxLayout { width: 48px height: 48px background-color: #ecf5ff border-radius: 24px h-align: center v-align: center
+                            Label { text: "张" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+                        }
+                        VLayout { width: wrap_content height: match_parent space: 2px v-align: center
+                            Label { text: "张明 医生" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 26px }
+                            Label { text: "欢迎回来，祝您今天工作顺利" font-size: 13px color: #909399 width: match_parent height: 20px }
+                        }
+                    }
+
+                    # 统计卡片行
+                    HLayout {
+                        width: match_parent
+                        height: 100px
+                        space: 16px
+                        VLayout { width: 0 height: match_parent weight: 1 space: 4px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 16px v-align: center h-align: center
+                            Label { text: "8" font-size: 30px font-weight: bold color: #e0518b width: match_parent height: 40px h-align: center }
+                            Label { text: "当前排队人员" font-size: 14px color: #606266 width: match_parent height: 22px h-align: center }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 4px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 16px v-align: center h-align: center
+                            Label { text: "16" font-size: 30px font-weight: bold color: #4a90e2 width: match_parent height: 40px h-align: center }
+                            Label { text: "已完成人员" font-size: 14px color: #606266 width: match_parent height: 22px h-align: center }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 4px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 16px v-align: center h-align: center
+                            Label { text: "22" font-size: 30px font-weight: bold color: #f2a950 width: match_parent height: 40px h-align: center }
+                            Label { text: "未完成人员" font-size: 14px color: #606266 width: match_parent height: 22px h-align: center }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 4px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 16px v-align: center h-align: center
+                            Label { text: "38" font-size: 30px font-weight: bold color: #16b8a0 width: match_parent height: 40px h-align: center }
+                            Label { text: "今日预约人员" font-size: 14px color: #606266 width: match_parent height: 22px h-align: center }
+                        }
+                    }
+
+                    # 当前排队人员标题
+                    Label { text: "当前排队人员" font-size: 17px font-weight: bold color: #409EFF width: match_parent height: 28px }
+
+                    # 患者卡片网格 - 第 1 行
+                    HLayout {
+                        width: match_parent
+                        height: 150px
+                        space: 16px
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #fde2ef border-radius: 22px h-align: center v-align: center
+                                    Label { text: "王" font-size: 18px font-weight: bold color: #e0518b width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1010 王娟" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "女 · 28岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #e1effc border-radius: 22px h-align: center v-align: center
+                                    Label { text: "李" font-size: 18px font-weight: bold color: #4a90e2 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1011 李强" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "男 · 41岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #fdeecf border-radius: 22px h-align: center v-align: center
+                                    Label { text: "赵" font-size: 18px font-weight: bold color: #f2a950 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1012 赵敏" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "女 · 33岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #d6f5ef border-radius: 22px h-align: center v-align: center
+                                    Label { text: "孙" font-size: 18px font-weight: bold color: #16b8a0 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1013 孙悦" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "女 · 26岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                    }
+
+                    # 患者卡片网格 - 第 2 行
+                    HLayout {
+                        width: match_parent
+                        height: 150px
+                        space: 16px
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #e1effc border-radius: 22px h-align: center v-align: center
+                                    Label { text: "周" font-size: 18px font-weight: bold color: #4a90e2 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1014 周涛" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "男 · 37岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #fde2ef border-radius: 22px h-align: center v-align: center
+                                    Label { text: "吴" font-size: 18px font-weight: bold color: #e0518b width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1015 吴倩" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "女 · 29岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #fdeecf border-radius: 22px h-align: center v-align: center
+                                    Label { text: "郑" font-size: 18px font-weight: bold color: #f2a950 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1016 郑华" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "男 · 45岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                        VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
+                            HLayout { width: match_parent height: 52px space: 10px v-align: center
+                                BoxLayout { width: 44px height: 44px background-color: #d6f5ef border-radius: 22px h-align: center v-align: center
+                                    Label { text: "冯" font-size: 18px font-weight: bold color: #16b8a0 width: wrap_content height: wrap_content }
+                                }
+                                VLayout { width: 0 height: match_parent weight: 1 space: 2px v-align: center
+                                    Label { text: "1017 冯雷" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 22px }
+                                    Label { text: "男 · 52岁" font-size: 12px color: #909399 width: match_parent height: 18px }
+                                    Label { text: "标准综合检查套餐" font-size: 12px color: #409EFF width: match_parent height: 18px }
+                                }
+                                Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
+                            }
+                            HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

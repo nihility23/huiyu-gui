@@ -82,3 +82,6 @@ cosmic-text = "0.14"
 notify = "8.0.0"
 logos = "0.15"
 qrcode = { version = "0.14", default-features = false }
+rodio = "0.22"
+rust_h264 = "0.4"
+arboard = { version = "3.4", default-features = false }

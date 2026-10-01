@@ -1,0 +1,22 @@
+# 片段：选择控件 CheckBox / Switch / Radio
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 16px
+    padding: 28px
+    Label { text: "CheckBox / Switch / Radio" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout { width: match_parent height: wrap_content space: 24px v-align: center
+        CheckBox { text: "选项 A" checked: true width: 120px height: 32px @change: "on_checkbox_change" }
+        CheckBox { text: "选项 B" width: 120px height: 32px @change: "on_checkbox_change" }
+        CheckBox { text: "禁用项" disabled: true width: 120px height: 32px }
+    }
+    HLayout { width: match_parent height: wrap_content space: 24px v-align: center
+        Switch { checked: true width: 60px height: 32px @change: "on_switch_change" }
+        Switch { width: 60px height: 32px @change: "on_switch_change" }
+    }
+    RadioGroup { width: 320px height: 40px spacing: 24px
+        Radio { label: "男" value: 1 }
+        Radio { label: "女" value: 2 }
+        Radio { label: "保密" value: 3 }
+    }
+}

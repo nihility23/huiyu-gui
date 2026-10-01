@@ -1,0 +1,25 @@
+# 片段：按钮 Button
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "Button 按钮" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Button { text: "主要按钮" width: 120px height: 40px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
+        Button { text: "成功按钮" width: 120px height: 40px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
+        Button { text: "危险按钮" width: 120px height: 40px background-color: #f56c6c color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
+        Button { text: "禁用按钮" width: 120px height: 40px disabled: true }
+    }
+    Label { text: "带边框 / 圆角 / 悬停样式：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Button { text: "圆角" width: 120px height: 40px border-width: 1 border-color: #409EFF border-radius: 20px background-color: #ffffff color: #409EFF :hover { background-color: #ecf5ff; } @click: "on_button_click" }
+        Button { text: "朴素" width: 120px height: 40px border-width: 1 border-color: #dcdfe6 background-color: #ffffff color: #606266 @click: "on_button_click" }
+    }
+}

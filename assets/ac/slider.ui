@@ -1,0 +1,10 @@
+# 片段：滑块 Slider
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 18px
+    padding: 28px
+    Label { text: "Slider 滑块" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Slider { width: 360px height: 40px min: 0 max: 100 value: 50 show-value: true @input: "on_slider_input" @change: "on_slider_change" }
+    Slider { width: 360px height: 40px min: 0 max: 200 value: 120 show-value: true fill-color: #67c23a @change: "on_slider_change" }
+}

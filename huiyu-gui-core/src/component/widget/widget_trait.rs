@@ -381,6 +381,8 @@ impl WidgetRegistry {
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some()
             {
                 self.anim_widget_ids.insert(id);
             }
@@ -550,7 +552,7 @@ impl WidgetRegistry {
             return Some(t.text.clone());
         }
         if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-            return Some(s.get_selected_value().unwrap_or_default().to_string());
+            return Some(s.get_selected_value_string());
         }
         if let Some(c) = w.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
             return Some(if c.checked { "true".to_string() } else { String::new() });
@@ -913,6 +915,47 @@ impl WidgetRegistry {
                                     Some(handler.clone()),
                                 ));
                             }
+                        }
+                    }
+                    // Video：读取最新帧驱动重绘，派发 @time/@ended
+                    if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                        has_anim = true;
+                        let info = video.tick();
+                        if info.frame_changed {
+                            self.dirty_widgets.insert(id);
+                        }
+                        if video.has_time_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Time,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                        if info.ended_edge && video.has_ended_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Ended,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                    }
+                    // Audio：检测进度与结束，派发 @time/@ended
+                    if let Some(audio) = w.as_any_mut().downcast_mut::<crate::component::widget::audio::Audio>() {
+                        has_anim = true;
+                        let info = audio.tick();
+                        if audio.has_time_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Time,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
+                        }
+                        if info.ended_edge && audio.has_ended_cb {
+                            let e = crate::event::event::Event::new(
+                                crate::event::event::EventType::Ended,
+                                id,
+                            ).with_value(info.position_secs);
+                            events.push(e);
                         }
                     }
                 }
@@ -1382,6 +1425,13 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
                         }
+                        // 多选：选项切换后下拉保持展开，派发 @change 并以新快照重注册 Overlay 刷新高亮
+                        if let Some(cv) = select.take_pending_change() {
+                            events.push(Event::new(EventType::Change, hit_source_id).with_value(cv));
+                            if select.is_expanded {
+                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(hit_source_id)));
+                            }
+                        }
                         // Select 仍在展开状态时无需重新注册 overlay
                         // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
                     }
@@ -1494,6 +1544,13 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
                         }
+                        // 多选：选项切换（此路径通常不发生，防御性处理）
+                        if let Some(cv) = select.take_pending_change() {
+                            events.push(Event::new(EventType::Change, select_id).with_value(cv));
+                            if select.is_expanded {
+                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id)));
+                            }
+                        }
                     }
                 }
             match overlay_action {
@@ -1589,8 +1646,11 @@ impl WidgetRegistry {
                     } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         let was_focused = textarea.is_focused;
                         textarea.set_focused(true);
-                        textarea.set_cursor_from_click(x, y, render);
-                        textarea.clear_selection();
+                        if textarea.scrollbar_thumb_hit(x, y, render) {
+                            textarea.begin_scrollbar_drag(y, render);
+                        } else {
+                            textarea.start_drag_selection(x, y, render);
+                        }
                         self.dirty_widgets.insert(*id);
                         if !was_focused {
                             events.push(Event::new(EventType::Focus, *id));
@@ -1704,6 +1764,14 @@ impl WidgetRegistry {
                                 // Select 展开，注册 Overlay
                                 let overlay = select.create_overlay_entry(*id);
                                 overlay_actions.push(OverlayAction::Register(overlay));
+                            }
+                            // 多选：选项切换后保持展开，派发 @change 并重注册 Overlay 刷新高亮
+                            if let Some(cv) = select.take_pending_change() {
+                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                if select.is_expanded {
+                                    let overlay = select.create_overlay_entry(*id);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
                             }
                         }
                         if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -1964,6 +2032,21 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_scrollbar_dragging {
+                        textarea.is_scrollbar_dragging = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if textarea.is_dragging {
+                        if let Some(selected_text) = textarea.end_drag_selection() {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Select, *id).with_value(selected_text));
+                        } else {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
                         list.handle_mouse_released();
@@ -2046,6 +2129,19 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // TextArea: 滚动条拖拽 / 拖拽选区
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        if textarea.is_scrollbar_dragging {
+                            any_dragging = true;
+                            textarea.scroll_from_drag(y, render);
+                            self.dirty_widgets.insert(drag_id);
+                        } else if textarea.is_dragging {
+                            any_dragging = true;
+                            if textarea.update_drag_selection(x, y, render) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
                     // List
                     if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                         if list.is_scrolling() {
@@ -2098,7 +2194,7 @@ impl WidgetRegistry {
                             }
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
-                            let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                            let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
                             if inner_dragging {
                                 any_dragging = true;
                                 self.dirty_widgets.insert(drag_id);
@@ -2150,6 +2246,21 @@ impl WidgetRegistry {
                     if input.is_dragging {
                         any_dragging = true;
                         if input.update_drag_selection(x, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_scrollbar_dragging {
+                        any_dragging = true;
+                        textarea.scroll_from_drag(y, render);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
+                    } else if textarea.is_dragging {
+                        any_dragging = true;
+                        if textarea.update_drag_selection(x, y, render) {
                             self.dirty_widgets.insert(*id);
                         }
                         self.dragging_widget_id = Some(*id);
@@ -2209,7 +2320,7 @@ impl WidgetRegistry {
                         }
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
-                        let (inner_dragging, inputs) = scroll.handle_content_drag(x, y);
+                        let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
                         if inner_dragging {
                             any_dragging = true;
                             self.dirty_widgets.insert(*id);
@@ -2758,7 +2869,7 @@ impl WidgetRegistry {
         events
     }
 
-    pub fn handle_key_event(&mut self, key: &str) -> Vec<Event> {
+    pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> Vec<Event> {
         
         
         let mut events = Vec::new();
@@ -2796,16 +2907,24 @@ impl WidgetRegistry {
                                     .or(select.filtered_indices.first().copied());
                                 if let Some(orig_idx) = target_idx {
                                     if select.filtered_indices.contains(&orig_idx) {
-                                        let old_index = select.selected_index;
-                                        select.selected_index = orig_idx;
-                                        select.is_expanded = false;
-                                        select.reset_filter_state();
-                                        self.select_just_collapsed = true;
-                                        if old_index != orig_idx {
-                                            events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                        if select.is_multiple {
+                                            // 多选：切换该项并保持展开
+                                            select.toggle_option(orig_idx);
+                                            if let Some(cv) = select.take_pending_change() {
+                                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                            }
+                                        } else {
+                                            let old_index = select.selected_index;
+                                            select.selected_index = orig_idx;
+                                            select.is_expanded = false;
+                                            select.reset_filter_state();
+                                            self.select_just_collapsed = true;
+                                            if old_index != orig_idx {
+                                                events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                            }
                                         }
                                     }
-                                } else {
+                                } else if !select.is_multiple {
                                     // 没有匹配选项，收起
                                     select.is_expanded = false;
                                     select.reset_filter_state();
@@ -2910,20 +3029,8 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
-                        let handled = match key {
-                            "Backspace" => { textarea.backspace(); true }
-                            "Delete" => { textarea.delete(); true }
-                            "ArrowLeft" => { textarea.move_cursor_left(); true }
-                            "ArrowRight" => { textarea.move_cursor_right(); true }
-                            "ArrowUp" => { textarea.move_cursor_up(); true }
-                            "ArrowDown" => { textarea.move_cursor_down(); true }
-                            "Home" => { textarea.move_cursor_home(); true }
-                            "End" => { textarea.move_cursor_end(); true }
-                            "Enter" => { textarea.insert_newline(); true }
-                            _ => false,
-                        };
-                        if handled {
+                    if textarea.is_focused {
+                        if textarea.handle_key(key, mods) {
                             self.dirty_widgets.insert(*id);
                             let value = textarea.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
@@ -2932,7 +3039,7 @@ impl WidgetRegistry {
                 }
                 // TabControl: 转发按键事件到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.handle_key_event(key) {
+                    if tab.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
                         events.push(Event::new(EventType::Input, *id));
                         for (tid, row, field, value) in tab.take_inner_table_commits() {
@@ -2944,9 +3051,16 @@ impl WidgetRegistry {
                 }
                 // ScrollView: 转发按键事件到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                    if scroll.handle_key_event(key) {
+                    if scroll.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
                         events.push(Event::new(EventType::Input, *id));
+                        // 内部 Table Enter 提交：以对应 Table 的 template_id 发出 @change
+                        for (tid, row, field, value) in scroll.take_inner_table_commits() {
+                            events.push(Event::new(EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
                     }
                 }
                 // Table: 编辑模式下的键盘处理
@@ -3125,6 +3239,18 @@ impl WidgetRegistry {
                     if tab.handle_content_dbclick(x, y) {
                         self.dirty_widgets.insert(*id);
                         self.needs_full_render = true;
+                    }
+                }
+                // ScrollView: 将双击转发到内容插槽内的可编辑 Table
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_mouse_dbclick(x, y) {
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                        for (tid, row, field, value) in scroll.take_inner_table_commits() {
+                            events.push(Event::new(EventType::Change, tid)
+                                .with_item(row, format!("{}={}", field, value))
+                                .with_value(value));
+                        }
                     }
                 }
             }
@@ -3571,6 +3697,68 @@ impl WidgetRegistry {
         false
     }
 
+    /// 应用某 Select 的多选选中索引集合（重建恢复用）。
+    pub fn set_select_selected_indices(&mut self, widget_id: u64, indices: Vec<usize>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_multiple {
+                        select.set_selected_indices(indices);
+                        self.dirty_widgets.insert(widget_id);
+                        return true;
+                    }
+                }
+            }
+        }
+        // 顶层 widgets 找不到：下钻 ScrollView 内部缓存（内部 Select 不注册到顶层）
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                                if select.is_multiple {
+                                    select.set_selected_indices(indices);
+                                    self.needs_full_render = true;
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 收集所有多选 Select 当前选中的原始索引集合（顶层与 ScrollView 内部），供重建后恢复。
+    pub fn get_all_select_multi_states(&self) -> Vec<(u64, Vec<usize>)> {
+        let mut out = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if select.is_multiple && !select.selected_set.is_empty() {
+                        out.push((*id, select.selected_set.clone()));
+                    }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(select) = iw.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                if select.is_multiple && !select.selected_set.is_empty() {
+                                    out.push((iid, select.selected_set.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn get_all_select_states(&self) -> Vec<(u64, usize)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
@@ -3841,6 +4029,96 @@ impl WidgetRegistry {
             }
         }
         None
+    }
+
+    /// 收集主注册表中**全部** Canvas 的 id（多画布场景需逐个绘制）
+    pub fn find_all_canvas_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some() {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
+    /// 用于 update_region 片段创建的多个 Canvas——它们位于插槽 ScrollView 内部缓存，不进主注册表；
+    /// 先收集后锁外回调（避免同时持有多把 widget 锁），绘制后标脏各自宿主 ScrollView。
+    /// 返回命中并绘制的 Canvas 数量。
+    pub fn with_all_inner_canvases_mut<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        // (宿主 ScrollView id, Canvas widget 指针)；同一 ScrollView 内可能有多个 Canvas
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_canvas = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_canvas {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, canvas_ptr) in found {
+            if let Ok(mut w) = canvas_ptr.lock() {
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    f(canvas);
+                    count += 1;
+                }
+            }
+            self.mark_dirty(scroll_id);
+        }
+        count
+    }
+
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找 Canvas 并执行绘制操作。
+    /// 用于 update_region 片段创建的 Canvas——它位于插槽 ScrollView 内部缓存，不进主注册表；
+    /// 绘制成功后标脏宿主 ScrollView 以触发该区域重绘。返回是否找到并绘制了 Canvas。
+    pub fn with_inner_canvas_mut<F>(&mut self, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        let mut target: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_canvas = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_canvas {
+                            target = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if target.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, canvas_ptr)) = target {
+            if let Ok(mut w) = canvas_ptr.lock() {
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    f(canvas);
+                    self.mark_dirty(scroll_id);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 显示 Dialog（注册 Overlay）
@@ -4332,7 +4610,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 textarea.placeholder = placeholder;
             }
             if let Some(value) = get_attr_string(component, "value") {
-                textarea.set_text(&value);
+                // DSL 不处理转义，示例中以字面 \n 表达换行，这里还原为真实换行以演示多行
+                textarea.set_text(&value.replace("\\n", "\n"));
             }
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 textarea.font_size = font_size;
@@ -4397,6 +4676,58 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             
             tracing::debug!("Created Image");
             Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
+        "Video" => {
+            let mut video = crate::component::widget::video::Video::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // 先设控制属性，最后设 src 触发加载（加载时读取当前 autoplay/loop/volume/fps）
+            if let Some(fit) = get_attr_string(component, "fit") {
+                video.set_attr("fit", &fit);
+            }
+            if let Some(bg) = get_attr_string(component, "background-color") {
+                video.set_attr("background-color", &bg);
+            }
+            if let Some(v) = get_attr_bool(component, "autoplay") {
+                video.set_attr("autoplay", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_bool(component, "loop") {
+                video.set_attr("loop", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_float(component, "volume") {
+                video.set_attr("volume", &v.to_string());
+            }
+            if let Some(v) = get_attr_float(component, "fps") {
+                video.set_attr("fps", &v.to_string());
+            }
+            video.has_time_cb = component.attributes.contains_key("@time");
+            video.has_ended_cb = component.attributes.contains_key("@ended");
+            if let Some(src) = get_attr_string(component, "src") {
+                video.set_attr("src", &src);
+            }
+            tracing::debug!("Created Video");
+            Some(Arc::new(Mutex::new(Box::new(video) as Box<dyn Widget>)))
+        }
+        "Audio" => {
+            let mut audio = crate::component::widget::audio::Audio::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(v) = get_attr_bool(component, "autoplay") {
+                audio.set_attr("autoplay", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_bool(component, "loop") {
+                audio.set_attr("loop", if v { "true" } else { "false" });
+            }
+            if let Some(v) = get_attr_float(component, "volume") {
+                audio.set_attr("volume", &v.to_string());
+            }
+            audio.has_time_cb = component.attributes.contains_key("@time");
+            audio.has_ended_cb = component.attributes.contains_key("@ended");
+            if let Some(src) = get_attr_string(component, "src") {
+                audio.set_attr("src", &src);
+            }
+            tracing::debug!("Created Audio");
+            Some(Arc::new(Mutex::new(Box::new(audio) as Box<dyn Widget>)))
         }
         "QrCode" | "QRCode" | "Qrcode" => {
             let mut qr = crate::component::widget::qr_code::QrCode::new(
@@ -4859,6 +5190,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 tooltip.font_size = font_size;
             }
+            // 可见目标框：设置 background-color 后把悬停锚点区域画出来（否则不可见用户不知在哪悬停）
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                tooltip.target_bg_color = Some(bg);
+            }
+            if let Some(tt) = get_attr_string(component, "target-text") {
+                tooltip.target_text = tt;
+            }
+            if let Some(tc) = get_attr_color(component, "target-text-color") {
+                tooltip.target_text_color = tc;
+            }
 
             tracing::debug!("Created Tooltip at ({}, {}) size ({}, {}), direction={:?}",
                 layout.x, layout.y, layout.width, layout.height, tooltip.direction);
@@ -5172,8 +5513,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 select.border_radius = border_radius;
             }
-            if let Some(filterable) = get_attr_bool(component, "filterable") {
+            if let Some(filterable) = get_attr_bool(component, "filterable")
+                .or_else(|| get_attr_bool(component, "searchable")) {
                 select.is_filterable = filterable;
+            }
+            if let Some(multiple) = get_attr_bool(component, "multiple") {
+                select.is_multiple = multiple;
             }
 
             if !component.hover_attributes.is_empty() {
@@ -5324,6 +5669,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 table.hover_bg_color = Some(hover_bg);
             }
 
+            // 表级 editable：为 true 时，让所有列都变为可编辑（与列级 editable 取或）
+            let table_editable = match component.attributes.get("editable") {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => *n != 0.0,
+                _ => false,
+            };
+
             // 解析列定义和行模板
             for child in &component.children {
                 match child.tag.as_str() {
@@ -5356,7 +5709,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 AttrValue::Bool(b) => Some(*b),
                                 _ => None,
                             })
-                            .unwrap_or(false);
+                            .unwrap_or(false) || table_editable;
                         table.add_column_with_editable(&field, &title, width, editable);
                     }
                     "TableRowLayout" => {
@@ -5613,6 +5966,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
+            // 传递 UI 声明的 id 名，供多画布场景按 id 分发各自的绘制逻辑
+            if let Some(id) = get_attr_string(component, "id") {
+                canvas.id = id;
+            }
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 canvas.background_color = Some(bg_color);
             }

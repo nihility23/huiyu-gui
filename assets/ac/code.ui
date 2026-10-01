@@ -1,0 +1,13 @@
+# 片段：二维码与条码 QrCode / Barcode
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "QrCode 二维码 / Barcode 条码" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout { width: match_parent height: 190px space: 24px
+        QrCode { width: 160px height: 160px data: "https://gitee.com/nihility123/huiyu-gui" level: M color: #1e1e23 background-color: #ffffff }
+        QrCode { width: 160px height: 160px data: "Huiyu GUI" level: H color: #409EFF background-color: #f0f5ff }
+        Barcode { width: 260px height: 160px data: "HUIYU-2026" color: #1e1e23 background-color: #ffffff show-text: true }
+    }
+}
