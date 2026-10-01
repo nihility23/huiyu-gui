@@ -1,0 +1,737 @@
+//! 图表控件模块
+//! 提供数据驱动的统计图表组件，支持柱状图(bar)、条形图(hbar)、折线图(line)、
+//! 雷达图(radar)、饼图(pie)、散点图(scatter)与柱线叠加图(bar-line)。
+//! 数据经 DSL 字符串属性（categories/values/values2/points/colors）声明，
+//! render 内部完成比例换算与全部绘制，无需宿主代码参与（自包含渲染，仿 Progress）。
+
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::circle::Circle;
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
+use huiyu_gui_graphics::basic_shape::polygon::Polygon;
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::sector::Sector;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use crate::component::widget::widget_trait::Widget;
+
+/// 图表类型枚举
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ChartType {
+    /// 柱状图（垂直条形）
+    Bar,
+    /// 条形统计图（水平条形）
+    HBar,
+    /// 折线统计图
+    Line,
+    /// 雷达图
+    Radar,
+    /// 饼图
+    Pie,
+    /// 散点图
+    Scatter,
+    /// 柱状图与折线叠加图
+    BarLine,
+}
+
+impl ChartType {
+    /// 从 DSL 字符串解析图表类型（大小写不敏感，`_` 与 `-` 等价）
+    pub fn from_str(s: &str) -> ChartType {
+        match s.to_lowercase().replace('_', "-").as_str() {
+            "hbar" | "barh" | "bar-horizontal" | "horizontal" | "horizontal-bar" => ChartType::HBar,
+            "line" => ChartType::Line,
+            "radar" => ChartType::Radar,
+            "pie" => ChartType::Pie,
+            "scatter" | "dot" => ChartType::Scatter,
+            "bar-line" | "barline" | "overlay" => ChartType::BarLine,
+            _ => ChartType::Bar,
+        }
+    }
+}
+
+/// 默认配色（Element 风格系列色），colors 属性缺省时循环取色
+pub fn default_palette() -> Vec<Color> {
+    vec![
+        Color::rgb(64, 158, 255),  // #409EFF
+        Color::rgb(103, 194, 58),  // #67C23A
+        Color::rgb(230, 162, 60),  // #E6A23C
+        Color::rgb(245, 108, 108), // #F56C6C
+        Color::rgb(146, 84, 222),  // #9254DE
+        Color::rgb(19, 194, 194),  // #13C2C2
+        Color::rgb(255, 133, 192), // #FF85C0
+        Color::rgb(133, 165, 255), // #85A5FF
+    ]
+}
+
+/// 图表控件结构体
+pub struct Chart {
+    /// 控件的x坐标位置
+    pub x: f32,
+    /// 控件的y坐标位置
+    pub y: f32,
+    /// 控件的宽度
+    pub width: f32,
+    /// 控件的高度
+    pub height: f32,
+    /// 图表类型
+    pub chart_type: ChartType,
+    /// 标题（可选，绘制在顶部居中）
+    pub title: Option<String>,
+    /// 类目轴标签（逗号分隔，条形/折线/雷达/柱线叠加的 X 轴数据）
+    pub categories: Vec<String>,
+    /// 主数据系列（逗号分隔数值）
+    pub values: Vec<f32>,
+    /// 第二数据系列（柱线叠加图的折线部分）
+    pub values2: Vec<f32>,
+    /// 散点数据 (x, y) 对；为空时散点图退化为 序号-数值 作点
+    pub points: Vec<(f32, f32)>,
+    /// 自定义系列色（colors 属性解析结果，空则用默认调色板）
+    pub colors: Vec<Color>,
+    /// 图表背景色（默认白色，适配浅色页面）
+    pub background_color: Color,
+    /// 数值轴上限覆盖（缺省自动取数据最大值并规整）
+    pub max_value: Option<f32>,
+    /// 主系列名称（图例显示，柱线叠加/散点用）
+    pub series_name: Option<String>,
+    /// 第二系列名称（柱线叠加折线部分图例）
+    pub series_name2: Option<String>,
+    /// 是否在数据点旁显示数值文本
+    pub show_value: bool,
+}
+
+impl Chart {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            chart_type: ChartType::Bar,
+            title: None,
+            categories: Vec::new(),
+            values: Vec::new(),
+            values2: Vec::new(),
+            points: Vec::new(),
+            colors: Vec::new(),
+            background_color: Color::rgb(255, 255, 255),
+            max_value: None,
+            series_name: None,
+            series_name2: None,
+            show_value: true,
+        }
+    }
+
+    /// 取第 i 个系列颜色（colors 优先，循环取模）
+    fn palette(&self, i: usize) -> Color {
+        if !self.colors.is_empty() {
+            self.colors[i % self.colors.len()]
+        } else {
+            let p = default_palette();
+            p[i % p.len()]
+        }
+    }
+
+    /// 数值轴上限：max-value 覆盖 > 数据最大值（含 values2），规整为"漂亮"数
+    fn axis_max(&self, series: &[f32]) -> f32 {
+        if let Some(m) = self.max_value {
+            if m > 0.0 {
+                return m;
+            }
+        }
+        let raw = series.iter().cloned().fold(f32::MIN, f32::max);
+        nice_number(raw)
+    }
+
+    /// 半透明色（雷达/折线区域填充用）
+    fn alpha(color: Color, a: u8) -> Color {
+        Color::rgba(color.red, color.green, color.blue, a)
+    }
+}
+
+/// 将原始最大值规整到 1/2/5×10^n 刻度（保证刻度标签为整数或一位小数）
+fn nice_number(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 1.0;
+    }
+    let exp = x.log10().floor();
+    let base = 10f32.powf(exp);
+    let f = x / base;
+    let nf = if f <= 1.0 {
+        1.0
+    } else if f <= 2.0 {
+        2.0
+    } else if f <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nf * base
+}
+
+/// 数值标签格式化：整数值不带小数点
+fn fmt_num(v: f32) -> String {
+    if v.fract() == 0.0 {
+        format!("{}", v as i64)
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+// ================= 基础绘制助手 =================
+
+/// 填充矩形
+fn fill_rect(render: &mut dyn Render, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+}
+
+/// 描边线段
+fn stroke_line(render: &mut dyn Render, x1: f32, y1: f32, x2: f32, y2: f32, color: Color, width: f32) {
+    let line = Line {
+        p1: Point::new(x1 as i32, y1 as i32),
+        p2: Point::new(x2 as i32, y2 as i32),
+        width,
+        color,
+    };
+    let attr = DrawAttr::new()
+        .stroke_attr(StrokeAttr::new().line_width(width.max(1.0) as u32).color_style(ColorStyle::Color(color)));
+    render.draw_shape(Shape::Line(ShapeAttr(line, attr)));
+}
+
+/// 填充圆
+fn fill_circle(render: &mut dyn Render, cx: f32, cy: f32, r: f32, color: Color) {
+    let circle = Circle::new(cx, cy, r);
+    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    render.draw_shape(Shape::Circle(ShapeAttr(circle, attr)));
+}
+
+/// 填充多边形
+fn fill_polygon(render: &mut dyn Render, pts: &[Point], color: Color) {
+    let polygon = Polygon { points: pts.to_vec() };
+    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    render.draw_shape(Shape::Polygon(ShapeAttr(polygon, attr)));
+}
+
+/// 绘制文本（x, y 为左上角）
+fn draw_text(render: &mut dyn Render, x: f32, y: f32, text: String, size: f32, color: Color) {
+    let shape = Text::new(x as i32, y as i32, text).with_font(Font::new("Microsoft YaHei".to_string(), size));
+    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    render.draw_shape(Shape::Text(ShapeAttr(shape, attr)));
+}
+
+/// 水平居中绘制文本（cx 为中心 x）
+fn draw_text_center(render: &mut dyn Render, cx: f32, y: f32, text: String, size: f32, color: Color) {
+    let tw = render.get_text_width(&text, size);
+    draw_text(render, cx - tw / 2.0, y, text, size, color);
+}
+
+/// 折线公共绘制：连线 + 圆点标记（坐标已换算为屏幕位置）
+fn draw_polyline(render: &mut dyn Render, xs: &[f32], ys: &[f32], color: Color) {
+    for i in 0..ys.len().saturating_sub(1) {
+        stroke_line(render, xs[i], ys[i], xs[i + 1], ys[i + 1], color, 2.0);
+    }
+    for (cx, cy) in xs.iter().zip(ys.iter()) {
+        fill_circle(render, *cx, *cy, 3.5, color);
+    }
+}
+
+/// 右对齐绘制文本（rx 为右边界 x）
+fn draw_text_right(render: &mut dyn Render, rx: f32, y: f32, text: String, size: f32, color: Color) {
+    let tw = render.get_text_width(&text, size);
+    draw_text(render, rx - tw, y, text, size, color);
+}
+
+// ================= 直角坐标系公共绘制 =================
+
+/// 绘图区几何（除去内边距后的坐标框）
+struct PlotArea {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl PlotArea {
+    fn w(&self) -> f32 {
+        (self.right - self.left).max(1.0)
+    }
+    fn h(&self) -> f32 {
+        (self.bottom - self.top).max(1.0)
+    }
+}
+
+const AXIS_COLOR: Color = Color { red: 192, green: 196, blue: 204, alpha: 255 };
+const GRID_COLOR: Color = Color { red: 228, green: 231, blue: 237, alpha: 255 };
+const LABEL_COLOR: Color = Color { red: 96, green: 98, blue: 102, alpha: 255 };
+const TITLE_COLOR: Color = Color { red: 48, green: 49, blue: 51, alpha: 255 };
+
+/// 绘制标题（顶部居中）
+fn draw_title(render: &mut dyn Render, x: f32, y: f32, w: f32, title: &str) {
+    draw_text_center(render, x + w / 2.0, y + 8.0, title.to_string(), 15.0, TITLE_COLOR);
+}
+
+/// 绘制数值轴（水平网格线 + 左侧刻度标签），返回绘图区
+fn draw_cartesian(render: &mut dyn Render, plot: &PlotArea, axis_max: f32) {
+    let ticks = 4u32;
+    for i in 0..=ticks {
+        let t = i as f32 / ticks as f32;
+        let gy = plot.bottom - plot.h() * t;
+        let gv = axis_max * t;
+        if i > 0 {
+            stroke_line(render, plot.left, gy, plot.right, gy, GRID_COLOR, 1.0);
+        }
+        draw_text_right(render, plot.left - 6.0, gy - 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+    }
+    // Y 轴与 X 轴基线
+    stroke_line(render, plot.left, plot.top, plot.left, plot.bottom, AXIS_COLOR, 1.0);
+    stroke_line(render, plot.left, plot.bottom, plot.right, plot.bottom, AXIS_COLOR, 1.0);
+}
+
+/// 绘制类目轴标签（横排于基线下方；类目过密时抽稀）
+fn draw_category_labels(render: &mut dyn Render, plot: &PlotArea, categories: &[String], centers: &[f32]) {
+    if categories.is_empty() || centers.is_empty() {
+        return;
+    }
+    let max_labels = (plot.w() / 52.0).floor().max(1.0) as usize;
+    let step = (categories.len() as f32 / max_labels as f32).ceil().max(1.0) as usize;
+    for (i, c) in centers.iter().enumerate() {
+        if i % step != 0 {
+            continue;
+        }
+        if let Some(label) = categories.get(i) {
+            draw_text_center(render, *c, plot.bottom + 6.0, label.clone(), 10.0, LABEL_COLOR);
+        }
+    }
+}
+
+/// 类目轴第 i 项的槽位中心（n 等分绘图区）
+fn slot_center(plot: &PlotArea, i: usize, n: usize) -> f32 {
+    let slot = plot.w() / n as f32;
+    plot.left + slot * (i as f32 + 0.5)
+}
+
+// ================= Chart 渲染主入口 =================
+
+impl Chart {
+    pub fn render(&self, render: &mut dyn Render) {
+        if self.width < 20.0 || self.height < 20.0 {
+            return;
+        }
+        // 背景填充整个区域（清除增量渲染残影）
+        fill_rect(render, self.x, self.y, self.width, self.height, self.background_color);
+
+        if let Some(title) = &self.title {
+            draw_title(render, self.x, self.y, self.width, title);
+        }
+
+        match self.chart_type {
+            ChartType::Bar => self.render_bar(render, false),
+            ChartType::HBar => self.render_hbar(render),
+            ChartType::Line => self.render_line(render),
+            ChartType::Radar => self.render_radar(render),
+            ChartType::Pie => self.render_pie(render),
+            ChartType::Scatter => self.render_scatter(render),
+            ChartType::BarLine => self.render_bar(render, true),
+        }
+    }
+
+    /// 绘图区（有标题时上边距加大）
+    fn plot_area(&self, pad_left: f32, pad_bottom: f32) -> PlotArea {
+        let top_pad = if self.title.is_some() { 34.0 } else { 14.0 };
+        PlotArea {
+            left: self.x + pad_left,
+            top: self.y + top_pad,
+            right: self.x + self.width - 16.0,
+            bottom: self.y + self.height - pad_bottom,
+        }
+    }
+
+    /// 柱状图 / 柱线叠加图（overlay=true 时叠加 values2 折线与图例）
+    fn render_bar(&self, render: &mut dyn Render, overlay: bool) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        // 叠加图的数值轴需覆盖两组数据
+        let mut series = self.values.clone();
+        if overlay {
+            series.extend(self.values2.iter().cloned());
+        }
+        let axis_max = self.axis_max(&series);
+        draw_cartesian(render, &plot, axis_max);
+
+        // 柱体
+        let slot = plot.w() / n as f32;
+        let bw = if overlay { slot * 0.45 } else { slot * 0.6 }.min(64.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+        for (i, v) in self.values.iter().enumerate() {
+            let color = self.palette(i);
+            let bh = (v.max(0.0) / axis_max * plot.h()).min(plot.h());
+            let bx = centers[i] - bw / 2.0;
+            fill_rect(render, bx, plot.bottom - bh, bw, bh, color);
+            if self.show_value {
+                draw_text_center(render, centers[i], plot.bottom - bh - 14.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+
+        // 叠加折线（values2，与柱中心对齐，共用同一数值轴）
+        if overlay && !self.values2.is_empty() {
+            let ys: Vec<f32> = self.values2.iter()
+                .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
+                .collect();
+            draw_polyline(render, &centers, &ys, self.palette(1));
+            self.draw_legend(render, plot.right);
+        }
+    }
+
+    /// 条形统计图（水平）
+    fn render_hbar(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(64.0, 14.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let axis_max = self.axis_max(&self.values);
+        let ticks = 4u32;
+        for i in 1..=ticks {
+            let t = i as f32 / ticks as f32;
+            let gx = plot.left + plot.w() * t;
+            stroke_line(render, gx, plot.top, gx, plot.bottom, GRID_COLOR, 1.0);
+            draw_text_center(render, gx, plot.bottom + 4.0, fmt_num(axis_max * t), 10.0, LABEL_COLOR);
+        }
+        stroke_line(render, plot.left, plot.top, plot.left, plot.bottom, AXIS_COLOR, 1.0);
+        stroke_line(render, plot.left, plot.bottom, plot.right, plot.bottom, AXIS_COLOR, 1.0);
+
+        let slot = plot.h() / n as f32;
+        let bh = (slot * 0.55).min(36.0);
+        for (i, v) in self.values.iter().enumerate() {
+            let color = self.palette(i);
+            let cy = plot.top + slot * (i as f32 + 0.5);
+            let bw = (v.max(0.0) / axis_max * plot.w()).min(plot.w());
+            fill_rect(render, plot.left, cy - bh / 2.0, bw, bh, color);
+            if let Some(label) = self.categories.get(i) {
+                draw_text_right(render, plot.left - 6.0, cy - 7.0, label.clone(), 10.0, LABEL_COLOR);
+            }
+            if self.show_value {
+                draw_text(render, plot.left + bw + 5.0, cy - 7.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
+        }
+    }
+
+    /// 折线统计图
+    fn render_line(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let axis_max = self.axis_max(&self.values);
+        draw_cartesian(render, &plot, axis_max);
+
+        let centers: Vec<f32> = if n == 1 {
+            vec![plot.left + plot.w() / 2.0]
+        } else {
+            (0..n).map(|i| plot.left + plot.w() * i as f32 / (n as f32 - 1.0)).collect()
+        };
+        let ys: Vec<f32> = self.values.iter()
+            .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
+            .collect();
+        draw_polyline(render, &centers, &ys, self.palette(0));
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 雷达图
+    fn render_radar(&self, render: &mut dyn Render) {
+        let n = self.values.len().max(self.categories.len());
+        if n < 3 {
+            return;
+        }
+        let top_pad = if self.title.is_some() { 40.0 } else { 18.0 };
+        let cx = self.x + self.width / 2.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) / 2.0;
+        let radius = ((self.width - 110.0) / 2.0).min((self.height - top_pad - 34.0) / 2.0).max(10.0);
+        let axis_max = self.axis_max(&self.values);
+
+        let vertex = |i: usize, r: f32| -> Point {
+            // 顶点从正上方起逆时针均分；y = cy - r·sin 与 Sector 角度约定一致
+            let a = std::f32::consts::FRAC_PI_2 + i as f32 * 2.0 * std::f32::consts::PI / n as f32;
+            Point::new((cx + r * a.cos()) as i32, (cy - r * a.sin()) as i32)
+        };
+
+        // 同心网格（4 级环，描边用线段拼接）
+        for lv in 1..=4u32 {
+            let r = radius * lv as f32 / 4.0;
+            let pts: Vec<Point> = (0..n).map(|i| vertex(i, r)).collect();
+            for i in 0..n {
+                let p1 = &pts[i];
+                let p2 = &pts[(i + 1) % n];
+                stroke_line(render, p1.x as f32, p1.y as f32, p2.x as f32, p2.y as f32, GRID_COLOR, 1.0);
+            }
+        }
+        // 放射轴线
+        for i in 0..n {
+            let p = vertex(i, radius);
+            stroke_line(render, cx, cy, p.x as f32, p.y as f32, AXIS_COLOR, 1.0);
+        }
+
+        // 数据多边形（半透明填充 + 描边 + 顶点标记）
+        let color = self.palette(0);
+        let data_pts: Vec<Point> = self.values.iter().enumerate()
+            .map(|(i, v)| vertex(i, v.max(0.0) / axis_max * radius))
+            .collect();
+        fill_polygon(render, &data_pts, Self::alpha(color, 70));
+        for i in 0..data_pts.len() {
+            let p1 = &data_pts[i];
+            let p2 = &data_pts[(i + 1) % data_pts.len()];
+            stroke_line(render, p1.x as f32, p1.y as f32, p2.x as f32, p2.y as f32, color, 2.0);
+            fill_circle(render, p1.x as f32, p1.y as f32, 3.0, color);
+        }
+
+        // 轴端类目标签（按方位调整对齐方式）
+        for i in 0..self.categories.len().min(n) {
+            let a = std::f32::consts::FRAC_PI_2 + i as f32 * 2.0 * std::f32::consts::PI / n as f32;
+            let lx = cx + (radius + 10.0) * a.cos();
+            let ly = cy - (radius + 10.0) * a.sin() - 6.0;
+            let label = self.categories[i].clone();
+            let cos = a.cos();
+            if cos > 0.3 {
+                draw_text(render, lx, ly, label, 11.0, LABEL_COLOR);
+            } else if cos < -0.3 {
+                draw_text_right(render, lx, ly, label, 11.0, LABEL_COLOR);
+            } else {
+                draw_text_center(render, lx, ly, label, 11.0, LABEL_COLOR);
+            }
+        }
+    }
+
+    /// 饼图（Sector 角度约定：x=cx+r·cos(a)，y=cy-r·sin(a)，逆时针）
+    fn render_pie(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        let total: f32 = self.values.iter().map(|v| v.max(0.0)).sum();
+        if n == 0 || total <= 0.0 {
+            return;
+        }
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let legend_w = 150.0f32.min(self.width * 0.4);
+        let pie_w = self.width - legend_w - 16.0;
+        let cx = self.x + pie_w / 2.0 + 8.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) / 2.0;
+        let radius = (pie_w / 2.0 - 12.0).min((self.height - top_pad - 14.0) / 2.0 - 6.0).max(10.0);
+
+        let mut angle = std::f32::consts::FRAC_PI_2; // 从正上方开始
+        let lx = self.x + pie_w + 16.0;
+        let mut ly = self.y + top_pad + 4.0;
+        for (i, v) in self.values.iter().enumerate() {
+            let frac = v.max(0.0) / total;
+            if frac > 0.0 {
+                let start = angle;
+                let end = angle + frac * 2.0 * std::f32::consts::PI;
+                let sector = Sector::new(
+                    Point::new(cx as i32, cy as i32),
+                    radius as i32,
+                    start,
+                    end,
+                );
+                let color = self.palette(i);
+                let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+                render.draw_shape(Shape::Sector(ShapeAttr(sector, attr)));
+
+                // 图例：色块 + 类目名(百分比)
+                fill_rect(render, lx, ly, 10.0, 10.0, color);
+                let label = self.categories.get(i).cloned().unwrap_or_else(|| fmt_num(*v));
+                let text = format!("{} {:.1}%", label, frac * 100.0);
+                draw_text(render, lx + 16.0, ly - 2.0, text, 11.0, LABEL_COLOR);
+                ly += 22.0;
+            }
+            angle += frac * 2.0 * std::f32::consts::PI;
+        }
+    }
+
+    /// 散点图
+    fn render_scatter(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        // 数据点：points 优先；为空时退化为 (序号+1, values)
+        let data: Vec<(f32, f32)> = if !self.points.is_empty() {
+            self.points.clone()
+        } else {
+            self.values.iter().enumerate().map(|(i, v)| ((i + 1) as f32, *v)).collect()
+        };
+        if data.is_empty() {
+            return;
+        }
+        let x_raw = data.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let y_raw = data.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let x_max = self.max_value.filter(|_| self.points.is_empty()).map(nice_number).unwrap_or_else(|| nice_number(x_raw));
+        let y_max = nice_number(y_raw);
+        draw_cartesian(render, &plot, y_max);
+        // X 轴刻度
+        for i in 1..=4u32 {
+            let gx = plot.left + plot.w() * i as f32 / 4.0;
+            draw_text_center(render, gx, plot.bottom + 6.0, fmt_num(x_max * i as f32 / 4.0), 10.0, LABEL_COLOR);
+        }
+
+        let color = self.palette(0);
+        for (px, py) in &data {
+            let sx = plot.left + (px.max(0.0) / x_max).min(1.0) * plot.w();
+            let sy = plot.bottom - (py.max(0.0) / y_max).min(1.0) * plot.h();
+            fill_circle(render, sx, sy, 4.0, Self::alpha(color, 200));
+        }
+        if self.series_name.is_some() {
+            self.draw_legend(render, plot.right);
+        }
+    }
+
+    /// 顶部右对齐图例（柱线叠加 / 带系列名的散点）
+    fn draw_legend(&self, render: &mut dyn Render, right: f32) {
+        // (颜色, 文本, 是否折线样式标记)
+        let items: Vec<(Color, String, bool)> = match self.chart_type {
+            ChartType::BarLine => vec![
+                (self.palette(0), self.series_name.clone().unwrap_or_else(|| "柱状".to_string()), false),
+                (self.palette(1), self.series_name2.clone().unwrap_or_else(|| "折线".to_string()), true),
+            ],
+            ChartType::Scatter => self.series_name.clone()
+                .map(|n| vec![(self.palette(0), n, false)])
+                .unwrap_or_default(),
+            _ => vec![],
+        };
+        let gap = 110.0f32;
+        let ly = self.y + if self.title.is_some() { 10.0 } else { 6.0 };
+        let mut lx = (right - gap * items.len() as f32).max(self.x + 8.0);
+        for (color, text, is_line) in items {
+            if text.is_empty() {
+                lx += gap;
+                continue;
+            }
+            if is_line {
+                stroke_line(render, lx, ly + 5.0, lx + 14.0, ly + 5.0, color, 2.0);
+                fill_circle(render, lx + 7.0, ly + 5.0, 2.5, color);
+            } else {
+                fill_rect(render, lx, ly, 10.0, 10.0, color);
+            }
+            draw_text(render, lx + 18.0, ly - 2.0, text, 11.0, LABEL_COLOR);
+            lx += gap;
+        }
+    }
+}
+
+impl Widget for Chart {
+    fn render(&self, render: &mut dyn Render) {
+        Chart::render(self, render);
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    /// {{}} 数据绑定入口：支持运行期整体替换数据系列
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::widget_trait::parse_color;
+        match attr_name {
+            "type" => self.chart_type = ChartType::from_str(value),
+            "title" => self.title = Some(value.to_string()),
+            "categories" => self.categories = split_list(value),
+            "values" => self.values = split_numbers(value),
+            "values2" => self.values2 = split_numbers(value),
+            "points" => self.points = split_points(value),
+            "colors" => self.colors = split_list(value).iter().filter_map(|s| parse_color(s)).collect(),
+            "background-color" => {
+                if let Some(c) = parse_color(value) {
+                    self.background_color = c;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 逗号分隔字符串 → 去空白项列表
+pub fn split_list(s: &str) -> Vec<String> {
+    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+/// 逗号分隔 → 数值列表（非法项跳过）
+pub fn split_numbers(s: &str) -> Vec<f32> {
+    s.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect()
+}
+
+/// "x,y;x,y" 或 "x,y,x,y;..." → 散点坐标对列表
+pub fn split_points(s: &str) -> Vec<(f32, f32)> {
+    s.split(';')
+        .filter_map(|pair| {
+            let mut it = pair.split(',');
+            let x = it.next()?.trim().parse::<f32>().ok()?;
+            let y = it.next()?.trim().parse::<f32>().ok()?;
+            Some((x, y))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_type_from_str_aliases() {
+        assert_eq!(ChartType::from_str("bar"), ChartType::Bar);
+        assert_eq!(ChartType::from_str("hbar"), ChartType::HBar);
+        assert_eq!(ChartType::from_str("bar_horizontal"), ChartType::HBar);
+        assert_eq!(ChartType::from_str("line"), ChartType::Line);
+        assert_eq!(ChartType::from_str("radar"), ChartType::Radar);
+        assert_eq!(ChartType::from_str("pie"), ChartType::Pie);
+        assert_eq!(ChartType::from_str("scatter"), ChartType::Scatter);
+        assert_eq!(ChartType::from_str("bar_line"), ChartType::BarLine);
+        assert_eq!(ChartType::from_str("barline"), ChartType::BarLine);
+        assert_eq!(ChartType::from_str("unknown"), ChartType::Bar);
+    }
+
+    #[test]
+    fn nice_number_rounds_up_to_1_2_5() {
+        assert_eq!(nice_number(83.0), 100.0);
+        assert_eq!(nice_number(37.0), 50.0);
+        assert_eq!(nice_number(140.0), 200.0);
+        assert_eq!(nice_number(4.6), 5.0);
+        assert_eq!(nice_number(0.0), 1.0);
+    }
+
+    #[test]
+    fn split_helpers() {
+        assert_eq!(split_list("a, b ,,c"), vec!["a", "b", "c"]);
+        assert_eq!(split_numbers("1, 2.5, x, 3"), vec![1.0, 2.5, 3.0]);
+        assert_eq!(split_points("1,2; 3,4"), vec![(1.0, 2.0), (3.0, 4.0)]);
+    }
+
+    #[test]
+    fn fmt_num_drops_trailing_zero() {
+        assert_eq!(fmt_num(120.0), "120");
+        assert_eq!(fmt_num(2.5), "2.5");
+    }
+}

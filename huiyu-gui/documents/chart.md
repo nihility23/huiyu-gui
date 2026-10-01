@@ -1,0 +1,160 @@
+# Chart 图表
+
+## 概述
+
+图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持七种类型：
+
+| type | 说明 |
+|------|------|
+| bar | 柱状图（垂直条形） |
+| hbar | 条形统计图（水平条形） |
+| line | 折线统计图 |
+| radar | 雷达图 |
+| pie | 饼图 |
+| scatter | 散点图 |
+| bar-line | 柱状图与折线叠加图 |
+
+## 代码演示
+
+### 柱状图
+
+`categories` 为类目轴标签，`values` 为逗号分隔数值，两者按序对应。
+
+```qml
+Chart {
+    type: "bar"
+    title: "季度销售额"
+    categories: "一季度,二季度,三季度,四季度"
+    values: "120,200,150,230"
+    width: 430px
+    height: 260px
+}
+```
+
+### 条形统计图（水平）
+
+```qml
+Chart {
+    type: "hbar"
+    title: "编程语言热度"
+    categories: "Java,Rust,Go,Python,C++"
+    values: "85,72,64,90,58"
+    width: 430px
+    height: 260px
+}
+```
+
+### 折线统计图
+
+```qml
+Chart {
+    type: "line"
+    title: "月度访问量"
+    categories: "1月,2月,3月,4月,5月,6月"
+    values: "320,450,380,520,480,610"
+    width: 876px
+    height: 260px
+}
+```
+
+### 雷达图
+
+类目不少于 3 项；数值按 `max-value`（或数据自动规整上限）折算半径。
+
+```qml
+Chart {
+    type: "radar"
+    title: "能力评估"
+    categories: "研发,市场,运维,策划,测试,运营"
+    values: "90,65,80,72,88,76"
+    width: 430px
+    height: 280px
+}
+```
+
+### 饼图
+
+按 `values` 占比切分扇区，右侧自动生成"类目 百分比"图例。
+
+```qml
+Chart {
+    type: "pie"
+    title: "内容消费占比"
+    categories: "短视频,长视频,直播,游戏,其他"
+    values: "35,25,18,15,7"
+    width: 430px
+    height: 280px
+}
+```
+
+### 散点图
+
+`points` 声明坐标对（`x,y` 以 `;` 分隔）；缺省时退化为 `values` 的 序号-数值 散点。
+
+```qml
+Chart {
+    type: "scatter"
+    title: "投入-产出样本分布"
+    points: "5,12;8,24;11,18;14,32;17,28;20,45;23,38"
+    series-name: "样本点"
+    width: 876px
+    height: 260px
+}
+```
+
+### 柱状图与折线叠加图
+
+柱体取 `values`，折线取 `values2`（共用数值轴与类目中心），右上角显示双系列图例。
+
+```qml
+Chart {
+    type: "bar-line"
+    title: "销售额与增长趋势"
+    categories: "1月,2月,3月,4月,5月,6月"
+    values: "300,400,350,500,460,560"
+    values2: "230,280,340,390,450,520"
+    series-name: "销售额"
+    series-name2: "趋势"
+    colors: "#409EFF,#E6A23C"
+    width: 876px
+    height: 280px
+}
+```
+
+## Chart Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line | bar |
+| title | 图表标题（顶部居中） | string | — | — |
+| categories | 类目轴标签，逗号分隔 | string | — | 空 |
+| values | 主数据系列，逗号分隔数值 | string | — | 空 |
+| values2 | 第二数据系列（bar-line 折线部分） | string | — | 空 |
+| points | 散点坐标 `x,y;x,y`（scatter 专用） | string | — | 空 |
+| colors | 系列色，逗号分隔颜色值，循环取用 | string | 颜色值 | Element 风格 8 色调色板 |
+| background-color | 图表背景色 | string | 颜色值 | #ffffff |
+| max-value | 数值轴上限覆盖 | number | — | 按数据自动规整 |
+| series-name | 主系列名（图例） | string | — | 柱状 |
+| series-name2 | 第二系列名（图例） | string | — | 折线 |
+| show-value | 是否显示数据点数值文本 | boolean | true / false | true |
+
+说明：
+
+- 数值轴上限自动规整到 1/2/5×10ⁿ 刻度，网格分 4 格；类目过密时 X 轴标签自动抽稀。
+- `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）。
+- 饼图从正上方起逆时针切分；雷达图顶点自正上方起均分。
+
+## Chart Methods（Rust 侧动态更新）
+
+数据系列支持 `{{}}` 绑定与运行期整体替换（`set_attr` 触发重绘）：
+
+```rust
+// 在回调中刷新数据
+reg.set_widget_attr(widget_id, "values", "80,120,95,140");
+reg.set_widget_attr(widget_id, "categories", "一,二,三,四");
+```
+
+## 相关组件
+
+- [Canvas 画布](canvas.md)
+- [Progress 进度条](progress.md)

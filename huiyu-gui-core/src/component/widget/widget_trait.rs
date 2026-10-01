@@ -6033,6 +6033,51 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 badge.content_count());
             Some(Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)))
         }
+        "Chart" => {
+            use crate::component::widget::chart::{Chart, ChartType, split_list, split_numbers, split_points};
+            let mut chart = Chart::new(layout.x, layout.y, layout.width, layout.height);
+
+            if let Some(t) = get_attr_string(component, "type") {
+                chart.chart_type = ChartType::from_str(&t);
+            }
+            if let Some(title) = get_attr_string(component, "title") {
+                chart.title = Some(title);
+            }
+            if let Some(cats) = get_attr_string(component, "categories") {
+                chart.categories = split_list(&cats);
+            }
+            if let Some(vals) = get_attr_string(component, "values") {
+                chart.values = split_numbers(&vals);
+            }
+            if let Some(vals) = get_attr_string(component, "values2") {
+                chart.values2 = split_numbers(&vals);
+            }
+            if let Some(pts) = get_attr_string(component, "points") {
+                chart.points = split_points(&pts);
+            }
+            if let Some(colors) = get_attr_string(component, "colors") {
+                chart.colors = split_list(&colors).iter().filter_map(|s| parse_color(s)).collect();
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                chart.background_color = bg;
+            }
+            if let Some(m) = get_attr_float(component, "max-value") {
+                chart.max_value = Some(m);
+            }
+            if let Some(name) = get_attr_string(component, "series-name") {
+                chart.series_name = Some(name);
+            }
+            if let Some(name) = get_attr_string(component, "series-name2") {
+                chart.series_name2 = Some(name);
+            }
+            if let Some(sv) = get_attr_bool(component, "show-value") {
+                chart.show_value = sv;
+            }
+
+            tracing::debug!("Created Chart type={:?} at ({}, {}) size ({}, {}), values={:?}, categories={:?}",
+                chart.chart_type, layout.x, layout.y, layout.width, layout.height, chart.values, chart.categories);
+            Some(Arc::new(Mutex::new(Box::new(chart) as Box<dyn Widget>)))
+        }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None

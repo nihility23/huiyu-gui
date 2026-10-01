@@ -1,0 +1,131 @@
+# 启动中心（Launcher）
+# 应用起始页：以卡片形式汇集各大示例应用的入口，点击卡片按钮进入各自的 home 页。
+# 根为 Window，main.rs 通过 set_start_view("ac/launcher") 作为启动界面。
+# 卡片按钮回调经 navigate_to_view_in_place 复用当前窗口，避免对 Window 根目标另开新弹窗。
+Window {
+    title: "Huiyu GUI - 启动中心"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部品牌栏 =====
+        HLayout {
+            width: match_parent
+            height: 88px
+            space: 14px
+            padding-left: 40px
+            padding-right: 40px
+            v-align: center
+            background-color: #ffffff
+            BoxLayout {
+                width: 48px
+                height: 48px
+                background-color: #409EFF
+                border-radius: 12px
+                h-align: center
+                v-align: center
+                Label { text: "H" font-size: 24px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+            }
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 2px
+                v-align: center
+                Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
+                Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
+            }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 卡片网格 =====
+        ScrollView {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 0
+            background-color: #f0f2f5
+
+            VLayout {
+                width: match_parent
+                height: wrap_content
+                space: 28px
+                padding: 40px
+
+                # 行 1
+                HLayout {
+                    width: match_parent
+                    height: 240px
+                    space: 28px
+
+                    # 卡片：组件示例库（ac）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 12px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
+                        BoxLayout { width: 52px height: 52px background-color: #ecf5ff border-radius: 12px h-align: center v-align: center
+                            Label { text: "件" font-size: 22px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
+                        Label { text: "组件示例库" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+                        Label { text: "全部 DSL 可视组件的分类导航与交互演示" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "goto_ac_home" }
+                        }
+                    }
+
+                    # 卡片：课程中心（course）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 12px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
+                        BoxLayout { width: 52px height: 52px background-color: #f0f9eb border-radius: 12px h-align: center v-align: center
+                            Label { text: "课" font-size: 22px font-weight: bold color: #67C23A width: wrap_content height: wrap_content } }
+                        Label { text: "课程中心" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+                        Label { text: "三区联动的在线学习平台首页示例" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "goto_course_home" }
+                        }
+                    }
+                }
+
+                # 行 2
+                HLayout {
+                    width: match_parent
+                    height: 240px
+                    space: 28px
+
+                    # 卡片：健康体检系统（exam）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 12px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
+                        BoxLayout { width: 52px height: 52px background-color: #fdf6ec border-radius: 12px h-align: center v-align: center
+                            Label { text: "检" font-size: 22px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
+                        Label { text: "健康体检系统" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+                        Label { text: "体检医生与导检员的多页面工作台" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "goto_exam_home" }
+                        }
+                    }
+
+                    # 卡片：预约挂号后台（appointment）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 12px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
+                        BoxLayout { width: 52px height: 52px background-color: #f3ecff border-radius: 12px h-align: center v-align: center
+                            Label { text: "挂" font-size: 22px font-weight: bold color: #9254de width: wrap_content height: wrap_content } }
+                        Label { text: "预约挂号后台" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+                        Label { text: "七尾医疗服务后台 · 挂号排班管理" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8; } @click: "goto_appointment_home" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
