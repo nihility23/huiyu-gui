@@ -407,7 +407,7 @@ impl Widget for Calendar {
         // 上一月按钮 "<"
         let prev_text = Text::new(
             (self.x + cell_width / 2.0 - 4.0) as i32,
-            (self.y + self.header_height / 2.0 + 4.0) as i32,
+            (self.y + (self.header_height - 11.0) / 2.0) as i32,
             "<".to_string(),
         ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let prev_draw_attr = DrawAttr::new()
@@ -417,7 +417,7 @@ impl Widget for Calendar {
         // 下一月按钮 ">"
         let next_text = Text::new(
             (self.x + self.width - cell_width / 2.0 - 4.0) as i32,
-            (self.y + self.header_height / 2.0 + 4.0) as i32,
+            (self.y + (self.header_height - 11.0) / 2.0) as i32,
             ">".to_string(),
         ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let next_draw_attr = DrawAttr::new()
@@ -429,7 +429,7 @@ impl Widget for Calendar {
         let title_width = render.get_text_width(&title, 11.0);
         let title_text = Text::new(
             (self.x + (self.width - title_width) / 2.0) as i32,
-            (self.y + self.header_height / 2.0 + 4.0) as i32,
+            (self.y + (self.header_height - 11.0) / 2.0) as i32,
             title,
         ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
         let title_draw_attr = DrawAttr::new()
@@ -446,7 +446,7 @@ impl Widget for Calendar {
         for (i, &name) in WEEKDAYS.iter().enumerate() {
             let col = (i as u32 + self.first_day_of_week) % 7;
             let text_x = self.x + col as f32 * cell_width + (cell_width - 10.0) / 2.0;
-            let text_y = weekday_y + self.weekday_height / 2.0 + 4.0;
+            let text_y = weekday_y + (self.weekday_height - 10.0) / 2.0;
             let text = Text::new(text_x as i32, text_y as i32, name.to_string())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 10.0));
             let draw_attr = DrawAttr::new()
@@ -506,7 +506,7 @@ impl Widget for Calendar {
                 0.0
             };
             let text_x = cell_x + (cell_width - text_width) / 2.0;
-            let text_y = cell_y + cell_h / 2.0 + 3.0;
+            let text_y = cell_y + (cell_h - 10.0) / 2.0;
 
             let day_str = cell_day.to_string();
             let text = Text::new(text_x as i32, text_y as i32, day_str)

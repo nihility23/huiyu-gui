@@ -1,0 +1,24 @@
+# 片段：遮罩 Mask（Scrim 蒙层 · 半透明压暗 + 可选聚光灯镂空 + 点击关闭）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "Mask 遮罩层（Scrim 蒙层）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Mask 是一层覆盖在内容之上的半透明蒙层，可在其中开一块透明镂空区（聚光灯/新手引导），并支持点击关闭(close-on-click)。以下两个面板各自演示纯蒙层与聚光灯镂空。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+
+    Label { text: "示例 1：半透明压暗蒙层（圆角）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    BoxLayout {
+        width: 320px height: 140px background-color: #409EFF border-radius: 8px
+        Mask { width: match_parent height: match_parent color: #00000099 radius: 8px }
+    }
+
+    Label { text: "示例 2：聚光灯镂空蒙层（中间透出 + 高亮描边）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    BoxLayout {
+        width: 320px height: 180px background-color: #67C23A border-radius: 8px
+        Mask {
+            width: match_parent height: match_parent color: #000000cc
+            MaskCutout { x: 90px y: 50px width: 140px height: 80px radius: 6px border-color: #ffffff border-width: 2px }
+        }
+    }
+}

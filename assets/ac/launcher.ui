@@ -125,6 +125,29 @@ Window {
                         }
                     }
                 }
+
+                # 行 3
+                HLayout {
+                    width: match_parent
+                    height: 240px
+                    space: 28px
+
+                    # 卡片：奇偶填充蒙版（Canvas 绘图示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 12px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
+                        BoxLayout { width: 52px height: 52px background-color: #e8f7f5 border-radius: 12px h-align: center v-align: center
+                            Label { text: "蒙" font-size: 22px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
+                        Label { text: "奇偶填充蒙版" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+                        Label { text: "Canvas 内用偶填充挖孔实现聚光灯蒙版的绘图示例" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #17c2a6 border-width: 0 border-radius: 6px :hover { background-color: #4fd8c0; } @click: "goto_evenodd_mask" }
+                        }
+                    }
+
+                    # 占位：与上一行两列布局对齐（右侧留空）
+                    VLayout { width: 0 height: match_parent weight: 1 space: 0 }
+                }
             }
         }
     }

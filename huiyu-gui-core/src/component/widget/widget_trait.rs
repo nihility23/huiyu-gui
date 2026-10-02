@@ -173,7 +173,7 @@ impl NotificationOverlay {
             MessageType::Success => "ok",
         };
         let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let icon_text = Text::new((x + 14.0) as i32, (y + height / 2.0 + 5.0) as i32, icon.to_string())
+        let icon_text = Text::new((x + 14.0) as i32, (y + (height - 14.0) / 2.0) as i32, icon.to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
         let icon_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
@@ -193,7 +193,7 @@ impl NotificationOverlay {
         if !self.message.is_empty() {
             let msg_color = Color::rgba(180, 180, 190, alpha);
             let msg_y = if self.title.is_empty() {
-                y + height / 2.0 + 5.0
+                y + (height - 12.0) / 2.0
             } else {
                 y + 36.0
             };
@@ -208,7 +208,7 @@ impl NotificationOverlay {
         let close_color = Color::rgba(160, 160, 170, alpha);
         let close_text = Text::new(
             (x + width - 20.0) as i32,
-            (y + height / 2.0 + 5.0) as i32,
+            (y + (height - 12.0) / 2.0) as i32,
             "x".to_string(),
         ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
         let close_draw_attr = DrawAttr::new()
@@ -1646,6 +1646,44 @@ impl WidgetRegistry {
         // 点击在 overlay bounds 内但 click_fn 未命中，不传播到基础层
         if click_in_overlay_bounds {
             return events;
+        }
+
+        // 2.6 Mask 遮罩层：命中可见遮罩时拦截点击（不传播到其下方组件），
+        //     派发 @click；若设置了 close-on-click，则隐藏遮罩并派发 @close。
+        {
+            let mut hit_mask: Option<u64> = None;
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(w) = widget.lock() {
+                    if let Some(mask) = w.as_any().downcast_ref::<crate::component::widget::mask::Mask>() {
+                        if mask.visible
+                            && x >= mask.x && x <= mask.x + mask.width
+                            && y >= mask.y && y <= mask.y + mask.height {
+                            hit_mask = Some(*id);
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(mid) = hit_mask {
+                if let Some(widget) = self.widgets.get(&mid) {
+                    let mut dismissed = false;
+                    if let Ok(mut w) = widget.lock() {
+                        if let Some(mask) = w.as_any_mut().downcast_mut::<crate::component::widget::mask::Mask>() {
+                            if mask.close_on_click {
+                                mask.visible = false;
+                                dismissed = true;
+                            }
+                        }
+                    }
+                    self.dirty_widgets.insert(mid);
+                    self.needs_full_render = true;
+                    events.push(Event::new(EventType::Click, mid));
+                    if dismissed {
+                        events.push(Event::new(EventType::Close, mid));
+                    }
+                    return events;
+                }
+            }
         }
 
         // 3. 普通组件点击处理
@@ -4198,6 +4236,56 @@ impl WidgetRegistry {
         false
     }
 
+    /// 收集主注册表中**全部** Surface 的 id（多曲面场景需逐个绘制）
+    pub fn find_all_surface_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::surface::Surface>().is_some() {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Surface 并逐个执行绘制操作。
+    /// 用于 update_region 片段创建的 Surface——它们位于插槽 ScrollView 内部缓存，不进主注册表；
+    /// 先收集后锁外回调（避免同时持有多把 widget 锁），绘制后标脏各自宿主 ScrollView。
+    /// 返回命中并绘制的 Surface 数量。
+    pub fn with_all_inner_surfaces_mut<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface),
+    {
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_surface = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::surface::Surface>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_surface {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, surface_ptr) in found {
+            if let Ok(mut w) = surface_ptr.lock() {
+                if let Some(surface) = w.as_any_mut().downcast_mut::<crate::component::widget::surface::Surface>() {
+                    f(surface);
+                    count += 1;
+                }
+            }
+            self.mark_dirty(scroll_id);
+        }
+        count
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -5697,6 +5785,29 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created GridLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
+        "FrameLayout" => {
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::FrameLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color(component, "background") {
+                layout.set_background(bg_color);
+            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
+                layout.set_background(bg_color);
+            }
+            
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            tracing::debug!("Created FrameLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
@@ -6282,6 +6393,74 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
         }
+        "Surface" => {
+            let mut surface = crate::component::widget::surface::Surface::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 传递 UI 声明的 id 名，供多曲面场景按 id 分发各自的绘制逻辑
+            if let Some(id) = get_attr_string(component, "id") {
+                surface.id = id;
+            }
+            if let Some(bg_color) = get_attr_color(component, "background-color") {
+                surface.background_color = Some(bg_color);
+            }
+            if let Some(border_color) = get_attr_color(component, "border-color") {
+                surface.border_color = Some(border_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                surface.border_width = Some(border_width);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                surface.border_radius = border_radius;
+            }
+            if let Some(on_top) = get_attr_bool(component, "z-order-on-top") {
+                surface.z_order_on_top = on_top;
+            }
+
+            tracing::debug!("Created Surface at ({}, {}) size ({}, {})",
+                layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(surface) as Box<dyn Widget>)))
+        }
+        "Mask" => {
+            use crate::component::widget::mask::{Mask, MaskCutout};
+            let mut mask = Mask::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(id) = get_attr_string(component, "id") {
+                mask.id = id;
+            }
+            if let Some(c) = get_attr_color(component, "color").or_else(|| get_attr_color(component, "background-color")) {
+                mask.color = c;
+            }
+            if let Some(r) = get_attr_float(component, "radius") {
+                mask.radius = r;
+            }
+            if let Some(cc) = get_attr_bool(component, "close-on-click") {
+                mask.close_on_click = cc;
+            }
+            if let Some(v) = get_attr_bool(component, "visible") {
+                mask.visible = v;
+            }
+            // 可选镂空区（聚光灯）：子节点 MaskCutout 的 x/y 为相对遮罩左上角偏移
+            for child in &component.children {
+                if child.tag == "MaskCutout" {
+                    let cx = get_attr_float(child, "x").unwrap_or(0.0);
+                    let cy = get_attr_float(child, "y").unwrap_or(0.0);
+                    let cw = get_attr_float(child, "width").unwrap_or(0.0);
+                    let ch = get_attr_float(child, "height").unwrap_or(0.0);
+                    let mut cutout = MaskCutout::new(cx, cy, cw, ch);
+                    if let Some(r) = get_attr_float(child, "radius") { cutout.radius = r; }
+                    if let Some(bc) = get_attr_color(child, "border-color") { cutout.border_color = Some(bc); }
+                    if let Some(bw) = get_attr_float(child, "border-width") { cutout.border_width = bw; }
+                    mask.cutout = Some(cutout);
+                }
+            }
+
+            tracing::debug!("Created Mask at ({}, {}) size ({}, {}), cutout={}, close_on_click={}",
+                layout.x, layout.y, layout.width, layout.height, mask.cutout.is_some(), mask.close_on_click);
+            Some(Arc::new(Mutex::new(Box::new(mask) as Box<dyn Widget>)))
+        }
         "Badge" => {
             let mut badge = crate::component::widget::badge::Badge::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -6518,20 +6697,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             Some(Arc::new(Mutex::new(Box::new(up) as Box<dyn Widget>)))
         }
-        "TreeView" => {
-            use crate::component::widget::tree_view::TreeView;
-            let mut tv = TreeView::new(
-                layout.x, layout.y,
-                layout.width.max(200.0),
-                if layout.height > 1.0 { layout.height } else { 200.0 },
-            );
-            for child in &component.children {
-                if child.tag == "TreeNode" {
-                    tv.add_root(build_tree_node(child));
-                }
-            }
-            Some(Arc::new(Mutex::new(Box::new(tv) as Box<dyn Widget>)))
-        }
         "FileDialog" => {
             use crate::component::widget::file_dialog::{FileDialog, FileDialogMode};
             let w = if layout.width > 1.0 { layout.width } else { 480.0 };
@@ -6608,22 +6773,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             None
         }
     }
-}
-
-/// 递归将 DSL TreeNode 子节点构建树视图数据节点
-fn build_tree_node(component: &Component) -> crate::component::widget::tree_view::TreeNode {
-    use crate::component::widget::tree_view::TreeNode;
-    let label = get_attr_string(component, "label").unwrap_or_default();
-    let mut node = TreeNode::new(&label);
-    if let Some(icon) = get_attr_string(component, "icon").and_then(|s| s.chars().next()) {
-        node = node.with_icon(icon);
-    }
-    for child in &component.children {
-        if child.tag == "TreeNode" {
-            node.add_child(build_tree_node(child));
-        }
-    }
-    node
 }
 
 /// 递归收集 Badge 的子组件树（前序遍历），为每个子组件调用 create_widget

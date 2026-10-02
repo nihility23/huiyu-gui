@@ -196,7 +196,7 @@ impl MenuBar {
             };
             render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
 
-            let text = Text::new((x_offset + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, menu.label.clone())
+            let text = Text::new((x_offset + 10.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, menu.label.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
@@ -294,14 +294,14 @@ impl MenuBar {
             } else {
                 Color::rgb(120, 120, 130)
             };
-            let text = Text::new((x + 10.0) as i32, (item_y + item_height / 2.0 + 5.0) as i32, item.label.clone())
+            let text = Text::new((x + 10.0) as i32, (item_y + (item_height - 14.0) / 2.0) as i32, item.label.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             if let Some(shortcut) = &item.shortcut {
                 let shortcut_x = x + menu_width - render.get_text_width(shortcut, 12.0) - 10.0;
-                let shortcut_text = Text::new(shortcut_x as i32, (item_y + item_height / 2.0 + 5.0) as i32, shortcut.clone())
+                let shortcut_text = Text::new(shortcut_x as i32, (item_y + (item_height - 14.0) / 2.0) as i32, shortcut.clone())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
                 let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150))));
                 render.draw_shape(Shape::Text(ShapeAttr(shortcut_text, shortcut_draw_attr)));

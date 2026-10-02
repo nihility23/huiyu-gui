@@ -142,7 +142,7 @@ impl UploadComponent {
             UploadStatus::Error => "Upload failed",
             UploadStatus::Canceled => "Upload canceled",
         };
-        let text_obj = Text::new((self.x + 20.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, center_text.to_string())
+        let text_obj = Text::new((self.x + 20.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, center_text.to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
         let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_draw_attr)));

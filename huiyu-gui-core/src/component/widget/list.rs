@@ -821,6 +821,18 @@ impl Widget for List {
         // 裁剪内容区域，防止滚动时渲染超出 List 边界覆盖兄弟节点
         render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
 
+        // 先用不透明底色铺满整个内容区，再逐行绘制。选中行背景 list_item_bg_selected 是
+        // 半透明色（rgba alpha=40），若直接叠在增量渲染保留的上一帧像素上盖不住旧字形，
+        // 滚动时透出旧文字形成重影。铺底后所有行背景都叠在干净底色上（与 Tree 一致）。
+        {
+            let base_bg = self
+                .background_color
+                .unwrap_or_else(|| crate::theme::get_theme().list_item_bg_normal);
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(base_bg)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
+        }
+
         if let Some(ref template) = self.item_layout_template {
             let template_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
 

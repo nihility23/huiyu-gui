@@ -357,7 +357,7 @@ pub fn draw_notification_shape(
         MessageType::Success => "ok",
     };
     let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-    let icon_text = Text::new((x + 14.0) as i32, (y + height / 2.0 + 5.0) as i32, icon.to_string())
+    let icon_text = Text::new((x + 14.0) as i32, (y + (height - 14.0) / 2.0) as i32, icon.to_string())
         .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
     let icon_draw_attr = DrawAttr::new()
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
@@ -377,7 +377,7 @@ pub fn draw_notification_shape(
     if !message.is_empty() {
         let msg_color = Color::rgba(180, 180, 190, alpha);
         let msg_y = if title.is_empty() {
-            y + height / 2.0 + 5.0
+            y + (height - 12.0) / 2.0
         } else {
             y + 36.0
         };
@@ -393,7 +393,7 @@ pub fn draw_notification_shape(
         let close_color = Color::rgba(160, 160, 170, alpha);
         let close_text = Text::new(
             (x + width - 20.0) as i32,
-            (y + height / 2.0 + 5.0) as i32,
+            (y + (height - 12.0) / 2.0) as i32,
             "x".to_string(),
         ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
         let close_draw_attr = DrawAttr::new()

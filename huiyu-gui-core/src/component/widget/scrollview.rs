@@ -51,6 +51,8 @@ struct CachedWidget {
     widget: WidgetPtr,
     /// @click 回调 handler 名称
     click_handler: Option<String>,
+    /// 组件的 ui 绑定名（.ui 中 `id:` 属性），供 PropertyAnimation 解析动画目标
+    binding_name: Option<String>,
     /// 缓存的 x 坐标
     x: f32,
     /// 缓存的 y 坐标
@@ -159,10 +161,15 @@ pub struct ScrollView {
     /// 由 registry 在派发点击后 drain 并合入事件队列。
     pending_events: RefCell<Vec<crate::event::event::Event>>,
 
-    /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress）。
+    /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress /
+    /// Carousel 自动播放 / SpriteAnimation / PropertyAnimation）。
     /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
     /// 由 ScrollView 自行持有引用并在每帧推进（见 tick_animations）。
     anim_children: RefCell<Vec<WidgetPtr>>,
+
+    /// 内部子组件的绑定名（id 属性）→ widget 映射。供 PropertyAnimation 按 target 名
+    /// 解析其动画目标（目标控件同样位于本 ScrollView 内部，不在顶层 registry）。
+    anim_targets: RefCell<HashMap<String, WidgetPtr>>,
 
     /// 上一次实际绘制的边框视觉签名（焦点态/颜色/宽度/圆角/几何）。脏子组件局部重绘
     /// 与早退路径据此跳过无边框变化的重描，避免动画帧每帧都把边框包围盒登记为脏区。
@@ -223,6 +230,7 @@ impl ScrollView {
             pending_overlay: RefCell::new(Vec::new()),
             pending_events: RefCell::new(Vec::new()),
             anim_children: RefCell::new(Vec::new()),
+            anim_targets: RefCell::new(HashMap::new()),
             border_sig: RefCell::new(String::new()),
             scrollbar_sig: RefCell::new(String::new()),
         }
@@ -239,6 +247,7 @@ impl ScrollView {
         *self.dirty_children.borrow_mut() = Vec::new();
         // 动画子组件集合同样随模板重建而失效
         *self.anim_children.borrow_mut() = Vec::new();
+        *self.anim_targets.borrow_mut() = HashMap::new();
     }
 
     /// 内容区宽度（不含最右侧滚动条独占列）
@@ -274,10 +283,11 @@ impl ScrollView {
             .filter(|c| self.is_interactive_tag(&c.tag))
             .cloned()
             .collect();
-        // 动画子集缓存：抽出 Loading / 不确定态 Progress，供每帧 tick_animations 驱动
+        // 动画子集缓存：抽出 Loading / 不确定态 Progress / Carousel / SpriteAnimation /
+        // PropertyAnimation，供每帧 tick_animations 驱动（Carousel 自动播放、精灵逐帧、属性动画位移）。
         let anim: Vec<WidgetPtr> = cached.iter()
             .filter(|c| {
-                if c.tag == "Loading" {
+                if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation" || c.tag == "PropertyAnimation" {
                     return true;
                 }
                 if c.tag == "Progress" {
@@ -291,10 +301,18 @@ impl ScrollView {
             })
             .map(|c| c.widget.clone())
             .collect();
+        // 绑定名→widget 映射：供 PropertyAnimation 按 target 名解析动画目标
+        let mut targets: HashMap<String, WidgetPtr> = HashMap::new();
+        for c in cached.iter() {
+            if let Some(name) = &c.binding_name {
+                targets.insert(name.clone(), c.widget.clone());
+            }
+        }
         *self.cached_widgets.borrow_mut() = cached;
         *self.cached_widget_map.borrow_mut() = map;
         *self.interactive_widgets.borrow_mut() = interactive;
         *self.anim_children.borrow_mut() = anim;
+        *self.anim_targets.borrow_mut() = targets;
         // 子控件集合已重建，拖拽候选缓存需失效
         *self.drag_candidates.borrow_mut() = None;
         *self.dirty_children.borrow_mut() = Vec::new();
@@ -440,6 +458,7 @@ impl ScrollView {
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler: None,
+                    binding_name: None,
                     x, y, width, height,
                 });
             }
@@ -457,6 +476,7 @@ impl ScrollView {
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler: None,
+                    binding_name: None,
                     x, y, width, height,
                 });
             }
@@ -468,11 +488,17 @@ impl ScrollView {
                         AttrValue::String(s) => Some(s.clone()),
                         _ => None,
                     });
+                let binding_name = template.attributes.get("id")
+                    .and_then(|v| match v {
+                        AttrValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
                 widgets.push(CachedWidget {
                     template_id: template.id,
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler,
+                    binding_name,
                     x, y, width, height,
                 });
             }
@@ -620,7 +646,9 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip"
+            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip" |
+            // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
+            "Carousel" | "ScrollView"
         )
     }
 
@@ -787,6 +815,13 @@ impl ScrollView {
             }).map(|c| c.widget.clone())
         };
         if let Some(widget_ptr) = matched {
+            // 嵌套 ScrollView：把滚轮转发给内层容器，传外层内容空间坐标 adjusted_y（内层再叠加自身偏移）
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    inner.viewport_width = 0.0;
+                    return inner.handle_content_wheel(mx, adjusted_y, delta);
+                }
+            }
             // 入参 delta 约定「正值=向下滚」，而 List/Tree/Table 的 scroll_by 约定「正值=向上」
             // （TextArea 的 scroll_y 随正值增大），故转发时需取反，否则内部组件滚轮方向相反。
             let up_delta = -delta;
@@ -914,6 +949,32 @@ impl ScrollView {
                     use crate::operation::clickable::Clickable;
                     if splitter.handle_mouse_click(mx, adjusted_y) {
                         return Some(String::new());
+                    }
+                }
+                // Carousel：命中左/右箭头或指示点即切换页；内容在其自身矩形内变化，登记脏子组件即可。
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                    if carousel.handle_click(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
+                // 嵌套 ScrollView：把点击转发给内层滚动容器。传入外层内容空间坐标 adjusted_y
+                //（= 屏幕 my + 外层 scroll_offset），内层据此再叠加自身 scroll_offset 命中其子组件，
+                // 两层滚动偏移正确复合；并回收内层冒泡的事件/Overlay 请求。
+                if let Some(inner_sv) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    inner_sv.viewport_width = 0.0; // 内层滚动条贴自身右缘，不外挂窗口右缘
+                    let result = inner_sv.handle_content_click(mx, adjusted_y, render);
+                    let inner_events = inner_sv.take_pending_events();
+                    if !inner_events.is_empty() {
+                        self.pending_events.borrow_mut().extend(inner_events);
+                    }
+                    let inner_overlays = inner_sv.take_pending_overlay();
+                    if !inner_overlays.is_empty() {
+                        self.pending_overlay.borrow_mut().extend(inner_overlays);
+                    }
+                    if result.is_some() {
+                        self.mark_child_dirty(&widget_ptr);
+                        return result;
                     }
                 }
                 if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
@@ -1228,7 +1289,16 @@ impl ScrollView {
             let same = matched.as_ref().map_or(false, |m| std::sync::Arc::ptr_eq(m, old));
             if !same {
                 if let Ok(mut w) = old.lock() {
-                    if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                        // 移出 Carousel：清除箭头/指示点高亮
+                        if carousel.hover_prev || carousel.hover_next || carousel.hover_dot.is_some() {
+                            carousel.hover_prev = false;
+                            carousel.hover_next = false;
+                            carousel.hover_dot = None;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         if btn.is_hovered {
                             btn.is_hovered = false;
                             btn.is_pressed = false;
@@ -1270,7 +1340,22 @@ impl ScrollView {
         // 处理当前命中组件的 hover（最多 1 个组件加锁）
         if let Some(m) = matched.as_ref() {
             if let Ok(mut w) = m.lock() {
-                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                    // Carousel hover：箭头/指示点高亮，状态变化时登记脏区
+                    let before = (carousel.hover_prev, carousel.hover_next, carousel.hover_dot);
+                    carousel.handle_mouse_move(mx, adjusted_y);
+                    if (carousel.hover_prev, carousel.hover_next, carousel.hover_dot) != before {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    // 嵌套 ScrollView hover 转发（传外层内容空间坐标 adjusted_y）
+                    inner.viewport_width = 0.0;
+                    if inner.handle_content_mouse_move(mx, adjusted_y) {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::hoverable::Hoverable;
                     let was_hovered = splitter.is_hovered;
                     splitter.handle_mouse_move(mx, adjusted_y);
@@ -1979,6 +2064,10 @@ impl ScrollView {
     /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
     /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
     pub fn tick_animations(&self) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let mut any = false;
         for wp in self.anim_children.borrow().iter() {
             if let Ok(mut w) = wp.lock() {
@@ -1987,6 +2076,67 @@ impl ScrollView {
                     drop(w);
                     self.mark_child_dirty(wp);
                     any = true;
+                    continue;
+                }
+                // Carousel 自动播放：推进 update()，索引变化时登记脏区
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                    if carousel.autoplay {
+                        let before = carousel.current_index;
+                        carousel.update();
+                        if carousel.current_index != before {
+                            drop(w);
+                            self.mark_child_dirty(wp);
+                            any = true;
+                            continue;
+                        }
+                    }
+                    // 即便本次未切换，仍需保持 tick 驱动（返回 true 使 LoadingTick 不关闭）
+                    if carousel.autoplay && carousel.get_item_count() > 1 {
+                        any = true;
+                    }
+                    continue;
+                }
+                // SpriteAnimation 逐帧：tick 推进当前帧，变化时登记脏区
+                if let Some(sprite) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
+                    if sprite.tick(now_ms) {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    } else if sprite.is_playing() {
+                        any = true;
+                    }
+                    continue;
+                }
+                // PropertyAnimation：推进插值，将当前值应用到内部目标控件（按 target 名解析）。
+                // 目标位置/尺寸变化牵涉重排，置整页重绘标志。
+                if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
+                    let advanced = pa.tick(now_ms);
+                    let running = pa.is_running();
+                    if advanced || running {
+                        if let Some(target_name) = pa.target.clone() {
+                            let value = pa.current_value;
+                            let property = pa.property;
+                            let target_ptr = self.anim_targets.borrow().get(&target_name).cloned();
+                            if let Some(tp) = target_ptr {
+                                if let Ok(mut tw) = tp.lock() {
+                                    use crate::component::widget::property_animation::AnimatableProperty;
+                                    match property {
+                                        AnimatableProperty::X => { let (_, y) = tw.get_position(); tw.set_position(value, y); }
+                                        AnimatableProperty::Y => { let (x, _) = tw.get_position(); tw.set_position(x, value); }
+                                        AnimatableProperty::Width => { let (_, h) = tw.get_size(); tw.set_size(value, h); }
+                                        AnimatableProperty::Height => { let (x, _) = tw.get_size(); tw.set_size(x, value); }
+                                        AnimatableProperty::Opacity => {}
+                                    }
+                                }
+                                self.mark_child_dirty(wp);
+                                self.needs_full_redraw.set(true);
+                                any = true;
+                            }
+                        }
+                        if running {
+                            any = true;
+                        }
+                    }
                     continue;
                 }
                 if let Some(progress) = w.as_any_mut().downcast_mut::<crate::component::widget::progress::Progress>() {

@@ -164,7 +164,9 @@ impl Steps {
             render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(circle_rect, circle_draw_attr)));
 
             let step_num = (i + 1).to_string();
-            let step_num_text = Text::new((step_x - 4.0) as i32, (step_y + 5.0) as i32, step_num)
+            let step_num_width = render.get_text_width(&step_num, 14.0);
+            // 数字在方块内水平/垂直居中：text.y 为行框顶部，故垂直用 step_y - font_size/2
+            let step_num_text = Text::new((step_x - step_num_width / 2.0) as i32, (step_y - 7.0) as i32, step_num)
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let step_num_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
             render.draw_shape(Shape::Text(huiyu_gui_graphics::shape::ShapeAttr(step_num_text, step_num_draw_attr)));

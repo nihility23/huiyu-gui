@@ -139,12 +139,12 @@ impl ToolBar {
             };
 
             if let Some(icon) = btn.icon {
-                let text = Text::new((x_offset + 12.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, icon.to_string())
+                let text = Text::new((x_offset + 12.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, icon.to_string())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
                 let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
             } else {
-                let text = Text::new((x_offset + 5.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, btn.label.clone())
+                let text = Text::new((x_offset + 5.0) as i32, (self.y + (self.height - 12.0) / 2.0) as i32, btn.label.clone())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
                 let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));

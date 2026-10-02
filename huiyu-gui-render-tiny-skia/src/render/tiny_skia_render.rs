@@ -201,7 +201,7 @@ impl TinySkiaRender {
         } else {
             path = self.round_rectangle_path(rectangle);
         }
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     /// 生成圆角矩形的矢量路径
@@ -270,7 +270,7 @@ impl TinySkiaRender {
 
     fn draw_circle(&self, circle: &Circle, draw_attr: &DrawAttr) {
         let path = PathBuilder::from_circle(circle.center_x, circle.center_y, circle.radius).unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     fn draw_ellipse(&self, ellipse: &Ellipse, draw_attr: &DrawAttr) {
@@ -326,12 +326,12 @@ impl TinySkiaRender {
         );
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     fn draw_ellipse_a(&self, ellipse_a: &EllipseA, draw_attr: &DrawAttr) {
         let path = PathBuilder::from_oval(Rect::from_xywh(ellipse_a.x as f32, ellipse_a.y as f32, ellipse_a.width as f32, ellipse_a.height as f32).unwrap()).unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     fn draw_triangle(&self, triangle: &Triangle, draw_attr: &DrawAttr) {
@@ -341,7 +341,7 @@ impl TinySkiaRender {
         path_builder.line_to(triangle.p3.x as f32, triangle.p3.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     fn draw_polygon(&self, polygon: &Polygon, draw_attr: &DrawAttr) {
@@ -353,7 +353,7 @@ impl TinySkiaRender {
         }
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, polygon.even_odd);
     }
 
     /// 绘制折线路径：多条子路径（线段/折线）合并为单个矢量路径，一次 stroke 完成。
@@ -380,7 +380,8 @@ impl TinySkiaRender {
             Some(path) => path,
             None => return,
         };
-        self.draw_path(&path, draw_attr);
+        // 携带 fill_attr 时按几何上的奇偶标记选择填充规则（多子路径挖孔/圆环）
+        self.draw_path(&path, draw_attr, polyline.even_odd);
     }
 
     /// 绘制扇形
@@ -409,7 +410,7 @@ impl TinySkiaRender {
         );
         path_builder.line_to(center_x_f, center_y_f);
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     fn draw_line(&self, line: &Line, draw_attr: &DrawAttr) {
@@ -418,7 +419,7 @@ impl TinySkiaRender {
         path_builder.line_to(line.p2.x as f32, line.p2.y as f32);
         path_builder.close();
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     /// 绘制圆弧
@@ -445,7 +446,7 @@ impl TinySkiaRender {
         }
 
         let path = path_builder.finish().unwrap();
-        self.draw_path(&path, draw_attr);
+        self.draw_path(&path, draw_attr, false);
     }
 
     /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
@@ -737,8 +738,18 @@ impl TinySkiaRender {
     }
 
     /// 绘制通用路径（支持填充和描边）
-    fn draw_path(&self, path: &Path, draw_attr: &DrawAttr) {
-        let transform = self.scale_transform();
+    ///
+    /// `even_odd`：填充时是否使用奇偶规则（Even-Odd），由携带该属性的几何体
+    /// （Polygon/Polyline）传入；仅对 fill 生效，描边不受影响。
+    fn draw_path(&self, path: &Path, draw_attr: &DrawAttr, even_odd: bool) {
+        // 用户变换矩阵（逻辑空间）与 DPI 缩放复合：device = S(scale_factor) · U
+        let transform = match draw_attr.transform {
+            Some(u) => {
+                let sf = self.scale_factor;
+                Transform::from_row(u.a * sf, u.b * sf, u.c * sf, u.d * sf, u.e * sf, u.f * sf)
+            }
+            None => self.scale_transform(),
+        };
         // 构建裁剪 Mask：若与上一次构建所用的 clip 矩形完全相同，则直接复用已填充好
         // 的 mask，跳过整幅 clear()+fill_path()。同一父容器视口下多个子 shape 共享同一
         // clip 极为常见（如 ScrollView 内的边框/滚动条/动画），原逻辑每个 shape 都清零
@@ -788,24 +799,35 @@ impl TinySkiaRender {
         
         // 登记脏区：路径包围盒（含描边宽度，与 clip 求交）。所有矢量图形都经此方法，
         // 故一处登记即覆盖矩形/圆/椭圆/多边形/线/弧/扇形等全部填充与描边绘制。
+        // 存在用户变换时：把包围盒四角经矩阵映射后取轴对齐外接盒；描边宽度也被
+        // 矩阵放大，垫存量按最大缩放因子放大，保证旋转/缩放下脏区保守覆盖。
         {
             let b = path.bounds();
-            let pad = draw_attr.stroke_attr.as_ref().map(|s| s.line_width as f32).unwrap_or(0.0) + 1.0;
+            let (bx, by, bw, bh) = match draw_attr.transform {
+                Some(u) => {
+                    let (x1, y1, x2, y2) = u.map_rect(b.x(), b.y(), b.width(), b.height());
+                    (x1, y1, x2 - x1, y2 - y1)
+                }
+                None => (b.x(), b.y(), b.width(), b.height()),
+            };
+            let pad = draw_attr.stroke_attr.as_ref().map(|s| s.line_width as f32).unwrap_or(0.0)
+                * draw_attr.transform.map(|u| u.max_scale()).unwrap_or(1.0)
+                + 1.0;
             let clip = draw_attr
                 .clip_mask
                 .as_ref()
                 .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
             self.add_damage_logical(
-                b.x() - pad,
-                b.y() - pad,
-                b.width() + pad * 2.0,
-                b.height() + pad * 2.0,
+                bx - pad,
+                by - pad,
+                bw + pad * 2.0,
+                bh + pad * 2.0,
                 clip,
             );
         }
 
         if let Some(fill_attr) = &draw_attr.fill_attr {
-            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform);
+            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform, even_odd);
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
@@ -832,13 +854,14 @@ impl TinySkiaRender {
         );
     }
 
-    /// 带裁剪区域的填充路径绘制
-    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
+    /// 带裁剪区域的填充路径绘制；`even_odd` 为 true 时采用奇偶填充规则
+    fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform, even_odd: bool) {
         let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
+        let rule = if even_odd { FillRule::EvenOdd } else { FillRule::Winding };
         self.pixmap.write().unwrap().fill_path(
             path,
             &paint,
-            FillRule::default(),
+            rule,
             transform,
             clip,
         );

@@ -203,7 +203,7 @@ impl Widget for Video {
         // 无帧时绘制占位/错误文字
         if let Some(text) = status_text {
             let tx = (self.x + self.width / 2.0 - 30.0) as i32;
-            let ty = (self.y + self.height / 2.0 + 5.0) as i32;
+            let ty = (self.y + (self.height - 12.0) / 2.0) as i32;
             let shape = Text::new(tx, ty, text)
                 .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
             let color = if self.src.is_some() {

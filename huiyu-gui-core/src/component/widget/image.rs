@@ -322,7 +322,7 @@ impl Widget for Image {
             // 加载失败：显示错误提示
             let text_shape = Text::new(
                 (self.x + 4.0) as i32,
-                (self.y + self.height / 2.0 + 5.0) as i32,
+                (self.y + (self.height - 12.0) / 2.0) as i32,
                 "Load failed".to_string(),
             ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
             let text_draw_attr = DrawAttr::new()
@@ -332,7 +332,7 @@ impl Widget for Image {
             // 有路径但未加载
             let text_shape = Text::new(
                 (self.x + 4.0) as i32,
-                (self.y + self.height / 2.0 + 5.0) as i32,
+                (self.y + (self.height - 12.0) / 2.0) as i32,
                 "Loading...".to_string(),
             ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
             let text_draw_attr = DrawAttr::new()
