@@ -1,7 +1,7 @@
 use huiyu_gui_ui::style::border::LineStyle;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::rect::Rect;
-use crate::transform::Transform;
+use crate::transform::Affine;
 
 /***
     绘制相关所有属性，类似画笔
@@ -11,7 +11,8 @@ pub struct DrawAttr{
     pub stroke_attr: Option<StrokeAttr>,
     pub fill_attr: Option<FillAttr>,
     pub clip_mask: Option<Rect>,
-    pub transform: Option<Transform>,
+    /// 用户变换矩阵（逻辑坐标空间，渲染时与 DPI 缩放矩阵复合后应用）
+    pub transform: Option<Affine>,
 }
 
 /// 描边属性，定义形状轮廓的绘制样式
@@ -101,6 +102,12 @@ impl DrawAttr {
     /// 设置裁剪遮罩区域（链式调用）
     pub fn clip_mask(mut self, clip_mask: Rect) -> Self{
         self.clip_mask = Some(clip_mask);
+        self
+    }
+
+    /// 设置用户变换矩阵（链式调用）：填充与描边均先经该矩阵再输出
+    pub fn transform(mut self, transform: Affine) -> Self{
+        self.transform = Some(transform);
         self
     }
 }

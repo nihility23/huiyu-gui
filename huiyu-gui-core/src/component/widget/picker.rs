@@ -143,7 +143,7 @@ impl Picker {
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
         let display_text = self.value.as_ref().map(|s| s.as_str()).unwrap_or(&self.title);
-        let display_text_obj = Text::new((self.x + 10.0) as i32, (self.y + self.height / 2.0 + 5.0) as i32, display_text.to_string())
+        let display_text_obj = Text::new((self.x + 10.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, display_text.to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
         let display_text_draw_attr = DrawAttr {
             stroke_attr: None,
@@ -156,10 +156,10 @@ impl Picker {
         render.draw_shape(Shape::Text(ShapeAttr(display_text_obj, display_text_draw_attr)));
 
         let arrow_x = self.x + self.width - 20.0;
-        let arrow_y = self.y + self.height / 2.0;
+        let arrow_y = self.y + (self.height - 12.0) / 2.0;
 
         let arrow_text = if self.is_expanded { "▲" } else { "▼" };
-        let arrow_text_obj = Text::new(arrow_x as i32, (arrow_y + 5.0) as i32, arrow_text.to_string())
+        let arrow_text_obj = Text::new(arrow_x as i32, (arrow_y + 3.0) as i32, arrow_text.to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
         let arrow_text_draw_attr = DrawAttr {
             stroke_attr: None,

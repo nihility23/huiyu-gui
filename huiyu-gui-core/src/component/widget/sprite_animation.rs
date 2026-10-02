@@ -203,7 +203,7 @@ impl SpriteAnimation {
 
             let text = Text::new(
                 (self.x + 4.0) as i32,
-                (self.y + self.height / 2.0 + 4.0) as i32,
+                (self.y + (self.height - 11.0) / 2.0) as i32,
                 "No frames".to_string(),
             ).with_font(Font::new("Microsoft YaHei".to_string(), 11.0));
             let text_attr = DrawAttr::new()

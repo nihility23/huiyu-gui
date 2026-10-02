@@ -237,7 +237,7 @@ fn fill_circle(render: &mut dyn Render, cx: f32, cy: f32, r: f32, color: Color) 
 
 /// 填充多边形
 fn fill_polygon(render: &mut dyn Render, pts: &[Point], color: Color) {
-    let polygon = Polygon { points: pts.to_vec() };
+    let polygon = Polygon { points: pts.to_vec(), even_odd: false };
     let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
     render.draw_shape(Shape::Polygon(ShapeAttr(polygon, attr)));
 }

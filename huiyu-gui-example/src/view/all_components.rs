@@ -20,6 +20,7 @@ use tracing::debug;
 use huiyu_gui_common::{value, Value};
 use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
+use huiyu_gui_core::component::widget::surface::Surface;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
 use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -105,8 +106,8 @@ impl AcTableData {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 33 页）
-const PAGES: [&str; 33] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 35 页）
+const PAGES: [&str; 35] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -140,10 +141,15 @@ const PAGES: [&str; 33] = [
     "ac/chrome_api",
     "ac/data_api",
     "ac/dialog_api",
+    "ac/surface",
+    "ac/mask",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
 const CANVAS_PAGE_INDEX: usize = 20;
+
+/// 「曲面」分类的索引（切到该页后需在片段重建完成时提交一次 Surface 帧）
+const SURFACE_PAGE_INDEX: usize = 33;
 
 /// 全部组件示例视图模型
 #[view("ac/all_components.ui")]
@@ -162,6 +168,8 @@ pub struct AllComponents {
     pub badge_count: String,
     /// 切到「画布」页后置位；片段重建、Canvas 就绪并完成绘制后复位
     pub canvas_dirty: bool,
+    /// 切到「曲面」页后置位；片段重建、Surface 就绪并完成提交后复位
+    pub surface_dirty: bool,
     /// Audio 状态显示
     pub audio_status: String,
     /// FrameAnimation 帧计数
@@ -207,8 +215,10 @@ impl AllComponents {
             "动画 Animation",
             "面包屑/步骤条 Breadcrumb/Steps",
             "菜单/工具/状态栏 Menu/Tool/Status",
-            "选择器/上传/树表 Picker/Upload/TreeView",
+            "选择器/上传 Picker/Upload",
             "专用对话框 Dialogs",
+            "曲面 Surface",
+            "遮罩 Mask",
         ] {
             self.categories.push(ComponentItem::new(title));
         }
@@ -246,6 +256,7 @@ impl AllComponents {
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
+        self.surface_dirty = false;
         self.audio_status = "就绪".to_string();
         self.frame_count = 0;
     }
@@ -258,6 +269,10 @@ impl AllComponents {
             self.canvas_dirty = false;
             Application::get_instance().request_redraw();
         }
+        if self.surface_dirty && AcSurface::paint_all() {
+            self.surface_dirty = false;
+            Application::get_instance().request_redraw();
+        }
     }
 
     /// 左侧分类点选：经 update_region 局部重建右侧 content_slot 子树（单层 ScrollView，
@@ -268,6 +283,9 @@ impl AllComponents {
         if PAGES.get(index).is_some() {
             if index == CANVAS_PAGE_INDEX {
                 self.canvas_dirty = true;
+            }
+            if index == SURFACE_PAGE_INDEX {
+                self.surface_dirty = true;
             }
             Application::get_instance().update_region_from_view("content_slot", PAGES[index]);
         }
@@ -284,6 +302,15 @@ impl AllComponents {
     async fn draw_demo_canvas(&mut self) {
         if AcCanvas::paint_all() {
             self.canvas_dirty = false;
+            Application::get_instance().request_redraw();
+        }
+    }
+
+    /// 「曲面」页按钮：手动重新提交全部示例曲面帧（实现在 AcSurface::paint_all）
+    #[callback]
+    async fn draw_demo_surface(&mut self) {
+        if AcSurface::paint_all() {
+            self.surface_dirty = false;
             Application::get_instance().request_redraw();
         }
     }
@@ -654,6 +681,105 @@ impl AcCanvas {
     }
 }
 
+/// 片段：曲面 Surface
+#[view("ac/surface.ui")]
+pub struct AcSurface;
+#[huiyu_gui_macros::view_impl]
+impl AcSurface {}
+
+/// AcSurface 片段的绘制逻辑：同 Canvas，片段 View 实例不驻留，
+/// 提交由宿主触发（on_update / 按钮回调）。演示 SurfaceView 式的
+/// lock → 绘制 → unlockAndPost 双缓冲提交，按 surface.id 分发到各自示例。
+impl AcSurface {
+    /// 重绘入口：遍历全部 Surface，按 id 分发到两个示例提交函数。
+    /// 返回两个示例曲面是否全部命中并完成提交。
+    pub fn paint_all() -> bool {
+        let mut hit = 0usize;
+        WidgetFactory::update_all_surfaces(|surface| match surface.id.as_str() {
+            "surface_wave" => { hit += 1; Self::paint_wave(surface); }
+            "surface_scatter" => { hit += 1; Self::paint_scatter(surface); }
+            _ => {}
+        });
+        hit == 2
+    }
+
+    /// 示例 1：正弦波形（逐段连线模拟连续曲线）
+    fn paint_wave(surface: &mut Surface) {
+        if !surface.is_valid() {
+            surface.create();
+        }
+        if !surface.lock_canvas() {
+            return;
+        }
+        let (x, y, w, h) = (surface.x, surface.y, surface.width, surface.height);
+        if w < 2.0 || h < 2.0 {
+            surface.unlock_canvas_and_post();
+            return;
+        }
+        surface.draw_text((x + 14.0) as i32, (y + 22.0) as i32, "波形曲线 (lock→draw→post)".to_string(), 13.0, Color::rgb(255, 255, 255));
+        let mid = y + h * 0.6;
+        let amp = (h * 0.28).max(1.0);
+        let steps = 60usize;
+        let left = x + 16.0;
+        let right = x + w - 16.0;
+        let blue = Color::rgb(64, 158, 255);
+        let mut prev = (left as i32, (mid + (0.0) * amp) as i32);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let px = left + (right - left) * t;
+            let py = mid + (t * std::f32::consts::PI * 4.0).sin() * amp;
+            surface.draw_line(prev.0, prev.1, px as i32, py as i32, blue, 2.0);
+            prev = (px as i32, py as i32);
+        }
+        surface.unlock_canvas_and_post();
+    }
+
+    /// 示例 2：网格 + 彩色散点（独立缓冲，与波形曲面互不干扰）
+    fn paint_scatter(surface: &mut Surface) {
+        if !surface.is_valid() {
+            surface.create();
+        }
+        if !surface.lock_canvas() {
+            return;
+        }
+        let (x, y, w, h) = (surface.x, surface.y, surface.width, surface.height);
+        if w < 2.0 || h < 2.0 {
+            surface.unlock_canvas_and_post();
+            return;
+        }
+        surface.draw_text((x + 14.0) as i32, (y + 22.0) as i32, "网格散点 (独立缓冲)".to_string(), 13.0, Color::rgb(255, 255, 255));
+        let grid = Color::rgba(255, 255, 255, 30);
+        // 纵向网格线
+        let cols = 8;
+        for c in 1..cols {
+            let gx = (x + 16.0 + (w - 32.0) * c as f32 / cols as f32) as i32;
+            surface.draw_line(gx, (y + 34.0) as i32, gx, (y + h - 14.0) as i32, grid, 1.0);
+        }
+        // 横向网格线
+        let rows = 4;
+        for r in 1..rows {
+            let gy = (y + 34.0 + (h - 48.0) * r as f32 / rows as f32) as i32;
+            surface.draw_line((x + 16.0) as i32, gy, (x + w - 16.0) as i32, gy, grid, 1.0);
+        }
+        // 伪随机彩色散点（固定序列，保证每次提交一致）
+        let dots: [(f32, f32); 14] = [
+            (0.10, 0.70), (0.20, 0.35), (0.30, 0.55), (0.38, 0.20), (0.46, 0.80),
+            (0.55, 0.45), (0.62, 0.65), (0.70, 0.30), (0.78, 0.58), (0.85, 0.25),
+            (0.15, 0.50), (0.50, 0.15), (0.68, 0.78), (0.92, 0.42),
+        ];
+        for (i, (fx, fy)) in dots.iter().enumerate() {
+            let t = i as f32 / (dots.len() as f32 - 1.0);
+            let r = (230.0 * (1.0 - t) + 103.0 * t) as u8;
+            let g = (162.0 * (1.0 - t) + 194.0 * t) as u8;
+            let b = (60.0 * (1.0 - t) + 58.0 * t) as u8;
+            let dx = x + 16.0 + (w - 32.0) * fx;
+            let dy = y + 34.0 + (h - 48.0) * fy;
+            surface.draw_circle(dx, dy, 4.5, Color::rgb(r, g, b));
+        }
+        surface.unlock_canvas_and_post();
+    }
+}
+
 /// 片段：网格布局
 #[view("ac/grid.ui")]
 pub struct AcGrid;
@@ -720,6 +846,12 @@ pub struct AcDialogApi;
 #[huiyu_gui_macros::view_impl]
 impl AcDialogApi {}
 
+/// 片段：遮罩
+#[view("ac/mask.ui")]
+pub struct AcMask;
+#[huiyu_gui_macros::view_impl]
+impl AcMask {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -735,6 +867,7 @@ mod tests {
             "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
             "ac/carousel", "ac/form", "ac/nested_scrollview", "ac/media", "ac/animation",
             "ac/nav_api", "ac/chrome_api", "ac/data_api", "ac/dialog_api",
+            "ac/surface", "ac/mask",
         ];
         for name in names {
             assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);

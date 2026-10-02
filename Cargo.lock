@@ -1051,6 +1051,7 @@ dependencies = [
  "huiyu-gui",
  "huiyu-gui-common",
  "huiyu-gui-core",
+ "huiyu-gui-graphics",
  "huiyu-gui-macros",
  "tokio",
  "tracing",

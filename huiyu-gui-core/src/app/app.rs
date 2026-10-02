@@ -795,6 +795,20 @@ impl Application {
         }
     }
 
+    /// 请求一次增量(脏区)重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
+    ///
+    /// 与 [`Application::request_redraw`]（全量：`render.clear()` 抹掉整帧后重建）相对，
+    /// 本方法投递 `RenderDirtyRequest` 走 `render_dirty_window` 的增量分支——沿用上一帧像素、
+    /// 只重绘被 `mark_dirty` 标记的组件。适用于 Canvas 内容局部变化的场景
+    /// （配合 `Canvas::set_damage_rect`/`add_damage_rect` 把裁剪收窄到真正变化的子区域）。
+    pub fn request_redraw_dirty(&self) {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_current_window_id() {
+                let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
+            }
+        }
+    }
+
     /// 局部更新当前窗口视图中的某个插槽区域（不刷新 header/左侧等其它区域）。
     ///
     /// - `slot`：目标插槽名，对应 .ui 中某组件（推荐 ScrollView）的 `id` 属性。

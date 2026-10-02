@@ -55,6 +55,7 @@
 | [DatePicker 日期选择](date_picker.md) | DSL | 日期选择器 |
 | [Carousel 轮播](carousel.md) | DSL | 轮播（CarouselItem） |
 | [Canvas 画布](canvas.md) | DSL | 自定义绘制 |
+| [Surface 曲面](surface.md) | DSL | 独立双缓冲绘制曲面（仿 SurfaceView） |
 
 ## 反馈与浮层
 
@@ -62,6 +63,7 @@
 |------|------|------|
 | [Dialog 对话框](dialog.md) | DSL | 模态对话框 |
 | [Popup 弹出面板](popup.md) | DSL | 浮层弹出面板 |
+| [Mask 遮罩层](mask.md) | DSL | 半透明蒙层 / 聚光灯镂空 |
 | [Popover 弹出说明](popover.md) | 概念 | Popup 的浮层语义说明 |
 | [Notification 通知](notification.md) | DSL | 窗口四角常驻通知 |
 
@@ -86,7 +88,6 @@
 | [MessageDialog 消息对话框](message_dialog.md) | 模态消息 |
 | [ProgressDialog 进度对话框](progress_dialog.md) | 阻塞式进度 |
 | [Picker 选择器](picker.md) | 滚轮选择 |
-| [TreeView 树表](tree_view.md) | 高级树形表 |
 | [Upload 上传](upload.md) | 文件上传 |
 | [AnimalDialog 示例弹窗](animal_dialog.md) | 示例封装 |
 
