@@ -72,13 +72,6 @@ impl crate::component::widget::widget_trait::Widget for Switch {
         let draw_x = self.draw_x();
         let draw_y = self.draw_y();
 
-        // 先填充整个 widget 区域的背景色，清除旧内容（增量渲染时避免残影）
-        let bg_clear_color = Color::rgba(30, 30, 35, 255);
-        let clear_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let clear_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_clear_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(clear_rect, clear_draw_attr)));
-
         // 选中颜色：优先使用 active_color，否则使用主题 primary_color
         let active = self.active_color.unwrap_or(theme.primary_color);
 

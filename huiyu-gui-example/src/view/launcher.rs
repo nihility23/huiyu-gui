@@ -8,6 +8,7 @@
 //! - `ac/launcher` → 健康体检系统 `exam/exam_home`         （Window 根）
 //! - `ac/launcher` → 预约挂号后台 `appointment/appointment_home`（Window 根）
 //! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （Window 根，Canvas 绘图示例）
+//! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
 //!
 //! 为保持单窗口一致体验，各入口统一使用 `navigate_to_view_in_place`：
 //! 即使目标是 Window 根，也复用当前启动窗口原地替换，而非另开新弹窗。
@@ -33,6 +34,7 @@ impl Launcher {
     #[callback] pub async fn goto_exam_home(&mut self) { enter("exam/exam_home"); }
     #[callback] pub async fn goto_appointment_home(&mut self) { enter("appointment/appointment_home"); }
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
+    #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
 }
 
 #[cfg(test)]

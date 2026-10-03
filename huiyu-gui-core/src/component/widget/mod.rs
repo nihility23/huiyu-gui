@@ -47,6 +47,7 @@ pub mod layout;
 pub mod splitter;
 pub mod date_picker;
 pub mod textarea;
+pub mod rich_text;
 pub mod sprite_animation;
 pub mod frame_animation;
 pub mod property_animation;

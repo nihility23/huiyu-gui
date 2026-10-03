@@ -23,7 +23,8 @@ use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Shader, Transform};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, Mutex};
-use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family};
+use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style};
+use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
 /// TinySkia 渲染器结构体
@@ -53,13 +54,14 @@ pub struct TinySkiaRender {
     /// 避免每次带 clip 绘制都分配全屏 mask 内存；当同一帧内多个 shape 共用同一
     /// clip 矩形时，可直接复用已填充好的 mask，跳过整幅 clear()+fill_path()。
     clip_mask: Mutex<Option<(tiny_skia::Mask, [u32; 4])>>,
-    /// 文本宽度缓存：(文本内容, 字号 bits) → 逻辑像素宽度
+    /// 文本宽度缓存：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
-    text_width_cache: Mutex<std::collections::HashMap<(String, u32), f32>>,
-    /// 文本光栅化位图缓存：(文本内容, 字体族, 字号 bits, 颜色 u32, 缩放因子 bits) → 已光栅化的 RGBA8 位图
+    text_width_cache: Mutex<std::collections::HashMap<(String, u32, bool, bool, Option<String>), f32>>,
+    /// 文本光栅化位图缓存：(文本内容, 字体族, 字号 bits, 颜色 u32, 缩放因子 bits, 字重判别值, 样式判别值) → 已光栅化的 RGBA8 位图
     /// 滚动时同一行文本只是 y 坐标变化，字形位图完全相同，命中缓存可直接 blit，
     /// 跳过 font_system/shaping/swash 等极昂贵的逐字形光栅化过程，显著提升滚动流畅度。
-    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32, u32), CachedTextBitmap>>,
+    /// 字重/样式纳入 key，否则同字形/字号但不同字重（如正文 vs 加粗）会错误复用缓存位图。
+    text_bitmap_cache: Mutex<std::collections::HashMap<(String, String, u32, u32, u32, u32, u32), CachedTextBitmap>>,
     /// 当前 pixmap 是否仍完整保留着上一帧已呈现的画面。
     /// pixmap 是持久画布：呈现后不清空、不交换，增量渲染直接在上一帧画面上覆盖绘制，
     /// ScrollView 滚动也直接在其上原地平移像素。`clear()`/`resize()` 后置 false，呈现后置 true。
@@ -85,6 +87,30 @@ struct CachedTextBitmap {
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
 /// 避免最后一个字或字符边缘被裁切。光栅化与 blit 必须共用同一值（blit 时目标坐标减 PAD）。
 const TEXT_CACHE_PAD: i32 = 8;
+
+/// 把框架的字重枚举映射为 cosmic-text 的 Weight 常量。
+fn map_weight(w: FontWeight) -> Weight {
+    match w {
+        FontWeight::Thin => Weight::THIN,
+        FontWeight::ExtraLight => Weight::EXTRA_LIGHT,
+        FontWeight::Light => Weight::LIGHT,
+        FontWeight::Normal => Weight::NORMAL,
+        FontWeight::Medium => Weight::MEDIUM,
+        FontWeight::SemiBold => Weight::SEMIBOLD,
+        FontWeight::Bold => Weight::BOLD,
+        FontWeight::ExtraBold => Weight::EXTRA_BOLD,
+        FontWeight::Black => Weight::BLACK,
+    }
+}
+
+/// 把框架的字体样式枚举映射为 cosmic-text 的 Style。
+fn map_style(s: FontStyle) -> Style {
+    match s {
+        FontStyle::Normal => Style::Normal,
+        FontStyle::Italic => Style::Italic,
+        FontStyle::Oblique => Style::Oblique,
+    }
+}
 
 impl TinySkiaRender {
     /// 创建新的 TinySkia 渲染器实例
@@ -138,6 +164,55 @@ impl TinySkiaRender {
 
     fn scale_transform(&self) -> Transform {
         Transform::from_scale(self.scale_factor, self.scale_factor)
+    }
+
+    /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
+    /// 带 (text, size, bold, italic, family) 缓存，避免重复 shaping。
+    fn measure_text_width(&self, text: &str, font_size: f32, bold: bool, italic: bool, family: Option<&str>) -> f32 {
+        // 缓存命中检查
+        let cache_key = (text.to_string(), font_size.to_bits(), bold, italic, family.map(|s| s.to_string()));
+        if let Some(&w) = self.text_width_cache.lock().unwrap().get(&cache_key) {
+            return w;
+        }
+
+        // font_size是逻辑像素，需要转为物理像素给cosmic-text
+        let physical_font_size = font_size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut font_system);
+        buffer.set_size(None, None);
+
+        // 常规字重保持既有 Attrs::new() 行为（不设 family），避免影响 TextArea 等既有测量；
+        // 仅在富文本请求加粗/斜体时叠加对应字重/样式，请求指定字体族时叠加 family。
+        let mut attrs = Attrs::new();
+        if bold {
+            attrs = attrs.weight(Weight::BOLD);
+        }
+        if italic {
+            attrs = attrs.style(Style::Italic);
+        }
+        if let Some(fam) = family {
+            attrs = attrs.family(Family::Name(fam));
+        }
+        buffer.set_text(text, &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        let mut max_width = 0.0f32;
+        for run in buffer.layout_runs() {
+            let run_width = run.line_w;
+            if run_width > max_width {
+                max_width = run_width;
+            }
+        }
+        // 返回逻辑像素宽度
+        let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
+        let result = logical_width / self.scale_factor;
+        // 写入缓存
+        self.text_width_cache.lock().unwrap().insert(cache_key, result);
+        result
     }
 
     /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。超过上限则改走全量提交。
@@ -582,17 +657,20 @@ impl TinySkiaRender {
         let physical_x = (text.x as f32 * self.scale_factor) as i32;
         let physical_y = (text.y as f32 * self.scale_factor) as i32;
 
-        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色 + 缩放因子。必须包含字体族，否则不同组件
+        // 缓存 key：文本内容 + 字体族 + 字号 + 颜色 + 缩放因子 + 字重 + 样式。必须包含字体族，否则不同组件
         // （如 collapse 用 "Microsoft YaHei"、label 用 theme.font_family）若文本/字号/颜色
         // 相同会复用错误的字形位图，导致 tree/collapse 等文本渲染不正确。含 scale_factor 是
         // 因为位图按物理字号光栅化——Per-Monitor V2 下窗口跨不同 DPI 的屏幕移动时，同一逻辑
         // 字号对应不同的物理光栅，若不纳入 key 会复用错误分辨率的位图（表现为文字发虚或过小）。
+        // 含 weight/style 判别值是因为富文本的同一段文本可能以不同字重/样式绘制，需区分缓存。
         let cache_key = (
             text.content.clone(),
             text.font.family.clone(),
             text.font.size.to_bits(),
             color_bits,
             self.scale_factor.to_bits(),
+            text.font.weight as u32,
+            text.font.style as u32,
         );
 
         // 尝试命中文本位图缓存：命中则直接 blit 缓存位图到目标位置，跳过昂贵的 shaping/光栅化
@@ -617,7 +695,10 @@ impl TinySkiaRender {
         let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
         buffer.set_size(max_width, None);
 
-        let attrs = Attrs::new().family(Family::Name(&text.font.family));
+        let attrs = Attrs::new()
+            .family(Family::Name(&text.font.family))
+            .weight(map_weight(text.font.weight))
+            .style(map_style(text.font.style));
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
@@ -1256,39 +1337,17 @@ impl Render for TinySkiaRender {
     /// 计算文本宽度（返回逻辑像素值）
     /// 使用缓存避免每次都做完整的 cosmic-text shaping（HarfBuzz 复杂文字布局，极昂贵）
     fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
-        // 缓存命中检查
-        let cache_key = (text.to_string(), font_size.to_bits());
-        if let Some(&w) = self.text_width_cache.lock().unwrap().get(&cache_key) {
-            return w;
-        }
+        self.measure_text_width(text, font_size, false, false, None)
+    }
 
-        // font_size是逻辑像素，需要转为物理像素给cosmic-text
-        let physical_font_size = font_size * self.scale_factor;
-        let line_height = physical_font_size * 1.2;
-        let metrics = Metrics::new(physical_font_size, line_height);
+    /// 按指定字重/样式测量文本宽度。富文本的加粗/斜体 run 需据此做软换行与光标命中。
+    fn get_text_width_style(&self, text: &str, font_size: f32, bold: bool, italic: bool) -> f32 {
+        self.measure_text_width(text, font_size, bold, italic, None)
+    }
 
-        let mut font_system = self.font_system.lock().unwrap();
-        let mut buffer = Buffer::new(&mut font_system, metrics);
-        let mut buffer = buffer.borrow_with(&mut font_system);
-        buffer.set_size(None, None);
-
-        let attrs = Attrs::new();
-        buffer.set_text(text, &attrs, Shaping::Advanced);
-        buffer.shape_until_scroll(true);
-
-        let mut max_width = 0.0f32;
-        for run in buffer.layout_runs() {
-            let run_width = run.line_w;
-            if run_width > max_width {
-                max_width = run_width;
-            }
-        }
-        // 返回逻辑像素宽度
-        let logical_width = if max_width > 0.0 { max_width } else { (text.len() as f32) * physical_font_size * 0.6 };
-        let result = logical_width / self.scale_factor;
-        // 写入缓存
-        self.text_width_cache.lock().unwrap().insert(cache_key, result);
-        result
+    /// 按指定字体族/字号/字重/样式测量文本宽度。富文本逐 run 字体族需据此做软换行与光标命中。
+    fn get_text_width_font(&self, text: &str, font_size: f32, family: &str, bold: bool, italic: bool) -> f32 {
+        self.measure_text_width(text, font_size, bold, italic, Some(family))
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {

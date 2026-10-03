@@ -423,6 +423,7 @@ impl WidgetRegistry {
                 let any = w.as_any();
                 if any.downcast_ref::<crate::component::widget::input::Input>().is_some()
                     || any.downcast_ref::<crate::component::widget::textarea::TextArea>().is_some()
+                    || any.downcast_ref::<crate::component::widget::rich_text::RichEditor>().is_some()
                     || any.downcast_ref::<crate::component::widget::slider::Slider>().is_some()
                     || any.downcast_ref::<crate::component::widget::splitter::Splitter>().is_some()
                     || any.downcast_ref::<crate::component::widget::calendar::Calendar>().is_some()
@@ -1229,6 +1230,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        return true;
+                    }
+                }
                 if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
                     if tab.has_focused_input() {
                         return true;
@@ -1257,6 +1263,11 @@ impl WidgetRegistry {
                     }
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.tick_cursor() {
                         changed = true;
                         self.dirty_widgets.insert(*id);
                     }
@@ -1318,6 +1329,24 @@ impl WidgetRegistry {
                         textarea.is_hovered = false;
                     }
                     // 始终将 TextArea 加入 dirty_widgets
+                    self.dirty_widgets.insert(*id);
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        let changed = rich.text != rich.text_on_focus;
+                        let cur = rich.plain_text();
+                        rich.close_menu();
+                        rich.table_focus = None;
+                        rich.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                        if changed {
+                            events.push(Event::new(EventType::Change, *id).with_value(cur));
+                        }
+                    }
+                    if rich.is_hovered {
+                        rich.is_hovered = false;
+                    }
+                    rich.toolbar_hot = None;
                     self.dirty_widgets.insert(*id);
                 }
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
@@ -1847,6 +1876,66 @@ impl WidgetRegistry {
                         if !was_focused {
                             events.push(Event::new(EventType::Focus, *id));
                         }
+                    } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        // 颜色选择面板优先：命中色块→应用并关闭；面板内空白→吞掉；面板外→关闭后继续常规处理
+                        let mut consumed = false;
+                        // 下拉菜单优先：命中项→应用并关闭；菜单内空白→吞掉；工具栏按钮→留给 toggle_menu；其余→关闭后继续常规处理
+                        if rich.menu_open() {
+                            if let Some(choice) = rich.menu_item_at(x, y) {
+                                rich.apply_menu_choice(choice);
+                                consumed = true;
+                            } else if rich.menu_contains(x, y) {
+                                consumed = true;
+                            } else if rich.toolbar_hit(x, y).is_none() {
+                                rich.close_menu();
+                            }
+                            self.dirty_widgets.insert(*id);
+                        }
+                        if !consumed && rich.picker_open() {
+                            if let Some(cell) = rich.picker_swatch_at(x, y) {
+                                rich.apply_picker_color(cell);
+                                consumed = true;
+                            } else if rich.picker_contains(x, y) {
+                                consumed = true;
+                            } else {
+                                rich.close_color_picker();
+                            }
+                            self.dirty_widgets.insert(*id);
+                        }
+                        if !consumed {
+                            // 工具栏命中优先：图片按钮派发 @image（值=pub_name，交 View 打开原生选择器），其余就地应用样式
+                            if let Some(idx) = rich.toolbar_hit(x, y) {
+                                if idx == crate::component::widget::rich_text::TB_IMAGE {
+                                    events.push(Event::new(EventType::Image, *id).with_value(rich.pub_name.clone()));
+                                } else {
+                                    rich.apply_toolbar(idx);
+                                }
+                                self.dirty_widgets.insert(*id);
+                            } else if let Some((anchor, r, c)) = rich.table_cell_at(x, y, render) {
+                                // 命中表格单元格：进入单元格编辑态，清除文档选区
+                                let was_focused = rich.is_focused;
+                                rich.set_focused(true);
+                                rich.table_focus = Some((anchor, r, c));
+                                rich.clear_selection();
+                                self.dirty_widgets.insert(*id);
+                                if !was_focused {
+                                    events.push(Event::new(EventType::Focus, *id));
+                                }
+                            } else {
+                                rich.table_focus = None;
+                                let was_focused = rich.is_focused;
+                                rich.set_focused(true);
+                                if rich.scrollbar_thumb_hit(x, y, render) {
+                                    rich.begin_scrollbar_drag(y, render);
+                                } else {
+                                    rich.start_drag_selection(x, y, render);
+                                }
+                                self.dirty_widgets.insert(*id);
+                                if !was_focused {
+                                    events.push(Event::new(EventType::Focus, *id));
+                                }
+                            }
+                        }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
@@ -1911,6 +2000,26 @@ impl WidgetRegistry {
                                     }
                                 }
                                 crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                            }
+                        }
+                        // MenuBar（顶层，非 ScrollView 内）：首次点击顶级菜单 → 展开下拉 Overlay 并注册。
+                        // 之后面板内选中/切换走 Overlay 命中路径（见上），点击外部收起走 2.7 分支。
+                        if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                            let action = menu_bar.handle_click(x, y, *id);
+                            self.dirty_widgets.insert(*id);
+                            match action {
+                                crate::component::widget::menu_bar::MenuBarClickAction::Expand(entry) => {
+                                    overlay_actions.push(OverlayAction::Register(entry));
+                                }
+                                crate::component::widget::menu_bar::MenuBarClickAction::Collapse(handler) => {
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    // 全量重绘以擦除残留下拉面板
+                                    self.needs_full_render = true;
+                                    if let Some(h) = handler {
+                                        events.push(Event::new(EventType::Click, *id).with_value(h));
+                                    }
+                                }
+                                crate::component::widget::menu_bar::MenuBarClickAction::Ignored => {}
                             }
                         }
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
@@ -2241,6 +2350,21 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_scrollbar_dragging {
+                        rich.is_scrollbar_dragging = false;
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if rich.is_dragging {
+                        if let Some(selected_text) = rich.end_drag_selection() {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Select, *id).with_value(selected_text));
+                        } else {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
                         list.handle_mouse_released();
@@ -2332,6 +2456,19 @@ impl WidgetRegistry {
                         } else if textarea.is_dragging {
                             any_dragging = true;
                             if textarea.update_drag_selection(x, y, render) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // RichEditor: 滚动条拖拽 / 拖拽选区
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_scrollbar_dragging {
+                            any_dragging = true;
+                            rich.scroll_from_drag(y, render);
+                            self.dirty_widgets.insert(drag_id);
+                        } else if rich.is_dragging {
+                            any_dragging = true;
+                            if rich.update_drag_selection(x, y, render) {
                                 self.dirty_widgets.insert(drag_id);
                             }
                         }
@@ -2463,6 +2600,21 @@ impl WidgetRegistry {
                     }
                 }
 
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_scrollbar_dragging {
+                        any_dragging = true;
+                        rich.scroll_from_drag(y, render);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
+                    } else if rich.is_dragging {
+                        any_dragging = true;
+                        if rich.update_drag_selection(x, y, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
                         any_dragging = true;
@@ -2588,6 +2740,13 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_hovered || rich.toolbar_hot.is_some() {
+                            rich.is_hovered = false;
+                            rich.toolbar_hot = None;
+                            need_dirty = true;
+                        }
+                    }
                     if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         if button.is_hovered {
                             button.is_hovered = false;
@@ -2691,6 +2850,13 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_hovered || rich.toolbar_hot.is_some() {
+                            rich.is_hovered = false;
+                            rich.toolbar_hot = None;
+                            need_dirty = true;
+                        }
+                    }
                     if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                         if slider.is_hovered {
                             use crate::operation::hoverable::Hoverable;
@@ -2741,6 +2907,13 @@ impl WidgetRegistry {
                     if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         if textarea.is_hovered {
                             textarea.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_hovered || rich.toolbar_hot.is_some() {
+                            rich.is_hovered = false;
+                            rich.toolbar_hot = None;
                             need_dirty = true;
                         }
                     }
@@ -2797,6 +2970,22 @@ impl WidgetRegistry {
                     let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
                     if was_hovered != is_hovered {
                         textarea.is_hovered = is_hovered;
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    let was_hovered = rich.is_hovered;
+                    let (wx, wy) = rich.get_position();
+                    let (ww, wh) = rich.get_size();
+                    let is_hovered = x >= wx && x <= wx + ww && y >= wy && y <= wy + wh;
+                    let hot = if is_hovered { rich.toolbar_hit(x, y) } else { None };
+                    let hot_changed = rich.toolbar_hot != hot;
+                    let grid_before = rich.table_grid_hot;
+                    if rich.menu_open() { rich.update_menu_hot(x, y); }
+                    if was_hovered != is_hovered || hot_changed || rich.table_grid_hot != grid_before {
+                        rich.is_hovered = is_hovered;
+                        rich.toolbar_hot = hot;
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -3054,6 +3243,15 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        // handle_char_input 内部处理 link 输入态与只读
+                        rich.handle_char_input(c);
+                        self.dirty_widgets.insert(*id);
+                        let value = rich.plain_text();
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
+                    }
+                }
                 // TabControl: 转发字符输入到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.handle_char_input(c) {
@@ -3250,6 +3448,15 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        if rich.handle_key(key, mods) {
+                            self.dirty_widgets.insert(*id);
+                            let value = rich.plain_text();
+                            events.push(Event::new(EventType::Input, *id).with_value(value));
+                        }
+                    }
+                }
                 // TabControl: 转发按键事件到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.handle_key_event(key, mods) {
@@ -3309,6 +3516,14 @@ impl WidgetRegistry {
                         // 对未聚焦的 textarea 也 clamp scroll_y，防止滚轮滚动超出范围
                         let max_scroll = textarea.max_scroll(render);
                         textarea.scroll_y = textarea.scroll_y.clamp(0.0, max_scroll);
+                    }
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.scroll_y = rich.update_scroll(render);
+                    } else {
+                        let max_scroll = rich.max_scroll(render);
+                        rich.scroll_y = rich.scroll_y.clamp(0.0, max_scroll);
                     }
                 }
                 // TabControl: 转发滚动偏移更新到内容组件
@@ -3425,6 +3640,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    let (wx, wy) = rich.get_position();
+                    let (ww, wh) = rich.get_size();
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        rich.scroll_y = (rich.scroll_y - delta_y).max(0.0);
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         // 循环外应用 Overlay 注销（避免与 self.widgets 借用冲突）
@@ -3502,6 +3725,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.set_ime_preedit(text.clone());
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 // TabControl: 转发 IME 预编辑到内容组件
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if let Some(ref t) = text {
@@ -3539,6 +3768,14 @@ impl WidgetRegistry {
                         textarea.commit_ime_text(text);
                         self.dirty_widgets.insert(*id);
                         let value = textarea.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
+                    }
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused && !rich.is_readonly {
+                        rich.commit_ime_text(text);
+                        self.dirty_widgets.insert(*id);
+                        let value = rich.plain_text();
                         events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
@@ -4388,6 +4625,102 @@ impl WidgetRegistry {
         count
     }
 
+    /// 按 `pub_name` 命中一个 RichEditor 并执行回调，随后标脏宿主 widget 触发重绘。
+    /// 先扫主注册表（Window 根直放的 RichEditor），未命中再穿透插槽 ScrollView 内部缓存。
+    /// 采用「先收集指针、锁外回调」避免同时持有多把 widget 锁及 `self` 的双重借用。
+    /// 返回是否命中并回调。
+    pub fn with_richtext_by_name<F>(&mut self, name: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::rich_text::RichEditor),
+    {
+        // 1. 主注册表路径
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (id, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.pub_name == name {
+                        hit = Some((*id, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((id, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    f(rich);
+                }
+            }
+            self.mark_dirty(id);
+            return true;
+        }
+        // 2. 内部缓存路径（插槽 ScrollView 内的 RichEditor）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::rich_text::RichEditor>()
+                                .map(|rich| rich.pub_name == name)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    f(rich);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
+    /// 只读取指定 `pub_name` 的 RichEditor 纯文本（不标脏），供统计字数等场景使用。未找到返回 `None`。
+    pub fn read_richtext_plain(&self, name: &str) -> Option<String> {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.pub_name == name {
+                        return Some(rich.plain_text());
+                    }
+                }
+            }
+        }
+        // 穿透插槽 ScrollView 内部缓存
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(rich) = iw.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                                if rich.pub_name == name {
+                                    return Some(rich.plain_text());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -5101,6 +5434,55 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
                            textarea.placeholder, textarea.is_readonly, textarea.border_radius);
             Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
+        }
+        "RichEditor" | "RichText" => {
+            let mut rich = crate::component::widget::rich_text::RichEditor::new();
+            rich.x = layout.x;
+            rich.y = layout.y;
+            rich.width = layout.width;
+            rich.height = layout.height;
+
+            if let Some(name) = get_attr_string(component, "name").or_else(|| get_attr_string(component, "id")) {
+                rich.pub_name = name;
+            }
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                rich.placeholder = placeholder;
+            }
+            if let Some(value) = get_attr_string(component, "value") {
+                rich.set_text(&value.replace("\\n", "\n"));
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                rich.font_size = font_size;
+            }
+            if let Some(readonly) = get_attr_bool(component, "readonly") {
+                rich.is_readonly = readonly;
+            }
+            if let Some(rows) = get_attr_float(component, "rows") {
+                rich.rows = rows as u32;
+                rich.height = rich.calc_height_from_rows();
+            }
+            if let Some(line_height) = get_attr_float(component, "line-height") {
+                rich.line_height = line_height;
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                rich.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                rich.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                rich.border_radius = border_radius;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                rich.background_color = Some(bg);
+            }
+            if let Some(fg) = get_attr_color(component, "color") {
+                rich.foreground_color = fg;
+            }
+
+            tracing::debug!("Created RichEditor: name={:?}, placeholder={:?}, readonly={}",
+                           rich.pub_name, rich.placeholder, rich.is_readonly);
+            Some(Arc::new(Mutex::new(Box::new(rich) as Box<dyn Widget>)))
         }
         "Image" => {
             let mut image = crate::component::widget::image::Image::new(
@@ -6703,8 +7085,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         }
         "MenuBar" => {
             use crate::component::widget::menu_bar::{MenuBar, MenuItem};
-            let mut mb = MenuBar::new(layout.x, layout.y, layout.width.max(200.0));
+            // 尊重显式宽度（如头部账号菜单芯片）；未给宽度（wrap_content→0）时回退 200
+            let mut mb = MenuBar::new(layout.x, layout.y, if layout.width > 1.0 { layout.width } else { 200.0 });
             mb.height = if layout.height > 1.0 { layout.height } else { 30.0 };
+            // theme: light → 融入浅底（白色头部）；默认深色保持历史外观
+            if let Some(t) = get_attr_string(component, "theme") {
+                mb.light = t.trim().eq_ignore_ascii_case("light");
+            }
             for child in &component.children {
                 if child.tag == "Menu" {
                     let label = get_attr_string(child, "label").unwrap_or_default();

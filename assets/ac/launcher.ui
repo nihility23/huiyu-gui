@@ -138,8 +138,20 @@ Window {
                         }
                     }
 
+                    # 卡片：富文本编辑器（RichEditor 示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fef0f0 border-radius: 10px h-align: center v-align: center
+                            Label { text: "富" font-size: 20px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
+                        Label { text: "富文本编辑器" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989; } @click: "goto_richtext" }
+                        }
+                    }
+
                     # 占位：补齐四列布局（右侧留空）
-                    VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                     VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                     VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                 }

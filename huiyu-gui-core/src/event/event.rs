@@ -133,6 +133,10 @@ pub enum EventType {
     Ended,
     /// 滚动事件（ScrollView 滚动偏移变化时触发，携带新的 scroll_offset）
     Scroll,
+    /// 图片选择事件（RichEditor 图片按钮触发，交由 View 调用原生文件选择器）
+    Image,
+    /// 链接事件（RichEditor 链接按钮触发）
+    Link,
 }
 
 impl EventType {
@@ -161,6 +165,8 @@ impl EventType {
             "time" => Some(EventType::Time),
             "ended" => Some(EventType::Ended),
             "scroll" => Some(EventType::Scroll),
+            "image" => Some(EventType::Image),
+            "link" => Some(EventType::Link),
             _ => None,
         }
     }

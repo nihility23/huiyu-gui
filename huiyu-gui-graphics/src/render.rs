@@ -67,6 +67,26 @@ pub trait Render: Send + Sync {
     /// 根据文本内容和字体大小计算文本宽度
     fn get_text_width(&self, text: &str, font_size: f32) -> f32;
 
+    /// 按指定字重/样式测量文本宽度（逻辑像素）。
+    ///
+    /// 富文本编辑器需要为加粗/斜体 run 做软换行与光标命中，而这些 run 的字宽与常规字重
+    /// 不同，故单列此方法。默认回退到 `get_text_width`（忽略 bold/italic），保持既有渲染器
+    /// 实现不被破坏；支持真字重的渲染器（tiny-skia）会覆写它。
+    fn get_text_width_style(&self, text: &str, font_size: f32, bold: bool, italic: bool) -> f32 {
+        let _ = (bold, italic);
+        self.get_text_width(text, font_size)
+    }
+
+    /// 按指定字体族/字号/字重/样式测量文本宽度（逻辑像素）。
+    ///
+    /// 富文本编辑器支持逐 run 设置字体族，其字宽与默认族不同，需据此做软换行与光标命中，
+    /// 否则选区/光标 x 会与实际绘制的文字错位。默认回退到 `get_text_width_style`（忽略
+    /// family），保持既有渲染器不被破坏；支持真字族的渲染器（tiny-skia）会覆写它。
+    fn get_text_width_font(&self, text: &str, font_size: f32, family: &str, bold: bool, italic: bool) -> f32 {
+        let _ = family;
+        self.get_text_width_style(text, font_size, bold, italic)
+    }
+
     /// 将渲染结果写入像素缓冲区
     fn render_to_buffer(&mut self, buffer: &mut [u32]);
 

@@ -441,7 +441,14 @@ impl ScrollView {
                 widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
-            let mut child_y = y;
+            // 读取容器内边距，把子项排进 [x+pl, y+pt]、宽 (width-pl-pr) 的内容盒内，
+            // 与主布局引擎 locate.rs 语义一致（此前内部布局忽略 padding，页面声明的
+            // padding 在滚动容器内失效，内容紧贴左/上边缘）。
+            let (pl, pt, pr, pb) = self.get_container_padding(template);
+            let content_x = x + pl;
+            let content_w = (width - pl - pr).max(0.0);
+            let content_h = (height - pt - pb).max(0.0);
+            let mut child_y = y + pt;
             let mut fixed_height = 0.0f32;
             let mut total_weight = 0.0f32;
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
@@ -453,22 +460,22 @@ impl ScrollView {
                     fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
                 }
             }
-            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
+            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             for (i, child) in template.children.iter().enumerate() {
                 let child_w = if self.is_match_parent(child, "width") {
-                    width
+                    content_w
                 } else {
-                    self.get_attr_px(child, "width").unwrap_or(width)
+                    self.get_attr_px(child, "width").unwrap_or(content_w)
                 };
                 let child_h = if self.is_match_parent(child, "height") {
-                    height
+                    content_h
                 } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                     if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
                 } else {
                     // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
                     self.compute_natural_height(child, child_w)
                 };
-                widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
+                widgets.extend(self.collect_all_widgets(child, content_x, child_y, child_w, child_h));
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else if template.tag == "GridLayout" {
@@ -579,7 +586,12 @@ impl ScrollView {
                 self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
             }
         } else if template.tag == "VLayout" {
-            let mut child_y = y;
+            // 与 collect_all_widgets 保持同源：应用容器 padding，绘制与命中用同一套几何。
+            let (pl, pt, pr, pb) = self.get_container_padding(template);
+            let content_x = x + pl;
+            let content_w = (width - pl - pr).max(0.0);
+            let content_h = (height - pt - pb).max(0.0);
+            let mut child_y = y + pt;
             let mut fixed_height = 0.0f32;
             let mut total_weight = 0.0f32;
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
@@ -592,22 +604,22 @@ impl ScrollView {
                     fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
                 }
             }
-            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
+            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             for (i, child) in template.children.iter().enumerate() {
                 let child_w = if self.is_match_parent(child, "width") {
-                    width
+                    content_w
                 } else {
-                    self.get_attr_px(child, "width").unwrap_or(width)
+                    self.get_attr_px(child, "width").unwrap_or(content_w)
                 };
                 let child_h = if self.is_match_parent(child, "height") {
-                    height
+                    content_h
                 } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                     if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
                 } else {
                     // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
                     self.compute_natural_height(child, child_w)
                 };
-                self.collect_layout_positions(child, x, child_y, child_w, child_h, positions);
+                self.collect_layout_positions(child, content_x, child_y, child_w, child_h, positions);
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else if template.tag == "GridLayout" {
@@ -665,7 +677,7 @@ impl ScrollView {
             return cached.clone();
         }
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -676,7 +688,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip" |
+            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
@@ -887,6 +899,10 @@ impl ScrollView {
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     textarea.scroll_y = (textarea.scroll_y + delta).max(0.0);
+                    return true;
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    rich.scroll_y = (rich.scroll_y + delta).max(0.0);
                     return true;
                 }
             }
@@ -1152,6 +1168,41 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
+                }
+                // RichEditor：工具栏命中（图片冒泡 @image / 其余应用样式）；内容区聚焦并拖拽选区
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if let Some(idx) = rich.toolbar_hit(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        if idx == crate::component::widget::rich_text::TB_IMAGE {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Image, tid)
+                                    .with_value(rich.pub_name.clone()),
+                            );
+                        } else {
+                            rich.apply_toolbar(idx);
+                        }
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                    let was_focused = rich.is_focused;
+                    rich.set_focused(true);
+                    if rich.scrollbar_thumb_hit(mx, adjusted_y, render) {
+                        rich.begin_scrollbar_drag(adjusted_y, render);
+                    } else {
+                        rich.start_drag_selection(mx, adjusted_y, render);
+                    }
+                    if !was_focused {
+                        let tid = self.template_id_of(&widget_ptr);
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Focus, tid),
+                            );
+                        }
+                    }
+                    self.clear_other_input_focus(&widget_ptr);
+                    *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                    self.mark_child_dirty(&widget_ptr);
+                    return Some(String::new());
                 }
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     btn.is_pressed = true;
@@ -1650,6 +1701,19 @@ impl ScrollView {
                         }
                     }
                 }
+                // RichEditor：滚动条拖拽 / 拖拽选区
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_scrollbar_dragging {
+                        any_dragging = true;
+                        rich.scroll_from_drag(adjusted_y, render);
+                        self.mark_child_dirty(widget_ptr);
+                    } else if rich.is_dragging {
+                        any_dragging = true;
+                        if rich.update_drag_selection(mx, adjusted_y, render) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                }
             }
         }
         (any_dragging, inputs)
@@ -1694,6 +1758,18 @@ impl ScrollView {
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_dragging {
                         textarea.end_drag_selection();
+                        self.mark_child_dirty(widget_ptr);
+                        any_released = true;
+                    }
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_scrollbar_dragging {
+                        rich.is_scrollbar_dragging = false;
+                        self.mark_child_dirty(widget_ptr);
+                        any_released = true;
+                    }
+                    if rich.is_dragging {
+                        rich.end_drag_selection();
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
@@ -1914,6 +1990,12 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.handle_char_input(c);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -1957,6 +2039,10 @@ impl ScrollView {
                     if textarea.is_focused {
                         if textarea.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
                     }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        if rich.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
+                    }
                 }
             }
         }
@@ -1996,6 +2082,12 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.set_ime_preedit(Some(text.to_string()));
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -2016,6 +2108,12 @@ impl ScrollView {
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused && !textarea.is_readonly {
                         textarea.commit_ime_text(text);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused && !rich.is_readonly {
+                        rich.commit_ime_text(text);
                         self.mark_child_dirty(wp);
                         return true;
                     }
@@ -2052,6 +2150,8 @@ impl ScrollView {
                     return input.is_focused;
                 } else if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                     return textarea.is_focused;
+                } else if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    return rich.is_focused;
                 }
             }
         }
@@ -2118,6 +2218,12 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.set_focused(false);
+                        changed = true;
+                    }
+                }
                 // 失焦后需重绘该组件（边框/光标变化）
                 if changed {
                     drop(w);
@@ -2140,6 +2246,10 @@ impl ScrollView {
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused { textarea.set_focused(false); changed = true; }
                     if textarea.is_hovered { textarea.is_hovered = false; changed = true; }
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused { rich.set_focused(false); changed = true; }
+                    if rich.is_hovered { rich.is_hovered = false; changed = true; }
                 }
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_focused { select.is_focused = false; changed = true; }
@@ -2177,6 +2287,10 @@ impl ScrollView {
                     }
                 } else if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                     if textarea.tick_cursor() {
+                        changed = true;
+                    }
+                } else if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.tick_cursor() {
                         changed = true;
                     }
                 }
@@ -2336,6 +2450,10 @@ impl ScrollView {
                     if textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
                     }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.scroll_y = rich.update_scroll(render);
+                    }
                 }
             }
         }
@@ -2363,20 +2481,27 @@ impl ScrollView {
         matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
     }
 
+    /// 读取容器自身的内边距 (left, top, right, bottom)：支持 `padding-xxx` 单边
+    /// 与 `padding` 简写。与主布局引擎 locate.rs::get_padding 语义保持一致，
+    /// 使 ScrollView 内部子树与主注册表对同一份 .ui 声明出同样的效果
+    /// （此前内部布局完全不读 padding，页面声明的 padding 在滚动容器内失效）。
+    fn get_container_padding(&self, c: &Component) -> (f32, f32, f32, f32) {
+        let l = self.get_attr_px(c, "padding-left").unwrap_or(0.0);
+        let t = self.get_attr_px(c, "padding-top").unwrap_or(0.0);
+        let r = self.get_attr_px(c, "padding-right").unwrap_or(0.0);
+        let b = self.get_attr_px(c, "padding-bottom").unwrap_or(0.0);
+        if l == 0.0 && t == 0.0 && r == 0.0 && b == 0.0 {
+            let p = self.get_attr_px(c, "padding").unwrap_or(0.0);
+            return (p, p, p, p);
+        }
+        (l, t, r, b)
+    }
+
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
         component.attributes.get(key).and_then(|v| match v {
             AttrValue::Weight(n) => Some(*n as f32),
             _ => None,
         })
-    }
-
-    /// 计算子组件在滚动容器内的布局宽度（match_parent 填满内容区，否则用显式宽度）
-    fn child_layout_width(&self, child: &Component) -> f32 {
-        if self.is_match_parent(child, "width") {
-            self.inner_width()
-        } else {
-            self.get_attr_px(child, "width").unwrap_or(self.inner_width())
-        }
     }
 
     /// 计算组件的自然高度（用于滚动容器内未显式指定高度的子组件）
@@ -2389,20 +2514,33 @@ impl ScrollView {
         }
         match c.tag.as_str() {
             "VLayout" => {
+                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let inner_w = (width - pl - pr).max(0.0);
                 let space = self.get_attr_px(c, "space").unwrap_or(0.0);
                 let n = c.children.len();
-                let mut total = 0.0f32;
+                let mut total = pt + pb;
                 for (i, ch) in c.children.iter().enumerate() {
-                    total += self.compute_natural_height(ch, self.child_layout_width(ch));
+                    let cw = if self.is_match_parent(ch, "width") { inner_w }
+                        else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                    total += self.compute_natural_height(ch, cw);
                     if i + 1 < n {
                         total += space;
                     }
                 }
                 total
             }
-            "HLayout" | "BoxLayout" => c.children.iter()
-                .map(|ch| self.compute_natural_height(ch, self.child_layout_width(ch)))
-                .fold(0.0f32, f32::max),
+            "HLayout" | "BoxLayout" => {
+                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let inner_w = (width - pl - pr).max(0.0);
+                let body = c.children.iter()
+                    .map(|ch| {
+                        let cw = if self.is_match_parent(ch, "width") { inner_w }
+                            else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                        self.compute_natural_height(ch, cw)
+                    })
+                    .fold(0.0f32, f32::max);
+                body + pt + pb
+            }
             "Collapse" => {
                 let mut total = 0.0f32;
                 for item in &c.children {
@@ -2423,6 +2561,13 @@ impl ScrollView {
                 let font_size = self.get_attr_px(c, "font-size").unwrap_or(13.0);
                 let line_height = self.get_attr_px(c, "line-height").unwrap_or(1.4);
                 rows * font_size * line_height + 16.0 + 2.0
+            }
+            "RichEditor" => {
+                // 富文本：额外计入工具栏带高度（34px）
+                let rows = self.get_attr_px(c, "rows").unwrap_or(3.0).max(1.0);
+                let font_size = self.get_attr_px(c, "font-size").unwrap_or(14.0);
+                let line_height = self.get_attr_px(c, "line-height").unwrap_or(1.5);
+                rows * font_size * line_height + 16.0 + 2.0 + 34.0
             }
             _ => {
                 // 其它叶子控件：若无显式高度，使用一个保守的默认自然高度
@@ -2487,6 +2632,12 @@ impl ScrollView {
         let n = layout.children.len();
         let total_space = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
 
+        // 应用 HLayout 自身的水平内边距：子项从 item_x+pl 起排，可分配宽度扣除 pl+pr，
+        // 与 VLayout/主布局引擎保持一致（此前 padding 在滚动容器内被忽略）。
+        let (pl, _pt, pr, _pb) = self.get_container_padding(layout);
+        let item_x = item_x + pl;
+        let item_w = (item_w - pl - pr).max(0.0);
+
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
@@ -2534,6 +2685,15 @@ impl ScrollView {
     fn draw_border(&self, render: &mut dyn Render) {
         use crate::component::widget::widget_trait::parse_color;
         let theme = crate::theme::get_theme();
+
+        // 未显式配置边框（既无 border-width 也无 border-color）时不绘制任何边框。
+        // 此前用 `border_width.unwrap_or(1.0)` 会给所有未设边框的 ScrollView 画上一圈
+        // 1px theme.border_color（浅色主题下为 rgb(200,200,200) 灰）的幽灵边框，
+        // 表现为滚动区域上下边缘各一条常驻灰色横线（滚动时被 render_chrome 反复重绘，
+        // 视觉上像"滚动时出现的线"）。仅当业务确实声明了边框才绘制。
+        if self.border_width.is_none() && self.border_color.is_none() {
+            return;
+        }
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
         let border_color = if let Some(ref color) = self.border_color {

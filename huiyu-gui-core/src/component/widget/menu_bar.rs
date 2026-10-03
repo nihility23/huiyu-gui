@@ -123,12 +123,63 @@ pub struct MenuBar {
     pub scroll_offset: f32,
     /// 与 overlay render_fn 共享的下拉项悬停索引（-1 表示无），面板重绘不依赖重注册
     hovered_item_shared: Arc<AtomicI32>,
+    /// 浅色主题开关（用于融入白色头部等浅底场景）；默认 false 保持原有深灰配色
+    pub light: bool,
 }
 
 /// 下拉面板宽度
 const SUBMENU_W: f32 = 150.0;
 /// 下拉项高度
 const SUBMENU_ITEM_H: f32 = 25.0;
+
+/// MenuBar 调色板：菜单栏底色/悬停底/文字，下拉面板底色/边框/项悬停底/项文字/禁用文字/分隔线/快捷键文字
+struct MenuPalette {
+    bar_bg: Color,
+    bar_hover_bg: Color,
+    bar_text: Color,
+    bottom_line: Color,
+    panel_bg: Color,
+    panel_border: Color,
+    item_hover_bg: Color,
+    item_text: Color,
+    item_disabled_text: Color,
+    separator: Color,
+    shortcut_text: Color,
+}
+
+/// 深色主题调色板（历史默认，chrome_api 等既有场景沿用）
+fn dark_palette() -> MenuPalette {
+    MenuPalette {
+        bar_bg: Color::rgb(45, 45, 50),
+        bar_hover_bg: Color::rgb(70, 70, 80),
+        bar_text: Color::rgb(220, 220, 220),
+        bottom_line: Color::rgb(80, 80, 90),
+        panel_bg: Color::rgb(50, 50, 55),
+        panel_border: Color::rgb(80, 80, 90),
+        item_hover_bg: Color::rgb(70, 70, 80),
+        item_text: Color::rgb(220, 220, 220),
+        item_disabled_text: Color::rgb(120, 120, 130),
+        separator: Color::rgb(80, 80, 90),
+        shortcut_text: Color::rgb(150, 150, 150),
+    }
+}
+
+/// 浅色主题调色板（融入白色头部，菜单文本深色、面板白底浅边）
+fn light_palette() -> MenuPalette {
+    MenuPalette {
+        bar_bg: Color::rgb(255, 255, 255),
+        bar_hover_bg: Color::rgb(236, 245, 255),
+        bar_text: Color::rgb(48, 49, 51),
+        bottom_line: Color::rgb(255, 255, 255),
+        panel_bg: Color::rgb(255, 255, 255),
+        panel_border: Color::rgb(220, 223, 230),
+        item_hover_bg: Color::rgb(245, 247, 250),
+        item_text: Color::rgb(48, 49, 51),
+        item_disabled_text: Color::rgb(192, 196, 199),
+        separator: Color::rgb(220, 223, 230),
+        shortcut_text: Color::rgb(144, 147, 153),
+    }
+}
 
 impl MenuBar {
     pub fn new(x: f32, y: f32, width: f32) -> Self {
@@ -143,6 +194,7 @@ impl MenuBar {
             is_focused: false,
             scroll_offset: 0.0,
             hovered_item_shared: Arc::new(AtomicI32::new(-1)),
+            light: false,
         }
     }
 
@@ -320,6 +372,7 @@ impl MenuBar {
         // 渲染所需状态快照（render_fn 需 'static，克隆子项列表；悬停经共享原子动态读取）
         let items = self.menus.get(mi).and_then(|m| m.submenu.clone()).unwrap_or_default();
         let hovered_item_shared = Arc::clone(&self.hovered_item_shared);
+        let light = self.light;
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
@@ -327,7 +380,8 @@ impl MenuBar {
                     let v = hovered_item_shared.load(Ordering::Relaxed);
                     if v >= 0 { Some(v as usize) } else { None }
                 };
-                MenuBar::render_submenu_panel(render, px, py, &items, hovered);
+                let palette = if light { light_palette() } else { dark_palette() };
+                MenuBar::render_submenu_panel(render, px, py, &items, hovered, &palette);
             });
 
         let (bx, by, bw, bh) = (self.x, screen_bar_y, self.width, self.height);
@@ -345,7 +399,7 @@ impl MenuBar {
     }
 
     /// 渲染下拉面板（Overlay 层，坐标为屏幕坐标）
-    fn render_submenu_panel(render: &mut dyn Render, x: f32, y: f32, items: &[MenuItem], hovered_item: Option<usize>) {
+    fn render_submenu_panel(render: &mut dyn Render, x: f32, y: f32, items: &[MenuItem], hovered_item: Option<usize>, pal: &MenuPalette) {
         let menu_width = SUBMENU_W;
         let item_height = SUBMENU_ITEM_H;
         let menu_height = (items.len() as f32) * item_height;
@@ -354,7 +408,7 @@ impl MenuBar {
         let menu_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(50, 50, 55)),
+                color_style: ColorStyle::Color(pal.panel_bg.clone()),
             }),
             clip_mask: None,
             transform: None,
@@ -362,7 +416,7 @@ impl MenuBar {
         render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
 
         let border_width = 1.0;
-        let border_color = Color::rgb(80, 80, 90);
+        let border_color = pal.panel_border.clone();
         let border_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
@@ -389,7 +443,7 @@ impl MenuBar {
                 let sep_draw_attr = DrawAttr {
                     stroke_attr: None,
                     fill_attr: Some(FillAttr {
-                        color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+                        color_style: ColorStyle::Color(pal.separator.clone()),
                     }),
                     clip_mask: None,
                     transform: None,
@@ -404,7 +458,7 @@ impl MenuBar {
                 let item_draw_attr = DrawAttr {
                     stroke_attr: None,
                     fill_attr: Some(FillAttr {
-                        color_style: ColorStyle::Color(Color::rgb(70, 70, 80)),
+                        color_style: ColorStyle::Color(pal.item_hover_bg.clone()),
                     }),
                     clip_mask: None,
                     transform: None,
@@ -413,9 +467,9 @@ impl MenuBar {
             }
 
             let text_color = if item.enabled {
-                Color::rgb(220, 220, 220)
+                pal.item_text.clone()
             } else {
-                Color::rgb(120, 120, 130)
+                pal.item_disabled_text.clone()
             };
             let text = Text::new((x + 10.0) as i32, (item_y + (item_height - 14.0) / 2.0) as i32, item.label.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
@@ -426,18 +480,20 @@ impl MenuBar {
                 let shortcut_x = x + menu_width - render.get_text_width(shortcut, 12.0) - 10.0;
                 let shortcut_text = Text::new(shortcut_x as i32, (item_y + (item_height - 14.0) / 2.0) as i32, shortcut.clone())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-                let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150))));
+                let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.shortcut_text.clone())));
                 render.draw_shape(Shape::Text(ShapeAttr(shortcut_text, shortcut_draw_attr)));
             }
         }
     }
 
     pub fn render(&self, render: &mut dyn Render) {
+        let pal = if self.light { light_palette() } else { dark_palette() };
+
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
         let bg_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
+                color_style: ColorStyle::Color(pal.bar_bg.clone()),
             }),
             clip_mask: None,
             transform: None,
@@ -452,9 +508,9 @@ impl MenuBar {
 
             let menu_rect = Rectangle::new(x_offset as i32, self.y as i32, menu_width as i32, self.height as i32);
             let menu_color = if is_open || is_hovered {
-                Color::rgb(70, 70, 80)
+                pal.bar_hover_bg.clone()
             } else {
-                Color::rgb(45, 45, 50)
+                pal.bar_bg.clone()
             };
             let menu_draw_attr = DrawAttr {
                 stroke_attr: None,
@@ -468,7 +524,7 @@ impl MenuBar {
 
             let text = Text::new((x_offset + 10.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, menu.label.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.bar_text.clone())));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             x_offset += menu_width;
@@ -478,7 +534,7 @@ impl MenuBar {
         let bottom_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+                color_style: ColorStyle::Color(pal.bottom_line.clone()),
             }),
             clip_mask: None,
             transform: None,

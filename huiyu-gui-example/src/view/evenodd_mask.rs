@@ -10,14 +10,18 @@
 //! 于是形成一处只透出底层场景的「聚光灯」高亮窗口（Android MaskView / SVG mask 同款效果）。
 //!
 //! 绘制驱动（View 实例驻留于主注册表，非 update_region 片段）：
-//! - 首帧：`on_render`（布局后回调）整画布脏重绘一次并 [`Application::request_redraw_dirty`] 刷到屏幕；
-//! - 交互：底部按钮经 [`WidgetFactory::update_all_canvases`] 命中 `mask_canvas`，按变化类型声明脏区后增量重绘
-//!   （移动聚光灯仅标新旧镂空矩形；开关蒙版整画布脏）；
+//! - 首帧：`on_render`（布局后回调）整画布重绘一次并 [`Application::request_redraw`] 刷到屏幕；
+//! - 交互：底部按钮经 [`WidgetFactory::update_all_canvases`] 命中 `mask_canvas` 重排图元后，
+//!   统一走 [`Application::request_redraw`] 全量重绘（清空 pixmap + 重绘所有组件）。
 //! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排场景。
 //! 按钮文案与状态文本经 `{{}}` 属性绑定（回调后框架自动 `apply_attr_bindings` 推送）动态更新。
+//!
+//! 为何坚持全量重绘而非增量脏区：增量路径沿用上一帧像素、不清屏，本演示有两处会因此残影——
+//! ① 聚光灯移动若只标新旧镂空矩形，快速连点时上一帧尚未被异步渲染消费就被 `clear_damage_rects`
+//! 清空，旧镂空区永不再压暗（残留高亮）；② 底部状态 `Label` 无背景且 `Label::render` 只画字不清底，
+//! 文本长度相近时新旧字形同位叠印成乱码。全量重绘每次清屏重画，彻底规避这两类残影。
 
 use tracing::debug;
-use std::cell::Cell;
 use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::theme::Color;
@@ -33,22 +37,6 @@ const PALETTE: [(u8, u8, u8); 6] = [
     (64, 158, 255), (103, 194, 58), (230, 162, 60),
     (245, 108, 108), (146, 84, 222), (23, 194, 166),
 ];
-
-/// 重绘脏区模式：决定本次 repaint 向 Canvas 声明的脏区范围。
-enum RepaintMode {
-    /// 整画布脏（首帧 / 开关蒙版 / resize 兜底）：damage_rects 留空，走历史整幅路径。
-    Full,
-    /// 仅移动聚光灯：新旧镂空矩形（含描边/标注）外扩后并入脏区，其余像素沿用上一帧。
-    SpotDelta,
-}
-
-// 上一次绘制的聚光灯镂空矩形（绝对逻辑像素），供移动高亮时把旧区域也纳入脏区。
-// `None` 表示尚无记录（首帧/resize），此时脏区回退为整画布。
-// 以 thread_local 而非视图字段存放：`#[view]` 宏仅支持基元/String/Option<String>/Vec<T: ListItemData>
-// 字段，不适配 `Option<(f32,f32,f32,f32)>`；本演示为单实例、回调跑在 UI 线程，thread_local 安好。
-thread_local! {
-    static LAST_SPOT: Cell<Option<(f32, f32, f32, f32)>> = const { Cell::new(None) };
-}
 
 /// 奇偶填充蒙版演示视图模型
 #[view("ac/evenodd_mask.ui")]
@@ -78,14 +66,14 @@ impl EvenOddMask {
 
     /// 首帧渲染收尾：此时布局已完成、Canvas 已具尺寸，绘制场景 + 蒙版并请求一次重绘刷上屏幕。
     async fn on_render(&mut self) {
-        self.repaint(RepaintMode::Full);
+        self.repaint();
     }
 
     /// 脏渲染收尾：画布尺寸较上次绘制发生变化时按新尺寸重排场景（resize / 首帧尺寸回填兜底）。
     async fn on_update(&mut self) {
         let (w, h) = self.canvas_wh();
         if w > 2.0 && h > 2.0 && ((w - self.painted_w).abs() > 0.5 || (h - self.painted_h).abs() > 0.5) {
-            self.repaint(RepaintMode::Full);
+            self.repaint();
         }
     }
 
@@ -94,7 +82,7 @@ impl EvenOddMask {
     async fn next_spotlight(&mut self) {
         self.spot_index = (self.spot_index + 1) % CARDS.len();
         self.refresh_text();
-        self.repaint(RepaintMode::SpotDelta);
+        self.repaint();
     }
 
     /// 「显示/隐藏蒙版」：切换整屏压暗 + 镂空聚光灯的显隐。
@@ -102,7 +90,7 @@ impl EvenOddMask {
     async fn toggle_mask(&mut self) {
         self.mask_on = !self.mask_on;
         self.refresh_text();
-        self.repaint(RepaintMode::Full);
+        self.repaint();
     }
 
     /// 返回首页（当前窗口内原地替换，不新建窗口）
@@ -116,49 +104,30 @@ impl EvenOddMask {
 /// 非回调逻辑：绘制、状态同步与画布查找。
 impl EvenOddMask {
     /// 读取当前 `mask_canvas` 的实际尺寸（找不到时返回 (0,0)）。
+    /// 用只读的 `read_canvas_by_id` 而非 `update_all_canvases`：后者会为遍历到的画布 `mark_dirty`，
+    /// 而本方法在每次重绘后的 `on_update` 都会被调用，标脏副作用会导致「鼠标一动就全量重画整块画布」的连锁卡顿。
     fn canvas_wh(&self) -> (f32, f32) {
-        let mut wh = (0.0f32, 0.0f32);
-        WidgetFactory::update_all_canvases(|canvas| {
-            if canvas.id == "mask_canvas" {
-                wh = (canvas.width, canvas.height);
-            }
-        });
-        wh
+        WidgetFactory::read_canvas_by_id("mask_canvas", |canvas| (canvas.width, canvas.height))
+            .unwrap_or((0.0, 0.0))
     }
 
-    /// 依据当前状态重绘蒙版画布、向 Canvas 声明本帧脏区，并请求一次增量重绘把图元刷到屏幕。
-    /// `mode` 决定脏区范围：`Full` 整画布（首帧/开关蒙版/resize 兜底），
-    /// `SpotDelta` 仅覆盖新旧聚光灯矩形（移动高亮目标时的局部变化）。
-    fn repaint(&mut self, mode: RepaintMode) {
+    /// 依据当前状态重绘蒙版画布，并请求一次全量重绘把图元刷到屏幕。
+    /// 全量重绘（`request_redraw`）会清空整帧像素后重绘所有组件：画布整幅重画、底部状态
+    /// `Label` 也重新落字，从根本上避免增量路径下的聚光灯残影与文本叠印（见模块头注释）。
+    fn repaint(&mut self) {
         let (idx, mask) = (self.spot_index, self.mask_on);
-        let old_spot = LAST_SPOT.with(|c| c.get());
         let mut painted = (0.0f32, 0.0f32);
-        let mut new_spot = None;
         WidgetFactory::update_all_canvases(|canvas| {
             if canvas.id == "mask_canvas" {
-                let spot = Self::paint(canvas, idx, mask);
+                Self::paint(canvas, idx, mask);
                 painted = (canvas.width, canvas.height);
-                // 声明本帧脏区，供 Canvas::render 把裁剪收窄到真正变化的子区域。
+                // 全量重绘：清空脏子矩形，令 Canvas::render 走整画布路径（不裁剪到子区域）。
                 canvas.clear_damage_rects();
-                if let RepaintMode::SpotDelta = mode {
-                    // 新旧聚光灯矩形（含描边/标注）外扩后并入脏区，其余像素沿用上一帧。
-                    // 任一矩形缺失（画布过小早退）时脏区保持空 = 整画布，安全兜底。
-                    if let Some(r) = old_spot {
-                        let (dx, dy, dw, dh) = expand_spot(r);
-                        canvas.add_damage_rect(dx, dy, dw, dh);
-                    }
-                    if let Some(r) = spot {
-                        let (dx, dy, dw, dh) = expand_spot(r);
-                        canvas.add_damage_rect(dx, dy, dw, dh);
-                    }
-                }
-                new_spot = spot;
             }
         });
-        LAST_SPOT.with(|c| c.set(new_spot));
         self.painted_w = painted.0;
         self.painted_h = painted.1;
-        Application::get_instance().request_redraw_dirty();
+        Application::get_instance().request_redraw();
     }
 
     /// 同步按钮文案与状态文本到绑定字段。
@@ -173,8 +142,7 @@ impl EvenOddMask {
     }
 
     /// 核心绘制：先画「模拟工作台」场景，再按 `mask_on` 叠加奇偶填充镂空蒙版。
-    /// 返回本帧聚光灯镂空矩形 `(x, y, w, h)`（绝对逻辑像素）供脏区声明；
-    /// 画布过小无法布局时返回 `None`（调用方据此回退为整画布脏）。
+    /// 返回本帧聚光灯镂空矩形 `(x, y, w, h)`（绝对逻辑像素）；画布过小无法布局时返回 `None`。
     fn paint(canvas: &mut Canvas, spot_index: usize, mask_on: bool) -> Option<(f32, f32, f32, f32)> {
         canvas.clear_shapes();
         canvas.reset_transform();
@@ -265,16 +233,6 @@ fn rect_contour(x: f32, y: f32, w: f32, h: f32) -> Vec<Point> {
         Point::new((x + w) as i32, (y + h) as i32),
         Point::new(x as i32, (y + h) as i32),
     ]
-}
-
-/// 把聚光灯镂空矩形向各方向外扩，得到需重绘的脏子矩形。
-/// 白色描边(3px)与圆角在四周，上方标注文字(13px、基线在 oy-8)仅向上延伸，
-/// 故顶部余量略大于侧/底，确保增量重绘时新旧区域无残影。
-fn expand_spot(spot: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
-    let (x, y, w, h) = spot;
-    let side = 16.0f32; // 左/右/下余量（容描边与圆角）
-    let top = 28.0f32; // 上方余量（容 13px 标注文字）
-    (x - side, y - top, w + side * 2.0, h + top + side)
 }
 
 #[cfg(test)]

@@ -1,10 +1,50 @@
-# 片段：文字提示 Tooltip
+# 片段：文字提示 Tooltip（12 个弹出方向演示）
+# direction 支持 top/bottom/left/right 及各自角落变体（top-left、right-bottom 等），
+# 气泡经 Overlay 层绘制永远浮于内容之上，越界时自动做窗口边界修正。
 VLayout {
     width: match_parent
     height: wrap_content
-    space: 12px
+    space: 24px
     padding: 28px
     Label { text: "Tooltip 文字提示" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "将鼠标悬停在下方蓝色区域，会在其上方弹出提示气泡。" font-size: 14px color: #909399 width: match_parent height: 26px }
-    Tooltip { width: 220 height: 60 background-color: #409EFF target-text: "悬停此区域查看提示" target-text-color: #ffffff text: "这是一个文字提示 Tooltip" direction: top delay: 300 }
+    Label { text: "将鼠标悬停在蓝色区域，气泡按声明的方向弹出。" font-size: 14px color: #909399 width: match_parent height: 26px }
+
+    # ===== 基础四方向 =====
+    VLayout {
+        width: match_parent height: wrap_content space: 10px
+        Label { text: "基础方向：top / bottom / left / right" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+        HLayout {
+            width: match_parent height: wrap_content space: 24px
+            Tooltip { width: 170 height: 52 background-color: #409EFF target-text: "top 上方" target-text-color: #ffffff text: "上方弹出的提示" direction: top delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #409EFF target-text: "bottom 下方" target-text-color: #ffffff text: "下方弹出的提示" direction: bottom delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #409EFF target-text: "left 左侧" target-text-color: #ffffff text: "左侧弹出的提示" direction: left delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #409EFF target-text: "right 右侧" target-text-color: #ffffff text: "右侧弹出的提示" direction: right delay: 100 }
+        }
+    }
+
+    # ===== 上下角落变体 =====
+    VLayout {
+        width: match_parent height: wrap_content space: 10px
+        Label { text: "角落变体：top-left / top-right / bottom-left / bottom-right" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+        HLayout {
+            width: match_parent height: wrap_content space: 24px
+            Tooltip { width: 170 height: 52 background-color: #67C23A target-text: "top-left" target-text-color: #ffffff text: "左上角对齐弹出" direction: top-left delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #67C23A target-text: "top-right" target-text-color: #ffffff text: "右上角对齐弹出" direction: top-right delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #67C23A target-text: "bottom-left" target-text-color: #ffffff text: "左下角对齐弹出" direction: bottom-left delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #67C23A target-text: "bottom-right" target-text-color: #ffffff text: "右下角对齐弹出" direction: bottom-right delay: 100 }
+        }
+    }
+
+    # ===== 左右侧角落变体 =====
+    VLayout {
+        width: match_parent height: wrap_content space: 10px
+        Label { text: "侧边变体：left-top / left-bottom / right-top / right-bottom" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+        HLayout {
+            width: match_parent height: wrap_content space: 24px
+            Tooltip { width: 170 height: 52 background-color: #E6A23C target-text: "left-top" target-text-color: #ffffff text: "左侧·顶部对齐" direction: left-top delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #E6A23C target-text: "left-bottom" target-text-color: #ffffff text: "左侧·底部对齐" direction: left-bottom delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #E6A23C target-text: "right-top" target-text-color: #ffffff text: "右侧·顶部对齐" direction: right-top delay: 100 }
+            Tooltip { width: 170 height: 52 background-color: #E6A23C target-text: "right-bottom" target-text-color: #ffffff text: "右侧·底部对齐" direction: right-bottom delay: 100 }
+        }
+    }
 }
