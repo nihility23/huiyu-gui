@@ -158,6 +158,10 @@ pub struct AllComponents {
     pub categories: Vec<ComponentItem>,
     /// Select 演示选项
     pub options: Vec<AcOption>,
+    /// 表单「性别」下拉选项
+    pub gender_options: Vec<AcOption>,
+    /// 表单「爱好」多选下拉选项
+    pub hobby_options: Vec<AcOption>,
     /// List 演示数据
     pub list_data: Vec<AcListItem>,
     /// Tree 演示数据
@@ -174,6 +178,10 @@ pub struct AllComponents {
     pub audio_status: String,
     /// FrameAnimation 帧计数
     pub frame_count: u64,
+    /// FileDialog 原生文件选择结果（`{{file_status}}` 绑定）
+    pub file_status: String,
+    /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{chrome_status}}` 绑定）
+    pub chrome_status: String,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -214,8 +222,8 @@ impl AllComponents {
             "音视频 Audio/Video",
             "动画 Animation",
             "面包屑/步骤条 Breadcrumb/Steps",
-            "菜单/工具/状态栏 Menu/Tool/Status",
-            "选择器/上传 Picker/Upload",
+            "菜单/工具栏 Menu/Tool",
+            "上传 Upload",
             "专用对话框 Dialogs",
             "曲面 Surface",
             "遮罩 Mask",
@@ -227,6 +235,17 @@ impl AllComponents {
         self.options.push(AcOption::new("1", "选项 A"));
         self.options.push(AcOption::new("2", "选项 B"));
         self.options.push(AcOption::new("3", "选项 C"));
+
+        // 表单「性别」下拉选项
+        self.gender_options.push(AcOption::new("male", "男"));
+        self.gender_options.push(AcOption::new("female", "女"));
+
+        // 表单「爱好」多选下拉选项
+        self.hobby_options.push(AcOption::new("reading", "阅读"));
+        self.hobby_options.push(AcOption::new("sports", "运动"));
+        self.hobby_options.push(AcOption::new("music", "音乐"));
+        self.hobby_options.push(AcOption::new("travel", "旅游"));
+        self.hobby_options.push(AcOption::new("coding", "编程"));
 
         // List 演示数据
         for n in ["Apple", "Banana", "Cherry", "Date", "Elderberry"] {
@@ -259,6 +278,8 @@ impl AllComponents {
         self.surface_dirty = false;
         self.audio_status = "就绪".to_string();
         self.frame_count = 0;
+        self.file_status = "尚未选择文件".to_string();
+        self.chrome_status = "未触发".to_string();
     }
 
     /// 每次脏渲染收尾：若当前正等待「画布」页就绪，则尝试绘制一次。
@@ -294,6 +315,7 @@ impl AllComponents {
     /// 返回首页（回到启动时的首页 ac/launcher，当前窗口内原地替换，不新建窗口）
     #[callback]
     pub async fn goto_examples_home(&mut self) {
+        debug!("[AllComponents] Button[返回首页] @click -> goto_examples_home");
         Application::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
@@ -360,6 +382,22 @@ impl AllComponents {
         debug!("[AllComponents] Tree item key={:?}", key);
     }
 
+    // ===== MenuBar / ToolBar @click 回调（更新 chrome_status 状态标签） =====
+    #[callback]
+    async fn on_menu_new(&mut self) { self.chrome_status = "MenuBar: 文件 / 新建".to_string(); }
+    #[callback]
+    async fn on_menu_open(&mut self) { self.chrome_status = "MenuBar: 文件 / 打开".to_string(); }
+    #[callback]
+    async fn on_menu_copy(&mut self) { self.chrome_status = "MenuBar: 编辑 / 复制".to_string(); }
+    #[callback]
+    async fn on_menu_paste(&mut self) { self.chrome_status = "MenuBar: 编辑 / 粘贴".to_string(); }
+    #[callback]
+    async fn on_tool_save(&mut self) { self.chrome_status = "ToolBar: 保存".to_string(); }
+    #[callback]
+    async fn on_tool_undo(&mut self) { self.chrome_status = "ToolBar: 撤销".to_string(); }
+    #[callback]
+    async fn on_tool_redo(&mut self) { self.chrome_status = "ToolBar: 重做".to_string(); }
+
     // ===== 通知 =====
     #[callback]
     async fn notify_info(&mut self) {
@@ -391,17 +429,54 @@ impl AllComponents {
     async fn show_popup(&mut self) {
         WidgetFactory::show_popup_by_ui_name(&self.ui_name);
     }
+    /// Popup 点击面板内部（确定）→ 派发 @confirm
     #[callback]
-    async fn on_dialog_confirm(&mut self) { debug!("[AllComponents] Dialog confirmed"); }
+    async fn on_popup_confirm(&mut self) { debug!("[AllComponents] Popup @confirm -> 点击面板内部(确定)"); }
+    /// Popup 点击外部关闭 → 派发 @close
     #[callback]
-    async fn on_dialog_cancel(&mut self) { debug!("[AllComponents] Dialog canceled"); }
+    async fn on_popup_close(&mut self) { debug!("[AllComponents] Popup @close -> 点击外部关闭"); }
+    /// 右侧内容插槽 ScrollView 滚动 → 派发 @scroll（event.value 携带新的滚动偏移）
     #[callback]
-    async fn on_dialog_close(&mut self) { debug!("[AllComponents] Dialog closed"); }
+    async fn on_content_scroll(&mut self, event: &Event) {
+        let off = event.value.as_ref().and_then(|v| v.as_f32()).unwrap_or(0.0);
+        debug!("[AllComponents] content_slot ScrollView @scroll -> offset={:.1}", off);
+    }
+    #[callback]
+    async fn on_dialog_confirm(&mut self) { debug!("[AllComponents] Dialog @confirm -> 确认"); }
+    #[callback]
+    async fn on_dialog_cancel(&mut self) { debug!("[AllComponents] Dialog @cancel -> 取消"); }
+    #[callback]
+    async fn on_dialog_close(&mut self) { debug!("[AllComponents] Dialog @close -> 关闭"); }
+    /// Dialog @click：任何结果（confirm/cancel/close）关闭时都会额外派发一次 Click 事件，
+    /// event.value 携带结果字符串。演示通用点击回调。
+    #[callback]
+    async fn on_dialog_action(&mut self, event: &Event) {
+        let r = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
+        debug!("[AllComponents] Dialog @click -> result={}", r);
+    }
 
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
     #[callback]
     async fn show_file_dlg(&mut self) {
-        WidgetFactory::show_file_dialog_by_ui_name(&self.ui_name);
+        // 调起操作系统**原生**文件选择器（取代应用内自绘的假浮层），选中路径回填到界面显示
+        use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
+        let picked = open_native(
+            &FileDialogMode::Open,
+            "选择文件",
+            &[("文本/图片", &["txt", "png", "jpg"][..])][..],
+        )
+        .await;
+        match picked {
+            Some(path) => {
+                self.file_status = format!("已选择: {path}");
+                debug!("[AllComponents] native file picked: {path}");
+            }
+            None => {
+                self.file_status = "已取消选择".to_string();
+                debug!("[AllComponents] native file pick cancelled");
+            }
+        }
+        Application::get_instance().request_redraw();
     }
     #[callback]
     async fn show_msg_box(&mut self) {
@@ -415,6 +490,20 @@ impl AllComponents {
     async fn show_animal_dlg(&mut self) {
         WidgetFactory::show_animal_dialog_by_ui_name(&self.ui_name);
     }
+
+    // ===== 专用对话框事件回调（浮层关闭时按组件类型派发） =====
+    /// FileDialog 关闭浮层（点击任意处）→ 派发 @close
+    #[callback]
+    async fn on_file_dialog_close(&mut self) { debug!("[AllComponents] FileDialog @close -> 关闭/取消"); }
+    /// MessageBox 确认关闭 → 派发 @confirm
+    #[callback]
+    async fn on_message_box_confirm(&mut self) { debug!("[AllComponents] MessageBox @confirm -> 确定关闭"); }
+    /// ProgressDialog 取消关闭 → 派发 @cancel
+    #[callback]
+    async fn on_progress_dialog_cancel(&mut self) { debug!("[AllComponents] ProgressDialog @cancel -> 取消关闭"); }
+    /// AnimalDialog 关闭浮层 → 派发 @close
+    #[callback]
+    async fn on_animal_dialog_close(&mut self) { debug!("[AllComponents] AnimalDialog @close -> 关闭"); }
 
     // ===== 表单 =====
     #[callback]
@@ -834,7 +923,7 @@ pub struct AcChromeApi;
 #[huiyu_gui_macros::view_impl]
 impl AcChromeApi {}
 
-/// 片段：选择器/上传/树表 API
+/// 片段：上传 Upload API
 #[view("ac/data_api.ui")]
 pub struct AcDataApi;
 #[huiyu_gui_macros::view_impl]

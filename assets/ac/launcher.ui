@@ -57,95 +57,102 @@ Window {
             VLayout {
                 width: match_parent
                 height: wrap_content
-                space: 28px
-                padding: 40px
+                space: 20px
+                padding: 32px
 
-                # 行 1
+                # 行 1（四卡片）
                 HLayout {
                     width: match_parent
-                    height: 240px
-                    space: 28px
+                    height: 200px
+                    space: 20px
 
                     # 卡片：组件示例库（ac）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 12px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
-                        BoxLayout { width: 52px height: 52px background-color: #ecf5ff border-radius: 12px h-align: center v-align: center
-                            Label { text: "件" font-size: 22px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                        Label { text: "组件示例库" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
-                        Label { text: "全部 DSL 可视组件的分类导航与交互演示" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
+                            Label { text: "件" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
+                        Label { text: "组件示例库" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "全部 DSL 组件导航与演示" font-size: 12px color: #909399 width: match_parent height: wrap_content }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "goto_ac_home" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "goto_ac_home" }
                         }
                     }
 
                     # 卡片：课程中心（course）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 12px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
-                        BoxLayout { width: 52px height: 52px background-color: #f0f9eb border-radius: 12px h-align: center v-align: center
-                            Label { text: "课" font-size: 22px font-weight: bold color: #67C23A width: wrap_content height: wrap_content } }
-                        Label { text: "课程中心" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
-                        Label { text: "三区联动的在线学习平台首页示例" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #f0f9eb border-radius: 10px h-align: center v-align: center
+                            Label { text: "课" font-size: 20px font-weight: bold color: #67C23A width: wrap_content height: wrap_content } }
+                        Label { text: "课程中心" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "三区联动在线学习平台" font-size: 12px color: #909399 width: match_parent height: wrap_content }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "goto_course_home" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "goto_course_home" }
                         }
                     }
-                }
-
-                # 行 2
-                HLayout {
-                    width: match_parent
-                    height: 240px
-                    space: 28px
 
                     # 卡片：健康体检系统（exam）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 12px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
-                        BoxLayout { width: 52px height: 52px background-color: #fdf6ec border-radius: 12px h-align: center v-align: center
-                            Label { text: "检" font-size: 22px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
-                        Label { text: "健康体检系统" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
-                        Label { text: "体检医生与导检员的多页面工作台" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fdf6ec border-radius: 10px h-align: center v-align: center
+                            Label { text: "检" font-size: 20px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
+                        Label { text: "健康体检系统" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "体检医生与导检员工作台" font-size: 12px color: #909399 width: match_parent height: wrap_content }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "goto_exam_home" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "goto_exam_home" }
                         }
                     }
 
                     # 卡片：预约挂号后台（appointment）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 12px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
-                        BoxLayout { width: 52px height: 52px background-color: #f3ecff border-radius: 12px h-align: center v-align: center
-                            Label { text: "挂" font-size: 22px font-weight: bold color: #9254de width: wrap_content height: wrap_content } }
-                        Label { text: "预约挂号后台" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
-                        Label { text: "七尾医疗服务后台 · 挂号排班管理" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #f3ecff border-radius: 10px h-align: center v-align: center
+                            Label { text: "挂" font-size: 20px font-weight: bold color: #9254de width: wrap_content height: wrap_content } }
+                        Label { text: "预约挂号后台" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "医疗服务后台 · 挂号排班" font-size: 12px color: #909399 width: match_parent height: wrap_content }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8; } @click: "goto_appointment_home" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8; } @click: "goto_appointment_home" }
                         }
                     }
                 }
 
-                # 行 3
+                # 行 2（1 卡片 + 3 占位，保持四列对齐）
                 HLayout {
                     width: match_parent
-                    height: 240px
-                    space: 28px
+                    height: 200px
+                    space: 20px
 
                     # 卡片：奇偶填充蒙版（Canvas 绘图示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 12px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 14px padding: 26px
-                        BoxLayout { width: 52px height: 52px background-color: #e8f7f5 border-radius: 12px h-align: center v-align: center
-                            Label { text: "蒙" font-size: 22px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
-                        Label { text: "奇偶填充蒙版" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 26px }
-                        Label { text: "Canvas 内用偶填充挖孔实现聚光灯蒙版的绘图示例" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #e8f7f5 border-radius: 10px h-align: center v-align: center
+                            Label { text: "蒙" font-size: 20px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
+                        Label { text: "奇偶填充蒙版" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 12px color: #909399 width: match_parent height: wrap_content }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 110px height: 38px font-size: 14px color: #ffffff background-color: #17c2a6 border-width: 0 border-radius: 6px :hover { background-color: #4fd8c0; } @click: "goto_evenodd_mask" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #17c2a6 border-width: 0 border-radius: 6px :hover { background-color: #4fd8c0; } @click: "goto_evenodd_mask" }
                         }
                     }
 
-                    # 占位：与上一行两列布局对齐（右侧留空）
+                    # 卡片：富文本编辑器（RichEditor 示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fef0f0 border-radius: 10px h-align: center v-align: center
+                            Label { text: "富" font-size: 20px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
+                        Label { text: "富文本编辑器" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989; } @click: "goto_richtext" }
+                        }
+                    }
+
+                    # 占位：补齐四列布局（右侧留空）
+                    VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                     VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                 }
             }

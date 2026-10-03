@@ -17,5 +17,7 @@ VLayout {
         Button { text: "动物选择框" width: 130px height: 38px background-color: #409eff color: #ffffff @click: "show_animal_dlg" }
     }
 
+    Label { text: "原生文件选择结果: {{file_status}}" font-size: 15px color: #303133 width: match_parent height: 28px }
+    Label { text: "「打开文件对话框」调用操作系统原生文件选择器(rfd), 选中后路径回填显示。" font-size: 13px color: #909399 width: match_parent height: 24px }
     Label { text: "已支持 DSL 声明：FileDialog(mode/title/filters) / MessageBox(title/message/type) / ProgressDialog(title/message/min/max) / AnimalDialog + AnimalOption(name/icon/description)。" font-size: 13px color: #909399 width: match_parent height: 44px }
 }

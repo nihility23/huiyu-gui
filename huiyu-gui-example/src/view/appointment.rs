@@ -50,6 +50,9 @@ impl AppointmentHome {
     #[callback] pub async fn goto_appointment_doctor_form(&mut self) { nav("appointment/appointment_doctor_form"); }
     #[callback] pub async fn goto_appointment_notice_form(&mut self) { nav("appointment/appointment_notice_form"); }
     #[callback] pub async fn goto_fee(&mut self) { todo("费用管理"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
 }
 
 // ===================== 挂号详情 =====================
@@ -67,6 +70,9 @@ impl AppointmentDetail {
     #[callback] pub async fn goto_nucleic(&mut self) { todo("预约核酸检测"); }
     #[callback] pub async fn goto_physical(&mut self) { todo("预约体检"); }
     #[callback] pub async fn goto_fee(&mut self) { todo("费用管理"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
     #[callback]
     pub async fn save_detail(&mut self) {
         debug!("appointment detail: save");
@@ -91,6 +97,9 @@ impl AppointmentSchedule {
     #[callback] pub async fn goto_nucleic(&mut self) { todo("预约核酸检测"); }
     #[callback] pub async fn goto_physical(&mut self) { todo("预约体检"); }
     #[callback] pub async fn goto_fee(&mut self) { todo("费用管理"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
     #[callback] pub async fn prev_week(&mut self) { todo("上一周"); }
     #[callback] pub async fn this_week(&mut self) { todo("本周"); }
     #[callback] pub async fn next_week(&mut self) { todo("下一周"); }
@@ -151,6 +160,9 @@ impl AppointmentDoctorForm {
     #[callback] pub async fn goto_package(&mut self) { todo("体检套餐管理"); }
     #[callback] pub async fn goto_baike(&mut self) { todo("健康百科"); }
     #[callback] pub async fn goto_guide(&mut self) { todo("就诊指南"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
     #[callback]
     pub async fn save_doctor(&mut self) {
         debug!("doctor form: save");
@@ -175,6 +187,9 @@ impl AppointmentDeptForm {
     #[callback] pub async fn goto_package(&mut self) { todo("体检套餐管理"); }
     #[callback] pub async fn goto_baike(&mut self) { todo("健康百科"); }
     #[callback] pub async fn goto_guide(&mut self) { todo("就诊指南"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
     #[callback]
     pub async fn save_dept(&mut self) {
         debug!("dept form: save");
@@ -200,6 +215,9 @@ impl AppointmentNoticeForm {
     #[callback] pub async fn goto_title(&mut self) { todo("职称管理"); }
     #[callback] pub async fn goto_password(&mut self) { todo("修改密码"); }
     #[callback] pub async fn rich_tool(&mut self) { todo("富文本工具"); }
+    #[callback] pub async fn on_account_profile(&mut self) { todo("个人中心"); }
+    #[callback] pub async fn on_account_password(&mut self) { todo("修改密码"); }
+    #[callback] pub async fn on_account_logout(&mut self) { todo("退出登录"); }
     #[callback]
     pub async fn save_notice(&mut self) {
         debug!("notice form: save");

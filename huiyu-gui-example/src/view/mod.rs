@@ -10,6 +10,7 @@
 pub mod examples;
 pub mod launcher;
 pub mod evenodd_mask;
+pub mod richtext;
 pub mod course_home;
 pub mod all_components;
 pub mod exam;

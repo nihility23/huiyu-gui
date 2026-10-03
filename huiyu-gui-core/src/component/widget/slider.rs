@@ -392,10 +392,14 @@ impl Slider {
                 LayoutDirection::Horizontal => self.x + self.width + 6.0,
                 LayoutDirection::Vertical => self.x + self.width + 6.0,
             };
-            let text_y = self.y + self.height/2.0 + 4.0;
+            // 数值文本垂直居中：Text y 为顶边，按 (h - font_size)/2 计算
+            //（原实现 y + height/2 + 4 把文本顶到滑轨下方，视觉上贴底不居中）
+            let font_size = 14.0; // 与 Text::new 默认字体 (Font::default size=14) 一致
+            let text_y = self.y + (self.height - font_size) / 2.0;
 
             // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）
-            let text_bg = Rectangle::new(text_x as i32, self.y as i32, 30, self.height as i32);
+            // 背景盒与左侧主背景矩形取相同的纵向范围（含手柄溢出），避免两框上下错位
+            let text_bg = Rectangle::new(text_x as i32, bg_y, 30, bg_h);
             let text_bg_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(30, 30, 35, 255))));
             render.draw_shape(Shape::Rectangle(ShapeAttr(text_bg, text_bg_draw_attr)));

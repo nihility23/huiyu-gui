@@ -4,6 +4,10 @@
 
 选择器（Select）当选项过多时，使用下拉菜单展示并选择内容。下拉面板由 Overlay 浮层渲染，不随 ScrollView 滚动。
 
+::: tip 说明
+原 Picker 选择器已废弃，其下拉选择能力统一整合至 Select：颜色 / 日期 / 时间等"类型化选择"直接以带 `Option` 子节点（或绑定 `options`）的 Select 声明即可，日期选择改用 [DatePicker](date_picker.md)。
+:::
+
 ## 代码演示
 
 ### 基础用法

@@ -261,6 +261,12 @@ impl TabControl {
                         return true;
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.handle_char_input(c);
+                        return true;
+                    }
+                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
                         if table.handle_edit_char(c) {
@@ -297,6 +303,11 @@ impl TabControl {
                         if textarea.handle_key(key, mods) { return true; }
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        if rich.handle_key(key, mods) { return true; }
+                    }
+                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
                         if table.handle_edit_key(key) {
@@ -326,6 +337,12 @@ impl TabControl {
                         return true;
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.set_ime_preedit(Some(text.to_string()));
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -348,6 +365,12 @@ impl TabControl {
                         return true;
                     }
                 }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused && !rich.is_readonly {
+                        rich.commit_ime_text(text);
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -365,6 +388,11 @@ impl TabControl {
                 }
                 if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
+                        return true;
+                    }
+                }
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
                         return true;
                     }
                 }
@@ -389,6 +417,10 @@ impl TabControl {
                         if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
                         if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
                     }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_focused { rich.set_focused(false); any_changed = true; }
+                        if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
+                    }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
@@ -408,6 +440,10 @@ impl TabControl {
                         if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
                         if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
                     }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_focused { rich.set_focused(false); any_changed = true; }
+                        if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
+                    }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
@@ -426,6 +462,10 @@ impl TabControl {
                     if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         if textarea.is_focused { textarea.set_focused(false); any_changed = true; }
                         if textarea.is_hovered { textarea.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                        if rich.is_focused { rich.set_focused(false); any_changed = true; }
+                        if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
                     }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
@@ -457,6 +497,11 @@ impl TabControl {
                         any_changed = true;
                     }
                 }
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.tick_cursor() {
+                        any_changed = true;
+                    }
+                }
             }
         }
         any_changed
@@ -475,6 +520,11 @@ impl TabControl {
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
+                    }
+                }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        rich.scroll_y = rich.update_scroll(render);
                     }
                 }
             }
@@ -820,7 +870,7 @@ impl TabControl {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "Select" | "Button"
+            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button"
         )
     }
 

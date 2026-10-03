@@ -38,25 +38,31 @@ impl CourseHome {
         app.update_region_from_view("center_slot", "course/center_advance");
     }
 
-    /// 左侧分类 1：仅联动刷新中央区，header 与左侧栏不刷新
+    /// 左侧分类 1：联动刷新左侧栏（移动高亮）与中央区
     #[callback]
     pub async fn cat_1(&mut self) {
         debug!("course home: cat_1");
-        Application::get_instance().update_region_from_view("center_slot", "course/center_cat1");
+        let app = Application::get_instance();
+        app.update_region_from_view("left_slot", "course/left_cat1");
+        app.update_region_from_view("center_slot", "course/center_cat1");
     }
 
-    /// 左侧分类 2：仅联动刷新中央区
+    /// 左侧分类 2：联动刷新左侧栏（移动高亮）与中央区
     #[callback]
     pub async fn cat_2(&mut self) {
         debug!("course home: cat_2");
-        Application::get_instance().update_region_from_view("center_slot", "course/center_cat2");
+        let app = Application::get_instance();
+        app.update_region_from_view("left_slot", "course/left_cat2");
+        app.update_region_from_view("center_slot", "course/center_cat2");
     }
 
-    /// 左侧分类 3：仅联动刷新中央区
+    /// 左侧分类 3：联动刷新左侧栏（移动高亮）与中央区
     #[callback]
     pub async fn cat_3(&mut self) {
         debug!("course home: cat_3");
-        Application::get_instance().update_region_from_view("center_slot", "course/center_cat3");
+        let app = Application::get_instance();
+        app.update_region_from_view("left_slot", "course/left_cat3");
+        app.update_region_from_view("center_slot", "course/center_cat3");
     }
 
     /// 中央卡片「立即学习」：弹出通知，不触发任何区域刷新
@@ -89,6 +95,27 @@ pub struct LeftAdvance;
 
 #[huiyu_gui_macros::view_impl]
 impl LeftAdvance {}
+
+/// 左侧栏片段 · 分类1（高亮「编程开发」，供 cat_1 联动写回 left_slot）
+#[view("course/left_cat1.ui")]
+pub struct LeftCat1;
+
+#[huiyu_gui_macros::view_impl]
+impl LeftCat1 {}
+
+/// 左侧栏片段 · 分类2（高亮「产品设计」，供 cat_2 联动写回 left_slot）
+#[view("course/left_cat2.ui")]
+pub struct LeftCat2;
+
+#[huiyu_gui_macros::view_impl]
+impl LeftCat2 {}
+
+/// 左侧栏片段 · 分类3（高亮「数据科学」，供 cat_3 联动写回 left_slot）
+#[view("course/left_cat3.ui")]
+pub struct LeftCat3;
+
+#[huiyu_gui_macros::view_impl]
+impl LeftCat3 {}
 
 /// 中央区片段 · 基础课程总览
 #[view("course/center_basic.ui")]
@@ -135,6 +162,9 @@ mod tests {
             "course/course_home",
             "course/left_basic",
             "course/left_advance",
+            "course/left_cat1",
+            "course/left_cat2",
+            "course/left_cat3",
             "course/center_basic",
             "course/center_advance",
             "course/center_cat1",

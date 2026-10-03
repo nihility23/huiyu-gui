@@ -35,11 +35,17 @@ VLayout {
         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #eef1f6
             HLayout { width: match_parent height: 64px space: 0 background-color: #ffffff
                 BoxLayout { width: 0 height: match_parent weight: 1 }
-                BoxLayout { width: wrap_content height: match_parent h-align: end v-align: center padding-right: 24px
-                    BoxLayout { width: 36px height: 36px background-color: #2b6cf5 border-radius: 18px h-align: center v-align: center
+                HLayout { width: wrap_content height: match_parent space: 8px v-align: center padding-right: 24px
+                    BoxLayout { width: 36px height: 36px margin-top: 14px background-color: #2b6cf5 border-radius: 18px h-align: center v-align: center
                         Label { text: "S" font-size: 16px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                     }
-                    Label { text: "  Sam  ▾" font-size: 14px color: #303133 width: wrap_content height: match_parent v-align: center }
+                    MenuBar { width: 82px height: match_parent theme: light
+                                            Menu { label: "Sam  ▾"
+                                                MenuItem { label: "个人中心" @click: "on_account_profile" }
+                                                MenuItem { label: "修改密码" @click: "on_account_password" }
+                                                MenuItem { label: "退出登录" @click: "on_account_logout" }
+                                            }
+                                        }
                 }
             }
 
@@ -62,12 +68,9 @@ VLayout {
                         }
 
                         # 上传照片
-                        HLayout { width: match_parent height: 96px space: 12px v-align: center
+                        HLayout { width: match_parent height: 120px space: 12px v-align: center
                             Label { text: "上传照片" width: 100px height: match_parent v-align: center font-size: 14px color: #606266 }
-                            VLayout { width: 90px height: 90px space: 6px background-color: #fafbfc border: 1px dashed #dcdfe6 border-radius: 6px h-align: center v-align: center
-                                Label { text: "+" font-size: 26px color: #c0c4cc width: wrap_content height: wrap_content h-align: center }
-                                Label { text: "点击上传" font-size: 12px color: #909399 width: wrap_content height: wrap_content h-align: center }
-                            }
+                            Upload { width: 280px height: 100px accept: "png,jpg,jpeg" max-files: 1 }
                         }
 
                         # 所属院区 / 所属科室

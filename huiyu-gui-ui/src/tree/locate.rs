@@ -1491,38 +1491,51 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             }
         }
         "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
-            let children = &component.children;
+            // 内容尺寸必须与真实定位路径(calculate_children_layout)一致：
+            // 子组件是从 padding+border 内侧开始排布的，且沿主轴累加时会加入 space/gap。
+            // 若此处只累加子组件尺寸而漏掉容器自身 padding/border 与子间距，
+            // wrap_content 容器算出的高度/宽度会小于内容实际占据范围，
+            // 导致子组件（及其文字）溢出到容器背景之外。
+            let children: Vec<&Component> = component.children.iter()
+                .filter(|c| !is_floating_component(&c.tag))
+                .collect();
+            let space = get_attr_as_float(component, "space", 0.0)
+                .max(get_attr_as_float(component, "gap", 0.0));
+            let total_space = if children.len() > 1 { space * (children.len() - 1) as f32 } else { 0.0 };
+            let extra_w = paddings.0 + paddings.2 + _borders.0 + _borders.2;
+            let extra_h = paddings.1 + paddings.3 + _borders.1 + _borders.3;
+
             if dimension == "width" {
                 if tag == "HLayout" {
-                    let mut total_width = 0.0;
-                    for child in children {
+                    let mut total_width = extra_w + total_space;
+                    for child in &children {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         total_width += child_width;
                     }
                     total_width.max(100.0)
                 } else {
                     let mut max_width: f32 = 0.0;
-                    for child in children {
+                    for child in &children {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         max_width = max_width.max(child_width);
                     }
-                    max_width.max(100.0)
+                    (max_width + extra_w).max(100.0)
                 }
             } else {
                 if tag == "VLayout" {
-                    let mut total_height = 0.0;
-                    for child in children {
+                    let mut total_height = extra_h + total_space;
+                    for child in &children {
                         let child_height = get_dimension(child, "height", 800.0, 600.0);
                         total_height += child_height;
                     }
                     total_height.max(50.0)
                 } else {
                     let mut max_height: f32 = 0.0;
-                    for child in children {
+                    for child in &children {
                         let child_height = get_dimension(child, "height", 800.0, 600.0);
                         max_height = max_height.max(child_height);
                     }
-                    max_height.max(50.0)
+                    (max_height + extra_h).max(50.0)
                 }
             }
         }

@@ -519,6 +519,74 @@ impl WidgetFactory {
         count
     }
 
+    /// 只读查询指定 `id` 的 Canvas 状态：命中第一个 id 相同的画布时以 `f` 读取并返回结果，
+    /// 未找到返回 `None`。
+    ///
+    /// 与 [`update_all_canvases`] 的关键区别：**本方法绝不 `mark_dirty`**。
+    /// `update_all_canvases` 会为遍历到的每个画布标脏（因为它用于「内容已改变、需重画」的绘制分发），
+    /// 而 View 在 `on_update` 里往往只想读画布尺寸以检测 resize。若走 `update_all_canvases` 读取，
+    /// 会作为副作用把整块画布标脏；而 `on_update` 在**每次**增量重绘后都会被回调（`on_dirty_update`），
+    /// 于是「读一次尺寸 → 画布脏 → 下一次任意重绘（如鼠标移动）又全量重画画布 → on_update 再读 → 再脏 ……」
+    /// 形成连锁无谓重绘，表现为持续掉帧、卡顿。纯读取请一律改用本方法。
+    pub fn read_canvas_by_id<R, F>(id: &str, mut f: F) -> Option<R>
+    where
+        F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let reg = widget_registry.lock().unwrap();
+            for canvas_id in reg.find_all_canvas_ids() {
+                if let Some(widget_ptr) = reg.get(canvas_id) {
+                    if let Ok(w) = widget_ptr.lock() {
+                        if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                            if canvas.id == id {
+                                return Some(f(canvas));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 遍历所有视图，按 `pub_name` 命中第一个同名 RichEditor，执行回调 `f` 并标脏宿主 widget 触发重绘。
+    /// 供 View 命令式改写富文本内容（如内联插图、批量设置样式）后自动重绘。返回是否命中。
+    pub fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::rich_text::RichEditor),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_richtext_by_name(name, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 向指定 `name` 的 RichEditor 在光标处内联插入一张图片（`path` 由原生文件选择器返回）。
+    /// 便捷封装 [`richtext_hit_by_name`]，命中即插入并自动标脏重绘。返回是否命中该编辑器。
+    pub fn richtext_insert_image(name: &str, path: &str) -> bool {
+        Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
+    }
+
+    /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
+    pub fn richtext_get_plain(name: &str) -> Option<String> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let reg = widget_registry.lock().unwrap();
+            if let Some(plain) = reg.read_richtext_plain(name) {
+                return Some(plain);
+            }
+        }
+        None
+    }
+
     /// 遍历所有视图中的**全部** Surface（主注册表 + 插槽 ScrollView 内部缓存两路都扫），
     /// 每个 Surface 各回调一次，供多曲面场景按 `surface.id` 分发各自的绘制逻辑。
     /// 返回回调实际访问到的 Surface 数量。
@@ -1133,12 +1201,12 @@ impl WidgetFactory {
             }
 
             // 3. 从缓存恢复 List 数据（备选方案）
+            //    用 clone_box 保留具体类型（impl FieldGettable 的结构体 / String 等），
+            //    不能用 AnyListItemData::new(clone_any())：那会把具体类型擦除成 Box<dyn Any>，
+            //    display_value 读不到字段而退化为 format!("{:?}", &dyn Any) → 显示 "Any { .. }"。
             for (widget_id, items) in &view_info.list_data_cache {
                 let restored: Vec<Box<dyn crate::component::widget::list::ListItemData>> = items.iter()
-                    .map(|item| {
-                        let any = item.clone_any();
-                        Box::new(crate::component::widget::list::AnyListItemData::new(any)) as Box<dyn crate::component::widget::list::ListItemData>
-                    })
+                    .map(|item| item.clone_box())
                     .collect();
                 widget_registry.set_list_data_any(*widget_id, restored);
                 tracing::debug!("RESTORE: widget={} restored {} List items", widget_id, items.len());
@@ -1774,6 +1842,18 @@ impl WidgetFactory {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
 
+                // ScrollView：写入自身 registry id，供其 set_scroll_offset 在滚动时
+                // 冒泡 @scroll 事件（事件源 id 与 @scroll 回调注册的 layout.id 一致）。
+                if component.tag == "ScrollView" {
+                    if let Some(widget_ptr) = registry.get(layout.id) {
+                        if let Ok(mut w) = widget_ptr.lock() {
+                            if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                                scroll.self_id = layout.id;
+                            }
+                        }
+                    }
+                }
+
                 // 自动注册可见的浮动组件到 Overlay 层
                 if component.tag == "Popup" || component.tag == "Dialog" {
                     if let Some(widget_ptr) = registry.get(layout.id) {
@@ -2110,6 +2190,10 @@ impl WidgetFactory {
                 // StackedWidget 复用 TabControl，仅渲染当前页；其各页面子组件由内部延迟创建，
                 // 不进主 registry。若在此递归主渲染，页面子组件会因 registry.get 落空而走
                 // render_default 被画成灰色占位块（含标签名文字）覆盖在真实内容之上。
+            } else if component.tag == "MenuBar" || component.tag == "ToolBar" {
+                // MenuBar/ToolBar 自渲染其菜单条与下拉 Overlay；其 Menu/MenuItem 子节点
+                // 不进主 registry。若在此递归主渲染，子节点会因 registry.get 落空而走
+                // render_default 被画成深灰占位块（含 "MenuItem" 标签名文字）覆盖在头部之上。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }

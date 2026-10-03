@@ -5,8 +5,14 @@ e# Upload 上传
 上传组件（UploadComponent）提供一个拖放/点击上传区域，显示当前上传状态提示文本，上传中时绘制进度条与百分比，出错时显示红色错误信息。组件通过 `UploadStatus` 枚举跟踪 Idle / Uploading / Success / Error / Canceled 五种状态，并维护已上传文件列表与各类限制（最大文件数、单文件大小、允许扩展名）。
 
 ::: warning 注意
-Upload **不是 DSL 组件**，无法在 `.ui` 文件中声明，只能通过 Rust API 构建与驱动。文件读取、网络传输等真实上传逻辑需由调用方实现，组件本身仅负责状态管理与视觉呈现。
+Upload **是 DSL 组件**，可直接在 `.ui` 文件中声明，也支持通过 Rust API 构建与驱动。DSL 支持的属性：`width` / `height`（缺省时宽不小于 200、高不小于 120）、`max-files`（最大文件数）、`accept`（逗号分隔的允许扩展名，如 `"png,jpg,jpeg"`）。文件读取、网络传输等真实上传逻辑仍需由调用方实现，组件本身仅负责状态管理与视觉呈现。
 :::
+
+## DSL 用法
+
+```
+Upload { width: 280px height: 100px accept: "png,jpg,jpeg" max-files: 1 }
+```
 
 ## 代码演示
 

@@ -22,6 +22,12 @@ pub trait ListItemData: Send + Sync + 'static {
     fn display_value(&self) -> String;
     /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
+    /// 克隆为保留具体类型的 `Box<dyn ListItemData>`。
+    /// 用于 list_data_cache（存 `Arc<dyn ListItemData>`）在重建后回填 List：
+    /// 若改用 `AnyListItemData::new(clone_any())` 会把具体类型（如 impl FieldGettable
+    /// 的结构体）擦除成 `Box<dyn Any>`，导致 `display_value` 无法读取字段、
+    /// 退化为 `format!("{:?}", &dyn Any)` 而显示 "Any { .. }"。
+    fn clone_box(&self) -> Box<dyn ListItemData>;
 }
 
 // 基础类型的 ListItemData 实现：字段名为空或 "value" 时返回自身字符串值
@@ -38,6 +44,7 @@ macro_rules! impl_list_item_for_primitive {
                 }
                 fn display_value(&self) -> String { self.to_string() }
                 fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+                fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
             }
         )*
     };
@@ -55,6 +62,7 @@ impl ListItemData for str {
     }
     fn display_value(&self) -> String { self.to_string() }
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.to_string()) }
+    fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.to_string()) }
 }
 
 impl ListItemData for String {
@@ -67,6 +75,7 @@ impl ListItemData for String {
     }
     fn display_value(&self) -> String { self.clone() }
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
 }
 
 /// 为实现了 get_field(&self, &str) -> Option<Value> 的类型提供 blanket impl
@@ -78,49 +87,6 @@ pub trait FieldGettable {
     fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         let _ = name;
         None
-    }
-}
-
-/// 包装 Box<dyn Any + Send + Sync> 实现 ListItemData
-/// 用于从 View 字段（Vec<T>）通过 get_field_as_any_vec 传递数据到 List
-pub(crate) struct AnyListItemData {
-    inner: Box<dyn std::any::Any + Send + Sync>,
-}
-
-impl AnyListItemData {
-    pub fn new(inner: Box<dyn std::any::Any + Send + Sync>) -> Self {
-        Self { inner }
-    }
-}
-
-impl ListItemData for AnyListItemData {
-    fn get_value(&self, _field_name: &str) -> Option<String> {
-        Some(self.display_value())
-    }
-
-    fn display_value(&self) -> String {
-        if let Some(s) = self.inner.downcast_ref::<String>() {
-            return s.clone();
-        }
-        format!("{:?}", &*self.inner as &dyn std::any::Any)
-    }
-
-    fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
-        macro_rules! clone_if {
-            ($($t:ty),*) => {
-                $(
-                    if let Some(v) = self.inner.downcast_ref::<$t>() {
-                        return Box::new(v.clone());
-                    }
-                )*
-            }
-        }
-        clone_if!(
-            bool, i8, i16, i32, i64, i128, isize,
-            u8, u16, u32, u64, u128, usize,
-            f32, f64, char, String
-        );
-        unimplemented!("AnyListItemData::clone_any for unsupported type")
     }
 }
 
@@ -138,6 +104,7 @@ where
             .unwrap_or_default()
     }
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
 }
 
 /// 选择模式枚举

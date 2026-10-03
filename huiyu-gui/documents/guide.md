@@ -34,6 +34,7 @@
 |------|------|------|
 | [Input 输入框](input.md) | DSL | 单行文本输入 |
 | [Textarea 文本域](textarea.md) | DSL | 多行文本输入 |
+| [RichEditor 富文本编辑器](richtext.md) | DSL | 加粗/斜体/列表/链接/内联图片的富文本输入 |
 | [Radio 单选框](radio.md) | DSL | 单选组（RadioGroup / Radio） |
 | [Checkbox 多选框](checkbox.md) | DSL | 单个多选控件 |
 | [Select 选择器](select.md) | DSL | 下拉选择，支持 filterable |
@@ -82,12 +83,10 @@
 | [Breadcrumb 面包屑](breadcrumb.md) | 路径导航 |
 | [Menu 菜单栏](menu_bar.md) | 顶部菜单 |
 | [ToolBar 工具栏](tool_bar.md) | 工具按钮条 |
-| [StatusBar 状态栏](status_bar.md) | 窗口底部状态 |
 | [Steps 步骤条](steps.md) | 流程步骤 |
 | [FileDialog 文件对话框](file_dialog.md) | 文件选择 |
 | [MessageDialog 消息对话框](message_dialog.md) | 模态消息 |
 | [ProgressDialog 进度对话框](progress_dialog.md) | 阻塞式进度 |
-| [Picker 选择器](picker.md) | 滚轮选择 |
 | [Upload 上传](upload.md) | 文件上传 |
 | [AnimalDialog 示例弹窗](animal_dialog.md) | 示例封装 |
 

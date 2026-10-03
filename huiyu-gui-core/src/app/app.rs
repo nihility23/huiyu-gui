@@ -420,6 +420,9 @@ impl Application {
                                 for anim_event in anim_events {
                                     view_registry.lock().await.trigger_event_with_callback(view_id, anim_event).await;
                                 }
+                                // 回调可能更新了模型字段（如 frame_count）并经 apply_attr_bindings
+                                // 写回内部 Label，需再重绘一次把最新文本呈现出来。
+                                Self::render_dirty_window(windows, window_id).await;
                             }
                         }
                     }
@@ -1155,14 +1158,25 @@ impl Application {
                         win.view_id
                     };
 
+                    let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let mut registry = widget_registry.lock().unwrap();
-                            registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                            widget_events = registry.handle_mouse_wheel(x, y, delta_x, delta_y);
                         }
                     }
 
                     Self::render_dirty_window(windows, window_id).await;
+
+                    // 派发滚动等滚轮产生的语义事件（@scroll 等），与点击/双击同经回调分发
+                    if !widget_events.is_empty() {
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                    }
                 }
             }
             InnerEvent::MouseDbClickEvent(_, _mouse, pos) => {

@@ -1,4 +1,7 @@
 # 片段：表单 Form（Form/FormItem + 校验规则 + 提交/重置按钮）
+# 每个 FormItem 包裹一个输入控件（Input/TextArea/Select 等），其值作为校验对象。
+# Select 的 options 绑定宿主视图 AllComponents 的字段（{{gender_options}}/{{hobby_options}}），
+# update_region 重建后由框架重新推送。
 VLayout {
     width: match_parent
     height: wrap_content
@@ -6,9 +9,9 @@ VLayout {
     padding: 28px
     Label { text: "Form 表单" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Form {
-        width: 420px
+        width: 480px
         height: wrap_content
-        label-width: 90px
+        label-width: 110px
         space: 8px
         FormItem {
             label: "姓名"
@@ -17,10 +20,11 @@ VLayout {
             Input { width: match_parent height: 36px placeholder: "请输入姓名" }
         }
         FormItem {
-            label: "邮箱"
-            prop: "email"
-            type: "email"
-            Input { width: match_parent height: 36px placeholder: "请输入邮箱" }
+            label: "性别"
+            prop: "gender"
+            required: true
+            message: "请选择性别"
+            Select { width: match_parent height: 36px placeholder: "请选择性别" options: {{gender_options}} }
         }
         FormItem {
             label: "年龄"
@@ -30,6 +34,39 @@ VLayout {
             max: 150
             message: "年龄需在 0~150 之间"
             Input { width: match_parent height: 36px placeholder: "0-150" }
+        }
+        FormItem {
+            label: "身高"
+            prop: "height"
+            type: "number"
+            min: 50
+            max: 250
+            message: "身高需在 50~250 cm 之间"
+            Input { width: match_parent height: 36px placeholder: "单位 cm" }
+        }
+        FormItem {
+            label: "身份证号码"
+            prop: "idcard"
+            min-length: 18
+            max-length: 18
+            message: "身份证号码须为 18 位"
+            Input { width: match_parent height: 36px placeholder: "18 位身份证号码" maxlength: 18 }
+        }
+        FormItem {
+            label: "邮箱"
+            prop: "email"
+            type: "email"
+            Input { width: match_parent height: 36px placeholder: "请输入邮箱" }
+        }
+        FormItem {
+            label: "爱好"
+            prop: "hobby"
+            Select { width: match_parent height: 36px placeholder: "可多选爱好" multiple: true options: {{hobby_options}} }
+        }
+        FormItem {
+            label: "描述"
+            prop: "desc"
+            TextArea { width: match_parent height: 80px placeholder: "请输入个人描述" }
         }
     }
     HLayout {

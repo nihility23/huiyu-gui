@@ -21,8 +21,10 @@ VLayout {
     PropertyAnimation {
         target: "anim_btn"
         property: "x"
-        from: 30
-        to: 250
+        # 注意：x 为绝对坐标语义。本页嵌入 all_components 右侧 content_slot（原点 x≈220），
+        # 故位移区间需落在内容区内，避免按钮移出视口、在左侧导航列表上残留拖影。
+        from: 260
+        to: 900
         duration: 1000
         easing: "ease-in-out"
         loop: true
