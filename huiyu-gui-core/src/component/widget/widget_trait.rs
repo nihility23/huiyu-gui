@@ -799,6 +799,29 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找当前展开的 MenuBar（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_menu_bar(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(mb) = w.as_any().downcast_ref::<crate::component::widget::menu_bar::MenuBar>() {
+                    if mb.is_open() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(mb) = w.as_any().downcast_ref::<crate::component::widget::menu_bar::MenuBar>() {
+                    if mb.is_open() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 标记 overlay 层需要重绘（不触发基础层重绘）
     pub fn mark_overlay_dirty(&mut self) {
         self.overlay_dirty = true;
@@ -1021,14 +1044,22 @@ impl WidgetRegistry {
             })
             .collect();
         for (sid, sptr) in scroll_entries {
-            let advanced = if let Ok(w) = sptr.lock() {
+            let (advanced, inner_events) = if let Ok(w) = sptr.lock() {
                 match w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    Some(scroll) => scroll.tick_animations(),
-                    None => false,
+                    Some(scroll) => {
+                        let advanced = scroll.tick_animations();
+                        // 冒泡内部 FrameAnimation 的 @triggered 事件（其它点击事件已在
+                        // handle_mouse_click 内即时 drain，此处只会在交互间隙取到动画事件）
+                        (advanced, scroll.take_pending_events())
+                    }
+                    None => (false, Vec::new()),
                 }
             } else {
-                false
+                (false, Vec::new())
             };
+            if !inner_events.is_empty() {
+                events.extend(inner_events);
+            }
             if advanced {
                 has_anim = true;
                 self.dirty_widgets.insert(sid);
@@ -1398,6 +1429,8 @@ impl WidgetRegistry {
             }
             self.unregister_overlay(*id);
             self.dirty_widgets.insert(*id);
+            // Popup 因点击外部而关闭 → 派发 @close
+            events.push(Event::new(EventType::Close, *id));
         }
         if !popups_to_close.is_empty() {
             self.overlay_changed = true;
@@ -1467,6 +1500,31 @@ impl WidgetRegistry {
                             crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                         }
                     }
+                    // MenuBar：下拉展开时，面板/菜单栏上的点击都经 Overlay 命中回到这里
+                    // （选中子项、切换到另一顶级菜单、再次点击同项收起）。
+                    // 屏幕坐标换算为内容坐标（内部 MenuBar 需加回滚动偏移）
+                    if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                        let so = menu_bar.scroll_offset;
+                        let action = menu_bar.handle_click(x, y + so, hit_source_id);
+                        self.dirty_widgets.insert(hit_source_id);
+                        match action {
+                            crate::component::widget::menu_bar::MenuBarClickAction::Expand(entry) => {
+                                overlay_action = Some(OverlayAction::Register(entry));
+                            }
+                            crate::component::widget::menu_bar::MenuBarClickAction::Collapse(handler) => {
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                // 注销内部源组件映射（与 Select/DatePicker 收起路径一致）
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                                // 内部 MenuBar 不在顶层 widgets 中，overlay 移除后的增量渲染
+                                // 无法重绘其菜单栏，需全量重绘以擦除残留下拉面板
+                                self.needs_full_render = true;
+                                if let Some(h) = handler {
+                                    events.push(Event::new(EventType::Click, hit_source_id).with_value(h));
+                                }
+                            }
+                            crate::component::widget::menu_bar::MenuBarClickAction::Ignored => {}
+                        }
+                    }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                         if dialog.is_visible {
@@ -1499,12 +1557,17 @@ impl WidgetRegistry {
                     // Popup handling
                     if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                         if popup.is_visible {
-                            popup.handle_mouse_click(x, y);
+                            let clicked_inside = popup.handle_mouse_click(x, y);
                             if !popup.is_visible {
-                                // Popup closed
+                                // Popup closed（handle_mouse_click 内因点击外部而关闭）
                                 overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            } else if clicked_inside {
+                                // 点击落在 Popup 内部 → 语义「确定」：派发 @confirm，面板保持显示
+                                events.push(Event::new(EventType::Confirm, hit_source_id));
+                                let overlay = popup.create_overlay_entry(hit_source_id);
+                                overlay_action = Some(OverlayAction::Register(overlay));
                             } else {
-                                // Still visible, update overlay
+                                // 点击在外部但不自动关闭（close_on_click_outside=false）：仅刷新 Overlay
                                 let overlay = popup.create_overlay_entry(hit_source_id);
                                 overlay_action = Some(OverlayAction::Register(overlay));
                             }
@@ -1639,6 +1702,22 @@ impl WidgetRegistry {
                 Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
+            }
+            return events;
+        }
+
+        // 2.7 检查是否有展开的 MenuBar（含内部），点击非 Overlay 区域时收起下拉面板
+        let expanded_mb = self.find_expanded_menu_bar();
+        if let Some((mb_id, widget)) = expanded_mb {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                    // 点击落在面板/菜单栏之外 → 收起下拉
+                    menu_bar.close_menu();
+                    self.dirty_widgets.insert(mb_id);
+                    self.unregister_overlay(mb_id);
+                    self.overlay_inner_sources.remove(&mb_id);
+                    self.needs_full_render = true;
+                }
             }
             return events;
         }
@@ -2307,6 +2386,8 @@ impl WidgetRegistry {
                                     scroll_inner_unregs.push(sid);
                                 }
                             }
+                            // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
+                            events.extend(scroll.take_pending_events());
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
                             let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -2433,6 +2514,8 @@ impl WidgetRegistry {
                                 scroll_inner_unregs.push(sid);
                             }
                         }
+                        // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
+                        events.extend(scroll.take_pending_events());
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
                         let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -2569,6 +2652,21 @@ impl WidgetRegistry {
                         let (base_changed, panel_changed) = datepicker.handle_mouse_move(x, y);
                         if base_changed {
                             self.dirty_widgets.insert(dp_id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
+            // 展开的 MenuBar：顶级菜单悬停 + 下拉项悬停（下拉项变化只重绘 Overlay 层）
+            if let Some((mb_id, widget)) = self.find_expanded_menu_bar() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                        let (base_changed, panel_changed) = menu_bar.handle_mouse_move(x, y);
+                        if base_changed {
+                            self.dirty_widgets.insert(mb_id);
                         }
                         if panel_changed {
                             self.overlay_dirty = true;
@@ -3225,9 +3323,10 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, _delta_x: f32, delta_y: f32) {
+    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, _delta_x: f32, delta_y: f32) -> Vec<Event> {
         // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
         // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
+        let mut events: Vec<Event> = Vec::new();
 
         // 最高优先级：若存在展开的 Select 且光标落在其下拉面板上，滚轮只滚动面板本身，
         // 绝不穿透到父级 ScrollView——否则面板（屏幕坐标快照）与其宿主 Select（随父滚动位移）
@@ -3259,7 +3358,7 @@ impl WidgetRegistry {
             if let Some(id) = hit {
                 self.mark_overlay_dirty();
                 self.dirty_widgets.insert(id);
-                return;
+                return events;
             }
         }
 
@@ -3314,6 +3413,8 @@ impl WidgetRegistry {
                                 scroll_inner_unregs.push(sid);
                             }
                         }
+                        // 滚动偏移变化冒泡的 @scroll（含嵌套内层上冒）合入事件队列
+                        events.extend(scroll.take_pending_events());
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -3331,6 +3432,7 @@ impl WidgetRegistry {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
         }
+        events
     }
 
     /// 处理鼠标双击事件（主要用于 Table 双击编辑），返回需派发的 @change 事件
@@ -5259,17 +5361,25 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
+            // 帧网格参数：无论是否有 src 都读取，供占位色块按 total-frames 逐帧变化
+            let cols = get_attr_float(component, "columns")
+                .or(get_attr_float(component, "cols"))
+                .unwrap_or(1.0) as u32;
+            let rows = get_attr_float(component, "rows")
+                .unwrap_or(1.0) as u32;
+            let total = get_attr_float(component, "total-frames")
+                .or(get_attr_float(component, "frames"))
+                .unwrap_or((cols * rows) as f32) as u32;
+
             // 精灵图模式
             if let Some(src) = get_attr_string(component, "src") {
-                let cols = get_attr_float(component, "columns")
-                    .or(get_attr_float(component, "cols"))
-                    .unwrap_or(1.0) as u32;
-                let rows = get_attr_float(component, "rows")
-                    .unwrap_or(1.0) as u32;
-                let total = get_attr_float(component, "total-frames")
-                    .or(get_attr_float(component, "frames"))
-                    .unwrap_or((cols * rows) as f32) as u32;
                 anim.set_sprite_sheet(&src, cols, rows, total);
+            } else {
+                // 无精灵图：仍把网格/总帧数应用到动画，使占位色块能逐帧推进。
+                // 否则 total_frames 保持默认 1，tick 中 next(1) >= 1 恒真、循环归 0，色块不变。
+                anim.frame_columns = cols.max(1);
+                anim.frame_rows = rows.max(1);
+                anim.total_frames = total.max(1).min(anim.frame_columns * anim.frame_rows);
             }
 
             // 逐帧图片模式（逗号分隔）
@@ -6610,6 +6720,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                             if let Some(sc) = get_attr_string(sub, "shortcut") {
                                 sitem = sitem.with_shortcut(&sc);
                             }
+                            if let Some(h) = get_attr_string(sub, "@click") {
+                                sitem = sitem.with_click_handler(&h);
+                            }
                             submenu.push(sitem);
                         }
                     }
@@ -6633,53 +6746,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                         Some(ic) => tb.add_button_with_icon(&label, ic, idx),
                         None => tb.add_button(&label, idx),
                     }
+                    if let Some(h) = get_attr_string(child, "@click") {
+                        if let Some(btn) = tb.buttons.last_mut() {
+                            btn.click_handler = Some(h);
+                        }
+                    }
                     idx += 1;
                 }
             }
             Some(Arc::new(Mutex::new(Box::new(tb) as Box<dyn Widget>)))
-        }
-        "StatusBar" => {
-            use crate::component::widget::status_bar::StatusBar;
-            use crate::component::widget::common::Alignment;
-            let mut sb = StatusBar::new(layout.x, layout.y, layout.width.max(200.0));
-            if layout.height > 1.0 { sb.height = layout.height; }
-            for child in &component.children {
-                if child.tag == "StatusPanel" {
-                    let content = get_attr_string(child, "content").unwrap_or_default();
-                    let pw = get_attr_float(child, "panel-width").unwrap_or(100.0);
-                    match get_attr_string(child, "align").as_deref() {
-                        Some("center") => sb.add_panel_with_align(&content, pw, Alignment::Center),
-                        Some("end") | Some("right") => sb.add_panel_with_align(&content, pw, Alignment::End),
-                        Some("start") | Some("left") => sb.add_panel_with_align(&content, pw, Alignment::Start),
-                        _ => sb.add_panel(&content, pw),
-                    }
-                }
-            }
-            Some(Arc::new(Mutex::new(Box::new(sb) as Box<dyn Widget>)))
-        }
-        "Picker" => {
-            use crate::component::widget::picker::{Picker, PickerType};
-            let type_str = get_attr_string(component, "type").unwrap_or_else(|| "date".to_string());
-            let picker_type = match type_str.as_str() {
-                "color" => PickerType::Color,
-                "time" => PickerType::Time,
-                "datetime" => PickerType::DateTime,
-                "date" => PickerType::Date,
-                other => PickerType::Custom(other.to_string()),
-            };
-            let mut picker = Picker::new(
-                layout.x, layout.y,
-                if layout.width > 1.0 { layout.width } else { 200.0 },
-                if layout.height > 1.0 { layout.height } else { 36.0 },
-                picker_type,
-            );
-            if let Some(title) = get_attr_string(component, "title") {
-                picker = picker.with_title(&title);
-            }
-            if let Some(value) = get_attr_string(component, "value") {
-                picker.set_value(&value);
-            }
-            Some(Arc::new(Mutex::new(Box::new(picker) as Box<dyn Widget>)))
         }
         "Upload" => {
             use crate::component::widget::upload::UploadComponent;

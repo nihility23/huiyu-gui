@@ -5,6 +5,8 @@ pub struct ToolBarButton {
     pub is_pressed: bool,
     pub is_enabled: bool,
     pub id: usize,
+    /// @click 回调 handler 名（点击该按钮时冒泡派发）
+    pub click_handler: Option<String>,
 }
 
 impl ToolBarButton {
@@ -16,11 +18,17 @@ impl ToolBarButton {
             is_pressed: false,
             is_enabled: true,
             id,
+            click_handler: None,
         }
     }
 
     pub fn with_icon(mut self, icon: char) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn with_click_handler(mut self, handler: &str) -> Self {
+        self.click_handler = Some(handler.to_string());
         self
     }
 
@@ -38,7 +46,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Clickable, Widget};
 
 pub struct ToolBar {
     pub x: f32,
@@ -77,14 +85,33 @@ impl ToolBar {
         }
 
         let mut x_offset = self.x + self.spacing;
-        for (_i, btn) in self.buttons.iter().enumerate() {
+        for (i, btn) in self.buttons.iter().enumerate() {
             if mx >= x_offset && mx <= x_offset + self.button_width {
-                return Some(btn.id);
+                if !btn.is_enabled {
+                    return None;
+                }
+                // 按下反馈：置该按钮 pressed、清除其余
+                for (j, b) in self.buttons.iter_mut().enumerate() {
+                    b.is_pressed = j == i;
+                }
+                return Some(i);
             }
             x_offset += self.button_width + self.spacing;
         }
 
         None
+    }
+
+    /// 取第 index 个按钮的 @click handler 名
+    pub fn button_handler(&self, index: usize) -> Option<String> {
+        self.buttons.get(index).and_then(|b| b.click_handler.clone())
+    }
+
+    /// 清除所有按钮的按下态（鼠标释放时调用）
+    pub fn clear_pressed(&mut self) {
+        for b in self.buttons.iter_mut() {
+            b.is_pressed = false;
+        }
     }
 
     pub fn handle_hover(&mut self, mx: f32, my: f32) {
@@ -96,6 +123,14 @@ impl ToolBar {
 
             btn.is_hovered = mx >= x_offset && mx <= x_offset + self.button_width
                 && my >= self.y && my <= self.y + self.height;
+        }
+    }
+
+    /// 清除所有按钮悬停/按下态（鼠标移出工具栏时调用）
+    pub fn clear_states(&mut self) {
+        for btn in self.buttons.iter_mut() {
+            btn.is_hovered = false;
+            btn.is_pressed = false;
         }
     }
 }
@@ -117,14 +152,18 @@ impl ToolBar {
 
         let mut x_offset = self.x + self.spacing;
         for btn in &self.buttons {
-            let bg_color = if btn.is_hovered && btn.is_enabled {
+            let bg_color = if !btn.is_enabled {
+                Color::rgb(55, 55, 60)
+            } else if btn.is_pressed {
+                Color::rgba(80, 120, 220, 150)
+            } else if btn.is_hovered {
                 Color::rgba(100, 150, 250, 80)
             } else {
                 Color::rgb(60, 60, 65)
             };
             draw_rect(render, x_offset, self.y + 4.0, self.button_width, self.height - 8.0, bg_color);
 
-            if btn.is_hovered && btn.is_enabled {
+            if (btn.is_hovered || btn.is_pressed) && btn.is_enabled {
                 let border_color = Color::rgb(100, 150, 250);
                 draw_rect(render, x_offset, self.y + 4.0, self.button_width, border_width, border_color);
                 draw_rect(render, x_offset, self.y + self.height - 4.0 - border_width, self.button_width, border_width, border_color);
@@ -155,6 +194,11 @@ impl ToolBar {
     }
 }
 
+impl Clickable for ToolBar {
+    fn on_click(&mut self) {}
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
 impl Widget for ToolBar {
     fn render(&self, render: &mut dyn Render) {
         ToolBar::render(self, render);
@@ -180,4 +224,8 @@ impl Widget for ToolBar {
 
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
 }

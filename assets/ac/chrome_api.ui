@@ -1,36 +1,31 @@
-# 片段：菜单栏 / 工具栏 / 状态栏（已集成为 DSL 组件，可直接在 .ui 中声明式使用）
+# 片段：菜单栏 / 工具栏（已集成为 DSL 组件，可直接在 .ui 中声明式使用）
 VLayout {
     width: match_parent
     height: wrap_content
     space: 16px
     padding: 28px
-    Label { text: "MenuBar 菜单栏 / ToolBar 工具栏 / StatusBar 状态栏" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "MenuBar 菜单栏 / ToolBar 工具栏" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Label { text: "窗口结构组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: #67c23a width: match_parent height: 26px }
 
-    Label { text: "【MenuBar 菜单栏】 Menu 子节点 + 嵌套 MenuItem 子节点" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【MenuBar 菜单栏】 Menu 子节点 + 嵌套 MenuItem 子节点（MenuItem 支持 @click）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
     MenuBar { width: match_parent height: 30px
         Menu { label: "文件"
-            MenuItem { label: "新建" shortcut: "Ctrl+N" }
-            MenuItem { label: "打开" shortcut: "Ctrl+O" }
+            MenuItem { label: "新建" shortcut: "Ctrl+N" @click: "on_menu_new" }
+            MenuItem { label: "打开" shortcut: "Ctrl+O" @click: "on_menu_open" }
         }
         Menu { label: "编辑"
-            MenuItem { label: "复制" }
-            MenuItem { label: "粘贴" }
+            MenuItem { label: "复制" @click: "on_menu_copy" }
+            MenuItem { label: "粘贴" @click: "on_menu_paste" }
         }
         Menu { label: "视图" }
     }
 
-    Label { text: "【ToolBar 工具栏】 ToolButton 子节点（label + 可选 icon）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【ToolBar 工具栏】 ToolButton 子节点（label + 可选 icon + @click）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
     ToolBar { width: match_parent height: 40px
-        ToolButton { label: "保存" icon: "S" }
-        ToolButton { label: "撤销" icon: "U" }
-        ToolButton { label: "重做" icon: "R" }
+        ToolButton { label: "保存" icon: "S" @click: "on_tool_save" }
+        ToolButton { label: "撤销" icon: "U" @click: "on_tool_undo" }
+        ToolButton { label: "重做" icon: "R" @click: "on_tool_redo" }
     }
 
-    Label { text: "【StatusBar 状态栏】 StatusPanel 子节点（content + panel-width + align）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
-    StatusBar { width: match_parent height: 25px
-        StatusPanel { content: "就绪" panel-width: 200 }
-        StatusPanel { content: "UTF-8" panel-width: 100 align: "center" }
-        StatusPanel { content: "行 1, 列 1" panel-width: 160 align: "end" }
-    }
+    Label { text: "最近触发: {{chrome_status}}" font-size: 14px color: #409eff width: match_parent height: 24px }
 }

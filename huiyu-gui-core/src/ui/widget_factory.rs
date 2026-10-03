@@ -1133,12 +1133,12 @@ impl WidgetFactory {
             }
 
             // 3. 从缓存恢复 List 数据（备选方案）
+            //    用 clone_box 保留具体类型（impl FieldGettable 的结构体 / String 等），
+            //    不能用 AnyListItemData::new(clone_any())：那会把具体类型擦除成 Box<dyn Any>，
+            //    display_value 读不到字段而退化为 format!("{:?}", &dyn Any) → 显示 "Any { .. }"。
             for (widget_id, items) in &view_info.list_data_cache {
                 let restored: Vec<Box<dyn crate::component::widget::list::ListItemData>> = items.iter()
-                    .map(|item| {
-                        let any = item.clone_any();
-                        Box::new(crate::component::widget::list::AnyListItemData::new(any)) as Box<dyn crate::component::widget::list::ListItemData>
-                    })
+                    .map(|item| item.clone_box())
                     .collect();
                 widget_registry.set_list_data_any(*widget_id, restored);
                 tracing::debug!("RESTORE: widget={} restored {} List items", widget_id, items.len());
@@ -1773,6 +1773,18 @@ impl WidgetFactory {
             if let Some(widget) = create_widget(component, layout, dpi) {
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
+
+                // ScrollView：写入自身 registry id，供其 set_scroll_offset 在滚动时
+                // 冒泡 @scroll 事件（事件源 id 与 @scroll 回调注册的 layout.id 一致）。
+                if component.tag == "ScrollView" {
+                    if let Some(widget_ptr) = registry.get(layout.id) {
+                        if let Ok(mut w) = widget_ptr.lock() {
+                            if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                                scroll.self_id = layout.id;
+                            }
+                        }
+                    }
+                }
 
                 // 自动注册可见的浮动组件到 Overlay 层
                 if component.tag == "Popup" || component.tag == "Dialog" {

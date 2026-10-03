@@ -99,6 +99,7 @@ VLayout {
             background-color: #ffffff
             border-left-width: 1
             border-left-color: #e4e7ed
+            @scroll: "on_content_scroll"
             VLayout {
                 width: match_parent
                 height: wrap_content
@@ -121,6 +122,8 @@ VLayout {
         shadow: true
         close-on-click-outside: true
         visible: false
+        @confirm: "on_popup_confirm"
+        @close: "on_popup_close"
     }
     Dialog {
         x: 360
@@ -131,6 +134,7 @@ VLayout {
         content: "这是一个模态对话框示例。"
         modal: true
         visible: false
+        @click: "on_dialog_action"
         @confirm: "on_dialog_confirm"
         @cancel: "on_dialog_cancel"
         @close: "on_dialog_close"
@@ -145,6 +149,7 @@ VLayout {
         title: "选择文件"
         mode: "open"
         filters: "*.txt,*.png,*.jpg"
+        @close: "on_file_dialog_close"
     }
     MessageBox {
         x: 0
@@ -154,6 +159,7 @@ VLayout {
         title: "提示"
         message: "操作成功完成！"
         type: "success"
+        @confirm: "on_message_box_confirm"
     }
     ProgressDialog {
         x: 0
@@ -165,6 +171,7 @@ VLayout {
         min: 0
         max: 100
         progress: 45
+        @cancel: "on_progress_dialog_cancel"
     }
     AnimalDialog {
         x: 0
@@ -172,6 +179,7 @@ VLayout {
         width: 420
         height: 360
         title: "选择动物"
+        @close: "on_animal_dialog_close"
         AnimalOption { name: "猫" icon: "C" description: "可爱的家猫" }
         AnimalOption { name: "狗" icon: "D" description: "忠诚的伙伴" }
         AnimalOption { name: "鸟" icon: "B" description: "会飞的小鸟" }

@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -7,7 +10,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Clickable, OverlayEntry, Widget};
 
 #[derive(Clone, PartialEq)]
 pub enum MenuItemType {
@@ -17,6 +20,7 @@ pub enum MenuItemType {
     Separator,
 }
 
+#[derive(Clone)]
 pub struct MenuItem {
     pub label: String,
     pub item_type: MenuItemType,
@@ -24,6 +28,8 @@ pub struct MenuItem {
     pub checked: bool,
     pub shortcut: Option<String>,
     pub submenu: Option<Vec<MenuItem>>,
+    /// 子菜单项 @click 回调 handler 名（点击该子项时冒泡派发）
+    pub click_handler: Option<String>,
 }
 
 impl MenuItem {
@@ -35,6 +41,7 @@ impl MenuItem {
             checked: false,
             shortcut: None,
             submenu: None,
+            click_handler: None,
         }
     }
 
@@ -45,6 +52,11 @@ impl MenuItem {
 
     pub fn with_submenu(mut self, submenu: Vec<MenuItem>) -> Self {
         self.submenu = Some(submenu);
+        self
+    }
+
+    pub fn with_click_handler(mut self, handler: &str) -> Self {
+        self.click_handler = Some(handler.to_string());
         self
     }
 
@@ -66,12 +78,27 @@ impl MenuItem {
             checked: false,
             shortcut: None,
             submenu: None,
+            click_handler: None,
         }
     }
 }
 
+/// MenuBar 点击处理结果（供 registry / ScrollView 决定 Overlay 注册/注销与事件派发）
+///
+/// 坐标语义：`mx/my` 为内容空间坐标（与组件 x/y 同坐标系）；Overlay 命中路径传入屏幕坐标，
+/// 调用方需先加回 scroll_offset（与 DatePicker 一致）。
+pub enum MenuBarClickAction {
+    /// 未命中组件，无需处理
+    Ignored,
+    /// 展开/切换到某个顶级菜单：需注册（重注册）下拉 Overlay
+    Expand(OverlayEntry),
+    /// 收起下拉：需注销 Overlay；Some(handler) 表示选中了带 @click 的子项
+    Collapse(Option<String>),
+}
+
 /// 菜单栏结构体
-/// 顶部菜单栏组件，包含多个下拉菜单，支持展开/收起和交互操作
+/// 顶部菜单栏组件，包含多个下拉菜单，支持展开/收起和交互操作。
+/// 下拉面板以 Overlay 浮层渲染（悬浮于兄弟组件之上，避免被覆盖）。
 pub struct MenuBar {
     /// 菜单栏的x坐标位置
     pub x: f32,
@@ -91,7 +118,17 @@ pub struct MenuBar {
     hovered_item_index: Option<(usize, usize)>,
     /// 菜单栏是否获得焦点
     pub is_focused: bool,
+    /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击/移动时写入）。Overlay 以屏幕坐标
+    /// 渲染/命中，下拉面板 y 需减去该偏移；顶层 MenuBar 该值为 0。
+    pub scroll_offset: f32,
+    /// 与 overlay render_fn 共享的下拉项悬停索引（-1 表示无），面板重绘不依赖重注册
+    hovered_item_shared: Arc<AtomicI32>,
 }
+
+/// 下拉面板宽度
+const SUBMENU_W: f32 = 150.0;
+/// 下拉项高度
+const SUBMENU_ITEM_H: f32 = 25.0;
 
 impl MenuBar {
     pub fn new(x: f32, y: f32, width: f32) -> Self {
@@ -104,6 +141,8 @@ impl MenuBar {
             hovered_menu_index: None,
             hovered_item_index: None,
             is_focused: false,
+            scroll_offset: 0.0,
+            hovered_item_shared: Arc::new(AtomicI32::new(-1)),
         }
     }
 
@@ -118,38 +157,145 @@ impl MenuBar {
     pub fn close_menu(&mut self) {
         self.open_menu_index = None;
         self.hovered_item_index = None;
+        self.hovered_item_shared.store(-1, Ordering::Relaxed);
     }
 
-    pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<(usize, Option<usize>)> {
+    /// 当前是否展开着某个顶级菜单的下拉面板（供 registry 判定点击外部时收起）
+    pub fn is_open(&self) -> bool {
+        self.open_menu_index.is_some()
+    }
+
+    /// 顶级菜单宽度：文本长度估算 + 左右内边距
+    fn menu_width(label: &str) -> f32 {
+        (label.chars().count() as f32) * 10.0 + 20.0
+    }
+
+    /// 第 index 个顶级菜单的起始 x（内容/屏幕横坐标一致，仅纵向受滚动影响）
+    fn menu_start_x(&self, index: usize) -> f32 {
+        (0..index).map(|i| Self::menu_width(&self.menus[i].label)).sum::<f32>() + self.x
+    }
+
+    /// 展开中且带子项的下拉面板矩形（内容坐标）。无展开子菜单返回 None。
+    fn submenu_content_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let mi = self.open_menu_index?;
+        let items = self.menus.get(mi)?.submenu.as_ref()?;
+        if items.is_empty() {
+            return None;
+        }
+        Some((
+            self.menu_start_x(mi),
+            self.y + self.height,
+            SUBMENU_W,
+            items.len() as f32 * SUBMENU_ITEM_H,
+        ))
+    }
+
+    /// 命中顶级菜单索引（内容坐标）
+    fn hit_top_menu(&self, mx: f32, my: f32) -> Option<usize> {
+        if my < self.y || my > self.y + self.height {
+            return None;
+        }
         let mut x_offset = self.x;
-        for (i, menu) in self.menus.iter().enumerate() {
-            let menu_width = (menu.label.len() as f32) * 10.0 + 20.0;
-            if mx >= x_offset && mx <= x_offset + menu_width && my >= self.y && my <= self.y + self.height {
-                self.open_menu_index = Some(i);
-                return Some((i, None));
+        for (i, m) in self.menus.iter().enumerate() {
+            let w = Self::menu_width(&m.label);
+            if mx >= x_offset && mx <= x_offset + w {
+                return Some(i);
             }
-            x_offset += menu_width;
+            x_offset += w;
+        }
+        None
+    }
+
+    /// 处理点击，返回 Overlay 注册/注销动作与被选中子项的 @click handler。
+    pub fn handle_click(&mut self, mx: f32, my: f32, source_id: u64) -> MenuBarClickAction {
+        // 1. 顶级菜单栏区域点击
+        if let Some(i) = self.hit_top_menu(mx, my) {
+            if self.open_menu_index == Some(i) {
+                // 再次点击同一菜单 → 收起
+                self.close_menu();
+                return MenuBarClickAction::Collapse(None);
+            }
+            self.open_menu_at_index(i);
+            self.hovered_item_index = None;
+            self.hovered_item_shared.store(-1, Ordering::Relaxed);
+            return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
         }
 
-        if let Some(menu_idx) = self.open_menu_index {
-            if let Some(submenu) = &self.menus[menu_idx].submenu {
-                let _menu_width = (self.menus[menu_idx].label.len() as f32) * 10.0 + 20.0;
-                let menu_x = self.x + (0..menu_idx).map(|i| {
-                    (self.menus[i].label.len() as f32) * 10.0 + 20.0
-                }).sum::<f32>();
-                let menu_y = self.y + self.height;
-                
-                let mut item_y = menu_y;
-                for (i, _item) in submenu.iter().enumerate() {
-                    if mx >= menu_x && mx <= menu_x + 150.0 && item_y >= item_y && my <= item_y + 25.0 {
-                        return Some((menu_idx, Some(i)));
+        // 2. 下拉面板展开时，判断是否点击面板内
+        if let Some((px, py, pw, ph)) = self.submenu_content_rect() {
+            if mx >= px && mx <= px + pw && my >= py && my <= py + ph {
+                let mi = self.open_menu_index.unwrap();
+                let idx = ((my - py) / SUBMENU_ITEM_H) as usize;
+                let items = self.menus[mi].submenu.clone().unwrap_or_default();
+                if idx < items.len() {
+                    let item = &items[idx];
+                    if item.item_type == MenuItemType::Separator || !item.enabled {
+                        // 分隔符/禁用项：不关闭，保持展开（重注册以刷新悬停）
+                        return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
                     }
-                    item_y += 25.0;
+                    let handler = item.click_handler.clone();
+                    self.close_menu();
+                    return MenuBarClickAction::Collapse(handler);
+                }
+                return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
+            }
+            // 点击在面板外（且非顶级菜单）→ 收起
+            self.close_menu();
+            return MenuBarClickAction::Collapse(None);
+        }
+
+        // 3. 未展开任何下拉且未命中菜单
+        MenuBarClickAction::Ignored
+    }
+
+    /// 处理鼠标移动（`mx/my` 为屏幕坐标），更新顶级菜单悬停 + 下拉项悬停。
+    /// 返回 (菜单栏变化, 面板变化)。
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) -> (bool, bool) {
+        let screen_y = self.y - self.scroll_offset;
+        let mut base_changed = false;
+        let mut panel_changed = false;
+
+        // 顶级菜单悬停（基于菜单栏屏幕矩形）
+        let mut new_hover_menu: Option<usize> = None;
+        if my >= screen_y && my <= screen_y + self.height {
+            let mut x_offset = self.x;
+            for (i, m) in self.menus.iter().enumerate() {
+                let w = Self::menu_width(&m.label);
+                if mx >= x_offset && mx <= x_offset + w {
+                    new_hover_menu = Some(i);
+                    break;
+                }
+                x_offset += w;
+            }
+        }
+        if new_hover_menu != self.hovered_menu_index {
+            self.hovered_menu_index = new_hover_menu;
+            base_changed = true;
+        }
+
+        // 下拉面板项悬停（基于面板屏幕矩形）
+        if let Some((px, py, pw, ph)) = self.submenu_content_rect() {
+            let sy = py - self.scroll_offset;
+            let old = self.hovered_item_index;
+            let mut nh: Option<(usize, usize)> = None;
+            if mx >= px && mx <= px + pw && my >= sy && my <= sy + ph {
+                let idx = ((my - sy) / SUBMENU_ITEM_H) as usize;
+                if idx < self.menus[self.open_menu_index.unwrap()].submenu.as_ref().map(|s| s.len()).unwrap_or(0) {
+                    nh = Some((self.open_menu_index.unwrap(), idx));
                 }
             }
+            if nh != old {
+                self.hovered_item_index = nh;
+                self.hovered_item_shared.store(nh.map(|(_, i)| i as i32).unwrap_or(-1), Ordering::Relaxed);
+                panel_changed = true;
+            }
+        } else if self.hovered_item_index.is_some() {
+            self.hovered_item_index = None;
+            self.hovered_item_shared.store(-1, Ordering::Relaxed);
+            panel_changed = true;
         }
 
-        None
+        (base_changed, panel_changed)
     }
 
     pub fn get_menus(&self) -> &[MenuItem] {
@@ -162,69 +308,46 @@ impl MenuBar {
 }
 
 impl MenuBar {
-    pub fn render(&self, render: &mut dyn Render) {
-        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+    /// 创建下拉面板 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id
+    pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
+        let mi = self.open_menu_index.unwrap_or(0);
+        let screen_bar_y = self.y - self.scroll_offset;
+        let (px, _cy, pw, ph) = self
+            .submenu_content_rect()
+            .unwrap_or((self.x, screen_bar_y + self.height, SUBMENU_W, 0.0));
+        let py = screen_bar_y + self.height;
 
-        let mut x_offset = self.x;
-        for (i, menu) in self.menus.iter().enumerate() {
-            let menu_width = (menu.label.len() as f32) * 10.0 + 20.0;
-            let is_open = self.open_menu_index == Some(i);
-            let is_hovered = self.hovered_menu_index == Some(i);
+        // 渲染所需状态快照（render_fn 需 'static，克隆子项列表；悬停经共享原子动态读取）
+        let items = self.menus.get(mi).and_then(|m| m.submenu.clone()).unwrap_or_default();
+        let hovered_item_shared = Arc::clone(&self.hovered_item_shared);
 
-            let menu_rect = Rectangle::new(x_offset as i32, self.y as i32, menu_width as i32, self.height as i32);
-            let menu_color = if is_open || is_hovered {
-                Color::rgb(70, 70, 80)
-            } else {
-                Color::rgb(45, 45, 50)
-            };
-            let menu_draw_attr = DrawAttr {
-                stroke_attr: None,
-                fill_attr: Some(FillAttr {
-                    color_style: ColorStyle::Color(menu_color),
-                }),
-                clip_mask: None,
-                transform: None,
-            };
-            render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
+        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
+            Box::new(move |render: &mut dyn Render| {
+                let hovered = {
+                    let v = hovered_item_shared.load(Ordering::Relaxed);
+                    if v >= 0 { Some(v as usize) } else { None }
+                };
+                MenuBar::render_submenu_panel(render, px, py, &items, hovered);
+            });
 
-            let text = Text::new((x_offset + 10.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, menu.label.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
-            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+        let (bx, by, bw, bh) = (self.x, screen_bar_y, self.width, self.height);
+        let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
+            Box::new(move |mx: f32, my: f32| -> bool {
+                let in_panel = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
+                let in_bar = mx >= bx && mx <= bx + bw && my >= by && my <= by + bh;
+                in_panel || in_bar
+            });
 
-            if is_open {
-                if let Some(submenu) = &menu.submenu {
-                    self.render_submenu(render, x_offset, self.y + self.height, submenu);
-                }
-            }
+        // bounds 覆盖下拉面板；顶级菜单栏本身留在基础层处理（点击另一菜单走基础层切换）
+        let bounds = (px, py, pw, ph);
 
-            x_offset += menu_width;
-        }
-
-        let bottom_line = Rectangle::new(self.x as i32, (self.y + self.height - 1.0) as i32, self.width as i32, 1);
-        let bottom_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, bottom_draw_attr)));
+        OverlayEntry { source_id, render_fn, click_fn, bounds }
     }
 
-    fn render_submenu(&self, render: &mut dyn Render, x: f32, y: f32, items: &[MenuItem]) {
-        let menu_width = 150.0;
-        let item_height = 25.0;
+    /// 渲染下拉面板（Overlay 层，坐标为屏幕坐标）
+    fn render_submenu_panel(render: &mut dyn Render, x: f32, y: f32, items: &[MenuItem], hovered_item: Option<usize>) {
+        let menu_width = SUBMENU_W;
+        let item_height = SUBMENU_ITEM_H;
         let menu_height = (items.len() as f32) * item_height;
 
         let menu_rect = Rectangle::new(x as i32, y as i32, menu_width as i32, menu_height as i32);
@@ -275,7 +398,7 @@ impl MenuBar {
                 continue;
             }
 
-            let is_hovered = self.hovered_item_index == Some((self.open_menu_index.unwrap_or(0), i));
+            let is_hovered = hovered_item == Some(i);
             if is_hovered {
                 let item_rect = Rectangle::new(x as i32, item_y as i32, menu_width as i32, item_height as i32);
                 let item_draw_attr = DrawAttr {
@@ -308,6 +431,65 @@ impl MenuBar {
             }
         }
     }
+
+    pub fn render(&self, render: &mut dyn Render) {
+        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        let bg_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(45, 45, 50)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+
+        let mut x_offset = self.x;
+        for (i, menu) in self.menus.iter().enumerate() {
+            let menu_width = Self::menu_width(&menu.label);
+            let is_open = self.open_menu_index == Some(i);
+            let is_hovered = self.hovered_menu_index == Some(i);
+
+            let menu_rect = Rectangle::new(x_offset as i32, self.y as i32, menu_width as i32, self.height as i32);
+            let menu_color = if is_open || is_hovered {
+                Color::rgb(70, 70, 80)
+            } else {
+                Color::rgb(45, 45, 50)
+            };
+            let menu_draw_attr = DrawAttr {
+                stroke_attr: None,
+                fill_attr: Some(FillAttr {
+                    color_style: ColorStyle::Color(menu_color),
+                }),
+                clip_mask: None,
+                transform: None,
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
+
+            let text = Text::new((x_offset + 10.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, menu.label.clone())
+                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(220, 220, 220))));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+
+            x_offset += menu_width;
+        }
+
+        let bottom_line = Rectangle::new(self.x as i32, (self.y + self.height - 1.0) as i32, self.width as i32, 1);
+        let bottom_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr {
+                color_style: ColorStyle::Color(Color::rgb(80, 80, 90)),
+            }),
+            clip_mask: None,
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, bottom_draw_attr)));
+    }
+}
+
+impl Clickable for MenuBar {
+    fn on_click(&mut self) {}
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
 impl Widget for MenuBar {
@@ -335,4 +517,8 @@ impl Widget for MenuBar {
 
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
 }

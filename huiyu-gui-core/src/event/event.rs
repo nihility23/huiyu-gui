@@ -131,6 +131,8 @@ pub enum EventType {
     Time,
     /// 播放结束事件（Audio/Video 播放到末尾时触发）
     Ended,
+    /// 滚动事件（ScrollView 滚动偏移变化时触发，携带新的 scroll_offset）
+    Scroll,
 }
 
 impl EventType {
@@ -158,6 +160,7 @@ impl EventType {
             "validate" => Some(EventType::Validate),
             "time" => Some(EventType::Time),
             "ended" => Some(EventType::Ended),
+            "scroll" => Some(EventType::Scroll),
             _ => None,
         }
     }

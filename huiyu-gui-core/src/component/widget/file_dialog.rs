@@ -61,6 +61,38 @@ pub enum FileDialogResult {
     Cancel,
 }
 
+/// 调起**操作系统原生**文件选择对话框（非应用内自绘浮层）。
+///
+/// 依 `mode` 打开「选择文件 / 选择目录 / 保存文件」三种原生面板，`filters`
+/// 为 `(显示名, [扩展名...])` 列表（扩展名不带点，如 `("图片", &["png","jpg"])`）。
+/// 返回用户选中的绝对路径；用户取消时返回 `None`。
+///
+/// 采用 `rfd::AsyncFileDialog`：它在独立线程内运行原生对话框的事件循环并以 oneshot
+/// 回传结果，`.await` 期间会挂起当前异步任务而不阻塞 tokio 工作线程，也不占用 UI 线程，
+/// 因此可安全地在视图回调（`async fn`）中直接调用。
+pub async fn open_native(
+    mode: &FileDialogMode,
+    title: &str,
+    filters: &[(&str, &[&str])],
+) -> Option<String> {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if !title.is_empty() {
+        dialog = dialog.set_title(title);
+    }
+    for (name, exts) in filters {
+        if !exts.is_empty() {
+            dialog = dialog.add_filter(*name, exts);
+        }
+    }
+    let handle = match mode {
+        FileDialogMode::Open => dialog.pick_file().await,
+        FileDialogMode::Directory => dialog.pick_folder().await,
+        FileDialogMode::Save => dialog.save_file().await,
+    };
+    handle.map(|h| h.path().display().to_string())
+}
+
+
 impl FileDialog {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {

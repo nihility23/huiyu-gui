@@ -5,7 +5,7 @@
 动物选择对话框（AnimalDialog）是一个模态对话框组件，供用户从预定义动物列表中选择一项。它继承 Dialog 的遮罩 + 标题栏 + 按钮布局范式：列表项以图标字符、名称、描述三行展示，选中项以半透明蓝色高亮，底部提供 Cancel / OK 两个操作按钮，确认后通过 `AnimalDialogResult::Ok(index)` 返回选中索引。
 
 ::: warning 注意
-AnimalDialog **不是 DSL 组件**，无法在 `.ui` 文件中声明，只能通过 Rust API 构建与驱动。它是一个演示性的专用对话框实现，业务上通常用 [MessageDialog](message_dialog.md) 或 [Picker](picker.md) 替代。
+AnimalDialog **不是 DSL 组件**，无法在 `.ui` 文件中声明，只能通过 Rust API 构建与驱动。它是一个演示性的专用对话框实现，业务上通常用 [MessageDialog](message_dialog.md) 或 [Select](select.md) 替代。
 :::
 
 ## 代码演示
@@ -88,4 +88,4 @@ dlg.render(render);
 
 - [Dialog 对话框](dialog.md)
 - [MessageDialog 消息框](message_dialog.md)
-- [Picker 选择器](picker.md)
+- [Select 选择器](select.md)

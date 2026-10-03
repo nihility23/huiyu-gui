@@ -78,4 +78,3 @@ if let Some(btn) = bar.buttons.iter_mut().find(|b| b.id == 3) {
 
 - [Button 按钮](button.md)
 - [Menu 菜单栏](menu_bar.md)
-- [StatusBar 状态栏](status_bar.md)
