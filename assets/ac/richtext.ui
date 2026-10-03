@@ -1,0 +1,65 @@
+# 富文本编辑器示例（RichEditor）
+# 从启动中心卡片进入的独立演示页：一个带**多行分组自绘工具栏**（仿 wangEditor：正文(标题)/字号/字体下拉 · 加粗/斜体/下划线/删除线 · 字色/底色 · 无序/有序列表 · 左中右/两端对齐 · 链接/图片/表格下拉插入可编辑表格/代码/引用 · 撤销/重做）的富文本编辑区。
+# 根为 Window，经 launcher 的 navigate_to_view_in_place 在当前窗口内原地进入。
+# 编辑/样式/图片/链接逻辑见 component/widget/rich_text.rs（RichEditor）；示例回调见 view/richtext.rs（RichTextDemo）。
+Window {
+    title: "Huiyu GUI - 富文本编辑器"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：返回 + 标题 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "back_to_launcher" }
+            Label { text: "RichEditor · 富文本编辑器" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 富文本编辑区（工具栏在组件内自绘） =====
+        # name 供 WidgetFactory::richtext_insert_image / richtext_get_plain 按名命中；
+        # @image 由图片按钮触发（交 View 调原生选择器），@change 在失焦且内容变化时携带纯文本派发。
+        RichEditor {
+            id: editor
+            name: editor
+            width: match_parent
+            height: 0
+            weight: 1
+            rows: 12
+            font-size: 15px
+            placeholder: "开始输入，选中文字后点上方工具栏设置样式；Ctrl+B/I/U 加粗/斜体/下划线，Ctrl+K 插入链接，Ctrl+Z/Y 撤销/重做…"
+            background-color: #ffffff
+            color: #1f2329
+            @image: "on_pick_image"
+            @change: "on_content_change"
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部状态栏：字数统计（{{content_len}} 绑定） =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: {{status_label}} font-size: 14px color: #606266 width: wrap_content height: wrap_content }
+        }
+    }
+}
