@@ -367,12 +367,42 @@ fn parse_stsd_avc(data: &[u8], stsd: &BoxHdr) -> Option<(Vec<u8>, u32, u32)> {
     e.skip(16); // pre_defined + reserved
     let w = e.u16().ok()? as u32;
     let h = e.u16().ok()? as u32;
-    // 后续 hres/vres/reserved/frame_count/compressorname/depth/transform... 到 entry 尾，
-    // 其中可能含 avcC 等子盒。在 entry 内容区里递归找 avcC 直接子盒。
-    let avcc_box = find_child(data, &entry, "avcC")?;
+    // 关键：VisualSampleEntry 的定长头共 76 字节（SampleEntry 6+2=8，视频专有段
+    // 2+2+12+2+2+4+4+4+32+2+2=68），其后才是 avcC/pasp/colr 等真正的子盒。
+    // 若从 entry.body 直接按盒子遍历，会把定长头前 4 个 0 字节当成 size=0（框到文件尾）、
+    // 随后 4 字节当成 type，导致永远找不到 avcC、误报“未找到 H.264 视频轨”。
+    // 故子盒搜索窗口必须从 entry.body + 76 起。
+    const VISUAL_ENTRY_HDR: usize = 76;
+    let child_start = entry.body + VISUAL_ENTRY_HDR;
+    if child_start >= entry.end {
+        return None;
+    }
+    let child_region = BoxHdr { kind: *b"avcC", body: child_start, end: entry.end };
+    let avcc_box = match find_child(data, &child_region, "avcC") {
+        Some(b) => b,
+        // 兜底：个别编码器/畸形盒子布局不定长头长度有出入，退化为在子盒区间内按
+        // fourcc 字节扫描定位 avcC（its 位置即四字符码起始，盒体在其后）。
+        None => {
+            let pos = find_fourcc(data, child_start, entry.end, b"avcC")?;
+            read_box(data, pos - 4)?.0
+        }
+    };
     let avcc = data[avcc_box.body..avcc_box.end].to_vec();
     Some((avcc, w, h))
 }
+
+/// 在 `data[from..to]` 内查找 fourcc `tag` 首次出现的位置（返回其起始下标）。
+fn find_fourcc(data: &[u8], from: usize, to: usize, tag: &[u8; 4]) -> Option<usize> {
+    let to = to.min(data.len());
+    if from + 4 > to {
+        return None;
+    }
+    data[from..to]
+        .windows(4)
+        .position(|w| w == tag)
+        .map(|p| from + p)
+}
+
 
 /// 解析 stsz：返回每个 sample 的字节大小
 fn parse_stsz(data: &[u8], stsz: &BoxHdr) -> Option<Vec<u32>> {

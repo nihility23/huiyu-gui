@@ -4626,7 +4626,6 @@ impl WidgetRegistry {
     }
 
     /// 按 `pub_name` 命中一个 RichEditor 并执行回调，随后标脏宿主 widget 触发重绘。
-    /// 先扫主注册表（Window 根直放的 RichEditor），未命中再穿透插槽 ScrollView 内部缓存。
     /// 采用「先收集指针、锁外回调」避免同时持有多把 widget 锁及 `self` 的双重借用。
     /// 返回是否命中并回调。
     pub fn with_richtext_by_name<F>(&mut self, name: &str, mut f: F) -> bool
@@ -4719,6 +4718,56 @@ impl WidgetRegistry {
             }
         }
         None
+    }
+
+    /// 收集主注册表中**全部** Video 的 id（片段外的顶层 Video 直放主注册表时用）
+    pub fn find_all_video_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some() {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Video 并逐个执行回调
+    /// （如加载并播放文件、暂停/继续）。用于 update_region 片段创建的 Video——它们位于
+    /// 插槽 ScrollView 内部缓存，不进主注册表；先收集后锁外回调，回调后标脏各自宿主 ScrollView。
+    /// 返回命中并回调的 Video 数量。
+    pub fn with_all_inner_videos_mut<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::video::Video),
+    {
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_video = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_video {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, video_ptr) in found {
+            if let Ok(mut w) = video_ptr.lock() {
+                if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                    f(video);
+                    count += 1;
+                }
+            }
+            self.mark_dirty(scroll_id);
+        }
+        count
     }
 
     /// 显示 Dialog（注册 Overlay）

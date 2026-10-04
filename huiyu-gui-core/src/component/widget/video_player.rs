@@ -535,17 +535,23 @@ fn advance(pb: &mut Playback, shared: &Arc<Mutex<VideoShared>>) {
     }
 
     let clk = pb.clock_secs();
-    let mut presented = false;
+    // 逐出所有到期帧，但只对最后一帧做 YUV→RGBA 转换与呈现：落后于时钟（解码跟不上
+    // 实时）时，中间到期帧本就不会被 UI 渲染线程看到，跳过其昂贵的逐像素色彩转换可显著
+    // 降低 CPU 占用、缓解卡顿。呈现位置仍取最后到期帧的时间戳，进度/事件语义不变。
+    let mut due: Option<(f64, Arc<Frame>)> = None;
     while let Some(&(pts, _)) = pb.reorder.front() {
         let t = (pts - pb.base_pts) as f64 / pb.timescale as f64;
         if t <= clk || (pb.finished && pb.reorder.len() <= 1) {
             let (_, frame) = pb.reorder.pop_front().unwrap();
-            present_frame(shared, &frame);
-            pb.last_present_secs = t.max(0.0);
-            presented = true;
+            due = Some((t, frame));
         } else {
             break;
         }
+    }
+    let presented = due.is_some();
+    if let Some((t, frame)) = &due {
+        present_frame(shared, frame);
+        pb.last_present_secs = t.max(0.0);
     }
     if presented {
         let mut s = shared.lock().unwrap();

@@ -27,7 +27,7 @@ pub enum ImageFit {
     FitHeight,
     /// 按宽等比例缩放，宽度填满显示区域，高度按比例计算
     FitWidth,
-    /// 使用图像原始尺寸，居中显示
+    /// 使用图像原始尺寸（不缩放），居中显示；超出显示区域的部分裁剪掉
     None,
     /// 按原始比例缩放，取较短边填满，等比缩放（与Contain相同）
     ScaleDown,
@@ -288,8 +288,9 @@ impl Widget for Image {
             // 计算绘制区域
             let (dx, dy, dw, dh) = self.calc_draw_rect(decoded.width as f32, decoded.height as f32);
 
-            // Cover/FitWidth/FitHeight 可能超出显示区域，需要裁剪
-            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight);
+            // Cover/FitWidth/FitHeight 等比放大后可能超出显示区域；None 按原尺寸居中，
+            // 原图大于显示区域时同样会溢出——均需裁剪到控件矩形，超出部分不绘制。
+            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight | ImageFit::None);
             if need_clip {
                 render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
             }

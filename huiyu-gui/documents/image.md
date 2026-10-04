@@ -37,6 +37,7 @@ Image {
 Image { src: "assets/a.jpg" fit: contain }
 Image { src: "assets/a.jpg" fit: cover }
 Image { src: "assets/a.jpg" fit: fit-width }
+Image { src: "assets/a.jpg" fit: none }   # 原尺寸居中，超出容器部分裁剪
 ```
 
 ## Image Attributes
@@ -59,7 +60,7 @@ Image { src: "assets/a.jpg" fit: fit-width }
 | fit-width | 按宽度适配 |
 | fit-height | 按高度适配 |
 | scale-down | 在 contain 与原图尺寸之间取较小者 |
-| none | 原始尺寸显示，不缩放 |
+| none | 原始尺寸显示，不缩放，居中；超出显示区域的部分裁剪掉 |
 
 ## 相关组件
 

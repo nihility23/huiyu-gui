@@ -621,6 +621,70 @@ impl WidgetFactory {
         count
     }
 
+    /// 让视图中的 Video 加载并播放指定路径的视频文件（穿透主注册表与插槽 ScrollView 内部缓存）。
+    /// 对每个命中的 Video 依次 `set_attr("src", path)` 载入源、`set_attr("play", "")` 开始播放。
+    /// 返回实际命中并驱动的 Video 数量（片段未加载/无 Video 时为 0）。
+    pub fn video_load_and_play(path: &str) -> usize {
+        use crate::component::widget::video::Video;
+        use crate::component::widget::widget_trait::Widget;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut count = 0usize;
+        // 1. 主注册表路径
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            for vid in reg.find_all_video_ids() {
+                if let Some(widget_ptr) = reg.get(vid) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(video) = w.as_any_mut().downcast_mut::<Video>() {
+                            video.set_attr("src", path);
+                            video.set_attr("play", "");
+                            count += 1;
+                        }
+                    }
+                    reg.mark_dirty(vid);
+                }
+            }
+        }
+        // 2. 内部缓存路径（update_region 片段创建的 Video 位于插槽 ScrollView 内部）
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            count += reg.with_all_inner_videos_mut(&mut |video: &mut Video| {
+                video.set_attr("src", path);
+                video.set_attr("play", "");
+            });
+        }
+        count
+    }
+
+    /// 向视图中的全部 Video 发送播放控制命令（`"play"`/`"pause"`/`"stop"`）。返回命中数量。
+    pub fn video_command(cmd: &str) -> usize {
+        use crate::component::widget::video::Video;
+        use crate::component::widget::widget_trait::Widget;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut count = 0usize;
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            for vid in reg.find_all_video_ids() {
+                if let Some(widget_ptr) = reg.get(vid) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(video) = w.as_any_mut().downcast_mut::<Video>() {
+                            video.set_attr(cmd, "");
+                            count += 1;
+                        }
+                    }
+                    reg.mark_dirty(vid);
+                }
+            }
+            count += reg.with_all_inner_videos_mut(&mut |video: &mut Video| {
+                video.set_attr(cmd, "");
+            });
+        }
+        count
+    }
+
     /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
     /// 例如侧边 List 的 @click 回调中调用 `set_stacked_page_by_ui_name(&self.ui_name, index)`。
     pub fn set_stacked_page_by_ui_name(_ui_name: &str, index: usize) {
