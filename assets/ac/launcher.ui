@@ -151,19 +151,6 @@ Window {
                         }
                     }
 
-                    # 卡片：心电图查看器（12 导联 ECG 示例）
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 10px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
-                        BoxLayout { width: 44px height: 44px background-color: #fde2ef border-radius: 10px h-align: center v-align: center
-                            Label { text: "心" font-size: 20px font-weight: bold color: #e0518b width: wrap_content height: wrap_content } }
-                        Label { text: "心电图查看器" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "12 导联波形 · 诊断项与测量参数" font-size: 12px color: #909399 width: match_parent height: wrap_content }
-                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #e0518b border-width: 0 border-radius: 6px :hover { background-color: #e87aa9; } @click: "goto_ecg" }
-                        }
-                    }
-
                     # 占位：补齐四列布局（右侧留空）
                     VLayout { width: 0 height: match_parent weight: 1 space: 0 }
                 }
