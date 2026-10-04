@@ -1,12 +1,15 @@
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
+use crate::operation::clickable::Clickable;
+use std::sync::Arc;
 
 pub enum UploadStatus {
     Idle,
@@ -31,6 +34,14 @@ pub struct UploadComponent {
     pub max_file_size: u64,
     pub allowed_extensions: Vec<String>,
     pub error_message: Option<String>,
+    /// 选中图片的缩略图（已预乘 alpha 的 RGBA），None 时渲染 "+" 占位图标。
+    image_data: Option<Arc<Vec<u8>>>,
+    /// 缩略图宽度（像素）
+    image_w: u32,
+    /// 缩略图高度（像素）
+    image_h: u32,
+    /// 已选图片的绝对路径
+    image_path: Option<String>,
 }
 
 impl UploadComponent {
@@ -47,6 +58,10 @@ impl UploadComponent {
             max_file_size: 10_000_000,
             allowed_extensions: Vec::new(),
             error_message: None,
+            image_data: None,
+            image_w: 0,
+            image_h: 0,
+            image_path: None,
         }
     }
 
@@ -75,6 +90,10 @@ impl UploadComponent {
         self.status = UploadStatus::Idle;
         self.upload_progress = 0.0;
         self.error_message = None;
+        self.image_data = None;
+        self.image_w = 0;
+        self.image_h = 0;
+        self.image_path = None;
     }
 
     pub fn start_upload(&mut self) {
@@ -99,73 +118,152 @@ impl UploadComponent {
     pub fn cancel(&mut self) {
         self.status = UploadStatus::Canceled;
     }
+
+    /// 已选图片的路径（供外部查询）。
+    pub fn image_path(&self) -> Option<&str> {
+        self.image_path.as_deref()
+    }
+
+    /// 载入指定图片文件，等比缩放为不超过控件区域的缩略图并预乘 alpha 缓存。
+    /// 解码失败时保持原状态不变。
+    pub fn set_image_from_path(&mut self, path: &str) {
+        match image::open(path) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (iw, ih) = (rgba.width(), rgba.height());
+                if iw == 0 || ih == 0 {
+                    return;
+                }
+                // 目标区域留 8px 内边距；不放大原图（min(1.0)）
+                let avail_w = (self.width - 16.0).max(1.0);
+                let avail_h = (self.height - 16.0).max(1.0);
+                let scale = (avail_w / iw as f32).min(avail_h / ih as f32).min(1.0);
+                let tw = ((iw as f32 * scale).round().max(1.0)) as u32;
+                let th = ((ih as f32 * scale).round().max(1.0)) as u32;
+                let resized = if tw != iw || th != ih {
+                    image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Triangle)
+                } else {
+                    rgba
+                };
+                // RGBA → 预乘 alpha，渲染后端据此跳过每帧整幅转换
+                let mut buf = resized.into_raw();
+                for chunk in buf.chunks_mut(4) {
+                    let a = chunk[3] as u32;
+                    if a != 255 {
+                        chunk[0] = ((chunk[0] as u32 * a + 127) / 255) as u8;
+                        chunk[1] = ((chunk[1] as u32 * a + 127) / 255) as u8;
+                        chunk[2] = ((chunk[2] as u32 * a + 127) / 255) as u8;
+                    }
+                }
+                self.image_data = Some(Arc::new(buf));
+                self.image_w = tw;
+                self.image_h = th;
+                self.image_path = Some(path.to_string());
+                self.uploaded_files = vec![path.to_string()];
+                self.status = UploadStatus::Success;
+                self.error_message = None;
+                tracing::debug!("[Upload] 载入缩略图 '{}' -> {}x{}", path, tw, th);
+            }
+            Err(e) => {
+                tracing::warn!("[Upload] 图片解码失败 '{}': {}", path, e);
+                self.error_message = Some(format!("无法打开图片: {}", path));
+            }
+        }
+    }
+
+    /// 调起操作系统原生图片选择器；选中图片则载入缩略图。
+    /// 采用 `rfd::FileDialog`（同步模态）：在点击回调线程内弹出原生面板，
+    /// 返回后即把选中的图片设为缩略图，无需经视图层回调中转，使组件自包含。
+    fn open_image_picker(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("选择图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+            .pick_file();
+        if let Some(p) = picked {
+            self.set_image_from_path(&p.display().to_string());
+        }
+    }
 }
 
 impl UploadComponent {
     pub fn render(&self, render: &mut dyn Render) {
-        let bg_color = if self.is_dragging {
-            Color::rgb(70, 100, 150)
-        } else if self.is_hovered {
+        let bg_color = if self.is_hovered || self.is_dragging {
             Color::rgb(60, 60, 70)
         } else {
             Color::rgb(50, 50, 55)
         };
 
+        // 背景
         let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        let border_color = if self.is_focused {
-            Color::rgb(100, 150, 250)
-        } else if self.is_dragging {
+        // 边框：已选图用主色强调（表示可再次点击更换），未选为中性色
+        let border_color = if self.image_data.is_some() {
             Color::rgb(100, 150, 250)
         } else {
-            Color::rgb(80, 80, 90)
+            Color::rgb(120, 130, 150)
         };
-
         let border_width = 2.0;
-        let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
+        let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
         let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_attr.clone())));
         let bottom = Rectangle::new(self.x as i32, (self.y + self.height - border_width) as i32, self.width as i32, border_width as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_attr.clone())));
         let left = Rectangle::new(self.x as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_attr.clone())));
         let right = Rectangle::new((self.x + self.width - border_width) as i32, self.y as i32, border_width as i32, self.height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_attr)));
 
-        let center_text = match self.status {
-            UploadStatus::Idle => "Drop files here or click to upload",
-            UploadStatus::Uploading => "Uploading...",
-            UploadStatus::Success => "Upload complete!",
-            UploadStatus::Error => "Upload failed",
-            UploadStatus::Canceled => "Upload canceled",
+        // 已选择图片：居中绘制缩略图（像素已预乘，后端直接 blit）
+        if let Some(ref data) = self.image_data {
+            let dw = self.image_w as f32;
+            let dh = self.image_h as f32;
+            let dx = self.x + (self.width - dw) / 2.0;
+            let dy = self.y + (self.height - dh) / 2.0;
+            let img = ImageData::new_premultiplied(Arc::clone(data), self.image_w, self.image_h, dx, dy, dw, dh);
+            render.draw_shape(Shape::Image(img));
+            return;
+        }
+
+        // 未选择：绘制居中的 "+" 图标 + 提示文字
+        let icon_color = if self.is_hovered || self.is_dragging {
+            Color::rgb(150, 170, 220)
+        } else {
+            Color::rgb(120, 130, 150)
         };
-        let text_obj = Text::new((self.x + 20.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, center_text.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))));
-        render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_draw_attr)));
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
+        let cx = self.x + self.width / 2.0;
+        let cy = self.y + self.height / 2.0 - 8.0;
+        let arm = 22.0f32;
+        let thick = 4.0f32;
+        let hbar = Rectangle::new((cx - arm) as i32, (cy - thick / 2.0) as i32, (arm * 2.0) as i32, thick as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(hbar, attr.clone())));
+        let vbar = Rectangle::new((cx - thick / 2.0) as i32, (cy - arm) as i32, thick as i32, (arm * 2.0) as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(vbar, attr)));
 
-        if matches!(self.status, UploadStatus::Uploading) {
-            let progress_width = (self.width - 40.0) * (self.upload_progress / 100.0);
-            let progress_rect = Rectangle::new((self.x + 20.0) as i32, (self.y + self.height - 30.0) as i32, progress_width as i32, 10);
-            let progress_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(100, 150, 250))));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(progress_rect, progress_draw_attr)));
+        let text_obj = Text::new((cx - 42.0) as i32, (self.y + self.height - 22.0) as i32, "点击选择图片".to_string())
+            .with_font(Font::new("Microsoft YaHei".to_string(), 13.0));
+        let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(170, 170, 180))));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_attr)));
+    }
+}
 
-            let progress_text = format!("{:.0}%", self.upload_progress);
-            let progress_text_obj = Text::new((self.x + self.width / 2.0 - 15.0) as i32, (self.y + self.height - 45.0) as i32, progress_text)
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-            let progress_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(180, 180, 180))));
-            render.draw_shape(Shape::Text(ShapeAttr(progress_text_obj, progress_text_draw_attr)));
+impl Clickable for UploadComponent {
+    /// 点击整个上传区域：命中即调起原生图片选择器；选中图片后本地载入缩略图，
+    /// 返回 true 让宿主（顶层 registry / ScrollView 内容分发）标脏重绘，图标随即变为缩略图。
+    fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
+            self.open_image_picker();
+            return true;
         }
+        false
+    }
 
-        if let Some(error) = &self.error_message {
-            let error_text_obj = Text::new((self.x + 20.0) as i32, (self.y + self.height - 15.0) as i32, error.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-            let error_text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(250, 100, 100))));
-            render.draw_shape(Shape::Text(ShapeAttr(error_text_obj, error_text_draw_attr)));
-        }
+    fn handle_mouse_release(&mut self) {}
+
+    fn is_pressed(&self) -> bool {
+        false
     }
 }
 

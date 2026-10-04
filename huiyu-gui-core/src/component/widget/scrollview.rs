@@ -760,7 +760,9 @@ impl ScrollView {
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
-            "MenuBar" | "ToolBar"
+            "MenuBar" | "ToolBar" |
+            // Upload：点击整个上传区域调起原生图片选择器（组件自包含，无需 @click 回调）
+            "Upload"
         )
     }
 
@@ -1383,6 +1385,16 @@ impl ScrollView {
                                     .with_value(h),
                             );
                         }
+                        return Some(String::new());
+                    }
+                }
+                // 内部 Upload：点击上传区域，组件自包含地调起原生图片选择器并载入缩略图；
+                // 标脏该子组件使增量渲染刷新其画面（+ 图标 → 缩略图）。
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    use crate::operation::clickable::Clickable;
+                    if upload.handle_mouse_click(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
+                        self.needs_full_redraw.set(true);
                         return Some(String::new());
                     }
                 }

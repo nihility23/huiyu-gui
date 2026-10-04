@@ -181,7 +181,10 @@ impl Widget for Video {
             if let Some(ref frame) = guard.frame {
                 let (dx, dy, dw, dh) =
                     self.calc_draw_rect(frame.width as f32, frame.height as f32);
-                let img = ImageData::new(
+                // 视频帧由 yuv420_to_rgba 生成，alpha 恒为 255，预乘值与原值完全相同，
+                // 故可直接标记为已预乘，让后端跳过每帧对整幅画面（可达数 MB）的
+                // RGBA→预乘逐像素转换，降低播放时的渲染开销。
+                let img = ImageData::new_premultiplied(
                     Arc::clone(&frame.rgba),
                     frame.width,
                     frame.height,

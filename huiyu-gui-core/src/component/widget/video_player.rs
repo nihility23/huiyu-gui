@@ -752,3 +752,105 @@ fn clamp255(x: i32) -> u8 {
         x as u8
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 诊断用：解封装 + 解码 assets/video/oceans.mp4，把若干帧转 RGBA 存为 PNG，
+    /// 用于隔离「花屏」究竟来自 rust_h264 解码 / 我们的取帧-转换链路 / 还是渲染层。
+    /// 运行：cargo test -p huiyu-gui-core dump_oceans -- --nocapture
+    #[test]
+    #[ignore]
+    fn dump_oceans_frames() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ws = manifest.parent().unwrap();
+        let input = ws.join("assets/video/oceans.mp4");
+        let out_dir = ws.join("target/video_dump");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let data = std::fs::read(&input).expect("read oceans.mp4");
+        let track = mp4_demux::demux(&data).expect("demux");
+        let cfg = nal::parse_avcc_config(&track.avcc).expect("avcC");
+        let ls = cfg.length_size;
+        println!(
+            "samples={} timescale={} length_size={} has_audio={}",
+            track.samples.len(),
+            track.timescale,
+            ls,
+            track.has_audio
+        );
+
+        let mut dec = Decoder::new();
+        for n in cfg.sps_nals.iter().chain(cfg.pps_nals.iter()) {
+            let _ = dec.decode_nal(n);
+        }
+
+        // 复刻 feed_one 的取帧逻辑（pending_pts FIFO + 一帧滞后）
+        let mut pending: VecDeque<i64> = VecDeque::new();
+        let mut frames: Vec<(i64, Frame)> = Vec::new();
+        for s in &track.samples {
+            let start = s.offset as usize;
+            let end = start + s.size as usize;
+            if end > data.len() {
+                println!("WARN sample out of range: {}..{} > {}", start, end, data.len());
+                continue;
+            }
+            let nals = nal::parse_avcc(&data[start..end], ls);
+            pending.push_back(s.pts);
+            for n in &nals {
+                match dec.decode_nal(n) {
+                    Ok(Some(f)) => {
+                        if let Some(pts) = pending.pop_front() {
+                            frames.push((pts, f));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => println!("decode error @pts={}: {:?}", s.pts, e),
+                }
+            }
+        }
+        if let Some(f) = dec.flush() {
+            if let Some(pts) = pending.pop_front() {
+                frames.push((pts, f));
+            }
+        }
+        frames.sort_by_key(|(p, _)| *p);
+        println!("decoded frames={}", frames.len());
+
+        let want = [0usize, 1, 30, 60, 150];
+        for &idx in &want {
+            if idx >= frames.len() {
+                continue;
+            }
+            let (pts, fr) = &frames[idx];
+            let rgba = yuv420_to_rgba(fr);
+            let expected = (fr.width * fr.height * 4) as usize;
+            let img = image::RgbaImage::from_raw(fr.width, fr.height, rgba.clone());
+            let path = out_dir.join(format!("frame_{:04}.png", idx));
+            match img {
+                Some(im) => {
+                    im.save(&path).unwrap();
+                    println!(
+                        "frame {} pts={} {}x{} rgba_len={} expect={} -> {}",
+                        idx,
+                        pts,
+                        fr.width,
+                        fr.height,
+                        rgba.len(),
+                        expected,
+                        path.display()
+                    );
+                }
+                None => println!(
+                    "frame {} from_raw FAILED {}x{} len={} expect={}",
+                    idx,
+                    fr.width,
+                    fr.height,
+                    rgba.len(),
+                    expected
+                ),
+            }
+        }
+    }
+}

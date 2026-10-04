@@ -1942,6 +1942,14 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
                         }
+                        // Upload（顶层）：点击上传区域自包含调起原生图片选择器并载入缩略图，标脏重绘。
+                        if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                            use crate::operation::clickable::Clickable;
+                            if upload.handle_mouse_click(x, y) {
+                                self.dirty_widgets.insert(*id);
+                                self.needs_full_render = true;
+                            }
+                        }
                         if let Some(link) = w.as_any_mut().downcast_mut::<crate::component::widget::link::Link>() {
                             if link.handle_click(x, y) {
                                 self.dirty_widgets.insert(*id);
