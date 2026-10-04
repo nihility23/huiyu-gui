@@ -119,7 +119,7 @@ Window {
                     }
                 }
 
-                # 行 2（1 卡片 + 3 占位，保持四列对齐）
+                # 行 2（2 卡片 + 2 占位，保持四列对齐）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -152,7 +152,8 @@ Window {
                     }
 
                     # 占位：补齐四列布局（右侧留空）
-                    VLayout { width: 0 height: match_parent weight: 1 space: 0 }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 10px }
+                    VLayout { width: 0 height: match_parent weight: 1 space: 10px }
                 }
             }
         }
