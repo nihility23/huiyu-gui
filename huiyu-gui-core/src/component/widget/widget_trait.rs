@@ -2282,6 +2282,20 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // Canvas 测幅值：measure_mode 下按下开始框选，登记拖拽目标
+                    if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                        if canvas.measure_mode {
+                            canvas.begin_selection(x, y);
+                            self.dragging_widget_id = Some(*id);
+                            self.dirty_widgets.insert(*id);
+                            self.needs_full_render = true;
+                        } else if canvas.ruler_mode && canvas.ruler_begin_drag(x) {
+                            // Canvas 平行尺：按下选中最近卡尺线或整体平移，登记拖拽目标
+                            self.dragging_widget_id = Some(*id);
+                            self.dirty_widgets.insert(*id);
+                            self.needs_full_render = true;
+                        }
+                    }
                 }
             }
         }
@@ -2408,6 +2422,20 @@ impl WidgetRegistry {
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                     if badge.handle_content_mouse_release() {
                         self.dirty_widgets.insert(*id);
+                    }
+                }
+                // Canvas 测幅值：抬起结束框选，派发 @click 携带选区矩形 "x0,y0,x1,y1"
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    if let Some((x0, y0, x1, y1)) = canvas.finish_selection() {
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                        events.push(Event::new(EventType::Click, *id).with_value(format!("{},{},{},{}", x0, y0, x1, y1)));
+                    }
+                    // Canvas 平行尺：抬起结束卡尺线拖拽（标注在 render 内实时自绘，无需回传 View）
+                    if canvas.ruler_drag != 0 {
+                        canvas.ruler_end_drag();
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
                     }
                 }
             }
@@ -2543,6 +2571,21 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Input, tid).with_value(val));
                                 }
                             }
+                        }
+                    }
+                    // Canvas 测幅值：拖拽更新框选当前点
+                    if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                        if canvas.is_selecting {
+                            any_dragging = true;
+                            canvas.update_selection(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                            self.needs_full_render = true;
+                        } else if canvas.ruler_mode && canvas.ruler_drag != 0 {
+                            // Canvas 平行尺：拖拽移动卡尺线
+                            any_dragging = true;
+                            canvas.ruler_drag_move(x);
+                            self.dirty_widgets.insert(drag_id);
+                            self.needs_full_render = true;
                         }
                     }
                 }
@@ -4728,6 +4771,71 @@ impl WidgetRegistry {
         None
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调，随后标脏宿主 widget 触发重绘。
+    /// 供 View 命令式初始化/刷新树状态（expand_all、set_checked_synced 等）。
+    /// 先查主注册表，未命中再穿透插槽 ScrollView 内部缓存。返回是否命中。
+    pub fn with_tree_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tree::Tree),
+    {
+        // 1. 主注册表路径：先收集指针、锁外回调，避免同时持有多把 widget 锁
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+                    if tree.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    f(tree);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 内部缓存路径（update_region 片段中的 Tree 位于插槽 ScrollView 内部）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::tree::Tree>()
+                                .map(|tree| tree.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    f(tree);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 收集主注册表中**全部** Video 的 id（片段外的顶层 Video 直放主注册表时用）
     pub fn find_all_video_ids(&self) -> Vec<u64> {
         let mut ids = Vec::new();
@@ -6519,6 +6627,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             let mut tree = crate::component::widget::tree::Tree::new(
                 layout.x, layout.y, layout.width, layout.height
             );
+
+            // 字符串 id：供 WidgetFactory::with_tree_by_id 命令式定位（初始化展开/勾选等）
+            if let Some(id) = get_attr_string(component, "id") {
+                tree.id = id;
+            }
 
             if let Some(row_height) = get_attr_float(component, "row-height") {
                 tree.row_height = row_height;

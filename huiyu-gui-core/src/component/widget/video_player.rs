@@ -853,4 +853,65 @@ mod tests {
             }
         }
     }
+
+    /// 决定性对照实验：**完全绕过本项目集成层**（不经 mp4_demux 取样、不用 sample offset/size、
+    /// 不维护 pending_pts FIFO），仅按 rust_h264 官方示例的用法把一段**纯 Annex-B H.264  elementary 流**
+    /// （由 ffmpeg `-bsf:v h264_mp4toannexb` 从 oceans.mp4 无损抽取）逐 NAL 喂给 Decoder，
+    /// 按解码顺序收集输出帧并 dump PNG。
+    ///
+    /// 若同样出现 P 帧宏块花屏 → 铁证「花屏源自 rust_h264 解码器本身」，我们的集成被排除；
+    /// 若画面干净 → 说明问题在我们的 demux/取帧链路，需回查集成。
+    ///
+    /// 前置：先执行
+    ///   ffmpeg -y -i assets/video/oceans.mp4 -c:v copy -bsf:v h264_mp4toannexb -an target/video_dump/oceans.h264
+    /// 运行：cargo test -p huiyu-gui-core dump_annexb -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn dump_annexb_rusth264() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ws = manifest.parent().unwrap();
+        let input = ws.join("target/video_dump/oceans.h264");
+        let out_dir = ws.join("target/video_dump");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let bs = std::fs::read(&input).expect("read oceans.h264 (先跑 ffmpeg 抽取 Annex-B)");
+        let nals = nal::parse_annex_b(&bs);
+        println!("annexb nals={} bytes={}", nals.len(), bs.len());
+
+        let mut dec = Decoder::new();
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut err = 0usize;
+        for n in &nals {
+            match dec.decode_nal(n) {
+                Ok(Some(f)) => frames.push(f),
+                Ok(None) => {}
+                Err(e) => {
+                    err += 1;
+                    if err <= 5 {
+                        println!("decode error: {:?}", e);
+                    }
+                }
+            }
+        }
+        if let Some(f) = dec.flush() {
+            frames.push(f);
+        }
+        println!("decoded frames={} errors={}", frames.len(), err);
+        for (i, fr) in frames.iter().take(3).enumerate().chain(frames.iter().enumerate().skip(58).take(4)) {
+            println!("frame {}: {}x{} y_len={} expect={}", i, fr.width, fr.height, fr.y.len(), (fr.width * fr.height) as usize);
+        }
+
+        for &idx in &[0usize, 1, 30, 60, 150] {
+            if idx >= frames.len() {
+                continue;
+            }
+            let fr = &frames[idx];
+            let rgba = yuv420_to_rgba(fr);
+            let path = out_dir.join(format!("annexb_frame_{:04}.png", idx));
+            if let Some(im) = image::RgbaImage::from_raw(fr.width, fr.height, rgba) {
+                im.save(&path).unwrap();
+                println!("dumped {} ({}x{})", path.display(), fr.width, fr.height);
+            }
+        }
+    }
 }

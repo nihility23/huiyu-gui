@@ -635,6 +635,9 @@ pub struct TreeClickInfo {
 /// 仿照 List 实现，支持数据绑定、模板布局、展开/折叠、滚动、选择，
 /// 点击回调返回 (key, ItemValue) 而非索引。
 pub struct Tree {
+    /// DSL 中的字符串标识（`id: xxx`），供 WidgetFactory::with_tree_by_id 命令式定位实例
+    /// （与 Canvas/Surface 的 id 字段同构）
+    pub id: String,
     /// 树控件的 x 坐标位置
     pub x: f32,
     /// 树控件的 y 坐标位置
@@ -696,6 +699,7 @@ pub struct Tree {
 impl Tree {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
+            id: String::new(),
             x, y, width, height,
             roots: Vec::new(),
             row_height: 30.0,
@@ -881,6 +885,13 @@ impl Tree {
         if let Some(node) = self.find_node_by_path_mut(path) {
             node.checked = checked;
         }
+    }
+
+    /// 设置勾选状态并同步祖先节点的 checked/indeterminate
+    /// （供 View 侧初始化勾选状态使用；纯 set_checked 不会刷新父节点半选样式）
+    pub fn set_checked_synced(&mut self, path: &[usize], checked: bool) {
+        self.set_checked(path, checked);
+        Self::propagate_up(&mut self.roots, path);
     }
 
     /// 向上传播复选框状态：从被点击节点的父节点开始，逐级更新 checked/indeterminate

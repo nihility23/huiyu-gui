@@ -8,6 +8,11 @@
 //! - 创建 Application 实例并设置起始视图
 //! - 启动应用程序主循环
 
+// Windows GUI 子系统：双击 exe 时不弹控制台黑窗口。
+// 日志仍写 stdout——调试时在终端用重定向捕获（如 `exe *> app.log`），
+// 直接双击运行则静默丢弃，不影响 GUI 显示。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod view;
 
 use huiyu_gui_core::app::app::Application;

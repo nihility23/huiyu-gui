@@ -574,6 +574,24 @@ impl WidgetFactory {
         Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（如 expand_all / set_checked_synced），
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    /// 供 View 在数据绑定同步完成后命令式初始化/刷新树状态。
+    pub fn with_tree_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tree::Tree),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_tree_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
     pub fn richtext_get_plain(name: &str) -> Option<String> {
         let registry = VIEW_REGISTRY.read().unwrap();
