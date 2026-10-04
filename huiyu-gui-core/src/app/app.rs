@@ -946,11 +946,21 @@ impl Application {
 
         WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
-        let windows_read = windows.read().await;
-        if let Some(window) = windows_read.get(&window_id) {
-            let mut win = window.lock().unwrap();
-            win.draw();
+        {
+            let windows_read = windows.read().await;
+            if let Some(window) = windows_read.get(&window_id) {
+                let mut win = window.lock().unwrap();
+                win.draw();
+            }
         }
+
+        // resize 走的是全量重建 + win.draw()，绕过了 render_dirty_window，因而不会触发
+        // on_dirty_update → View::on_update。依赖「on_update 里检测画布尺寸变化再重绘」契约的
+        // 自渲染组件（Canvas/Chart/Surface 等，如 ECG 画布）会因 build_widgets_for_view_sync 清空
+        // 重建后 shapes 一直空白，直到下次交互把某组件标脏才被动复原。这里在全量 draw 后主动补一次
+        // on_dirty_update，让视图按新尺寸走 on_update → repaint；on_update 内部比对 painted_w/h，
+        // 仅在尺寸真正变化时重绘，无额外开销、无重绘循环。
+        WidgetFactory::on_dirty_update(view_id).await;
     }
 
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
@@ -1628,12 +1638,19 @@ impl ApplicationHandler<UserEvent> for Application {
                             tracing::debug!("Rebuilding widgets with new layout");
                             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
                             
-                            let windows = self.windows.read().await;
-                            if let Some(window) = windows.get(&wid) {
-                                let mut win = window.lock().unwrap();
-                                win.draw();
-                                tracing::debug!("Window redrawn with new scale factor");
+                            {
+                                let windows = self.windows.read().await;
+                                if let Some(window) = windows.get(&wid) {
+                                    let mut win = window.lock().unwrap();
+                                    win.draw();
+                                    tracing::debug!("Window redrawn with new scale factor");
+                                }
                             }
+
+                            // 与 Resized 路径同理：DPI 变化后的全量重建 + win.draw() 绕过了
+                            // render_dirty_window，不会触发 on_update。补一次 on_dirty_update，让依赖
+                            // 「检测尺寸变化再重绘」契约的自渲染组件（Canvas/Chart/Surface 等）按新尺寸 repaint。
+                            WidgetFactory::on_dirty_update(view_id).await;
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
                         }
