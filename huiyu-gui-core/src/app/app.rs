@@ -602,7 +602,15 @@ impl Application {
                         )
                     };
 
-                    if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render {
+                    // frame_reusable 取自渲染器：标记 pixmap 是否仍完整保留上一帧已呈现画面。
+                    // 增量分支只重绘脏控件并沿用其余像素，其前提是画面可复用；首帧、clear、
+                    // resize 后 can_reuse_frame() 为 false，此时只能走全量分支重建完整帧。
+                    let frame_reusable = {
+                        let win = window.lock().unwrap();
+                        win.render.can_reuse_frame()
+                    };
+
+                    if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render && frame_reusable {
                         // tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
                         return;
                     }
@@ -610,7 +618,7 @@ impl Application {
                     tracing::debug!("[RENDER_DEBUG] render_dirty_window: no_dirty={}, no_overlay_dirty={}, overlay_just_changed={}, overlay_just_removed={}, needs_full_render={}, has_overlay={}",
                         no_dirty, no_overlay_dirty, overlay_just_changed, overlay_just_removed, needs_full_render, has_overlay);
 
-                    if needs_full_render {
+                    if needs_full_render || !frame_reusable {
                         // 需要全量渲染
                         let t0 = std::time::Instant::now();
                         let mut win = window.lock().unwrap();
@@ -664,6 +672,13 @@ impl Application {
                         // Overlay 新增 → 渲染脏组件 + flush到pixmap + 保存背景 + 渲染 overlay
                         // flush_shapes 确保脏组件已渲染到 pixmap，save_background 保存的是正确状态
                         let mut win = window.lock().unwrap();
+                        // Overlay 重注册（如多选 Select 切换选项后刷新高亮）时，画布上还留着
+                        // 上一帧的旧面板像素。必须先恢复干净的基础层背景再渲染，否则
+                        // save_background 会把面板像素存进背景，收起后 restore_background
+                        // 导致旧面板残影永远留在画面上（点击外部“关不掉”）。
+                        if win.render.has_saved_background() {
+                            win.render.restore_background();
+                        }
                         let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());

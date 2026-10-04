@@ -535,17 +535,23 @@ fn advance(pb: &mut Playback, shared: &Arc<Mutex<VideoShared>>) {
     }
 
     let clk = pb.clock_secs();
-    let mut presented = false;
+    // 逐出所有到期帧，但只对最后一帧做 YUV→RGBA 转换与呈现：落后于时钟（解码跟不上
+    // 实时）时，中间到期帧本就不会被 UI 渲染线程看到，跳过其昂贵的逐像素色彩转换可显著
+    // 降低 CPU 占用、缓解卡顿。呈现位置仍取最后到期帧的时间戳，进度/事件语义不变。
+    let mut due: Option<(f64, Arc<Frame>)> = None;
     while let Some(&(pts, _)) = pb.reorder.front() {
         let t = (pts - pb.base_pts) as f64 / pb.timescale as f64;
         if t <= clk || (pb.finished && pb.reorder.len() <= 1) {
             let (_, frame) = pb.reorder.pop_front().unwrap();
-            present_frame(shared, &frame);
-            pb.last_present_secs = t.max(0.0);
-            presented = true;
+            due = Some((t, frame));
         } else {
             break;
         }
+    }
+    let presented = due.is_some();
+    if let Some((t, frame)) = &due {
+        present_frame(shared, frame);
+        pb.last_present_secs = t.max(0.0);
     }
     if presented {
         let mut s = shared.lock().unwrap();
@@ -744,5 +750,168 @@ fn clamp255(x: i32) -> u8 {
         255
     } else {
         x as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 诊断用：解封装 + 解码 assets/video/oceans.mp4，把若干帧转 RGBA 存为 PNG，
+    /// 用于隔离「花屏」究竟来自 rust_h264 解码 / 我们的取帧-转换链路 / 还是渲染层。
+    /// 运行：cargo test -p huiyu-gui-core dump_oceans -- --nocapture
+    #[test]
+    #[ignore]
+    fn dump_oceans_frames() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ws = manifest.parent().unwrap();
+        let input = ws.join("assets/video/oceans.mp4");
+        let out_dir = ws.join("target/video_dump");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let data = std::fs::read(&input).expect("read oceans.mp4");
+        let track = mp4_demux::demux(&data).expect("demux");
+        let cfg = nal::parse_avcc_config(&track.avcc).expect("avcC");
+        let ls = cfg.length_size;
+        println!(
+            "samples={} timescale={} length_size={} has_audio={}",
+            track.samples.len(),
+            track.timescale,
+            ls,
+            track.has_audio
+        );
+
+        let mut dec = Decoder::new();
+        for n in cfg.sps_nals.iter().chain(cfg.pps_nals.iter()) {
+            let _ = dec.decode_nal(n);
+        }
+
+        // 复刻 feed_one 的取帧逻辑（pending_pts FIFO + 一帧滞后）
+        let mut pending: VecDeque<i64> = VecDeque::new();
+        let mut frames: Vec<(i64, Frame)> = Vec::new();
+        for s in &track.samples {
+            let start = s.offset as usize;
+            let end = start + s.size as usize;
+            if end > data.len() {
+                println!("WARN sample out of range: {}..{} > {}", start, end, data.len());
+                continue;
+            }
+            let nals = nal::parse_avcc(&data[start..end], ls);
+            pending.push_back(s.pts);
+            for n in &nals {
+                match dec.decode_nal(n) {
+                    Ok(Some(f)) => {
+                        if let Some(pts) = pending.pop_front() {
+                            frames.push((pts, f));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => println!("decode error @pts={}: {:?}", s.pts, e),
+                }
+            }
+        }
+        if let Some(f) = dec.flush() {
+            if let Some(pts) = pending.pop_front() {
+                frames.push((pts, f));
+            }
+        }
+        frames.sort_by_key(|(p, _)| *p);
+        println!("decoded frames={}", frames.len());
+
+        let want = [0usize, 1, 30, 60, 150];
+        for &idx in &want {
+            if idx >= frames.len() {
+                continue;
+            }
+            let (pts, fr) = &frames[idx];
+            let rgba = yuv420_to_rgba(fr);
+            let expected = (fr.width * fr.height * 4) as usize;
+            let img = image::RgbaImage::from_raw(fr.width, fr.height, rgba.clone());
+            let path = out_dir.join(format!("frame_{:04}.png", idx));
+            match img {
+                Some(im) => {
+                    im.save(&path).unwrap();
+                    println!(
+                        "frame {} pts={} {}x{} rgba_len={} expect={} -> {}",
+                        idx,
+                        pts,
+                        fr.width,
+                        fr.height,
+                        rgba.len(),
+                        expected,
+                        path.display()
+                    );
+                }
+                None => println!(
+                    "frame {} from_raw FAILED {}x{} len={} expect={}",
+                    idx,
+                    fr.width,
+                    fr.height,
+                    rgba.len(),
+                    expected
+                ),
+            }
+        }
+    }
+
+    /// 决定性对照实验：**完全绕过本项目集成层**（不经 mp4_demux 取样、不用 sample offset/size、
+    /// 不维护 pending_pts FIFO），仅按 rust_h264 官方示例的用法把一段**纯 Annex-B H.264  elementary 流**
+    /// （由 ffmpeg `-bsf:v h264_mp4toannexb` 从 oceans.mp4 无损抽取）逐 NAL 喂给 Decoder，
+    /// 按解码顺序收集输出帧并 dump PNG。
+    ///
+    /// 若同样出现 P 帧宏块花屏 → 铁证「花屏源自 rust_h264 解码器本身」，我们的集成被排除；
+    /// 若画面干净 → 说明问题在我们的 demux/取帧链路，需回查集成。
+    ///
+    /// 前置：先执行
+    ///   ffmpeg -y -i assets/video/oceans.mp4 -c:v copy -bsf:v h264_mp4toannexb -an target/video_dump/oceans.h264
+    /// 运行：cargo test -p huiyu-gui-core dump_annexb -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn dump_annexb_rusth264() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ws = manifest.parent().unwrap();
+        let input = ws.join("target/video_dump/oceans.h264");
+        let out_dir = ws.join("target/video_dump");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let bs = std::fs::read(&input).expect("read oceans.h264 (先跑 ffmpeg 抽取 Annex-B)");
+        let nals = nal::parse_annex_b(&bs);
+        println!("annexb nals={} bytes={}", nals.len(), bs.len());
+
+        let mut dec = Decoder::new();
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut err = 0usize;
+        for n in &nals {
+            match dec.decode_nal(n) {
+                Ok(Some(f)) => frames.push(f),
+                Ok(None) => {}
+                Err(e) => {
+                    err += 1;
+                    if err <= 5 {
+                        println!("decode error: {:?}", e);
+                    }
+                }
+            }
+        }
+        if let Some(f) = dec.flush() {
+            frames.push(f);
+        }
+        println!("decoded frames={} errors={}", frames.len(), err);
+        for (i, fr) in frames.iter().take(3).enumerate().chain(frames.iter().enumerate().skip(58).take(4)) {
+            println!("frame {}: {}x{} y_len={} expect={}", i, fr.width, fr.height, fr.y.len(), (fr.width * fr.height) as usize);
+        }
+
+        for &idx in &[0usize, 1, 30, 60, 150] {
+            if idx >= frames.len() {
+                continue;
+            }
+            let fr = &frames[idx];
+            let rgba = yuv420_to_rgba(fr);
+            let path = out_dir.join(format!("annexb_frame_{:04}.png", idx));
+            if let Some(im) = image::RgbaImage::from_raw(fr.width, fr.height, rgba) {
+                im.save(&path).unwrap();
+                println!("dumped {} ({}x{})", path.display(), fr.width, fr.height);
+            }
+        }
     }
 }

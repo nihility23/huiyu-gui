@@ -176,6 +176,8 @@ pub struct AllComponents {
     pub surface_dirty: bool,
     /// Audio 状态显示
     pub audio_status: String,
+    /// Video 状态显示（`{{video_status}}` 绑定）
+    pub video_status: String,
     /// FrameAnimation 帧计数
     pub frame_count: u64,
     /// FileDialog 原生文件选择结果（`{{file_status}}` 绑定）
@@ -277,6 +279,7 @@ impl AllComponents {
         self.canvas_dirty = false;
         self.surface_dirty = false;
         self.audio_status = "就绪".to_string();
+        self.video_status = "尚未选择视频".to_string();
         self.frame_count = 0;
         self.file_status = "尚未选择文件".to_string();
         self.chrome_status = "未触发".to_string();
@@ -527,6 +530,49 @@ impl AllComponents {
     async fn audio_pause(&mut self) {
         self.audio_status = "已暂停".to_string();
         debug!("[AllComponents] Audio pause triggered");
+    }
+
+    /// Video「选择视频文件」：调起操作系统原生文件选择器选取本地视频，选中后让片段内的
+    /// Video 组件加载并自动播放（经 [`WidgetFactory::video_load_and_play`] 穿透插槽 ScrollView
+    /// 内部缓存命中 update_region 片段创建的 Video）。
+    #[callback]
+    async fn video_pick_play(&mut self) {
+        use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
+        let picked = open_native(
+            &FileDialogMode::Open,
+            "选择视频文件",
+            &[("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..])][..],
+        )
+        .await;
+        match picked {
+            Some(path) => {
+                let hit = WidgetFactory::video_load_and_play(&path);
+                self.video_status = if hit > 0 {
+                    format!("正在播放: {path}")
+                } else {
+                    "未找到 Video 组件（请先切到本页）".to_string()
+                };
+                debug!("[AllComponents] Video pick+play '{}' -> hit={}", path, hit);
+            }
+            None => {
+                debug!("[AllComponents] Video pick cancelled");
+            }
+        }
+        Application::get_instance().request_redraw();
+    }
+    #[callback]
+    async fn video_pause(&mut self) {
+        WidgetFactory::video_command("pause");
+        self.video_status = "已暂停".to_string();
+        debug!("[AllComponents] Video pause triggered");
+        Application::get_instance().request_redraw();
+    }
+    #[callback]
+    async fn video_resume(&mut self) {
+        WidgetFactory::video_command("play");
+        self.video_status = "播放中".to_string();
+        debug!("[AllComponents] Video resume triggered");
+        Application::get_instance().request_redraw();
     }
 
     // ===== 帧动画 =====

@@ -574,6 +574,24 @@ impl WidgetFactory {
         Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（如 expand_all / set_checked_synced），
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    /// 供 View 在数据绑定同步完成后命令式初始化/刷新树状态。
+    pub fn with_tree_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tree::Tree),
+    {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_tree_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
     pub fn richtext_get_plain(name: &str) -> Option<String> {
         let registry = VIEW_REGISTRY.read().unwrap();
@@ -617,6 +635,70 @@ impl WidgetFactory {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
             count += reg.with_all_inner_surfaces_mut(&mut f);
+        }
+        count
+    }
+
+    /// 让视图中的 Video 加载并播放指定路径的视频文件（穿透主注册表与插槽 ScrollView 内部缓存）。
+    /// 对每个命中的 Video 依次 `set_attr("src", path)` 载入源、`set_attr("play", "")` 开始播放。
+    /// 返回实际命中并驱动的 Video 数量（片段未加载/无 Video 时为 0）。
+    pub fn video_load_and_play(path: &str) -> usize {
+        use crate::component::widget::video::Video;
+        use crate::component::widget::widget_trait::Widget;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut count = 0usize;
+        // 1. 主注册表路径
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            for vid in reg.find_all_video_ids() {
+                if let Some(widget_ptr) = reg.get(vid) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(video) = w.as_any_mut().downcast_mut::<Video>() {
+                            video.set_attr("src", path);
+                            video.set_attr("play", "");
+                            count += 1;
+                        }
+                    }
+                    reg.mark_dirty(vid);
+                }
+            }
+        }
+        // 2. 内部缓存路径（update_region 片段创建的 Video 位于插槽 ScrollView 内部）
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            count += reg.with_all_inner_videos_mut(&mut |video: &mut Video| {
+                video.set_attr("src", path);
+                video.set_attr("play", "");
+            });
+        }
+        count
+    }
+
+    /// 向视图中的全部 Video 发送播放控制命令（`"play"`/`"pause"`/`"stop"`）。返回命中数量。
+    pub fn video_command(cmd: &str) -> usize {
+        use crate::component::widget::video::Video;
+        use crate::component::widget::widget_trait::Widget;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let mut count = 0usize;
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            for vid in reg.find_all_video_ids() {
+                if let Some(widget_ptr) = reg.get(vid) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(video) = w.as_any_mut().downcast_mut::<Video>() {
+                            video.set_attr(cmd, "");
+                            count += 1;
+                        }
+                    }
+                    reg.mark_dirty(vid);
+                }
+            }
+            count += reg.with_all_inner_videos_mut(&mut |video: &mut Video| {
+                video.set_attr(cmd, "");
+            });
         }
         count
     }

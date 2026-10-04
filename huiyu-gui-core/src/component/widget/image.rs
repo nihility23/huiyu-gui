@@ -27,7 +27,7 @@ pub enum ImageFit {
     FitHeight,
     /// 按宽等比例缩放，宽度填满显示区域，高度按比例计算
     FitWidth,
-    /// 使用图像原始尺寸，居中显示
+    /// 使用图像原始尺寸（不缩放），居中显示；超出显示区域的部分裁剪掉
     None,
     /// 按原始比例缩放，取较短边填满，等比缩放（与Contain相同）
     ScaleDown,
@@ -273,6 +273,68 @@ impl Image {
         *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
         Some(data)
     }
+
+    /// 为 `fit: none` 构造"仅控件可视子矩形"的预乘位图（1:1 逻辑像素，居中）。
+    ///
+    /// 原图按原尺寸居中于控件，超出部分裁剪。直接绘制整张原图会让后端每帧拷贝/重建
+    /// 数兆像素的 Pixmap（滚动卡顿主因）。这里只提取与控件矩形相交的那一小块源像素，
+    /// 目标尺寸即该子矩形的逻辑尺寸，缓冲区极小。返回 None 表示二者不相交（无需绘制）。
+    fn build_none_crop(&self, decoded: &DecodedImage) -> Option<ImageData> {
+        let iw = decoded.width;
+        let ih = decoded.height;
+        // 原尺寸居中后的绘制矩形（逻辑像素，fit:none 下 1 源像素 = 1 逻辑像素）
+        let dx = self.x + (self.width - iw as f32) / 2.0;
+        let dy = self.y + (self.height - ih as f32) / 2.0;
+        // 控件可视矩形与图像绘制矩形求交
+        let ix0 = dx.max(self.x);
+        let iy0 = dy.max(self.y);
+        let ix1 = (dx + iw as f32).min(self.x + self.width);
+        let iy1 = (dy + ih as f32).min(self.y + self.height);
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return None;
+        }
+        // 交集映射回源像素坐标（1:1）
+        let sx0 = ((ix0 - dx).floor().max(0.0) as u32).min(iw);
+        let sy0 = ((iy0 - dy).floor().max(0.0) as u32).min(ih);
+        let sx1 = ((ix1 - dx).ceil().max(0.0) as u32).min(iw);
+        let sy1 = ((iy1 - dy).ceil().max(0.0) as u32).min(ih);
+        let cw = sx1.saturating_sub(sx0);
+        let ch = sy1.saturating_sub(sy0);
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+        let src = &decoded.data;
+        let stride = iw as usize;
+        let mut buf = vec![0u8; (cw as usize * ch as usize) * 4];
+        for row in 0..ch as usize {
+            let s = ((sy0 as usize + row) * stride + sx0 as usize) * 4;
+            let d = row * cw as usize * 4;
+            let end = (s + cw as usize * 4).min(src.len());
+            if s >= end {
+                break;
+            }
+            buf[d..d + (end - s)].copy_from_slice(&src[s..end]);
+        }
+        // 预乘 alpha（后端对已预乘数据跳过自身转换）
+        for chunk in buf.chunks_mut(4) {
+            let a = chunk[3] as u32;
+            chunk[0] = ((chunk[0] as u32 * a + 127) / 255) as u8;
+            chunk[1] = ((chunk[1] as u32 * a + 127) / 255) as u8;
+            chunk[2] = ((chunk[2] as u32 * a + 127) / 255) as u8;
+        }
+        // 目标位置取整到源像素边界，避免亚像素抖动
+        let tx = dx + sx0 as f32;
+        let ty = dy + sy0 as f32;
+        Some(ImageData::new_premultiplied(
+            Arc::new(buf),
+            cw,
+            ch,
+            tx,
+            ty,
+            cw as f32,
+            ch as f32,
+        ))
+    }
 }
 
 impl Widget for Image {
@@ -285,11 +347,24 @@ impl Widget for Image {
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
         if let Some(ref decoded) = self.decoded {
+            // fit: none 特殊路径——原尺寸居中、超出裁剪。若把整张原图（可能数兆像素）
+            // 交给渲染后端，draw_image_shape 每帧都会 `pixels.to_vec()` 整块拷贝并重建
+            // Pixmap，滚动时逐帧放大为严重卡顿（且 DPI>1 时还会被 Lanczos 放大）。
+            // 这里只裁剪出与控件矩形相交的那一小块源像素，按 1:1 逻辑尺寸预乘后绘制，
+            // 缓冲区仅可视区大小，开销与其余缩略图同量级。
+            if self.fit == ImageFit::None {
+                if let Some(img) = self.build_none_crop(decoded) {
+                    render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+                    render.draw_shape(Shape::Image(img));
+                    render.pop_clip();
+                }
+            } else {
             // 计算绘制区域
             let (dx, dy, dw, dh) = self.calc_draw_rect(decoded.width as f32, decoded.height as f32);
 
-            // Cover/FitWidth/FitHeight 可能超出显示区域，需要裁剪
-            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight);
+            // Cover/FitWidth/FitHeight 等比放大后可能超出显示区域；None 按原尺寸居中，
+            // 原图大于显示区域时同样会溢出——均需裁剪到控件矩形，超出部分不绘制。
+            let need_clip = matches!(self.fit, ImageFit::Cover | ImageFit::FitWidth | ImageFit::FitHeight | ImageFit::None);
             if need_clip {
                 render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
             }
@@ -317,6 +392,7 @@ impl Widget for Image {
 
             if need_clip {
                 render.pop_clip();
+            }
             }
         } else if self.load_error {
             // 加载失败：显示错误提示

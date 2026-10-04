@@ -307,6 +307,14 @@ impl Widget for FormItem {
             "error" => self.error = if value.is_empty() { None } else { Some(value.to_string()) },
             "prop" => self.prop = value.to_string(),
             "required" => self.required = value.parse::<bool>().unwrap_or(!value.is_empty()),
+            // ScrollView 内容模板不经过 propagate_form_attrs，Form 级 label-width/label-position
+            // 需在构建后由此处显式下发，使标签绘制区与字段布局区取同一有效值、保持对齐。
+            "label-width" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.label_width = v;
+                }
+            }
+            "label-position" => self.label_position = LabelPosition::from_str(value),
             _ => {}
         }
     }

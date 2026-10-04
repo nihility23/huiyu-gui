@@ -13,8 +13,17 @@ VLayout {
         Button { text: "播放" width: 90px height: 36px background-color: #67c23a color: #ffffff @click: "audio_play" }
         Button { text: "暂停" width: 90px height: 36px @click: "audio_pause" }
     }
-    Label { text: "{{audio_status}}" font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: {{audio_status}} font-size: 13px color: #909399 width: match_parent height: 24px }
     Label { text: "Video 视频（画面渲染区域，无控制条）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Button { text: "选择视频文件" width: 130px height: 36px background-color: #409eff color: #ffffff @click: "video_pick_play" }
+        Button { text: "暂停" width: 90px height: 36px @click: "video_pause" }
+        Button { text: "继续" width: 90px height: 36px @click: "video_resume" }
+    }
+    Label { text: {{video_status}} font-size: 13px color: #909399 width: match_parent height: 24px }
     Video {
         width: 480px
         height: 270px
@@ -22,5 +31,5 @@ VLayout {
         fit: contain
         background-color: #000000
     }
-    Label { text: "提示：无媒体文件时显示黑色背景区域，不报错" font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: "提示：点击「选择视频文件」选取本地 MP4(H.264)/H.264 裸流后自动播放；无文件时显示黑色背景" font-size: 13px color: #909399 width: match_parent height: 24px }
 }

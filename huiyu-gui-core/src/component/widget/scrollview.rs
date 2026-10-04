@@ -302,12 +302,12 @@ impl ScrollView {
             .cloned()
             .collect();
         // 动画子集缓存：抽出 Loading / 不确定态 Progress / Carousel / SpriteAnimation /
-        // PropertyAnimation / FrameAnimation，供每帧 tick_animations 驱动（Carousel 自动播放、
-        // 精灵逐帧、属性动画位移、帧动画 @triggered 冒泡）。携带 component_id 供帧动画事件源。
+        // PropertyAnimation / FrameAnimation / Video，供每帧 tick_animations 驱动（Carousel 自动播放、
+        // 精灵逐帧、属性动画位移、帧动画 @triggered 冒泡、视频读取最新帧重绘）。携带 component_id 供帧动画事件源。
         let anim: Vec<(WidgetPtr, u64)> = cached.iter()
             .filter(|c| {
                 if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation"
-                    || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" {
+                    || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" || c.tag == "Video" {
                     return true;
                 }
                 if c.tag == "Progress" {
@@ -508,6 +508,52 @@ impl ScrollView {
                     x, y, width, height,
                 });
             }
+        } else if template.tag == "Form" {
+            // Form：本身无 widget（透明容器），纵向堆叠其 FormItem 行；每个 FormItem 生成
+            // 自身 widget（渲染标签/必填星号/错误提示）并把字段子控件排到 label 右侧/下方的内容区。
+            // 主布局引擎能正确处理，但 ScrollView 内容模板走此内部布局，若不特判则 Form 会落入
+            // 叶子分支（create_widget 返回 None）导致整个表单及其子控件被丢弃（表现为表单页空白）。
+            let (pl, pt, pr, _pb) = self.get_container_padding(template);
+            let content_x = x + pl;
+            let content_w = (width - pl - pr).max(0.0);
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let n = template.children.len();
+            let mut child_y = y + pt;
+            for (i, child) in template.children.iter().enumerate() {
+                if child.tag == "FormItem" {
+                    let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
+                    if let Some(w) = self.create_single_widget(child, content_x, child_y, content_w, row_h) {
+                        // 继承 Form 的 label-width / label-position（未经 propagate_form_attrs）
+                        if let Ok(mut fl) = w.lock() {
+                            let lw = self.get_attr_px(child, "label-width")
+                                .or_else(|| self.get_attr_px(template, "label-width"))
+                                .unwrap_or(80.0);
+                            fl.set_attr("label-width", &lw.to_string());
+                            if let Some(lp) = self.get_attr_str(child, "label-position")
+                                .or_else(|| self.get_attr_str(template, "label-position"))
+                            {
+                                fl.set_attr("label-position", &lp);
+                            }
+                        }
+                        widgets.push(CachedWidget {
+                            template_id: child.id,
+                            tag: child.tag.clone(),
+                            widget: w,
+                            click_handler: None,
+                            binding_name: None,
+                            x: content_x, y: child_y, width: content_w, height: row_h,
+                        });
+                    }
+                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                        widgets.extend(self.collect_all_widgets(field, fx, fy, fw, fh));
+                    }
+                    child_y += row_h + if i + 1 < n { space } else { 0.0 };
+                } else {
+                    let ch = self.compute_natural_height(child, content_w);
+                    widgets.extend(self.collect_all_widgets(child, content_x, child_y, content_w, ch));
+                    child_y += ch + if i + 1 < n { space } else { 0.0 };
+                }
+            }
         } else {
             // 叶子组件：创建并缓存
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
@@ -629,6 +675,28 @@ impl ScrollView {
             for (cx, cy, cw, ch, child) in child_positions {
                 self.collect_layout_positions(child, cx, cy, cw, ch, positions);
             }
+        } else if template.tag == "Form" {
+            // 与 collect_all_widgets 同源：Form 透明，逐 FormItem 行落位，字段子控件排入内容区。
+            let (pl, pt, pr, _pb) = self.get_container_padding(template);
+            let content_x = x + pl;
+            let content_w = (width - pl - pr).max(0.0);
+            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
+            let n = template.children.len();
+            let mut child_y = y + pt;
+            for (i, child) in template.children.iter().enumerate() {
+                if child.tag == "FormItem" {
+                    let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
+                    positions.push((content_x, child_y, content_w, row_h, child.id));
+                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                        self.collect_layout_positions(field, fx, fy, fw, fh, positions);
+                    }
+                    child_y += row_h + if i + 1 < n { space } else { 0.0 };
+                } else {
+                    let ch = self.compute_natural_height(child, content_w);
+                    self.collect_layout_positions(child, content_x, child_y, content_w, ch, positions);
+                    child_y += ch + if i + 1 < n { space } else { 0.0 };
+                }
+            }
         } else {
             // 叶子组件
             positions.push((x, y, width, height, template.id));
@@ -692,7 +760,9 @@ impl ScrollView {
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
-            "MenuBar" | "ToolBar"
+            "MenuBar" | "ToolBar" |
+            // Upload：点击整个上传区域调起原生图片选择器（组件自包含，无需 @click 回调）
+            "Upload"
         )
     }
 
@@ -1315,6 +1385,16 @@ impl ScrollView {
                                     .with_value(h),
                             );
                         }
+                        return Some(String::new());
+                    }
+                }
+                // 内部 Upload：点击上传区域，组件自包含地调起原生图片选择器并载入缩略图；
+                // 标脏该子组件使增量渲染刷新其画面（+ 图标 → 缩略图）。
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    use crate::operation::clickable::Clickable;
+                    if upload.handle_mouse_click(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
+                        self.needs_full_redraw.set(true);
                         return Some(String::new());
                     }
                 }
@@ -2423,6 +2503,17 @@ impl ScrollView {
                     }
                     continue;
                 }
+                // Video：读取解码线程产出的最新帧，帧序号变化时登记脏区触发局部重绘。
+                // 无新帧时不标脏（仅保持轮询），避免暂停/结束态每帧空转重绘。
+                if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                    let info = video.tick();
+                    if info.frame_changed {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
                 if let Some(progress) = w.as_any_mut().downcast_mut::<crate::component::widget::progress::Progress>() {
                     if progress.indeterminate {
                         progress.tick();
@@ -2479,6 +2570,51 @@ impl ScrollView {
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
         matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+
+    /// 读取字符串属性（用于 label-position 等枚举型属性）。
+    fn get_attr_str(&self, component: &Component, key: &str) -> Option<String> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    /// 计算单个 FormItem 的行高与其字段子控件矩形。
+    ///
+    /// 与主布局 `locate::calculate_form_layout` 语义保持一致：`label-width` /
+    /// `label-position` 优先取 FormItem 自身，缺省继承父 Form，再缺省用默认值
+    /// （宽 80、位置 right）；字段下方固定预留 20px 错误提示带 + 6px 行内间距。
+    /// 返回 `(row_h, (field_x, field_y, field_w, field_h))`。
+    fn form_item_geom(&self, parent: &Component, item: &Component, x: f32, y: f32, avail_w: f32)
+        -> (f32, (f32, f32, f32, f32)) {
+        let lw = self.get_attr_px(item, "label-width")
+            .or_else(|| self.get_attr_px(parent, "label-width"))
+            .unwrap_or(80.0);
+        let label_position = self.get_attr_str(item, "label-position")
+            .or_else(|| self.get_attr_str(parent, "label-position"))
+            .unwrap_or_else(|| "right".to_string());
+        let top = label_position.eq_ignore_ascii_case("top");
+        let field = item.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog");
+        let field_h = field
+            .and_then(|f| self.get_attr_px(f, "height"))
+            .unwrap_or(34.0)
+            .max(28.0);
+        let label_h = if top { 26.0 } else { 0.0 };
+        let error_h = 20.0;
+        let auto_row_h = self.get_attr_px(item, "height").unwrap_or(0.0);
+        let row_h = if auto_row_h > 0.0 { auto_row_h } else { label_h + field_h + error_h + 6.0 };
+        // 字段宽度：match_parent 用内容区宽度，否则用声明宽度，均缺省回落内容区宽度
+        let content_w = if top { avail_w } else { (avail_w - lw).max(0.0) };
+        let field_w = field
+            .map(|f| if self.is_match_parent(f, "width") { content_w } else { self.get_attr_px(f, "width").unwrap_or(content_w) })
+            .unwrap_or(content_w);
+        let rect = if top {
+            (x, y + label_h, field_w, field_h)
+        } else {
+            (x + lw, y, field_w, field_h)
+        };
+        (row_h, rect)
     }
 
     /// 读取容器自身的内边距 (left, top, right, bottom)：支持 `padding-xxx` 单边
@@ -2562,6 +2698,34 @@ impl ScrollView {
                 let line_height = self.get_attr_px(c, "line-height").unwrap_or(1.4);
                 rows * font_size * line_height + 16.0 + 2.0
             }
+            "Form" => {
+                // Form：纵向堆叠其 FormItem（及任意非浮动子项），行间 space，含自身上下 padding。
+                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let inner_w = (width - pl - pr).max(0.0);
+                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
+                let n = c.children.len();
+                let mut total = pt + pb;
+                for (i, ch) in c.children.iter().enumerate() {
+                    if i + 1 < n {
+                        total += space;
+                    }
+                    total += self.compute_natural_height(ch, inner_w);
+                }
+                total
+            }
+            "FormItem" => {
+                // FormItem 行高：与 form_item_geom 同一算法（label 带 + 字段高 + 错误带 + 行内间距）。
+                // 此处无需父 Form 的 label-width（不影响高度），仅按 label-position 决定是否加标签带。
+                let field = c.children.iter().find(|ch| ch.tag != "Popup" && ch.tag != "Dialog");
+                let field_h = field
+                    .and_then(|f| self.get_attr_px(f, "height"))
+                    .unwrap_or(34.0)
+                    .max(28.0);
+                let label_position = self.get_attr_str(c, "label-position").unwrap_or_else(|| "right".to_string());
+                let label_h = if label_position.eq_ignore_ascii_case("top") { 26.0 } else { 0.0 };
+                label_h + field_h + 20.0 + 6.0
+            }
+
             "RichEditor" => {
                 // 富文本：额外计入工具栏带高度（34px）
                 let rows = self.get_attr_px(c, "rows").unwrap_or(3.0).max(1.0);

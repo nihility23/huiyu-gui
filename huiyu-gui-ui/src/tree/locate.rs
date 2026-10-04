@@ -509,7 +509,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     }
 
     if parent.tag == "FrameLayout" {
-        return calculate_frame_layout(parent, context, depth);
+        // FrameLayout 已并入 BoxLayout：二者同为堆叠/叠加布局，BoxLayout 现已支持
+        // 子组件级 h-align/v-align 覆盖，功能完全覆盖原 FrameLayout，故统一走 box 布局。
+        return calculate_box_layout(parent, context, depth);
     }
 
     if parent.tag == "List" {
@@ -988,8 +990,11 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     let available_width = context.parent_width - parent_padding.0 - parent_padding.2 - parent_borders.0 - parent_borders.2;
     let available_height = context.parent_height - parent_padding.1 - parent_padding.3 - parent_borders.1 - parent_borders.3;
     
-    let h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
-    let v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
+    // Container-level h-align/v-align act as the default alignment for all children.
+    // Each child may override them with its own h-align/v-align (frame-style per-child
+    // alignment), falling back to top-left when neither is specified.
+    let container_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
+    let container_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
     
     let mut results = Vec::new();
     let mut max_child_height = 0.0f32;
@@ -1043,6 +1048,10 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
 
         let (child_width, child_height) = child_sizes[i];
         let child_margins = get_margins(child);
+        
+        // Child's own h-align/v-align overrides the container default.
+        let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| container_h_align.clone());
+        let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| container_v_align.clone());
         
         let x = match h_align.to_lowercase().as_str() {
             "center" => start_x + (available_width - child_width - child_margins.0 - child_margins.2) / 2.0 + child_margins.0,
@@ -1176,82 +1185,6 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         0.0
     };
     (results, total_height)
-}
-
-// FrameLayout (stacking / overlay layout, like Android's FrameLayout):
-// all non-floating children are stacked into the SAME content area of the container,
-// each resolved to its own size. Children are emitted in .ui declaration order and the
-// later-declared child visually overlaps the earlier ones (single render pass => z-order
-// follows declaration order). A child may align itself within the frame via its own
-// h-align / v-align attributes; container-level h-align / v-align act as the default,
-// falling back to top-left.
-fn calculate_frame_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
-    let parent_borders = get_borders(parent);
-    let parent_padding = context.parent_padding;
-    let available_width = context.parent_width - parent_padding.0 - parent_padding.2 - parent_borders.0 - parent_borders.2;
-    let available_height = context.parent_height - parent_padding.1 - parent_padding.3 - parent_borders.1 - parent_borders.3;
-
-    let start_x = context.parent_x + parent_padding.0 + parent_borders.0;
-    let start_y = context.parent_y + parent_padding.1 + parent_borders.1;
-
-    let frame_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
-    let frame_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
-
-    let mut results = Vec::new();
-    let mut max_child_height = 0.0f32;
-
-    for (i, child) in parent.children.iter().enumerate() {
-        // Floating component: use its own x/y as absolute coordinates.
-        if is_floating_component(&child.tag) {
-            let fx = get_attr_as_float(child, "x", 0.0);
-            let fy = get_attr_as_float(child, "y", 0.0);
-            let fw = get_attr_as_float(child, "width", 200.0);
-            let fh = get_attr_as_float(child, "height", 150.0);
-            results.push(LayoutResult {
-                id: child.id,
-                name: child.tag.clone(),
-                x: fx,
-                y: fy,
-                width: fw,
-                height: fh,
-                children: Vec::new(),
-            });
-            continue;
-        }
-
-        let child_margins = get_margins(child);
-        let child_width = get_dimension(child, "width", available_width, available_height);
-        let child_height = get_dimension(child, "height", available_width, available_height);
-
-        // Child's own h-align/v-align overrides the container default.
-        let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| frame_h_align.clone());
-        let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| frame_v_align.clone());
-
-        let x = match h_align.to_lowercase().as_str() {
-            "center" => start_x + (available_width - child_width - child_margins.0 - child_margins.2) / 2.0 + child_margins.0,
-            "right" => start_x + available_width - child_width - child_margins.2,
-            _ => start_x + child_margins.0,
-        };
-        let y = match v_align.to_lowercase().as_str() {
-            "center" => start_y + (available_height - child_height - child_margins.1 - child_margins.3) / 2.0 + child_margins.1,
-            "bottom" => start_y + available_height - child_height - child_margins.3,
-            _ => start_y + child_margins.1,
-        };
-
-        let child_context = LayoutContext {
-            parent_x: x,
-            parent_y: y,
-            parent_width: child_width,
-            parent_height: child_height,
-            parent_padding: get_padding(child),
-        };
-
-        let child_result = locate_component(child, &child_context, i, depth);
-        max_child_height = max_child_height.max(child_height + child_margins.1 + child_margins.3);
-        results.push(child_result);
-    }
-
-    (results, max_child_height)
 }
 
 fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: usize) -> (Vec<LayoutResult>, f32) {

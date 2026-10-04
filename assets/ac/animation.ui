@@ -30,7 +30,8 @@ VLayout {
         loop: true
         auto-start: true
     }
-    Label { text: "FrameAnimation 帧动画（每帧驱动计数）: {{frame_count}}" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "FrameAnimation 帧动画（每帧驱动计数）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: {{frame_count}} font-size: 15px color: #606266 width: match_parent height: 26px }
     FrameAnimation {
         running: true
         @triggered: "on_frame_tick"

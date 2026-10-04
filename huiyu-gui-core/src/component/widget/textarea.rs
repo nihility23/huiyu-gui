@@ -1182,9 +1182,10 @@ impl Widget for TextArea {
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         use crate::component::widget::widget_trait::parse_color;
         match attr_name {
-            "text" => {
-                self.text = value.to_string();
-                self.cursor = value.chars().count();
+            // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
+            "text" | "value" => {
+                self.text = value.replace("\\n", "\n");
+                self.cursor = self.text.chars().count();
             }
             "placeholder" => self.placeholder = value.to_string(),
             "color" => {

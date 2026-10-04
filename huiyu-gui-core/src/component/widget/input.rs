@@ -891,7 +891,8 @@ impl Widget for Input {
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
-            "text" => {
+            // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
+            "text" | "value" => {
                 self.text = value.to_string();
                 self.cursor = value.chars().count();
             }
