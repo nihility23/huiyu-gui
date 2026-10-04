@@ -817,8 +817,8 @@ impl Application {
     ///
     /// 与 [`Application::request_redraw`]（全量：`render.clear()` 抹掉整帧后重建）相对，
     /// 本方法投递 `RenderDirtyRequest` 走 `render_dirty_window` 的增量分支——沿用上一帧像素、
-    /// 只重绘被 `mark_dirty` 标记的组件。适用于 Canvas 内容局部变化的场景
-    /// （配合 `Canvas::set_damage_rect`/`add_damage_rect` 把裁剪收窄到真正变化的子区域）。
+    /// 只重绘被 `mark_dirty` 标记的组件。适用于内容局部变化、仅需刷新被标脏组件的场景，
+    /// 相比全量重绘可省去未变化组件的重建开销。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_current_window_id() {
@@ -1018,7 +1018,7 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
                 }
             }
-            InnerEvent::MouseReleaseEvent(_, _mouse, _pos) => {
+            InnerEvent::MouseReleaseEvent(_, _mouse, pos) => {
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
@@ -1035,7 +1035,7 @@ impl Application {
                             let mut registry = widget_registry.lock().unwrap();
                             {
                                 let mut win = window.lock().unwrap();
-                                widget_events = registry.handle_mouse_release(win.render.as_mut());
+                                widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
                             }
                         }
                         

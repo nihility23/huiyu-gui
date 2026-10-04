@@ -16,10 +16,8 @@
 //! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排场景。
 //! 按钮文案与状态文本经 `{{}}` 属性绑定（回调后框架自动 `apply_attr_bindings` 推送）动态更新。
 //!
-//! 为何坚持全量重绘而非增量脏区：增量路径沿用上一帧像素、不清屏，本演示有两处会因此残影——
-//! ① 聚光灯移动若只标新旧镂空矩形，快速连点时上一帧尚未被异步渲染消费就被 `clear_damage_rects`
-//! 清空，旧镂空区永不再压暗（残留高亮）；② 底部状态 `Label` 无背景且 `Label::render` 只画字不清底，
-//! 文本长度相近时新旧字形同位叠印成乱码。全量重绘每次清屏重画，彻底规避这两类残影。
+//! 为何坚持全量重绘：底部状态 `Label` 无背景且 `Label::render` 只画字不清底，
+//! 增量路径沿用上一帧像素时新旧字形会同位叠印成乱码；[`Application::request_redraw`] 每次清屏重画可彻底规避。
 
 use tracing::debug;
 use huiyu_gui_core::app::app::Application;
@@ -121,8 +119,6 @@ impl EvenOddMask {
             if canvas.id == "mask_canvas" {
                 Self::paint(canvas, idx, mask);
                 painted = (canvas.width, canvas.height);
-                // 全量重绘：清空脏子矩形，令 Canvas::render 走整画布路径（不裁剪到子区域）。
-                canvas.clear_damage_rects();
             }
         });
         self.painted_w = painted.0;

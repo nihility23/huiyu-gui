@@ -2282,20 +2282,6 @@ impl WidgetRegistry {
                             }
                         }
                     }
-                    // Canvas 测幅值：measure_mode 下按下开始框选，登记拖拽目标
-                    if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
-                        if canvas.measure_mode {
-                            canvas.begin_selection(x, y);
-                            self.dragging_widget_id = Some(*id);
-                            self.dirty_widgets.insert(*id);
-                            self.needs_full_render = true;
-                        } else if canvas.ruler_mode && canvas.ruler_begin_drag(x) {
-                            // Canvas 平行尺：按下选中最近卡尺线或整体平移，登记拖拽目标
-                            self.dragging_widget_id = Some(*id);
-                            self.dirty_widgets.insert(*id);
-                            self.needs_full_render = true;
-                        }
-                    }
                 }
             }
         }
@@ -2318,13 +2304,42 @@ impl WidgetRegistry {
             self.unregister_overlay(sid);
         }
 
+        // Canvas 通用鼠标交互：命中画布矩形即派发 @mousedown（值为画布局部坐标 "x,y"），
+        // 并把该画布登记为拖拽目标，使随后移动经 handle_mouse_drag 转为 @mousedrag、
+        // 抬起经 handle_mouse_release 转为 @mouseup。框选/平行尺等交互语义完全由应用层
+        // 回调据此坐标自行实现，Canvas 组件本身保持无状态。
+        for (id, widget) in self.widgets.iter() {
+            let hit = if let Ok(w) = widget.lock() {
+                w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
+                    .filter(|c| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height)
+                    .map(|c| (x - c.x, y - c.y))
+            } else {
+                None
+            };
+            if let Some((lx, ly)) = hit {
+                self.dragging_widget_id = Some(*id);
+                events.push(Event::new(EventType::MouseDown, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                break;
+            }
+        }
+
         events
     }
 
-    pub fn handle_mouse_release(&mut self, _render: &mut dyn Render) -> Vec<Event> {
+    pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                // Canvas 鼠标交互：抬起时若当前拖拽目标为该画布 → 派发 @mouseup（画布局部坐标）
+                // 并清除拖拽目标，结束一次「按下-拖拽-抬起」序列。
+                if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                    if self.dragging_widget_id == Some(*id) {
+                        let lx = x - canvas.x;
+                        let ly = y - canvas.y;
+                        events.push(Event::new(EventType::MouseUp, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        self.dragging_widget_id = None;
+                    }
+                }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_pressed {
                         button.is_pressed = false;
@@ -2422,20 +2437,6 @@ impl WidgetRegistry {
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                     if badge.handle_content_mouse_release() {
                         self.dirty_widgets.insert(*id);
-                    }
-                }
-                // Canvas 测幅值：抬起结束框选，派发 @click 携带选区矩形 "x0,y0,x1,y1"
-                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
-                    if let Some((x0, y0, x1, y1)) = canvas.finish_selection() {
-                        self.dirty_widgets.insert(*id);
-                        self.needs_full_render = true;
-                        events.push(Event::new(EventType::Click, *id).with_value(format!("{},{},{},{}", x0, y0, x1, y1)));
-                    }
-                    // Canvas 平行尺：抬起结束卡尺线拖拽（标注在 render 内实时自绘，无需回传 View）
-                    if canvas.ruler_drag != 0 {
-                        canvas.ruler_end_drag();
-                        self.dirty_widgets.insert(*id);
-                        self.needs_full_render = true;
                     }
                 }
             }
@@ -2573,20 +2574,13 @@ impl WidgetRegistry {
                             }
                         }
                     }
-                    // Canvas 测幅值：拖拽更新框选当前点
-                    if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
-                        if canvas.is_selecting {
-                            any_dragging = true;
-                            canvas.update_selection(x, y);
-                            self.dirty_widgets.insert(drag_id);
-                            self.needs_full_render = true;
-                        } else if canvas.ruler_mode && canvas.ruler_drag != 0 {
-                            // Canvas 平行尺：拖拽移动卡尺线
-                            any_dragging = true;
-                            canvas.ruler_drag_move(x);
-                            self.dirty_widgets.insert(drag_id);
-                            self.needs_full_render = true;
-                        }
+                    // Canvas 鼠标交互：拖拽目标已登记为画布 → 派发 @mousedrag（画布局部坐标），
+                    // 置 any_dragging=true 保持拖拽态，直至抬起清除目标。
+                    if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                        any_dragging = true;
+                        let lx = x - canvas.x;
+                        let ly = y - canvas.y;
+                        events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
                 }
             }
