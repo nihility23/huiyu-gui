@@ -1407,10 +1407,23 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     (border_left, border_top, border_right, border_bottom)
 }
 
+/// 估算文本视觉宽度（逻辑像素）：CJK/全角字符约 1em，ASCII 约 0.6em。
+/// 用于布局引擎在无渲染器上下文时快速估算 wrap_content 尺寸。
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars().map(|c| {
+        // CJK Unified Ideographs、假名、全角符号、韩文等宽字符阈值
+        if (c as u32) > 0x2E80 { 1.0 } else { 0.6 }
+    }).sum::<f32>() * font_size
+}
+
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     let tag = component.tag.as_str();
     
-    let font_size = get_attr_as_float(component, "font_size", 14.0);
+    // DSL 使用连字符 font-size，代码侧可能存为 font_size 或 font-size，两者都尝试。
+    let font_size = {
+        let fs = get_attr_as_float(component, "font-size", 0.0);
+        if fs > 0.0 { fs } else { get_attr_as_float(component, "font_size", 14.0) }
+    };
     let margins = get_margins(component);
     let paddings = get_padding(component);
     let _borders = get_borders(component);
@@ -1419,7 +1432,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
         "Label" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
-                    let text_width = text.len() as f32 * font_size * 0.6;
+                    let text_width = estimate_text_width(text, font_size);
                     text_width + paddings.0 + paddings.2 + margins.0 + margins.2
                 } else {
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3
@@ -1438,7 +1451,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
         "Button" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
-                    let text_width = text.len() as f32 * font_size * 0.6;
+                    let text_width = estimate_text_width(text, font_size);
                     text_width + paddings.0 + paddings.2 + margins.0 + margins.2 + 20.0
                 } else {
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0

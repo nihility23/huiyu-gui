@@ -3169,7 +3169,16 @@ impl WidgetRegistry {
                     
                     if was_hovered != is_hovered {
                         label.is_hovered = is_hovered;
-                        self.dirty_widgets.insert(*id);
+                        // 仅在 Label 有视觉 hover 效果时标脏：
+                        // 有背景（hover 会提亮）或配置了 hover_color/hover_bg_color。
+                        // 无背景的纯文本 Label 渲染输出与 is_hovered 无关，
+                        // 若仍标脏会导致增量重绘时旧文字不被清除（无背景矩形覆盖）→ 文字叠加变重。
+                        if label.background_color.is_some()
+                            || label.hover_color.is_some()
+                            || label.hover_bg_color.is_some()
+                        {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
                 
