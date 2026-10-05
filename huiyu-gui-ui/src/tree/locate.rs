@@ -1482,14 +1482,14 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         total_width += child_width;
                     }
-                    total_width.max(100.0)
+                    total_width.max(0.0)
                 } else {
                     let mut max_width: f32 = 0.0;
                     for child in &children {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         max_width = max_width.max(child_width);
                     }
-                    (max_width + extra_w).max(100.0)
+                    (max_width + extra_w).max(0.0)
                 }
             } else {
                 if tag == "VLayout" {
