@@ -798,13 +798,22 @@ impl Application {
         }
     }
 
-    /// 请求对当前（第一个）窗口执行一次全量重绘。
+    /// 请求对当前（第一个）窗口执行一次**全量**重绘。
+    ///
+    /// 语义：投递 `RenderRequest`，渲染前 `render.clear()` 抹掉整帧像素，再 `render_tree` 递归
+    /// 重建**所有**组件后 `present` 整帧提交。因整帧被清空重建，故**无需**任何组件处于脏态。
     ///
     /// 典型用法：在视图 `on_render` 中通过 `update_canvas_by_ui_name` 向 `Canvas` 填充
     /// 自定义绘制图元后，由于原地导航路径的 `on_render` 在 `present()` 之后才被调用，
     /// 新图元不会立刻出现在已提交的首帧上；调用本方法投递一次 `RenderRequest` 触发
     /// 下一次全量渲染，从而把 `Canvas` 图元可靠刷到屏幕。该重绘不会再次回调 `on_render`，
     /// 因此不会形成绘制循环。
+    ///
+    /// ⚠ 与 [`Canvas`](crate::component::widget::canvas::Canvas) 脏矩形的契约：全量路径会 `clear()`
+    /// 整帧，若此时画布 `damage_rects` 非空，其 `render` 会把绘制裁剪收窄到脏区、**裁剪区外像素不再被
+    /// 重画**，于是整帧清空后脏区之外将呈现空白。故凡走本方法（全量）刷新某画布前，必须先对其
+    /// [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    /// （或经 `WidgetFactory::clear_canvas_damage_rects`）复位为整画布绘制。
     pub fn request_redraw(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_current_window_id() {
@@ -813,12 +822,25 @@ impl Application {
         }
     }
 
-    /// 请求一次增量(脏区)重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
+    /// 请求一次**增量（脏区）**重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
     ///
     /// 与 [`Application::request_redraw`]（全量：`render.clear()` 抹掉整帧后重建）相对，
     /// 本方法投递 `RenderDirtyRequest` 走 `render_dirty_window` 的增量分支——沿用上一帧像素、
     /// 只重绘被 `mark_dirty` 标记的组件。适用于内容局部变化、仅需刷新被标脏组件的场景，
     /// 相比全量重绘可省去未变化组件的重建开销。
+    ///
+    /// 语义澄清——“脏”分两级，互不等同：
+    /// 1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。未标脏的 widget 直接沿用
+    ///    上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
+    /// 2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，
+    ///    脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
+    ///
+    /// 使用契约：
+    /// - 增量路径**不会**先 `clear` 整帧，故被重画的 widget 必须自行覆盖其脏区像素——
+    ///   **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
+    /// - 若本次改动使画布需**整体**复原（如尺寸变化、清除选区），应在画布上
+    ///   [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    ///   复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_current_window_id() {

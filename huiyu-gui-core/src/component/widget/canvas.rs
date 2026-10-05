@@ -50,6 +50,17 @@ pub struct Canvas {
     transform_stack: Vec<Affine>,
     /// 是否需要重绘
     pub dirty: bool,
+    /// 本帧脏子矩形集合（绝对逻辑像素，与 shape 烘焙坐标同一空间）。非空时 [`Canvas::render`]
+    /// 把绘制裁剪收窄到其并集与画布矩形的交集，仅重绘变化子区、其余像素沿用上一帧（配合
+    /// [`crate::app::app::Application::request_redraw_dirty`] 实现 Android `invalidate(Rect)` 式的
+    /// 部分重绘）；空则走整画布路径。属于面向 Chart/Surface/富交互画布等高性能场景的通用优化原语。
+    damage_rects: Vec<[f32; 4]>,
+    /// 鼠标高频事件（`@mousedrag`/`@mousemove`）节流间隔（毫秒），0 表示不节流（每帧系统事件都派发）。
+    /// 面向 Chart/Surface/富交互画布等拖拽/悬停高频场景：把这些每次光标移动都会触发的回调限频到
+    /// 至多每 `event_throttle_ms` 毫秒一次（前缘触发，首个事件立即派发），显著降低回调重入与重绘开销。
+    /// `@mousedown`/`@mouseup` 为离散事件不受影响；拖拽结束时 `@mouseup` 仍携带最终坐标，故节流只丢弃
+    /// 中间采样点、不丢手势终值。可经 DSL 属性 `event-throttle: "33"`（≈30fps）配置。
+    pub event_throttle_ms: u64,
 }
 
 impl Canvas {
@@ -67,6 +78,8 @@ impl Canvas {
             transform: Affine::identity(),
             transform_stack: Vec::new(),
             dirty: true,
+            damage_rects: Vec::new(),
+            event_throttle_ms: 0,
         }
     }
 
@@ -85,6 +98,67 @@ impl Canvas {
         self.painted_x = self.x;
         self.painted_y = self.y;
         self.dirty = true;
+    }
+
+    /// 当前已入队 shape 数量。应用侧把它作为"静态层末尾"的快照位置。
+    pub fn shape_count(&self) -> usize { self.shapes.len() }
+
+    /// 截断到前 n 个 shape（丢弃后续所有），并置 dirty=true。
+    /// 应用侧典型用法：烘焙静态层 → mark = canvas.shape_count() →
+    /// 每帧 canvas.truncate_shapes(mark) + 追加新叠加层，静态层 shapes 完全复用。
+    /// n > shape_count() 时视为无操作（Vec::truncate 语义）；n == 0 时相当于 clear_shapes 但
+    /// **不重置 painted_x/y**，因此仍会走滚动平移分支——若需要"回到初始态"请调 clear_shapes。
+    pub fn truncate_shapes(&mut self, n: usize) {
+        if n < self.shapes.len() {
+            self.shapes.truncate(n);
+            self.dirty = true;
+        }
+    }
+
+    /// 登记本帧**唯一**脏子矩形（覆盖式，绝对逻辑像素 `x,y,w,h`）：`render` 据此把绘制裁剪收窄到
+    /// 该区域。用于「仅局部内容变化」的场景（如 Chart 单条柱、选区框变化），配合
+    /// [`crate::app::app::Application::request_redraw_dirty`] 实现只重绘子区、其余像素沿用上一帧。
+    /// 尺寸 <= 0 视为无变化、不登记。
+    pub fn set_damage_rect(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        self.damage_rects.clear();
+        self.add_damage_rect(x, y, width, height);
+    }
+
+    /// 追加一个脏子矩形（多次调用取并集），用于同一帧内多个不相邻区域同时变化的场景。
+    pub fn add_damage_rect(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        if width > 0.0 && height > 0.0 {
+            self.damage_rects.push([x, y, width, height]);
+        }
+    }
+
+    /// 清空脏子矩形，恢复整画布绘制路径（全量重绘前应调用）。
+    pub fn clear_damage_rects(&mut self) {
+        self.damage_rects.clear();
+    }
+
+    /// 计算本帧有效裁剪矩形（绝对逻辑像素 `(x, y, w, h)`）：
+    /// - 无脏子矩形时取画布自身矩形（兜底防止绘制内容溢出到相邻区域）；
+    /// - 有脏子矩形时取其并集与画布矩形的交集，把重绘收窄到变化子区。
+    fn effective_clip(&self) -> (i32, i32, u32, u32) {
+        let (ax, ay, aw, ah) = (self.x, self.y, self.width.max(0.0), self.height.max(0.0));
+        if self.damage_rects.is_empty() {
+            return (ax as i32, ay as i32, aw as u32, ah as u32);
+        }
+        let (canvas_x1, canvas_y1) = (ax + aw, ay + ah);
+        let (mut ux0, mut uy0, mut ux1, mut uy1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &[rx, ry, rw, rh] in &self.damage_rects {
+            ux0 = ux0.min(rx);
+            uy0 = uy0.min(ry);
+            ux1 = ux1.max(rx + rw);
+            uy1 = uy1.max(ry + rh);
+        }
+        let ix0 = ax.max(ux0);
+        let iy0 = ay.max(uy0);
+        let ix1 = canvas_x1.min(ux1);
+        let iy1 = canvas_y1.min(uy1);
+        let w = (ix1 - ix0).max(0.0);
+        let h = (iy1 - iy0).max(0.0);
+        (ix0 as i32, iy0 as i32, w as u32, h as u32)
     }
 
     /// 绘制矩形
@@ -497,6 +571,13 @@ fn circle_contour(cx: f32, cy: f32, radius: f32, segments: usize) -> Vec<Point> 
 
 impl Widget for Canvas {
     fn render(&self, render: &mut dyn Render) {
+        // 有效裁剪区：默认整画布；登记脏子矩形时收窄到变化子区（部分重绘），
+        // 使背景/边框/图元都只在该子区内落笔，其余像素沿用上一帧。
+        let (kx, ky, kw, kh) = self.effective_clip();
+        render.push_clip(kx, ky, kw, kh);
+        // 裁剪区的逻辑坐标边界（供逐图元包围盒相交测试）
+        let (kx1, ky1, kx2, ky2) = (kx as f32, ky as f32, kx as f32 + kw as f32, ky as f32 + kh as f32);
+
         // 绘制背景
         if let Some(bg_color) = self.background_color {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
@@ -522,12 +603,18 @@ impl Widget for Canvas {
 
         // 绘制所有存储的形状：
         // 1) 按 (当前位置 - 烘焙原点) 平移，使内容随 ScrollView 滚动与背景/边框同步位移；
-        // 2) 裁剪到画布自身矩形，兜底防止绘制内容溢出到相邻区域。
+        // 2) truncate_shapes 逐图元剔除：包围盒整体落在裁剪区外的图元直接跳过，
+        //    不进入后端绘制路径（bounding_box 返回 None 者保守一律绘制）。
         let dx = self.x - self.painted_x;
         let dy = self.y - self.painted_y;
-        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
         for shape in &self.shapes {
-            render.draw_shape(shape.clone().translate(dx, dy));
+            let translated = shape.clone().translate(dx, dy);
+            if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
+                if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                    continue;
+                }
+            }
+            render.draw_shape(translated);
         }
 
         render.pop_clip();
@@ -565,6 +652,7 @@ impl Widget for Canvas {
             "id" => self.id = value.to_string(),
             "background-color" => self.background_color = parse_color(value),
             "border-color" => self.border_color = parse_color(value),
+            "event-throttle" => self.event_throttle_ms = value.trim().parse::<u64>().unwrap_or(0),
             _ => {}
         }
     }

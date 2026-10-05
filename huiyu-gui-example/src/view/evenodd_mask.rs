@@ -20,8 +20,10 @@
 //! 增量路径沿用上一帧像素时新旧字形会同位叠印成乱码；[`Application::request_redraw`] 每次清屏重画可彻底规避。
 
 use tracing::debug;
+use std::cell::Cell;
 use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
+use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
 use huiyu_gui_core::ui::widget_factory::WidgetFactory;
 use huiyu_gui_graphics::basic_shape::point::Point;
@@ -35,6 +37,28 @@ const PALETTE: [(u8, u8, u8); 6] = [
     (64, 158, 255), (103, 194, 58), (230, 162, 60),
     (245, 108, 108), (146, 84, 222), (23, 194, 166),
 ];
+
+// 鼠标框选演示的临时状态。Canvas 与视图均保持无状态（视图字段类型受 #[view] 宏限制，无法存放坐标元组），
+// 故用 thread_local 承载：演示视图为单实例、回调固定运行在 UI 线程，线程局部即可安全共享。
+// 坐标一律为「画布局部坐标」（相对 canvas.x / canvas.y），绘制时再加回画布原点。
+thread_local! {
+    // 拖拽锚点（按下点）：仅在「按下-拖拽」期间为 Some，抬起清空。
+    static DRAG_ANCHOR: Cell<Option<(f32, f32)>> = Cell::new(None);
+    // 当前选区矩形 (x0, y0, x1, y1)（已归一化，局部坐标）：抬起后仍保留以展示最终选框。
+    static SELECT_RECT: Cell<Option<(f32, f32, f32, f32)>> = Cell::new(None);
+}
+
+/// 读取当前选区矩形（无则 None），供 [`EvenOddMask::paint`] 在绘制末尾叠加选框。
+fn selection_rect() -> Option<(f32, f32, f32, f32)> {
+    SELECT_RECT.with(|r| r.get())
+}
+
+/// 从 Canvas 鼠标事件的 `event.value`（框架统一携带的画布局部坐标字符串 "x,y"）解析出坐标。
+fn parse_xy(event: &Event) -> Option<(f32, f32)> {
+    let s = event.value.as_ref().and_then(|v| v.as_str())?;
+    let (a, b) = s.split_once(',')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
 
 /// 奇偶填充蒙版演示视图模型
 #[view("ac/evenodd_mask.ui")]
@@ -97,6 +121,54 @@ impl EvenOddMask {
         debug!("[EvenOddMask] back to launcher");
         Application::get_instance().navigate_to_view_in_place("ac/launcher");
     }
+
+    /// 画布 @mousedown：记录拖拽锚点、初始化零面积选区，开启一次框选（全量重绘确立干净基准帧）。
+    /// 框架把「按下点相对画布原点」的局部坐标以 "x,y" 经 event.value 传入，交互语义完全在此实现。
+    #[callback]
+    async fn on_canvas_down(&mut self, event: &Event) {
+        if let Some((px, py)) = parse_xy(event) {
+            DRAG_ANCHOR.with(|a| a.set(Some((px, py))));
+            SELECT_RECT.with(|r| r.set(Some((px, py, px, py))));
+            self.status_label = "框选中…（松开鼠标结束）".to_string();
+            self.repaint();
+        }
+    }
+
+    /// 画布 @mousedrag：处于按下态时，用锚点与当前点归一化为选区，仅把「上一帧 ∪ 本帧选区」登记为
+    /// 脏区走增量重绘——演示 damage_rects + truncate_shapes：选区外的场景图元被逐图元剔除、不重画。
+    #[callback]
+    async fn on_canvas_drag(&mut self, event: &Event) {
+        if let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) {
+            if let Some((cx, cy)) = parse_xy(event) {
+                let new_rect = (ax.min(cx), ay.min(cy), ax.max(cx), ay.max(cy));
+                // 脏区带 = 上一帧选区 ∪ 本帧选区，确保擦除旧框与绘制新框都落在裁剪区内
+                let band = match SELECT_RECT.with(|r| r.get()) {
+                    Some((px0, py0, px1, py1)) => (
+                        px0.min(new_rect.0), py0.min(new_rect.1),
+                        px1.max(new_rect.2), py1.max(new_rect.3),
+                    ),
+                    None => new_rect,
+                };
+                SELECT_RECT.with(|r| r.set(Some(new_rect)));
+                self.repaint_partial(band);
+            }
+        }
+    }
+
+    /// 画布 @mouseup：结束框选，清除锚点、汇报尺寸，并做一次全量重绘兜底——清除增量路径可能在
+    /// 脏区带边缘留下的瑕疵，确保最终画面精确（抬起是离散事件，全量重绘代价可接受）。
+    #[callback]
+    async fn on_canvas_up(&mut self, event: &Event) {
+        if let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) {
+            if let Some((cx, cy)) = parse_xy(event) {
+                let rect = (ax.min(cx), ay.min(cy), ax.max(cx), ay.max(cy));
+                SELECT_RECT.with(|r| r.set(Some(rect)));
+                self.status_label = format!("已框选 {:.0}×{:.0} 像素选区", rect.2 - rect.0, rect.3 - rect.1);
+            }
+            DRAG_ANCHOR.with(|a| a.set(None));
+            self.repaint();
+        }
+    }
 }
 
 /// 非回调逻辑：绘制、状态同步与画布查找。
@@ -117,6 +189,8 @@ impl EvenOddMask {
         let mut painted = (0.0f32, 0.0f32);
         WidgetFactory::update_all_canvases(|canvas| {
             if canvas.id == "mask_canvas" {
+                // 全量重绘：清空脏子矩形，令 Canvas::render 走整画布路径（不裁剪到子区域）。
+                canvas.clear_damage_rects();
                 Self::paint(canvas, idx, mask);
                 painted = (canvas.width, canvas.height);
             }
@@ -124,6 +198,28 @@ impl EvenOddMask {
         self.painted_w = painted.0;
         self.painted_h = painted.1;
         Application::get_instance().request_redraw();
+    }
+
+    /// 部分重绘（演示 `damage_rects` + `truncate_shapes` 的局部刷新收益）：仅把 `band_local`
+    /// （画布局部坐标矩形）登记为脏区并请求增量重绘，选区外的场景图元被逐图元包围盒剔除、不重画，
+    /// 其余像素沿用上一帧。band 须覆盖「上一帧选区 ∪ 本帧选区」并留边距兜住描边与上方尺寸文字。
+    fn repaint_partial(&mut self, band_local: (f32, f32, f32, f32)) {
+        let (idx, mask) = (self.spot_index, self.mask_on);
+        WidgetFactory::update_all_canvases(|canvas| {
+            if canvas.id == "mask_canvas" {
+                Self::paint(canvas, idx, mask);
+                // 局部坐标 → 绝对裁剪坐标，四周外扩 8px 余量
+                let pad = 8.0f32;
+                let (bx0, by0, bx1, by1) = band_local;
+                canvas.set_damage_rect(
+                    canvas.x + bx0 - pad,
+                    canvas.y + by0 - pad,
+                    (bx1 - bx0) + pad * 2.0,
+                    (by1 - by0) + pad * 2.0,
+                );
+            }
+        });
+        Application::get_instance().request_redraw_dirty();
     }
 
     /// 同步按钮文案与状态文本到绑定字段。
@@ -214,6 +310,22 @@ impl EvenOddMask {
             );
             // 镂空上方小标注
             canvas.draw_text((ox + 2.0) as i32, (oy - 8.0).max(y + 14.0) as i32, format!("聚光灯：{}", CARDS[idx]), 13.0, Color::rgb(255, 255, 255));
+        }
+
+        // ===== 鼠标框选选区（通用 Canvas 鼠标交互演示）=====
+        // 选区以「画布局部坐标」存于 thread_local，绘制时加回画布原点 (x, y)；置于蒙版之上确保始终可见。
+        if let Some((rx0, ry0, rx1, ry1)) = selection_rect() {
+            let (sx, sy, sw, sh) = (x + rx0, y + ry0, rx1 - rx0, ry1 - ry0);
+            if sw > 1.0 && sh > 1.0 {
+                canvas.draw_rect_with_border(
+                    sx as i32, sy as i32, sw as i32, sh as i32,
+                    Color::rgba(64, 158, 255, 40), Color::rgb(64, 158, 255), 2.0,
+                );
+                canvas.draw_text(
+                    sx as i32, (sy - 6.0).max(y + 12.0) as i32,
+                    format!("选区 {:.0}×{:.0}", sw, sh), 12.0, Color::rgb(64, 158, 255),
+                );
+            }
         }
 
         Some((ox, oy, ow, oh))

@@ -551,6 +551,30 @@ impl WidgetFactory {
         None
     }
 
+    /// 按 DSL `id` 命中 Canvas、登记本帧脏子矩形（绝对逻辑像素 `x,y,w,h`）并标脏，
+    /// 供随后 [`Application::request_redraw_dirty`](crate::app::app::Application::request_redraw_dirty)
+    /// 走增量重绘——`Canvas::render` 会把绘制裁剪收窄到该子区，仅重绘变化区域。
+    /// 面向 Chart/Surface/富交互画布「局部内容变化」的高性能场景。基于已验证的
+    /// [`update_all_canvases`] 分发（主注册表画布自动标脏）。
+    pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
+        let id = id.to_string();
+        Self::update_all_canvases(|canvas| {
+            if canvas.id == id {
+                canvas.set_damage_rect(x, y, width, height);
+            }
+        });
+    }
+
+    /// 按 DSL `id` 命中 Canvas 并清空其脏子矩形，恢复整画布绘制路径（全量重绘前调用）。
+    pub fn clear_canvas_damage_rects(id: &str) {
+        let id = id.to_string();
+        Self::update_all_canvases(|canvas| {
+            if canvas.id == id {
+                canvas.clear_damage_rects();
+            }
+        });
+    }
+
     /// 遍历所有视图，按 `pub_name` 命中第一个同名 RichEditor，执行回调 `f` 并标脏宿主 widget 触发重绘。
     /// 供 View 命令式改写富文本内容（如内联插图、批量设置样式）后自动重绘。返回是否命中。
     pub fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool

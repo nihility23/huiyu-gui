@@ -308,6 +308,10 @@ pub struct WidgetRegistry {
     form_item_ids: Vec<u64>,
     /// 表单字段初始值快照：field_widget_id -> value（供 resetFields 还原）
     form_initial_values: HashMap<u64, String>,
+    /// Canvas 高频鼠标事件（`@mousedrag`/`@mousemove`）上一次实际派发的时刻，按画布 widget id 记录。
+    /// 配合 [`crate::component::widget::canvas::Canvas::event_throttle_ms`] 实现前缘节流：距上次派发
+    /// 不足节流间隔的采样点被丢弃。时间戳置于注册表而非 Canvas，保持 Canvas 组件无状态约定。
+    canvas_event_last_at: HashMap<u64, std::time::Instant>,
 }
 
 impl WidgetRegistry {
@@ -336,6 +340,7 @@ impl WidgetRegistry {
             form_fields: HashMap::new(),
             form_item_ids: Vec::new(),
             form_initial_values: HashMap::new(),
+            canvas_event_last_at: HashMap::new(),
         }
     }
 
@@ -2577,10 +2582,25 @@ impl WidgetRegistry {
                     // Canvas 鼠标交互：拖拽目标已登记为画布 → 派发 @mousedrag（画布局部坐标），
                     // 置 any_dragging=true 保持拖拽态，直至抬起清除目标。
                     if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                        // 拖拽态必须保持（即使本采样点被节流丢弃），直到抬起清除目标。
                         any_dragging = true;
+                        let throttle = canvas.event_throttle_ms;
                         let lx = x - canvas.x;
                         let ly = y - canvas.y;
-                        events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        // 前缘节流：throttle=0 立即派发；否则距上次派发不足间隔的采样点丢弃（首个立即派发）。
+                        let dispatch = if throttle == 0 {
+                            true
+                        } else {
+                            let now = std::time::Instant::now();
+                            match self.canvas_event_last_at.get(&drag_id) {
+                                Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
+                                None => true,
+                            }
+                        };
+                        if dispatch {
+                            self.canvas_event_last_at.insert(drag_id, std::time::Instant::now());
+                            events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        }
                     }
                 }
             }
@@ -2738,6 +2758,38 @@ impl WidgetRegistry {
         for sid in scroll_inner_unregs {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
+        }
+        // Canvas hover：无任何组件处于拖拽态时（纯光标移动），命中顶层画布矩形即派发 @mousemove
+        // （值为画布局部坐标 "x,y"），供应用层实现光标准星 / 实时读数等悬停交互。与 @mousedrag
+        // 不同，hover 不登记拖拽目标、不置拖拽态；Canvas 组件本身保持无状态。
+        if !any_dragging {
+            for (id, widget) in self.widgets.iter() {
+                let hit = if let Ok(w) = widget.lock() {
+                    w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
+                        .filter(|c| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height)
+                        .map(|c| (x - c.x, y - c.y, c.event_throttle_ms))
+                } else {
+                    None
+                };
+                if let Some((lx, ly, throttle)) = hit {
+                    // hover @mousemove 前缘节流（与 @mousedrag 同策略，共用时间戳表）：throttle=0 立即派发，
+                    // 否则距上次派发不足间隔的移动点丢弃。hover 无“抬起终值”事件，故限频确会丢弃中间读数。
+                    let dispatch = if throttle == 0 {
+                        true
+                    } else {
+                        let now = std::time::Instant::now();
+                        match self.canvas_event_last_at.get(id) {
+                            Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
+                            None => true,
+                        }
+                    };
+                    if dispatch {
+                        self.canvas_event_last_at.insert(*id, std::time::Instant::now());
+                        events.push(Event::new(EventType::MouseMove, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                    }
+                    break;
+                }
+            }
         }
         (any_dragging, events)
     }
