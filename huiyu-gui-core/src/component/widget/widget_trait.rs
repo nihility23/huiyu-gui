@@ -6769,6 +6769,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 tree.checkable = *v != 0.0;
             }
 
+            // searchable: 是否可搜索过滤（实际关键词经 set_search_keyword 命令式接入）
+            if let Some(AttrValue::Bool(v)) = component.attributes.get("searchable") {
+                tree.searchable = *v;
+            } else if let Some(AttrValue::String(v)) = component.attributes.get("searchable") {
+                tree.searchable = v == "true" || v == "1";
+            } else if let Some(AttrValue::Number(v, _)) = component.attributes.get("searchable") {
+                tree.searchable = *v != 0.0;
+            }
+
             if let Some(bg_color) = get_attr_color(component, "background-color") {
                 tree.background_color = Some(bg_color);
             }
