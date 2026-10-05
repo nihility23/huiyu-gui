@@ -648,6 +648,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut results = Vec::new();
     
     let is_vertical = parent.tag == "VLayout";
+    // 交叉轴对齐默认：HLayout（水平，交叉轴=垂直）读 v-align，VLayout（垂直，交叉轴=水平）读 h-align。
+    // 子件自身的 h-align/v-align 可覆盖容器默认。默认 top/left → 交叉偏移 0，与既有布局完全兼容。
+    let container_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
+    let container_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
     let mut offset_x = 0.0f32;
     let mut offset_y = 0.0f32;
     
@@ -805,9 +809,29 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
         };
         
+        // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
+        // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认。
+        let cross_offset = if is_vertical {
+            let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| container_h_align.clone());
+            let slack = (available_width - child_width).max(0.0);
+            match h_align.to_lowercase().as_str() {
+                "center" => slack / 2.0,
+                "right" => slack,
+                _ => 0.0,
+            }
+        } else {
+            let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| container_v_align.clone());
+            let slack = (available_height - child_height).max(0.0);
+            match v_align.to_lowercase().as_str() {
+                "center" => slack / 2.0,
+                "bottom" => slack,
+                _ => 0.0,
+            }
+        };
+
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + offset_x,
-            parent_y: context.parent_y + context.parent_padding.1 + offset_y,
+            parent_x: context.parent_x + context.parent_padding.0 + offset_x + if is_vertical { cross_offset } else { 0.0 },
+            parent_y: context.parent_y + context.parent_padding.1 + offset_y + if is_vertical { 0.0 } else { cross_offset },
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: get_padding(child),

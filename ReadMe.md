@@ -79,6 +79,14 @@ Huiyu GUI 的组件分为两类：
 
 > 完整分文档索引另见 [guide.md](huiyu-gui/documents/guide.md)。
 
+### 0.3 自绘组件重绘契约（Canvas / Surface）
+
+`Canvas` 与 `Surface` 属**自绘组件**：内容不随数据绑定自动更新，何时重画 / 走哪条路径 / resize 后如何复原，全部由宿主视图在 `on_update` 里按契约实现。两者**共用同一套契约**（仅 Surface 无 `damage_rects` / `event-throttle` / `shape_count` 等 Canvas 专有 API）。
+
+> 完整范式（渲染触发总纲、Resize 重绘 R-1/R-2、片段就绪首绘、全量 vs 增量、脏矩形、事件节流、分发与只读查询）见
+> [Canvas · 重绘与刷新范式](huiyu-gui/documents/canvas.md#重绘与刷新范式)，Surface 差异见
+> [Surface · 重绘与刷新范式](huiyu-gui/documents/surface.md#重绘与刷新范式与-canvas-共用契约)。
+
 ---
 
 ## 1. 框架简介

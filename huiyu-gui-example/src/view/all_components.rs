@@ -174,6 +174,13 @@ pub struct AllComponents {
     pub canvas_dirty: bool,
     /// 切到「曲面」页后置位；片段重建、Surface 就绪并完成提交后复位
     pub surface_dirty: bool,
+    /// 上次烘焙画布时的窗口逻辑尺寸；用于检测 resize（画布为固定尺寸，其自身 width/height 不随窗口变，
+    /// 但 resize 会整树重建清空 shapes 造成白屏，唯有窗口尺寸是可靠信号）。见 on_update。
+    pub canvas_win_w: f32,
+    pub canvas_win_h: f32,
+    /// 上次提交曲面时的窗口逻辑尺寸；同上，用于 resize 后重绘固定尺寸曲面。
+    pub surface_win_w: f32,
+    pub surface_win_h: f32,
     /// Audio 状态显示
     pub audio_status: String,
     /// Video 状态显示（`{{video_status}}` 绑定）
@@ -278,6 +285,10 @@ impl AllComponents {
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
         self.surface_dirty = false;
+        self.canvas_win_w = 0.0;
+        self.canvas_win_h = 0.0;
+        self.surface_win_w = 0.0;
+        self.surface_win_h = 0.0;
         self.audio_status = "就绪".to_string();
         self.video_status = "尚未选择视频".to_string();
         self.frame_count = 0;
@@ -285,16 +296,37 @@ impl AllComponents {
         self.chrome_status = "未触发".to_string();
     }
 
-    /// 每次脏渲染收尾：若当前正等待「画布」页就绪，则尝试绘制一次。
-    /// update_region 消息在回调返回后才处理，故 Canvas 要到片段重建后的渲染收尾才存在；
-    /// 绘制命中才复位标志，避免过早清空导致空白。
+    /// 每次脏渲染收尾：兼顾两条重绘触发路径。
+    /// 1) **片段就绪**：切到画布/曲面页时置 dirty 标志，update_region 消息在回调返回后才处理，
+    ///    故 Canvas/Surface 要到片段重建后的渲染收尾才存在，绘制命中才复位标志，避免过早清空导致空白。
+    /// 2) **resize 重绘**：窗口最大化/拖拽会经 handle_window_resize 整树重建、清空画布 shapes；
+    ///    而这些画布是固定尺寸（`canvas.width/height` 不随窗口变），只能靠**窗口尺寸变化**识别 resize。
+    ///    命中画布/曲面页时 paint_all 返回 true 才重绘并刷新尺寸快照；不在该页时 paint_all 返回 false，
+    ///    不产生任何重绘，快照滞后也无妨（回到该页会经路径 1 重新绘制并刷新快照）。
     async fn on_update(&mut self) {
-        if self.canvas_dirty && AcCanvas::paint_all() {
+        let win = Application::get_current_view_size();
+
+        // 画布：片段就绪 或 窗口尺寸变化（resize 重建清空）→ 重绘
+        let canvas_resize = win
+            .map_or(false, |(w, h)| (w - self.canvas_win_w).abs() > 0.5 || (h - self.canvas_win_h).abs() > 0.5);
+        if (self.canvas_dirty || canvas_resize) && AcCanvas::paint_all() {
             self.canvas_dirty = false;
+            if let Some((w, h)) = win {
+                self.canvas_win_w = w;
+                self.canvas_win_h = h;
+            }
             Application::get_instance().request_redraw();
         }
-        if self.surface_dirty && AcSurface::paint_all() {
+
+        // 曲面：同理
+        let surface_resize = win
+            .map_or(false, |(w, h)| (w - self.surface_win_w).abs() > 0.5 || (h - self.surface_win_h).abs() > 0.5);
+        if (self.surface_dirty || surface_resize) && AcSurface::paint_all() {
             self.surface_dirty = false;
+            if let Some((w, h)) = win {
+                self.surface_win_w = w;
+                self.surface_win_h = h;
+            }
             Application::get_instance().request_redraw();
         }
     }

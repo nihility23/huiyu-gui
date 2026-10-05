@@ -605,6 +605,11 @@ impl Application {
                     // frame_reusable 取自渲染器：标记 pixmap 是否仍完整保留上一帧已呈现画面。
                     // 增量分支只重绘脏控件并沿用其余像素，其前提是画面可复用；首帧、clear、
                     // resize 后 can_reuse_frame() 为 false，此时只能走全量分支重建完整帧。
+                    // 注意：此处不得探测 OS 软缓冲（如调用 surface.buffer_mut() 读 age）——那会让
+                    // 同一帧内出现两次 buffer_mut()（本探测 + present() 内的一次），前一次未 present
+                    // 即 drop 会破坏 softbuffer 的 age/内容记账，使 present() 的 age()!=1 全量兜底失效，
+                    // 表现为增量提交把脏矩形拷进一块实际已黑的 buffer → 鼠标移动时大面积黑屏。
+                    // OS 屏幕面丢失（最小化/遮挡恢复）改由 WindowEvent::Occluded 触发一次全量 draw() 处理。
                     let frame_reusable = {
                         let win = window.lock().unwrap();
                         win.render.can_reuse_frame()
@@ -878,6 +883,21 @@ impl Application {
     pub fn get_current_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         windows.keys().next().copied()
+    }
+
+    /// 获取当前窗口所绑定视图的**逻辑尺寸** `(宽, 高)`。
+    ///
+    /// 经由 `窗口 → view_id → ViewInfo.window_width/height` 解析，只反映**当前活跃视图**，
+    /// 不受导航后残留在 `VIEW_REGISTRY` 里的旧 view 尺寸污染。用 `try_read`（非阻塞）读取窗口表，
+    /// 若正被导航/重排的写锁占用则返回 `None`——调用方据此跳过本次检测即可，不会死锁。
+    ///
+    /// 用途见 [`WidgetFactory::view_window_size`]：固定尺寸画布的应用在 `on_update` 里比对它与上次
+    /// 快照，即可在窗口 resize（最大化/拖拽）导致整树重建清空画布后，精准触发一次重绘、消除白屏。
+    pub fn get_current_view_size() -> Option<(f32, f32)> {
+        let windows = Self::get_instance().windows.try_read().ok()?;
+        let view_id = windows.values().next()?.lock().unwrap().view_id;
+        drop(windows);
+        view_id.and_then(WidgetFactory::view_window_size)
     }
 
     /// 根据视图 ID 查找对应的窗口 ID
@@ -1575,6 +1595,23 @@ impl ApplicationHandler<UserEvent> for Application {
                         }
                     }
                 });
+            }
+            WindowEvent::Occluded(occluded) => {
+                // 窗口从最小化 / 被完全遮挡中恢复显示（Windows 上 minimize→true、restore→false）。
+                // 关键：此时 OS 已丢弃窗口的屏幕后备面，但框架 CPU 侧 pixmap 仍完好，
+                // 增量重绘路径 render_dirty_window 会因「无脏组件 + can_reuse_frame=true」在 present
+                // 之前直接 return，丢失区域永不被重新上传 → 恢复后局部/整片黑屏。
+                // 置位 needs_full_redraw 并主动请求重绘，令下一次 RedrawRequested 走全量 draw()
+                // （clear + 重绘整树 + 全幅 present），可靠复原画面。与初始显示修复同源。
+                if !occluded {
+                    let wid: u64 = window_id.into();
+                    let windows = self.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
+                }
             }
             WindowEvent::Resized(physical_size) => {
                 if physical_size.width == 0 || physical_size.height == 0 {

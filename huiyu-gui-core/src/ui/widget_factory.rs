@@ -575,6 +575,19 @@ impl WidgetFactory {
         });
     }
 
+    /// 只读获取指定视图当前记录的**窗口逻辑尺寸** `(宽, 高)`。
+    ///
+    /// 该值由 `handle_window_resize` 在每次窗口尺寸变化时写入 `VIEW_REGISTRY`。
+    /// 面向应用侧的 **resize 重绘契约**：对于 `.ui` 中写成**固定尺寸**（如 `width:420px`）的
+    /// Canvas/Surface，其 `canvas.width/height` 不随窗口最大化而变，故「比对画布尺寸」的 evenodd
+    /// 式检测对它们无效；但 resize 会整树重建、清空画布 shapes 造成白屏。此时唯一可靠的 resize 信号
+    /// 是**窗口尺寸**——用它做快照比对即可在 resize 后精准触发一次重绘，且不会像 `update_all_canvases`
+    /// 那样误标脏引发连锁重绘。
+    pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get(view_id).map(|v| (v.window_width as f32, v.window_height as f32))
+    }
+
     /// 遍历所有视图，按 `pub_name` 命中第一个同名 RichEditor，执行回调 `f` 并标脏宿主 widget 触发重绘。
     /// 供 View 命令式改写富文本内容（如内联插图、批量设置样式）后自动重绘。返回是否命中。
     pub fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool

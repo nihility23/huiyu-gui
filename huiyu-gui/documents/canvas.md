@@ -52,6 +52,67 @@ async fn on_update(&mut self) {
 }
 ```
 
+## 重绘与刷新范式
+
+Canvas/Surface 等**自绘组件**的内容不随数据绑定自动更新——框架只负责把 `Vec<Shape>` 命令列表渲染到画布，
+而"何时该重画、用哪条路径重画、resize 后如何复原"由应用遵循以下契约实现。这是把画布/图表/富交互画布
+做对、做高性能的核心心智模型。
+
+### 1. 渲染触发总纲：`on_update` 是重绘入口
+
+框架**不会主动替你重绘画布**。视图的 `on_update` 在每次脏渲染收尾时被回调；`handle_window_resize`
+（最大化/拖拽）在整树重建后也会经 `on_dirty_update` 补调一次 `on_update`。因此所有"该不该重画"的判断都写在 `on_update` 里。
+
+### 2. Resize 重绘范式（消除最大化白屏）
+
+窗口 resize 会走 `handle_window_resize` → **整树重建（清空画布 `shapes`）** → `win.draw()`（present 空画布）→ `on_update`。
+若 `on_update` 不识别出"刚发生过 resize"，画布就停留在被清空状态 → **白屏**。识别信号取决于画布在 `.ui` 里的尺寸写法：
+
+| 子范式 | 适用画布 | resize 检测信号 | 参照实现 |
+|--------|----------|-----------------|----------|
+| **R-1 画布尺寸检测** | 自适应 `match_parent`（画布尺寸随窗口变） | 比对 `canvas.width/height` 与上次 `painted_w/h` 快照 | `evenodd_mask` |
+| **R-2 窗口尺寸检测** | 固定尺寸（如 `width:420px`，画布尺寸不随窗口变） | 比对**窗口逻辑尺寸** `Application::get_current_view_size()` 与上次快照 | `all_components` |
+
+::: warning 关键坑
+- 对**固定尺寸**画布误用 R-1：`canvas.width/height` 永不随窗口变化，检测**永不触发** → 最大化白屏。必须改用 R-2。
+- 两种范式都应以 `>0.5` 阈值做"真正变化才重绘"的比对，避免在每次 `on_update`（含鼠标移动等被动回调）都重绘，形成掉帧风暴。
+- 读尺寸务必用**只读**通道（见范式 7），不要用会标脏的 `update_all_canvases` 去读尺寸。
+:::
+
+### 3. 片段就绪首绘范式（`update_region` 局部重建）
+
+经 `update_region` 换入的画布，要到**片段重建后的渲染收尾**才存在。范式：切页时置一次性 `dirty` 标志 →
+`on_update` 里调绘制入口，**命中（画布存在并完成绘制）才复位标志并请求重绘**；未命中则保留标志等下一次收尾。
+可让绘制入口返回"是否全部命中"的布尔值，天然过滤"当前不在该页"的情况（不在该页时不重绘、无副作用）。
+
+### 4. 全量 vs 增量重绘范式
+
+| 方法 | 行为 | 适用 | 注意 |
+|------|------|------|------|
+| `Application::request_redraw()` | `clear()` 整帧后递归重建**所有**组件再 `present` | 首绘、resize、需整体复原 | 走全量刷新画布前，必须先 `clear_damage_rects` 复位，否则脏区外空白 |
+| `Application::request_redraw_dirty()` | 不清屏，沿用上一帧像素，只重绘被 `mark_dirty` 的组件、按脏区局部提交 | 内容局部变化 | 无背景的透明组件（如 Label）增量重绘会**叠印成乱码**，此类应回退全量 |
+
+### 5. 脏矩形局部重绘范式（`damage_rects`）
+
+"脏"分两级、互不等同：
+1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。
+2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，配合逐图元剔除跳过子区外图元。
+
+面向 Chart/Surface"局部变化"：`WidgetFactory::set_canvas_damage_rect(id, x, y, w, h)` 登记脏子区 + `request_redraw_dirty` 提交。
+需整体复原时先 `clear_damage_rects`（或 `WidgetFactory::clear_canvas_damage_rects`）复位为整画布绘制。
+
+### 6. 事件驱动重绘范式（鼠标交互 + 节流）
+
+画布支持 `@mousedown` / `@mousedrag` / `@mouseup`（及 hover `@mousemove`），坐标以画布局部 `lx,ly` 经 `event.value` 下发。
+高频的 `@mousedrag`/`@mousemove` 可用 DSL 属性 **`event-throttle`**（毫秒，`0`=不节流）做**前缘节流**：
+超过间隔才派发一次，`@mouseup` 始终带终值补偿不丢最后位置。`@mousedown`/`@mouseup` 不节流。
+
+### 7. 分发与只读查询范式
+
+- **命令式分发（会标脏）**：`WidgetFactory::update_all_canvases(|c| …)` 遍历全部画布、按 `c.id` 分发绘制，内部会 `mark_dirty`。仅用于"内容已变、需重画"。
+- **纯读取（不标脏）**：`WidgetFactory::read_canvas_by_id(id, |c| …)` 只读画布状态（如尺寸）。在 `on_update` 里读尺寸**必须**用它——误用 `update_all_canvases` 读尺寸会副作用标脏整块画布，引发连锁全量重绘卡顿。
+- **队列管理（静态层 + 叠加层）**：`canvas.shape_count()` 取快照位 → 每帧 `canvas.truncate_shapes(mark)` 砍回静态层末尾再追加叠加层，静态层 `shapes` 完全复用、免重烘焙。（`n==0` 不重置 `painted_x/y`；回到初始态请用 `clear_shapes`。）
+
 ## Canvas Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
