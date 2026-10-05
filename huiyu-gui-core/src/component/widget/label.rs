@@ -1,6 +1,7 @@
 //! 文本标签控件模块
 //! 提供静态文本显示组件，支持多种字体样式、对齐方式和预设样式变体
 
+use std::cell::Cell;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -90,6 +91,9 @@ pub struct Label {
     pub hover_bg_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
     pub hover_color: Option<String>,
+    /// 上一帧背景矩形实际绘制宽度（内部可变）：动态文本变短时用于擦除上一帧更长文字
+    /// 残留在更右侧的像素，避免增量重绘后出现重影。仅缓存最近一帧宽度，不单调增长。
+    prev_bg_w: Cell<f32>,
 }
 
 impl Label {
@@ -118,6 +122,7 @@ impl Label {
             is_hovered: false,
             hover_bg_color: None,
             hover_color: None,
+            prev_bg_w: Cell::new(0.0),
         }
     }
 
@@ -141,6 +146,7 @@ impl Label {
             is_hovered: false,
             hover_bg_color: None,
             hover_color: None,
+            prev_bg_w: Cell::new(0.0),
         }
     }
 
@@ -218,16 +224,16 @@ impl Label {
 
         let _theme = crate::theme::get_theme();
 
-        let has_background = self.background_color.is_some();
         let actual_border_width = self.border_width.unwrap_or(0.0);
         let has_border = actual_border_width > 0.0;
-        let has_hover_bg = self.is_hovered && self.hover_bg_color.is_some();
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
-        if has_background || has_border || has_hover_bg {
+        // 始终绘制背景矩形：增量渲染时旧文字像素需被覆盖，否则文本变化会产生重叠残影。
+        // 无显式 background_color 时使用 theme.surface_color（浅色主题为白色），与大多数父容器一致。
+        {
             let bg_color = if self.is_hovered {
                 if let Some(ref hover_bg) = self.hover_bg_color {
-                    parse_color(hover_bg).unwrap_or(Color::rgba(60, 60, 65, self.opacity))
+                    parse_color(hover_bg).unwrap_or(self.background_color.unwrap_or(_theme.surface_color))
                 } else if let Some(bg_color) = self.background_color {
                     Color::rgba(
                         (bg_color.red as f32 * 1.1).min(255.0) as u8,
@@ -236,54 +242,89 @@ impl Label {
                         self.opacity,
                     )
                 } else {
-                    Color::rgba(60, 60, 65, self.opacity)
+                    _theme.surface_color
                 }
             } else if let Some(bg_color) = self.background_color {
                 Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity)
             } else {
-                Color::rgba(50, 50, 55, self.opacity)
+                _theme.surface_color
             };
+            // 本次文字实际需要的绘制宽度：取 max(self.width, 实测文本宽) 保证背景覆盖整行
+            // （否则变长溢出/变短残留）。关键：必须用【与文字光栅化完全相同的字体族/字重】测量。
+            // render.get_text_width 内部走 measure_text_width(family=None)，即 cosmic 默认回退字体；
+            // 而 draw_text_shape 用 text.font.family = theme.font_family（如微软雅黑）实际绘制。CJK 下
+            // 两者排版宽度不同，默认族测量偏窄 → 背景/擦除条带右边界停在真实字形右缘之内 → ecg_status
+            // 等动态文本变短时尾部残留（此前通用修复用 get_text_width 仍残留即因字体族不一致）。
+            // 额外 +2px 余量容纳抗锯齿边缘与末字形 side bearing。
+            let fam = _theme.font_family.clone();
+            let bold = matches!(self.font_weight, FontWeight::Bold);
+            let draw_w = if self.text.is_empty() {
+                self.width
+            } else {
+                self.width.max(render.get_text_width_font(&self.text, self.font_size, &fam, bold, false) + 2.0)
+            };
+            // 动态文本变短时，上一帧更长文字画在 [draw_w, prev_w] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
+            // 两处关键修正：
+            //  (1) 共用同一整数右边界 bg_right：旧实现背景矩形覆盖到 `⌊self.x⌋ + ⌊draw_w⌋`、擦除条带却从
+            //      `⌊self.x + draw_w⌋` 起画，当 frac(self.x)+frac(draw_w) ≥ 1 时两者相差 1px，中间那一列
+            //      既不被背景覆盖也不被条带擦除 → 残留旧文字成一竖线“毛刺”。用 bg_x/draw_w_i 统一算出
+            //      bg_right 供两个矩形共用，保证首尾相接无缝隙。
+            //  (2) 擦除条带用【本控件自身背景色 bg_color】而非 theme.surface_color：残留像素本就画在本控件
+            //      背景之上，同色擦除才无缝；自定义背景与 surface_color 不一致时(本例浅色主题恰好都是白色，
+            //      但通用场景下)用 surface_color 会留下色差条。
+            let bg_x = self.x as i32;
+            let bg_y = self.y as i32;
+            let bg_h = self.height as i32;
+            let draw_w_i = draw_w as i32;
+            let bg_right = bg_x + draw_w_i; // 本帧背景覆盖 [bg_x, bg_right)
+            let prev_w = self.prev_bg_w.get();
+            let prev_right = bg_x + prev_w as i32;
+            if prev_right > bg_right {
+                let strip_rect = Rectangle::new(bg_right, bg_y, prev_right - bg_right, bg_h);
+                let strip_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_attr)));
+            }
+            self.prev_bg_w.set(draw_w);
             let bg_rect = if radius > 0.0 {
                 let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-                Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius)
+                Rectangle::new_with_radius(bg_x, bg_y, draw_w_i, bg_h, rounded_radius)
             } else {
-                Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32)
+                Rectangle::new(bg_x, bg_y, draw_w_i, bg_h)
             };
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+        }
 
+        if has_border {
+            let border_color = if let Some(ref color) = self.border_color {
+                parse_color(color).unwrap_or(Color::rgba(80, 80, 90, 255))
+            } else {
+                Color::rgba(80, 80, 90, 255)
+            };
 
+            if radius > 0.0 {
+                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+                let border_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_attr)));
+            } else {
+                let border_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-            if has_border {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(Color::rgba(80, 80, 90, 255))
-                } else {
-                    Color::rgba(80, 80, 90, 255)
-                };
-                
-                if radius > 0.0 {
-                    let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-                    let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-                    let border_attr = DrawAttr::new()
-                        .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_attr)));
-                } else {
-                    let border_attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_attr.clone())));
 
-                    let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_attr.clone())));
+                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_attr.clone())));
 
-                    let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_attr.clone())));
+                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_attr.clone())));
 
-                    let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_attr.clone())));
-
-                    let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_attr)));
-                }
+                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_attr)));
             }
         }
 

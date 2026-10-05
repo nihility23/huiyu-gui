@@ -522,8 +522,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_form_layout(parent, context, depth);
     }
     
-    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
-    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+    let parent_borders = get_borders(parent);
+    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
+    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - parent_borders.1 - parent_borders.3;
     
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
@@ -829,12 +830,18 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
         };
 
+        // 注意：parent_x 已叠加"父容器 padding + border"，parent_width(=child_width) 亦已按父可用宽算好，
+        // 故此处的 child_context 描述的是子件【自身外框】的定位基准。parent_padding 必须为 0——
+        // 不能再填子件自己的 padding，否则 locate_component→calculate_position_and_size 会把子件的
+        // padding 当成"父内缩"重复扣一次：导致每个 match_parent/weight 容器被自身 padding 二次收窄、
+        // 并向右偏移一个 padding，内容外溢越过容器边框（如卡片右边框被内部 Tree/Input 盖住）。
+        // 子件自身 padding 的正确作用点在下一层：locate_component 内为"子件的子树"构造的 child_context。
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + offset_x + if is_vertical { cross_offset } else { 0.0 },
-            parent_y: context.parent_y + context.parent_padding.1 + offset_y + if is_vertical { 0.0 } else { cross_offset },
+            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + offset_x + if is_vertical { cross_offset } else { 0.0 },
+            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + offset_y + if is_vertical { 0.0 } else { cross_offset },
             parent_width: child_width,
             parent_height: child_height,
-            parent_padding: get_padding(child),
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
         };
         
         let child_result = locate_component(child, &child_context, i, depth);

@@ -29,6 +29,8 @@ pub struct Button {
     pub is_hovered: bool,
     /// 按钮是否处于按下状态
     pub is_pressed: bool,
+    /// 按钮是否处于点击锁定（选中）状态：点击后保持高亮，再次点击取消
+    pub is_clicked: bool,
     /// 按钮是否被禁用（禁用时不可交互）
     pub is_disabled: bool,
     /// 边框宽度（可选）
@@ -43,6 +45,12 @@ pub struct Button {
     pub hover_border_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
     pub hover_text_color: Option<String>,
+    /// 点击锁定态（:clicked）的背景颜色（可选）
+    pub clicked_bg_color: Option<String>,
+    /// 点击锁定态（:clicked）的边框颜色（可选）
+    pub clicked_border_color: Option<String>,
+    /// 点击锁定态（:clicked）的文本颜色（可选）
+    pub clicked_text_color: Option<String>,
     /// 文本颜色（可选，支持颜色字符串解析）
     pub text_color: Option<String>,
     /// 背景颜色（可选，支持颜色字符串解析）
@@ -61,6 +69,7 @@ impl Button {
             font_size: 14.0,
             is_hovered: false,
             is_pressed: false,
+            is_clicked: false,
             is_disabled: false,
             border_width: None,
             border_color: None,
@@ -68,6 +77,9 @@ impl Button {
             hover_bg_color: None,
             hover_border_color: None,
             hover_text_color: None,
+            clicked_bg_color: None,
+            clicked_border_color: None,
+            clicked_text_color: None,
             text_color: None,
             bg_color: None,
             click_callback: None,
@@ -102,6 +114,14 @@ impl Button {
         self.is_pressed = false;
     }
 
+    /// 翻转点击锁定（选中）态：点击一次进入 `:clicked` 高亮，再次点击退出。
+    /// 仅当 `.ui` 为按钮配置了 `:clicked` 样式时才会产生视觉变化。
+    pub fn toggle_clicked(&mut self) {
+        if !self.is_disabled {
+            self.is_clicked = !self.is_clicked;
+        }
+    }
+
     pub fn set_enabled(&mut self, enabled: bool) {
         self.is_disabled = !enabled;
     }
@@ -122,10 +142,20 @@ impl Button {
         
         let theme = crate::theme::get_theme();
 
+        // 点击锁定态（:clicked）背景：仅当配置了 clicked_bg_color 时生效，
+        // 位于 pressed 之后、hover 之前——选中态优先级高于悬停，但按下瞬时反馈仍最高。
+        let clicked_bg = if self.is_clicked && !self.is_disabled {
+            self.clicked_bg_color.as_ref().and_then(|c| parse_color(c))
+        } else {
+            None
+        };
+
         let bg_color = if self.is_disabled {
             theme.button_bg_disabled
         } else if self.is_pressed {
             theme.button_bg_pressed
+        } else if let Some(c) = clicked_bg {
+            c
         } else if self.is_hovered {
             if let Some(ref color) = self.hover_bg_color {
                 parse_color(color).unwrap_or(theme.button_bg_hover)
@@ -156,6 +186,12 @@ impl Button {
                     theme.button_border_disabled
                 } else if self.is_pressed {
                     theme.button_border_pressed
+                } else if self.is_clicked && self.clicked_border_color.is_some() {
+                    if let Some(ref color) = self.clicked_border_color {
+                        parse_color(color).unwrap_or(theme.button_border_normal)
+                    } else {
+                        theme.button_border_normal
+                    }
                 } else if self.is_hovered {
                     if let Some(ref color) = self.hover_border_color {
                         parse_color(color).unwrap_or(theme.button_border_hover)
@@ -205,6 +241,12 @@ impl Button {
 
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
+        } else if self.is_clicked && self.clicked_text_color.is_some() {
+            if let Some(ref color) = self.clicked_text_color {
+                parse_color(color).unwrap_or(self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255)))
+            } else {
+                self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255))
+            }
         } else if self.is_hovered {
             if let Some(ref color) = self.hover_text_color {
                 parse_color(color).unwrap_or(self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255)))

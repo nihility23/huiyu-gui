@@ -454,6 +454,9 @@ pub struct Table {
     pub border_radius: f32,
     /// 悬停状态下行背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 点击锁定（选中）状态下行背景颜色（可选，来自 `:clicked`）；
+    /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
+    pub clicked_bg_color: Option<String>,
 
     /// 行点击回调
     click_callback: Option<TableClickCallback>,
@@ -508,6 +511,7 @@ impl Table {
             border_color: None,
             border_radius: 0.0,
             hover_bg_color: None,
+            clicked_bg_color: None,
             click_callback: None,
             sort_column: None,
             sort_ascending: true,
@@ -1517,7 +1521,12 @@ impl Table {
         let theme = crate::theme::get_theme();
 
         let bg_color = if is_selected {
-            theme.list_item_bg_selected
+            if let Some(ref clicked_bg) = self.clicked_bg_color {
+                crate::component::widget::widget_trait::parse_color(clicked_bg)
+                    .unwrap_or(theme.list_item_bg_selected)
+            } else {
+                theme.list_item_bg_selected
+            }
         } else if is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 crate::component::widget::widget_trait::parse_color(hover_bg)

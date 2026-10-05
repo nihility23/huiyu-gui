@@ -162,6 +162,15 @@ impl Window {
     }
 
     pub fn draw(&mut self){
+        // 窗口最小化 / 不可见时，OS 客户区尺寸为 0x0：此时 resize_surface 的
+        // `NonZeroU32::new(width).unwrap()` 与 present 的 `buffer_mut().unwrap()` 都会 panic
+        // （典型回归：任务栏最小化时 OS 先把窗口移出屏幕触发 Moved → 强制全量 draw() → 崩溃）。
+        // 故此处直接跳过、且不复位 needs_full_redraw，待窗口恢复可见、尺寸有效后由下一次
+        // RedrawRequested（恢复显示必然伴随）补画，兼顾防崩与画面完整。
+        let size = self.winit_window.inner_size();
+        if self.winit_window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
+            return;
+        }
         self.resize_surface();
         self.render.clear();
         if let Some(view_id) = self.view_id {

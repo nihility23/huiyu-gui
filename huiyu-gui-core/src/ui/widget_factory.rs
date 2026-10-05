@@ -1356,6 +1356,12 @@ impl WidgetFactory {
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
+            // 整树重建后所有控件实例均为全新对象（Label::prev_bg_w 等增量防残影状态被清零），
+            // 而持久 pixmap 仍是重建前旧画面。上面重放绑定经 set_widget_attr 只把控件标为「脏」，
+            // 下一帧若走增量渲染则父容器背景不刷新 → 动态文本变短后旧长文字尾部残留。强制全量渲染，
+            // 由父容器背景刷净整帧后重建，杜绝此类残影。
+            widget_registry.request_full_render();
+
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }
@@ -1560,8 +1566,11 @@ impl WidgetFactory {
     pub fn render_tree_for_view_sync(render: &mut dyn Render, view_id: ViewId) {
         let view_registry = VIEW_REGISTRY.read().unwrap();
         if let Some(view_info) = view_registry.get(view_id) {
-            let widget_registry = view_info.widget_registry.lock().unwrap();
+            let mut widget_registry = view_info.widget_registry.lock().unwrap();
             tracing::debug!("Rendering tree for view {}, registry size: {}", view_id, widget_registry.len());
+            // 全帧渲染入口统一复位 Canvas 脏子矩形：调用方均已 clear 整帧，若遗留 damage_rects
+            // 会让 Canvas 仅重画脏条带、其余像素空白（ECG 平行尺拖拽后偶发大面积白屏的根因）。
+            widget_registry.reset_all_canvas_damage();
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
     }

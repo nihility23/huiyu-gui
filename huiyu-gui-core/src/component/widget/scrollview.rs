@@ -436,11 +436,38 @@ impl ScrollView {
         let mut widgets = Vec::new();
 
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
+            // 否则 ScrollView 内容里的容器背景不会绘制（卡片背景"透明"），与 GridLayout 同源。
+            if self.container_has_visual(template) {
+                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                    widgets.push(CachedWidget {
+                        template_id: template.id,
+                        tag: template.tag.clone(),
+                        widget: w,
+                        click_handler: None,
+                        binding_name: None,
+                        x, y, width, height,
+                    });
+                }
+            }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_w, child_h, child) in child_positions {
                 widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
+            // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
+            if self.container_has_visual(template) {
+                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                    widgets.push(CachedWidget {
+                        template_id: template.id,
+                        tag: template.tag.clone(),
+                        widget: w,
+                        click_handler: None,
+                        binding_name: None,
+                        x, y, width, height,
+                    });
+                }
+            }
             // 读取容器内边距，把子项排进 [x+pl, y+pt]、宽 (width-pl-pr) 的内容盒内，
             // 与主布局引擎 locate.rs 语义一致（此前内部布局忽略 padding，页面声明的
             // padding 在滚动容器内失效，内容紧贴左/上边缘）。
@@ -627,11 +654,19 @@ impl ScrollView {
     /// 递归收集布局位置
     fn collect_layout_positions(&self, template: &Component, x: f32, y: f32, width: f32, height: f32, positions: &mut Vec<(f32, f32, f32, f32, u64)>) {
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
+            // 与 collect_all_widgets 同源：带背景/边框的容器自身矩形先入列（先绘制作底），再子组件。
+            if self.container_has_visual(template) {
+                positions.push((x, y, width, height, template.id));
+            }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_w, child_h, child) in child_positions {
                 self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
             }
         } else if template.tag == "VLayout" {
+            // 与 collect_all_widgets 同源：带背景/边框的容器自身矩形先入列（先绘制作底），再子组件。
+            if self.container_has_visual(template) {
+                positions.push((x, y, width, height, template.id));
+            }
             // 与 collect_all_widgets 保持同源：应用容器 padding，绘制与命中用同一套几何。
             let (pl, pt, pr, pb) = self.get_container_padding(template);
             let content_x = x + pl;
@@ -2631,6 +2666,17 @@ impl ScrollView {
             return (p, p, p, p);
         }
         (l, t, r, b)
+    }
+
+    /// 判断容器（VLayout/HLayout/BoxLayout）自身是否具有需要绘制的视觉装饰：背景色或边框。
+    /// ScrollView 内部布局默认只为叶子控件建 widget、透明布局容器仅参与排布不建自身 widget。
+    /// 但带背景/边框的容器（如启动页卡片）若不建自身 widget，其底色/圆角边框就完全不被绘制
+    /// （表现为卡片"背景透明/没显示"）。此处据是否可见决定是否为容器本身落位+建 widget，
+    /// 与 GridLayout（本就"先创建自身绘制背景/边框再递归子组件"）保持同源。
+    fn container_has_visual(&self, c: &Component) -> bool {
+        c.attributes.contains_key("background")
+            || c.attributes.contains_key("background-color")
+            || c.attributes.contains_key("border")
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {

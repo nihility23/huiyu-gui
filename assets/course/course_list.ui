@@ -62,7 +62,7 @@ VLayout {
                     HLayout {
                         width: match_parent height: 220px space: 16px
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #e8f3ff h-align: center v-align: center Label { text: "Rust 系统编程" font-size: 15px font-weight: bold color: #409EFF } }
+                            Label { text: "Rust 系统编程" font-size: 15px font-weight: bold color: #409EFF width: match_parent height: 120px background-color: #e8f3ff h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "从入门到实战掌握 Rust" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "进阶 · 32 课时" font-size: 12px color: #909399 width: match_parent height: 20px }
@@ -73,7 +73,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #f0f9eb h-align: center v-align: center Label { text: "Web 前端实战" font-size: 15px font-weight: bold color: #67C23A } }
+                            Label { text: "Web 前端实战" font-size: 15px font-weight: bold color: #67C23A width: match_parent height: 120px background-color: #f0f9eb h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "现代前端工程化开发" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "入门 · 24 课时" font-size: 12px color: #909399 width: match_parent height: 20px }
@@ -84,7 +84,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #fdf6ec h-align: center v-align: center Label { text: "机器学习" font-size: 15px font-weight: bold color: #E6A23C } }
+                            Label { text: "机器学习" font-size: 15px font-weight: bold color: #E6A23C width: match_parent height: 120px background-color: #fdf6ec h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "经典算法与工程实践" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "进阶 · 40 课时" font-size: 12px color: #909399 width: match_parent height: 20px }
@@ -100,7 +100,7 @@ VLayout {
                     HLayout {
                         width: match_parent height: 220px space: 16px
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #fef0f0 h-align: center v-align: center Label { text: "数据库原理" font-size: 15px font-weight: bold color: #F56C6C } }
+                            Label { text: "数据库原理" font-size: 15px font-weight: bold color: #F56C6C width: match_parent height: 120px background-color: #fef0f0 h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "关系型数据库与 SQL" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "基础 · 18 课时" font-size: 12px color: #909399 width: match_parent height: 20px }
@@ -111,7 +111,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #f0f9eb h-align: center v-align: center Label { text: "操作系统" font-size: 15px font-weight: bold color: #67C23A } }
+                            Label { text: "操作系统" font-size: 15px font-weight: bold color: #67C23A width: match_parent height: 120px background-color: #f0f9eb h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "进程、内存与文件系统" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "进阶 · 30 课时" font-size: 12px color: #909399 width: match_parent height: 20px }
@@ -122,7 +122,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px
-                            BoxLayout { width: match_parent height: 120px background-color: #e8f3ff h-align: center v-align: center Label { text: "网络编程" font-size: 15px font-weight: bold color: #409EFF } }
+                            Label { text: "网络编程" font-size: 15px font-weight: bold color: #409EFF width: match_parent height: 120px background-color: #e8f3ff h-align: center v-align: center }
                             VLayout { width: match_parent height: 0 weight: 1 space: 6px padding: 12px
                                 Label { text: "Socket 与协议栈实战" font-size: 14px color: #303133 width: match_parent height: 22px }
                                 Label { text: "进阶 · 26 课时" font-size: 12px color: #909399 width: match_parent height: 20px }

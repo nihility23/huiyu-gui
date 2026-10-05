@@ -83,7 +83,7 @@ VLayout {
                 background-color: #ffffff
                 border: 1px solid #e4e7ed
                 border-radius: 8px
-                BoxLayout { width: match_parent height: 110px background-color: #e8f3ff h-align: center v-align: center Label { text: "Rust 入门" font-size: 16px font-weight: bold color: #409EFF } }
+                Label { text: "Rust 入门" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 110px background-color: #e8f3ff h-align: center v-align: center }
                 VLayout {
                     width: match_parent height: wrap_content space: 6px padding: 12px
                     Label { text: "系统学习 Rust 编程语言" font-size: 14px color: #303133 width: match_parent height: 22px }

@@ -1613,6 +1613,57 @@ impl ApplicationHandler<UserEvent> for Application {
                     }
                 }
             }
+            WindowEvent::Focused(focused) => {
+                // Windows 补充路径：winit 0.30 的 Windows 后端不发送 WindowEvent::Occluded
+                // （该事件仅 macOS / Linux-X11 / iOS / Web 产生），故上面 Occluded(false) 的全量重绘
+                // 在 Windows 上永不触发。最小化 → 任务栏恢复时 OS 已丢弃窗口屏幕面，而 softbuffer 仍
+                // 报 age()==1，增量 present 只做局部上传 → 恢复后大面积黑屏（仅少数脏组件被重绘）。
+                // 恢复显示必然伴随重新获得焦点（WM_SETFOCUS），故在获得焦点时强制一次全量 draw()，
+                // 与 Occluded(false) 同源，补齐 Windows 缺失的通知。焦点变化为用户级低频动作，全量重绘开销可接受。
+                if focused {
+                    let wid: u64 = window_id.into();
+                    let windows = self.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorEntered { device_id: _ } => {
+                // 光标从窗口客户区外移入。Windows 上若窗口一直持有焦点、但其 OS 屏幕后备面
+                // 已被丢弃（如覆盖本窗口的另一窗口被移开、系统合成本区域失效），则既收不到
+                // Occluded（Windows 后端不发）也收不到 Focused(true)（焦点未变）→ 无人触发重绘。
+                // 增量路径 render_dirty_window 因「CPU pixmap 完好 → can_reuse_frame=true 且无脏组件」
+                // 在 present() 之前提前 return，丢失区域永不被重新上传 → 移入后出现留白，必须再滑动
+                // 鼠标让某控件变脏、走到 present() 才借 age()!=1 兜底整幅上传（即用户所述“只有鼠标滑动后才加载”）。
+                // 在光标进入这一低频时刻主动强制一次全量 draw()，即时补齐画面，语义与 Focused/Occluded 同源。
+                let wid: u64 = window_id.into();
+                let windows = self.windows.blocking_read();
+                if let Some(window) = windows.get(&wid) {
+                    let mut win = window.lock().unwrap();
+                    win.needs_full_redraw = true;
+                    win.winit_window.request_redraw();
+                }
+            }
+            WindowEvent::Moved(_position) => {
+                // Windows 补充路径：窗口一部分处于屏幕外时，最小化 → 任务栏恢复 → 再拖拽把原屏幕外
+                // 区域移入可视范围，该区域显示黑色。恢复瞬间 Focused(true) 虽走过一次全量 draw()，但
+                // 那时该区域仍在屏幕外、其像素未被上传到可见屏幕后备面；随后拖拽仅改变窗口位置，OS 不再
+                // 另发 Occluded(Windows 后端不发)/Focused(焦点未变)/CursorEntered(鼠标始终在客户区内)，
+                // 缺失触发点。OS 为新暴露区域派发的 RedrawRequested 落入增量 render_dirty_window，因
+                // 「CPU pixmap 完好 + 无脏组件」在 present() 前早退，新暴露区永不上传 → 黑。
+                // Moved 为拖拽级事件，置位 needs_full_redraw 并请求重绘，令随后 RedrawRequested 走全量
+                // draw()（clear+整树+present，buffer.age()!=1 时 force_full_damage 全幅上传）补齐暴露区。
+                // 与 Focused/Occluded/CursorEntered 同源；全量重绘仅在实际拖拽移动期间发生，松开即止。
+                let wid: u64 = window_id.into();
+                let windows = self.windows.blocking_read();
+                if let Some(window) = windows.get(&wid) {
+                    let mut win = window.lock().unwrap();
+                    win.needs_full_redraw = true;
+                    win.winit_window.request_redraw();
+                }
+            }
             WindowEvent::Resized(physical_size) => {
                 if physical_size.width == 0 || physical_size.height == 0 {
                     return;

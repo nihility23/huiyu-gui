@@ -479,8 +479,23 @@ impl WidgetRegistry {
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         if let Some(widget_ptr) = self.widgets.get(&id) {
             if let Ok(mut w) = widget_ptr.lock() {
+                // Label 绑定文本「发生变化」→ 强制一次全量渲染：
+                // Label 的增量自擦除依赖 prev_bg_w 与 get_text_width_font 测量宽度，二者在
+                // 「同字数但像素宽变窄」（如「心房颤动」→「T波改变」，T 为窄 ASCII）、整树重建归零、
+                // overlay 快照 restore_background 直接贴回旧像素、测量与实际字形存在细微差等路径下
+                // 都可能让擦除条带覆盖不到旧文字的尾部 → 残影（超出部分或与新文字重合的部分）。
+                // 全量渲染会 clear 整帧 + 重画父工具条白色背景 + 重绘标签，彻底杜绝任何残留。
+                // 仅在「文本实际变化」时触发：绑定重放时值未变则不触发，避免无谓每帧全量重绘。
+                let text_changed = attr_name == "text"
+                    && w.as_any()
+                        .downcast_ref::<crate::component::widget::label::Label>()
+                        .map(|l| l.text != value)
+                        .unwrap_or(false);
                 w.set_attr(attr_name, value);
                 self.dirty_widgets.insert(id);
+                if text_changed {
+                    self.needs_full_render = true;
+                }
             }
             return;
         }
@@ -526,6 +541,15 @@ impl WidgetRegistry {
 
     pub fn mark_dirty_full(&mut self, id: u64) {
         self.dirty_widgets.insert(id);
+        self.needs_full_render = true;
+    }
+
+    /// 请求下一帧走全量渲染路径（clear + render_tree + present）。
+    /// 用于整树重建后：所有控件实例均为全新对象，其内部增量防残影状态（如 Label::prev_bg_w）
+    /// 被清零，而持久 pixmap 仍留着重建前的旧像素。若紧接着走增量渲染，只有脏控件被重绘、
+    /// 父容器背景不刷新 → 动态文本（如 ecg_status）变短后旧长文字的尾部残留无法被擦除。
+    /// 故重建后必须强制一次全量渲染，由父容器背景刷净整帧再重绘各控件。
+    pub fn request_full_render(&mut self) {
         self.needs_full_render = true;
     }
 
@@ -1944,6 +1968,9 @@ impl WidgetRegistry {
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                             btn.is_pressed = true;
+                            // 点击锁定（:clicked）：翻转选中态，再次点击取消；仅当按钮配置了
+                            // :clicked 样式时视觉上有变化（未配置则渲染回退，等同于无副作用）。
+                            btn.toggle_clicked();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
                         }
@@ -4642,6 +4669,24 @@ impl WidgetRegistry {
         count
     }
 
+    /// 复位主注册表与内部缓存中全部 Canvas 的脏子矩形（damage_rects）。
+    /// 全帧渲染入口在 `clear` 整帧后、递归渲染前调用：`Canvas::effective_clip` 会在 damage_rects
+    /// 非空时把绘制裁剪收窄到脏区并集；若某次增量叠加（如 ECG 平行尺/测幅值拖拽经由
+    /// repaint_overlay_damage 遗留 damage_rects）之后发生任何全量重绘（焦点/光标进入/尺寸变化/
+    /// 帧不可复用），则裁剪区外像素已被 clear 却不重画，导致大面积白屏。全量路径统一复位可根除。
+    pub fn reset_all_canvas_damage(&mut self) {
+        // 主注册表 Canvas：widget 藏在 Arc<Mutex> 后，仅需 &self 即可进入其可变引用
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
+                    canvas.clear_damage_rects();
+                }
+            }
+        }
+        // 内部缓存（插槽 ScrollView 内）Canvas：复用统一遍历，宿主标脏无副作用（全量重绘本就不依赖增量）
+        self.with_all_inner_canvases_mut(|canvas| canvas.clear_damage_rects());
+    }
+
     /// 在 ScrollView 等组件的内部缓存 widget 中查找 Canvas 并执行绘制操作。
     /// 用于 update_region 片段创建的 Canvas——它位于插槽 ScrollView 内部缓存，不进主注册表；
     /// 绘制成功后标脏宿主 ScrollView 以触发该区域重绘。返回是否找到并绘制了 Canvas。
@@ -5389,6 +5434,21 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
                 if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
                     button.hover_text_color = Some(color.clone());
+                }
+            }
+            
+            // :clicked 伪类——点击后锁定的选中态样式，与 :hover 对称。
+            if !component.clicked_attributes.is_empty() {
+                let clicked_attrs = &component.clicked_attributes;
+
+                if let Some(color) = pseudo_color(clicked_attrs, "background-color") {
+                    button.clicked_bg_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(clicked_attrs, "border-color") {
+                    button.clicked_border_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(clicked_attrs, "color") {
+                    button.clicked_text_color = Some(color);
                 }
             }
             
@@ -6660,6 +6720,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
 
+            if !component.clicked_attributes.is_empty() {
+                if let Some(color) = pseudo_color(&component.clicked_attributes, "background-color") {
+                    list.clicked_bg_color = Some(color);
+                }
+            }
+
             for child in &component.children {
                 tracing::debug!("List child tag: {}", child.tag);
                 if child.tag == "ListItemLayout" {
@@ -6715,11 +6781,30 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 tree.border_radius = border_radius;
             }
+            // 支持 `border: 1px solid #x` 简写：与 Layout 一致解析，避免简写在 Tree 上被忽略。
+            // 仅当未显式写 border-width/border-color 时才用简写填充，二者共存时以显式单值为准。
+            if tree.border_width.is_none() && tree.border_color.is_none() {
+                if let Some(AttrValue::Border(w, _style, color)) = component.attributes.get("border") {
+                    if let AttrValue::Number(n, _) = **w {
+                        tree.border_width = Some(n);
+                    }
+                    match &**color {
+                        AttrValue::Color(s) | AttrValue::String(s) => tree.border_color = Some(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
 
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
                 if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
                     tree.hover_bg_color = Some(color.clone());
+                }
+            }
+
+            if !component.clicked_attributes.is_empty() {
+                if let Some(color) = pseudo_color(&component.clicked_attributes, "background-color") {
+                    tree.clicked_bg_color = Some(color);
                 }
             }
 
@@ -6764,6 +6849,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(hover_bg) = get_attr_string(component, "hover-bg-color") {
                 table.hover_bg_color = Some(hover_bg);
+            }
+
+            // Table 的选中（锁定）行背景：来自 `:clicked { background-color }` 伪类。
+            if !component.clicked_attributes.is_empty() {
+                if let Some(color) = pseudo_color(&component.clicked_attributes, "background-color") {
+                    table.clicked_bg_color = Some(color);
+                }
             }
 
             // 表级 editable：为 true 时，让所有列都变为可编辑（与列级 editable 取或）
@@ -7518,6 +7610,18 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     match component.attributes.get(key) {
         Some(AttrValue::Color(c)) => parse_color(c),
         Some(AttrValue::String(s)) => parse_color(s.as_str()),
+        _ => None,
+    }
+}
+
+/// 从伪类属性 map（`:hover`/`:clicked`）中取出颜色字符串。
+/// 兼容两种解析形态：`#rrggbb` 会被 tokenizer 解析为 [AttrValue::Color]，
+/// 而命名颜色或带引号的值解析为 [AttrValue::String]。返回原始字符串，
+/// 交由各 widget 的 `parse_color` 在使用时再解析。
+fn pseudo_color(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
+    match attrs.get(key) {
+        Some(AttrValue::Color(c)) => Some(c.clone()),
+        Some(AttrValue::String(s)) => Some(s.clone()),
         _ => None,
     }
 }

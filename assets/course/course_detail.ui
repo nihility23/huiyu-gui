@@ -90,7 +90,7 @@ VLayout {
                     border: 1px solid #e4e7ed
                     border-radius: 8px
                     padding: 16px
-                    BoxLayout { width: 64px height: 64px background-color: #ecf5ff border-radius: 32px h-align: center v-align: center Label { text: "师" font-size: 26px font-weight: bold color: #409EFF } }
+                    Label { text: "师" font-size: 26px font-weight: bold color: #409EFF width: 64px height: 64px background-color: #ecf5ff border-radius: 32px h-align: center v-align: center }
                     VLayout { width: 0 height: match_parent weight: 1 space: 6px v-align: center
                         Label { text: "李老师 · 资深 Rust 工程师" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 24px }
                         Label { text: "前一线大厂基础架构团队负责人，10 年系统编程经验。" font-size: 13px color: #909399 width: match_parent height: 22px }
