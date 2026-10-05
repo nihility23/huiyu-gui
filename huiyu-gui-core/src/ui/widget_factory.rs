@@ -551,6 +551,43 @@ impl WidgetFactory {
         None
     }
 
+    /// 按 DSL `id` 命中 Canvas、登记本帧脏子矩形（绝对逻辑像素 `x,y,w,h`）并标脏，
+    /// 供随后 [`Application::request_redraw_dirty`](crate::app::app::Application::request_redraw_dirty)
+    /// 走增量重绘——`Canvas::render` 会把绘制裁剪收窄到该子区，仅重绘变化区域。
+    /// 面向 Chart/Surface/富交互画布「局部内容变化」的高性能场景。基于已验证的
+    /// [`update_all_canvases`] 分发（主注册表画布自动标脏）。
+    pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
+        let id = id.to_string();
+        Self::update_all_canvases(|canvas| {
+            if canvas.id == id {
+                canvas.set_damage_rect(x, y, width, height);
+            }
+        });
+    }
+
+    /// 按 DSL `id` 命中 Canvas 并清空其脏子矩形，恢复整画布绘制路径（全量重绘前调用）。
+    pub fn clear_canvas_damage_rects(id: &str) {
+        let id = id.to_string();
+        Self::update_all_canvases(|canvas| {
+            if canvas.id == id {
+                canvas.clear_damage_rects();
+            }
+        });
+    }
+
+    /// 只读获取指定视图当前记录的**窗口逻辑尺寸** `(宽, 高)`。
+    ///
+    /// 该值由 `handle_window_resize` 在每次窗口尺寸变化时写入 `VIEW_REGISTRY`。
+    /// 面向应用侧的 **resize 重绘契约**：对于 `.ui` 中写成**固定尺寸**（如 `width:420px`）的
+    /// Canvas/Surface，其 `canvas.width/height` 不随窗口最大化而变，故「比对画布尺寸」的 evenodd
+    /// 式检测对它们无效；但 resize 会整树重建、清空画布 shapes 造成白屏。此时唯一可靠的 resize 信号
+    /// 是**窗口尺寸**——用它做快照比对即可在 resize 后精准触发一次重绘，且不会像 `update_all_canvases`
+    /// 那样误标脏引发连锁重绘。
+    pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get(view_id).map(|v| (v.window_width as f32, v.window_height as f32))
+    }
+
     /// 遍历所有视图，按 `pub_name` 命中第一个同名 RichEditor，执行回调 `f` 并标脏宿主 widget 触发重绘。
     /// 供 View 命令式改写富文本内容（如内联插图、批量设置样式）后自动重绘。返回是否命中。
     pub fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool
@@ -1319,6 +1356,12 @@ impl WidgetFactory {
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
+            // 整树重建后所有控件实例均为全新对象（Label::prev_bg_w 等增量防残影状态被清零），
+            // 而持久 pixmap 仍是重建前旧画面。上面重放绑定经 set_widget_attr 只把控件标为「脏」，
+            // 下一帧若走增量渲染则父容器背景不刷新 → 动态文本变短后旧长文字尾部残留。强制全量渲染，
+            // 由父容器背景刷净整帧后重建，杜绝此类残影。
+            widget_registry.request_full_render();
+
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
     }
@@ -1523,8 +1566,11 @@ impl WidgetFactory {
     pub fn render_tree_for_view_sync(render: &mut dyn Render, view_id: ViewId) {
         let view_registry = VIEW_REGISTRY.read().unwrap();
         if let Some(view_info) = view_registry.get(view_id) {
-            let widget_registry = view_info.widget_registry.lock().unwrap();
+            let mut widget_registry = view_info.widget_registry.lock().unwrap();
             tracing::debug!("Rendering tree for view {}, registry size: {}", view_id, widget_registry.len());
+            // 全帧渲染入口统一复位 Canvas 脏子矩形：调用方均已 clear 整帧，若遗留 damage_rects
+            // 会让 Canvas 仅重画脏条带、其余像素空白（ECG 平行尺拖拽后偶发大面积白屏的根因）。
+            widget_registry.reset_all_canvas_damage();
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
     }

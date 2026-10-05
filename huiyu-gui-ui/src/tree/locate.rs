@@ -522,8 +522,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_form_layout(parent, context, depth);
     }
     
-    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2;
-    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3;
+    let parent_borders = get_borders(parent);
+    let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
+    let available_height = context.parent_height - context.parent_padding.1 - context.parent_padding.3 - parent_borders.1 - parent_borders.3;
     
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
@@ -648,6 +649,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let mut results = Vec::new();
     
     let is_vertical = parent.tag == "VLayout";
+    // 交叉轴对齐默认：HLayout（水平，交叉轴=垂直）读 v-align，VLayout（垂直，交叉轴=水平）读 h-align。
+    // 子件自身的 h-align/v-align 可覆盖容器默认。默认 top/left → 交叉偏移 0，与既有布局完全兼容。
+    let container_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
+    let container_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
     let mut offset_x = 0.0f32;
     let mut offset_y = 0.0f32;
     
@@ -805,12 +810,38 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
         };
         
+        // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
+        // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认。
+        let cross_offset = if is_vertical {
+            let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| container_h_align.clone());
+            let slack = (available_width - child_width).max(0.0);
+            match h_align.to_lowercase().as_str() {
+                "center" => slack / 2.0,
+                "right" => slack,
+                _ => 0.0,
+            }
+        } else {
+            let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| container_v_align.clone());
+            let slack = (available_height - child_height).max(0.0);
+            match v_align.to_lowercase().as_str() {
+                "center" => slack / 2.0,
+                "bottom" => slack,
+                _ => 0.0,
+            }
+        };
+
+        // 注意：parent_x 已叠加"父容器 padding + border"，parent_width(=child_width) 亦已按父可用宽算好，
+        // 故此处的 child_context 描述的是子件【自身外框】的定位基准。parent_padding 必须为 0——
+        // 不能再填子件自己的 padding，否则 locate_component→calculate_position_and_size 会把子件的
+        // padding 当成"父内缩"重复扣一次：导致每个 match_parent/weight 容器被自身 padding 二次收窄、
+        // 并向右偏移一个 padding，内容外溢越过容器边框（如卡片右边框被内部 Tree/Input 盖住）。
+        // 子件自身 padding 的正确作用点在下一层：locate_component 内为"子件的子树"构造的 child_context。
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + offset_x,
-            parent_y: context.parent_y + context.parent_padding.1 + offset_y,
+            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + offset_x + if is_vertical { cross_offset } else { 0.0 },
+            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + offset_y + if is_vertical { 0.0 } else { cross_offset },
             parent_width: child_width,
             parent_height: child_height,
-            parent_padding: get_padding(child),
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
         };
         
         let child_result = locate_component(child, &child_context, i, depth);
@@ -1383,10 +1414,23 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     (border_left, border_top, border_right, border_bottom)
 }
 
+/// 估算文本视觉宽度（逻辑像素）：CJK/全角字符约 1em，ASCII 约 0.6em。
+/// 用于布局引擎在无渲染器上下文时快速估算 wrap_content 尺寸。
+fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars().map(|c| {
+        // CJK Unified Ideographs、假名、全角符号、韩文等宽字符阈值
+        if (c as u32) > 0x2E80 { 1.0 } else { 0.6 }
+    }).sum::<f32>() * font_size
+}
+
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     let tag = component.tag.as_str();
     
-    let font_size = get_attr_as_float(component, "font_size", 14.0);
+    // DSL 使用连字符 font-size，代码侧可能存为 font_size 或 font-size，两者都尝试。
+    let font_size = {
+        let fs = get_attr_as_float(component, "font-size", 0.0);
+        if fs > 0.0 { fs } else { get_attr_as_float(component, "font_size", 14.0) }
+    };
     let margins = get_margins(component);
     let paddings = get_padding(component);
     let _borders = get_borders(component);
@@ -1395,7 +1439,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
         "Label" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
-                    let text_width = text.len() as f32 * font_size * 0.6;
+                    let text_width = estimate_text_width(text, font_size);
                     text_width + paddings.0 + paddings.2 + margins.0 + margins.2
                 } else {
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3
@@ -1414,7 +1458,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
         "Button" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
-                    let text_width = text.len() as f32 * font_size * 0.6;
+                    let text_width = estimate_text_width(text, font_size);
                     text_width + paddings.0 + paddings.2 + margins.0 + margins.2 + 20.0
                 } else {
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0
@@ -1445,14 +1489,14 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         total_width += child_width;
                     }
-                    total_width.max(100.0)
+                    total_width.max(0.0)
                 } else {
                     let mut max_width: f32 = 0.0;
                     for child in &children {
                         let child_width = get_dimension(child, "width", 800.0, 600.0);
                         max_width = max_width.max(child_width);
                     }
-                    (max_width + extra_w).max(100.0)
+                    (max_width + extra_w).max(0.0)
                 }
             } else {
                 if tag == "VLayout" {

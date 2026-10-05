@@ -71,6 +71,29 @@ fn paint_wave(surface: &mut Surface) {
 
 宿主视图通常在 `on_update` 中按需提交一帧，与 Canvas 的逐帧驱动方式一致。
 
+## 重绘与刷新范式（与 Canvas 共用契约）
+
+Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**——框架都不替应用重绘内容，「何时重画、走哪条路径、resize 后如何复原」全部写在宿主视图的 `on_update` 里。完整范式清单见 [Canvas · 重绘与刷新范式](canvas.md#重绘与刷新范式)，此处仅列出两者共用部分与 Surface 的差异。
+
+**共用的范式**（语义与 Canvas 完全一致）：
+
+- **渲染触发总纲**：`on_update` 是唯一重绘入口；`handle_window_resize`（最大化/拖拽）整树重建后经 `on_dirty_update` 补调 `on_update`。
+- **Resize 重绘（消除白屏）**：resize 会整树重建、清空 Surface 内容，`on_update` 必须识别出"刚发生 resize"再重新 `lock→绘制→post` 一帧。同样分 **R-1 画布尺寸检测**（自适应 `match_parent`）与 **R-2 窗口尺寸检测**（固定尺寸，用 `Application::get_current_view_size()` 比对窗口逻辑尺寸）——参照 `all_components` 的 `AcSurface`（固定尺寸曲面即靠 R-2 复原）。
+- **片段就绪首绘**：经 `update_region` 换入的曲面，`on_update` 里调绘制入口、**命中才复位 dirty 标志并请求重绘**。
+- **全量 vs 增量重绘**：`request_redraw`（整帧清空重建）/ `request_redraw_dirty`（只重画被标脏组件、局部提交）；无背景透明组件在增量下叠印的注意同样适用。
+
+**Surface 与 Canvas 的差异**：
+
+| 范式 | Canvas | Surface |
+|------|--------|---------|
+| 内容模型 | 命令录制队列 `Vec<Shape>`，`draw_*` 即入队、`render` 直接输出 | 双缓冲 `lock_canvas → draw_* → unlock_canvas_and_post`，只有 `post` 后才交换到前台 |
+| 逐帧擦除 | `clear_shapes()` | 锁定即清空后备缓冲；擦除前台用 `clear_and_post()` |
+| 脏矩形 `damage_rects` | ✅ 有 | ❌ 无（Surface 走双缓冲整体提交，不做画布内子区裁剪） |
+| 事件节流 `event-throttle` / 鼠标交互事件 | ✅ 有 | ❌ 无 |
+| 队列管理 `shape_count` / `truncate_shapes`（静态层+叠加层） | ✅ 有 | ❌ 无（提交模型下用 `clear` / 重新 `lock` 构建整帧） |
+
+> 因此在 Surface 上**不要**寻找 `damage_rects` / `truncate_shapes` 等 Canvas 专有 API；resize 白屏的修法与 Canvas 的 R-2 完全相同，只是"重绘"体现为重新提交一帧而非重放 `Vec<Shape>`。
+
 ## Surface Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |

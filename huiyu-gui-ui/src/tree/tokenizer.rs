@@ -28,6 +28,9 @@ pub struct Component {
     pub tag: String,
     pub attributes: HashMap<String, AttrValue>,
     pub hover_attributes: HashMap<String, AttrValue>,
+    /// `:clicked` 伪类属性：鼠标点击后【锁定】的选中态样式（镜像 `:hover`）。
+    /// 对 Tree/List/Table 用于配置选中行背景色；对 Button 用于配置点击后保持的高亮色。
+    pub clicked_attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
 }
 
@@ -38,6 +41,7 @@ impl Component {
             tag,
             attributes: HashMap::new(),
             hover_attributes: HashMap::new(),
+            clicked_attributes: HashMap::new(),
             children: Vec::new(),
         }
     }
@@ -345,6 +349,30 @@ impl Parser {
         }
     }
 
+    /// 解析一个伪类块 `:hover { ... }` / `:clicked { ... }`，将属性写入 [Component] 对应的 map。
+    /// 调用方已消费 `:` 与伪类名 `pseudo`；此处消费紧随其后的 `{ key: value ... }`。
+    /// 未知伪类直接 panic（与原 `:hover` 分支的兜底行为一致）。
+    fn parse_pseudo_block(&mut self, component: &mut Component, pseudo: &str) {
+        let is_clicked = match pseudo {
+            "hover" => false,
+            "clicked" => true,
+            other => panic!("Unknown pseudo-class: :{}", other),
+        };
+        self.expect(Token::LBrace);
+        while let Some(tok) = self.peek() {
+            if *tok == Token::RBrace {
+                break;
+            }
+            let (key, value) = self.parse_attribute();
+            if is_clicked {
+                component.clicked_attributes.insert(key, value);
+            } else {
+                component.hover_attributes.insert(key, value);
+            }
+        }
+        self.expect(Token::RBrace);
+    }
+
     /// 解析整个程序：一个或多个顶层组件
     pub fn parse_program(&mut self) -> Vec<Component> {
         let mut components = Vec::new();
@@ -362,19 +390,7 @@ impl Parser {
         if let Some(Token::Colon) = self.peek() {
             self.consume();
             let pseudo = self.expect_ident();
-            if pseudo == "hover" {
-                self.expect(Token::LBrace);
-                while let Some(tok) = self.peek() {
-                    if *tok == Token::RBrace {
-                        break;
-                    }
-                    let (key, value) = self.parse_attribute();
-                    component.hover_attributes.insert(key, value);
-                }
-                self.expect(Token::RBrace);
-            } else {
-                panic!("Unknown pseudo-class: :{}", pseudo);
-            }
+            self.parse_pseudo_block(&mut component, &pseudo);
             return component;
         }
         
@@ -388,20 +404,8 @@ impl Parser {
                 if let Some(Token::Colon) = self.peek() {
                     self.consume();
                     let pseudo = self.expect_ident();
-                    if pseudo == "hover" {
-                        self.expect(Token::LBrace);
-                        while let Some(tok) = self.peek() {
-                            if *tok == Token::RBrace {
-                                break;
-                            }
-                            let (key, value) = self.parse_attribute();
-                            component.hover_attributes.insert(key, value);
-                        }
-                        self.expect(Token::RBrace);
-                        continue;
-                    } else {
-                        panic!("Unknown pseudo-class: :{}", pseudo);
-                    }
+                    self.parse_pseudo_block(&mut component, &pseudo);
+                    continue;
                 }
                 
                 if let Token::Ident(_) = tok {
@@ -760,5 +764,31 @@ mod tests {
             other => panic!("expected Values, got {:?}", other),
         }
         assert!(matches!(a.get("size"), Some(AttrValue::String(s)) if s == "large"));
+    }
+
+    #[test]
+    fn hover_and_clicked_pseudo_classes() {
+        // 内联写法：Button { ... :hover {...} :clicked {...} }
+        let comps = parse_layout(
+            r#"Button { text: "Hi"; width: 100px; :hover { background-color: #ecf5ff } :clicked { background-color: #c0c4cc; color: #ffffff } }"#,
+        );
+        let b = &comps[0];
+        assert!(matches!(b.attributes.get("width"), Some(AttrValue::Number(100.0, _))));
+        // 颜色字面量解析为 AttrValue::Color
+        assert!(matches!(b.hover_attributes.get("background-color"), Some(AttrValue::Color(c)) if c == "#ecf5ff"));
+        assert!(matches!(b.clicked_attributes.get("background-color"), Some(AttrValue::Color(c)) if c == "#c0c4cc"));
+        assert!(matches!(b.clicked_attributes.get("color"), Some(AttrValue::Color(c)) if c == "#ffffff"));
+    }
+
+    #[test]
+    fn clicked_pseudo_named_color_is_string() {
+        let comps = parse_layout(r#"Tree { :clicked { background-color: gray } }"#);
+        assert!(matches!(comps[0].clicked_attributes.get("background-color"), Some(AttrValue::String(s)) if s == "gray"));
+    }
+
+    #[test]
+    fn unknown_pseudo_class_panics() {
+        let r = std::panic::catch_unwind(|| parse_layout(r#"Button { :bogus { color: #ffffff } }"#));
+        assert!(r.is_err(), "未知伪类应 panic");
     }
 }

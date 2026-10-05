@@ -103,6 +103,14 @@ impl DragData {
 pub enum EventType {
     /// 点击事件
     Click,
+    /// 鼠标按下事件（Canvas 通用鼠标交互：携带画布局部坐标 "x,y"）
+    MouseDown,
+    /// 鼠标拖拽事件（Canvas 按下后移动，携带画布局部坐标 "x,y"）
+    MouseDrag,
+    /// 鼠标抬起事件（Canvas 拖拽结束，携带画布局部坐标 "x,y"）
+    MouseUp,
+    /// 鼠标悬停移动事件（未经按下拖拽、光标划过 Canvas 时触发，携带画布局部坐标 "x,y"）
+    MouseMove,
     /// 获得焦点事件
     Focus,
     /// 失去焦点事件
@@ -150,6 +158,10 @@ impl EventType {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "click" => Some(EventType::Click),
+            "mousedown" => Some(EventType::MouseDown),
+            "mousedrag" => Some(EventType::MouseDrag),
+            "mouseup" => Some(EventType::MouseUp),
+            "mousemove" => Some(EventType::MouseMove),
             "focus" => Some(EventType::Focus),
             "blur" => Some(EventType::Blur),
             "change" => Some(EventType::Change),

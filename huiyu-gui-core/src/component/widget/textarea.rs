@@ -253,6 +253,52 @@ impl TextArea {
         result
     }
 
+    /// 为一个【可视行（软换行后的一行）】绘制与选区 [sel_min, sel_max) 相交部分的高亮矩形。
+    /// `row_text` 为该可视行的文本内容，`row_global_start` 为其首字符在全文中的 char 索引，
+    /// `wrapped_idx` 为该可视行在换行后的行号（用于计算 y）。x 偏移以本行行首为基准，
+    /// 因此续行（软换行后的第二行）也能正确地从左侧起算高亮。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_selection_segment(
+        &self,
+        render: &mut dyn Render,
+        clip_rect: &Rect,
+        row_text: &str,
+        row_global_start: usize,
+        sel_min: usize,
+        sel_max: usize,
+        wrapped_idx: usize,
+        text_x: f32,
+        text_start_y: f32,
+        line_h: f32,
+    ) {
+        let row_global_end = row_global_start + row_text.chars().count();
+        let sel_start = sel_min.max(row_global_start);
+        let sel_end = sel_max.min(row_global_end);
+        if sel_start >= sel_end {
+            return;
+        }
+        let rel_before = sel_start - row_global_start;
+        let rel_end = sel_end - row_global_start;
+        let before: String = row_text.chars().take(rel_before).collect();
+        let sel_text: String = row_text.chars().skip(rel_before).take(rel_end - rel_before).collect();
+        let before_width = render.get_text_width(&before, self.font_size);
+        let sel_width = render.get_text_width(&sel_text, self.font_size);
+        let sel_y = text_start_y + wrapped_idx as f32 * line_h;
+        let sel_rect = Rectangle::new(
+            (text_x + before_width) as i32,
+            sel_y as i32,
+            sel_width as i32,
+            line_h as i32,
+        );
+        let sel_draw_attr = DrawAttr {
+            stroke_attr: None,
+            fill_attr: Some(FillAttr { color_style: ColorStyle::Color(self.selection_color) }),
+            clip_mask: Some(clip_rect.clone()),
+            transform: None,
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(sel_rect, sel_draw_attr)));
+    }
+
     /// 获取光标所在行和列（字符偏移，非字节偏移）
     fn cursor_line_col(&self) -> (usize, usize) {
         let chars: Vec<char> = self.text.chars().take(self.cursor).collect();
@@ -931,42 +977,61 @@ impl Widget for TextArea {
         let text_start_y = self.y + self.padding_top + actual_border_width - self.scroll_y;
 
         // 渲染选中文本高亮
+        // 必须按【软换行后的可视行】逐行计算，与下方文本渲染(get_wrapped_lines)使用同一套行划分。
+        // 旧实现按逻辑行(get_lines)绘制单个矩形：当一个逻辑行被软换行成多个可视行时，只在首行画一条
+        // 以整段文本宽度绘制、再被裁剪填满首行的矩形，续行完全得不到高亮 → 表现为"多行选区最后一行未被选中"。
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let (min, max) = if start <= end { (start, end) } else { (end, start) };
-            let lines = self.get_lines();
-            let mut char_offset = 0;
-            for (line_idx, line) in lines.iter().enumerate() {
-                let line_len = line.chars().count();
-                let line_start = char_offset;
-                let line_end = char_offset + line_len;
+            if min < max {
+                let border_w = self.border_width.unwrap_or(1.0);
+                let wrap_avail_w = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+                let lines = self.get_lines();
+                let mut global_offset = 0usize; // 当前逻辑行首字符的全局 char 索引
+                let mut wrapped_idx = 0usize;   // 当前可视行（换行后）索引
+                for line in lines.iter() {
+                    let line_len = line.chars().count();
+                    let line_start = global_offset;
+                    let line_end = global_offset + line_len; // 不含换行符
 
-                // 计算该行与选择区域的交集
-                let sel_start = min.max(line_start);
-                let sel_end = max.min(line_end);
+                    let need_wrap = self.wrap && wrap_avail_w > 0.0 && line_len > 0
+                        && render.get_text_width(line, self.font_size) > wrap_avail_w;
 
-                if sel_start < sel_end {
-                    let before: String = line.chars().take(sel_start - line_start).collect();
-                    let sel_text: String = line.chars().skip(sel_start - line_start).take(sel_end - sel_start).collect();
-                    let before_width = render.get_text_width(&before, self.font_size);
-                    let sel_width = render.get_text_width(&sel_text, self.font_size);
-
-                    let sel_y = text_start_y + line_idx as f32 * line_h;
-                    let sel_rect = Rectangle::new(
-                        (text_x + before_width) as i32,
-                        sel_y as i32,
-                        sel_width as i32,
-                        line_h as i32,
-                    );
-                    let sel_draw_attr = DrawAttr {
-                        stroke_attr: None,
-                        fill_attr: Some(FillAttr { color_style: ColorStyle::Color(self.selection_color) }),
-                        clip_mask: Some(clip_rect.clone()),
-                        transform: None,
-                    };
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(sel_rect, sel_draw_attr)));
+                    if !need_wrap {
+                        // 整个逻辑行仅占一个可视行
+                        self.draw_selection_segment(render, &clip_rect, line, line_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
+                        wrapped_idx += 1;
+                    } else {
+                        // 该逻辑行被软换行成多个可视行：二分复算与 get_wrapped_lines 一致的切分点
+                        let chars: Vec<char> = line.chars().collect();
+                        let mut start_c = 0usize;
+                        while start_c < chars.len() {
+                            let mut end_c = chars.len();
+                            let mut lo = start_c + 1;
+                            let mut hi = chars.len();
+                            while lo <= hi {
+                                let mid = (lo + hi) / 2;
+                                let sub: String = chars[start_c..mid].iter().collect();
+                                let w = render.get_text_width(&sub, self.font_size);
+                                if w <= wrap_avail_w {
+                                    lo = mid + 1;
+                                    end_c = mid;
+                                } else {
+                                    hi = mid - 1;
+                                }
+                            }
+                            if end_c <= start_c {
+                                end_c = start_c + 1;
+                            }
+                            let end_c = end_c.min(chars.len());
+                            let row_text: String = chars[start_c..end_c].iter().collect();
+                            let row_global_start = line_start + start_c;
+                            self.draw_selection_segment(render, &clip_rect, &row_text, row_global_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
+                            wrapped_idx += 1;
+                            start_c = end_c;
+                        }
+                    }
+                    global_offset = line_end + 1; // +1 for '\n'
                 }
-
-                char_offset += line_len + 1; // +1 for '\n'
             }
         }
 

@@ -50,40 +50,17 @@ pub struct Canvas {
     transform_stack: Vec<Affine>,
     /// 是否需要重绘
     pub dirty: bool,
-    /// 本帧脏子矩形集合（绝对逻辑像素，与 shape 烘焙坐标同一空间）。
-    /// 非空时 `render` 把裁剪收窄到这些矩形的并集，使增量重绘仅光栅化/拷贝/提交真正变化的子区域；
-    /// 为空表示整画布脏（首帧 / 整屏变化 / resize 兜底），行为与历史一致。
-    damage_rects: Vec<(f32, f32, f32, f32)>,
-    // ==================== 测幅值交互 ====================
-    /// 测量模式开关：为 true 时 render 叠加半透明蒙版，接受按下/拖拽/抬起框选
-    pub measure_mode: bool,
-    /// 是否正在拖拽框选中（按下未抬起）
-    pub is_selecting: bool,
-    /// 框选起点（绝对逻辑像素）
-    pub sel_x0: f32,
-    pub sel_y0: f32,
-    /// 框选当前点（绝对逻辑像素）
-    pub sel_x1: f32,
-    pub sel_y1: f32,
-    /// 已确定的测量选区（绝对逻辑像素，测量完成后保留用于持续显示选框）
-    pub result: Option<(f32, f32, f32, f32)>,
-    /// 已确定的最大值标注点（绝对逻辑像素）
-    pub peak: Option<(f32, f32)>,
-    // ==================== 平行尺交互 ====================
-    /// 平行尺模式开关：为 true 时 render 叠加两条竖向卡尺线并显示间期/心率
-    pub ruler_mode: bool,
-    /// 卡尺线 1 的横坐标（绝对逻辑像素）
-    pub ruler_x1: f32,
-    /// 卡尺线 2 的横坐标（绝对逻辑像素）
-    pub ruler_x2: f32,
-    /// 1 秒占多少像素（线间距换算为时间所需，由 View 按当前波速注入）
-    pub ruler_px_per_sec: f32,
-    /// 当前拖拽对象：0=未拖拽 1=线1 2=线2 3=整体平移
-    pub ruler_drag: u8,
-    /// 按下时的参照鼠标 x 与两线初始位置（整体平移据此计算偏移）
-    pub ruler_start_x: f32,
-    pub ruler_start_x1: f32,
-    pub ruler_start_x2: f32,
+    /// 本帧脏子矩形集合（绝对逻辑像素，与 shape 烘焙坐标同一空间）。非空时 [`Canvas::render`]
+    /// 把绘制裁剪收窄到其并集与画布矩形的交集，仅重绘变化子区、其余像素沿用上一帧（配合
+    /// [`crate::app::app::Application::request_redraw_dirty`] 实现 Android `invalidate(Rect)` 式的
+    /// 部分重绘）；空则走整画布路径。属于面向 Chart/Surface/富交互画布等高性能场景的通用优化原语。
+    damage_rects: Vec<[f32; 4]>,
+    /// 鼠标高频事件（`@mousedrag`/`@mousemove`）节流间隔（毫秒），0 表示不节流（每帧系统事件都派发）。
+    /// 面向 Chart/Surface/富交互画布等拖拽/悬停高频场景：把这些每次光标移动都会触发的回调限频到
+    /// 至多每 `event_throttle_ms` 毫秒一次（前缘触发，首个事件立即派发），显著降低回调重入与重绘开销。
+    /// `@mousedown`/`@mouseup` 为离散事件不受影响；拖拽结束时 `@mouseup` 仍携带最终坐标，故节流只丢弃
+    /// 中间采样点、不丢手势终值。可经 DSL 属性 `event-throttle: "33"`（≈30fps）配置。
+    pub event_throttle_ms: u64,
 }
 
 impl Canvas {
@@ -102,22 +79,7 @@ impl Canvas {
             transform_stack: Vec::new(),
             dirty: true,
             damage_rects: Vec::new(),
-            measure_mode: false,
-            is_selecting: false,
-            sel_x0: 0.0,
-            sel_y0: 0.0,
-            sel_x1: 0.0,
-            sel_y1: 0.0,
-            result: None,
-            peak: None,
-            ruler_mode: false,
-            ruler_x1: 0.0,
-            ruler_x2: 0.0,
-            ruler_px_per_sec: 0.0,
-            ruler_drag: 0,
-            ruler_start_x: 0.0,
-            ruler_start_x1: 0.0,
-            ruler_start_x2: 0.0,
+            event_throttle_ms: 0,
         }
     }
 
@@ -138,155 +100,65 @@ impl Canvas {
         self.dirty = true;
     }
 
-    /// 设置本帧唯一脏子矩形（清空旧记录）。坐标为绝对逻辑像素。
-    /// 供增量重绘时把渲染裁剪收窄到实际变化区域。
-    pub fn set_damage_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+    /// 当前已入队 shape 数量。应用侧把它作为"静态层末尾"的快照位置。
+    pub fn shape_count(&self) -> usize { self.shapes.len() }
+
+    /// 截断到前 n 个 shape（丢弃后续所有），并置 dirty=true。
+    /// 应用侧典型用法：烘焙静态层 → mark = canvas.shape_count() →
+    /// 每帧 canvas.truncate_shapes(mark) + 追加新叠加层，静态层 shapes 完全复用。
+    /// n > shape_count() 时视为无操作（Vec::truncate 语义）；n == 0 时相当于 clear_shapes 但
+    /// **不重置 painted_x/y**，因此仍会走滚动平移分支——若需要"回到初始态"请调 clear_shapes。
+    pub fn truncate_shapes(&mut self, n: usize) {
+        if n < self.shapes.len() {
+            self.shapes.truncate(n);
+            self.dirty = true;
+        }
+    }
+
+    /// 登记本帧**唯一**脏子矩形（覆盖式，绝对逻辑像素 `x,y,w,h`）：`render` 据此把绘制裁剪收窄到
+    /// 该区域。用于「仅局部内容变化」的场景（如 Chart 单条柱、选区框变化），配合
+    /// [`crate::app::app::Application::request_redraw_dirty`] 实现只重绘子区、其余像素沿用上一帧。
+    /// 尺寸 <= 0 视为无变化、不登记。
+    pub fn set_damage_rect(&mut self, x: f32, y: f32, width: f32, height: f32) {
         self.damage_rects.clear();
-        self.damage_rects.push((x, y, w, h));
+        self.add_damage_rect(x, y, width, height);
     }
 
-    /// 追加一个脏子矩形（多处局部变化时并入并集）。坐标为绝对逻辑像素。
-    pub fn add_damage_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.damage_rects.push((x, y, w, h));
+    /// 追加一个脏子矩形（多次调用取并集），用于同一帧内多个不相邻区域同时变化的场景。
+    pub fn add_damage_rect(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        if width > 0.0 && height > 0.0 {
+            self.damage_rects.push([x, y, width, height]);
+        }
     }
 
-    /// 清空脏子矩形集合 = 整画布脏（首帧 / 整屏变化 / resize 兜底）。
+    /// 清空脏子矩形，恢复整画布绘制路径（全量重绘前应调用）。
     pub fn clear_damage_rects(&mut self) {
         self.damage_rects.clear();
     }
 
-    // ==================== 测幅值交互方法 ====================
-
-    /// 进入/退出测量模式。退出时清除选框与峰值标注。
-    pub fn set_measure_mode(&mut self, on: bool) {
-        self.measure_mode = on;
-        if on {
-            self.ruler_mode = false;
-            self.ruler_drag = 0;
-        } else {
-            self.is_selecting = false;
+    /// 计算本帧有效裁剪矩形（绝对逻辑像素 `(x, y, w, h)`）：
+    /// - 无脏子矩形时取画布自身矩形（兜底防止绘制内容溢出到相邻区域）；
+    /// - 有脏子矩形时取其并集与画布矩形的交集，把重绘收窄到变化子区。
+    fn effective_clip(&self) -> (i32, i32, u32, u32) {
+        let (ax, ay, aw, ah) = (self.x, self.y, self.width.max(0.0), self.height.max(0.0));
+        if self.damage_rects.is_empty() {
+            return (ax as i32, ay as i32, aw as u32, ah as u32);
         }
-        self.dirty = true;
-    }
-
-    /// 设置测量结果选区与峰值点（绝对逻辑像素），用于测量完成后持续显示选框。
-    pub fn set_measure_result(&mut self, rect: Option<(f32, f32, f32, f32)>, peak: Option<(f32, f32)>) {
-        self.result = rect;
-        self.peak = peak;
-        self.dirty = true;
-    }
-
-    /// 按下开始框选：记录起点，清选区结果。
-    pub fn begin_selection(&mut self, x: f32, y: f32) {
-        self.is_selecting = true;
-        self.sel_x0 = x;
-        self.sel_y0 = y;
-        self.sel_x1 = x;
-        self.sel_y1 = y;
-        self.result = None;
-        self.peak = None;
-        self.dirty = true;
-    }
-
-    /// 拖拽更新框选当前点。
-    pub fn update_selection(&mut self, x: f32, y: f32) {
-        self.sel_x1 = x;
-        self.sel_y1 = y;
-        self.dirty = true;
-    }
-
-    /// 抬起结束框选，返回归一化后的选区矩形 (x0,y0,x1,y1)（绝对逻辑像素）。
-    /// 非选框状态返回 None。
-    pub fn finish_selection(&mut self) -> Option<(f32, f32, f32, f32)> {
-        if !self.is_selecting {
-            return None;
+        let (canvas_x1, canvas_y1) = (ax + aw, ay + ah);
+        let (mut ux0, mut uy0, mut ux1, mut uy1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &[rx, ry, rw, rh] in &self.damage_rects {
+            ux0 = ux0.min(rx);
+            uy0 = uy0.min(ry);
+            ux1 = ux1.max(rx + rw);
+            uy1 = uy1.max(ry + rh);
         }
-        self.is_selecting = false;
-        self.dirty = true;
-        Some((
-            self.sel_x0.min(self.sel_x1),
-            self.sel_y0.min(self.sel_y1),
-            self.sel_x0.max(self.sel_x1),
-            self.sel_y0.max(self.sel_y1),
-        ))
-    }
-
-    // ==================== 平行尺交互方法 ====================
-
-    /// 进入平行尺模式：放置两条竖向卡尺线并注入波速换算基准。与测量模式互斥。
-    pub fn enable_ruler(&mut self, x1: f32, x2: f32, px_per_sec: f32) {
-        self.ruler_mode = true;
-        self.measure_mode = false;
-        self.is_selecting = false;
-        self.result = None;
-        self.peak = None;
-        self.ruler_x1 = x1;
-        self.ruler_x2 = x2;
-        self.ruler_px_per_sec = px_per_sec;
-        self.ruler_drag = 0;
-        self.dirty = true;
-    }
-
-    /// 退出平行尺模式。
-    pub fn disable_ruler(&mut self) {
-        self.ruler_mode = false;
-        self.ruler_drag = 0;
-        self.dirty = true;
-    }
-
-    /// 按下选择拖拽对象：命中某条线（阈值内）拖该线，两线之间拖整体平移，否则拖最近的一条。
-    /// 返回是否进入拖拽。
-    pub fn ruler_begin_drag(&mut self, x: f32) -> bool {
-        if !self.ruler_mode {
-            return false;
-        }
-        let thr = 8.0;
-        let d1 = (x - self.ruler_x1).abs();
-        let d2 = (x - self.ruler_x2).abs();
-        let lo = self.ruler_x1.min(self.ruler_x2);
-        let hi = self.ruler_x1.max(self.ruler_x2);
-        self.ruler_start_x = x;
-        self.ruler_start_x1 = self.ruler_x1;
-        self.ruler_start_x2 = self.ruler_x2;
-        self.ruler_drag = if d1 <= thr && d1 <= d2 {
-            1
-        } else if d2 <= thr {
-            2
-        } else if x > lo && x < hi {
-            3
-        } else if d1 <= d2 {
-            1
-        } else {
-            2
-        };
-        self.dirty = true;
-        true
-    }
-
-    /// 拖拽更新卡尺线位置（依拖拽对象移动单线或整体平移，并夹取到画布范围）。
-    pub fn ruler_drag_move(&mut self, x: f32) {
-        match self.ruler_drag {
-            1 => self.ruler_x1 = x,
-            2 => self.ruler_x2 = x,
-            3 => {
-                let d = x - self.ruler_start_x;
-                self.ruler_x1 = self.ruler_start_x1 + d;
-                self.ruler_x2 = self.ruler_start_x2 + d;
-            }
-            _ => return,
-        }
-        let max_x = self.x + self.width;
-        self.ruler_x1 = self.ruler_x1.clamp(self.x, max_x);
-        self.ruler_x2 = self.ruler_x2.clamp(self.x, max_x);
-        self.dirty = true;
-    }
-
-    /// 抬起结束拖拽。
-    pub fn ruler_end_drag(&mut self) {
-        if self.ruler_drag != 0 {
-            self.ruler_drag = 0;
-            self.dirty = true;
-        }
+        let ix0 = ax.max(ux0);
+        let iy0 = ay.max(uy0);
+        let ix1 = canvas_x1.min(ux1);
+        let iy1 = canvas_y1.min(uy1);
+        let w = (ix1 - ix0).max(0.0);
+        let h = (iy1 - iy0).max(0.0);
+        (ix0 as i32, iy0 as i32, w as u32, h as u32)
     }
 
     /// 绘制矩形
@@ -697,90 +569,14 @@ fn circle_contour(cx: f32, cy: f32, radius: f32, segments: usize) -> Vec<Point> 
         .collect()
 }
 
-/// 以绝对逻辑像素坐标填充一个矩形到 render（用于测幅值蒙版/边框的即时叠加绘制）。
-/// 宽或高非正时不产生任何绘制。
-fn draw_filled_rect(render: &mut dyn Render, x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
-    let w = (x1 - x0).max(0.0);
-    let h = (y1 - y0).max(0.0);
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let rect = Rectangle::new(x0 as i32, y0 as i32, w as i32, h as i32);
-    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-    render.draw_shape(Shape::Rectangle(
-        huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)
-    ));
-}
-
-/// 以绝对逻辑像素坐标绘制一个矩形描边轮廓（用于测幅值选框边框）。
-fn draw_rect_border(render: &mut dyn Render, x0: f32, y0: f32, x1: f32, y1: f32, color: Color, width: f32) {
-    let w = (x1 - x0).max(0.0);
-    let h = (y1 - y0).max(0.0);
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let rect = Rectangle::new(x0 as i32, y0 as i32, w as i32, h as i32);
-    let draw_attr = DrawAttr::new()
-        .stroke_attr(StrokeAttr::new().line_width(width.max(1.0) as u32).color_style(ColorStyle::Color(color)));
-    render.draw_shape(Shape::Rectangle(
-        huiyu_gui_graphics::shape::ShapeAttr(rect, draw_attr)
-    ));
-}
-
-/// 以绝对逻辑像素坐标绘制一条线段到 render（用于平行尺卡尺线的即时叠加绘制）。
-fn draw_line_abs(render: &mut dyn Render, x1: f32, y1: f32, x2: f32, y2: f32, color: Color, width: f32) {
-    let line = Line {
-        p1: Point::new(x1 as i32, y1 as i32),
-        p2: Point::new(x2 as i32, y2 as i32),
-        width,
-        color,
-    };
-    let draw_attr = DrawAttr::new()
-        .stroke_attr(StrokeAttr::new().line_width(width.max(1.0) as u32).color_style(ColorStyle::Color(color)));
-    render.draw_shape(Shape::Line(
-        huiyu_gui_graphics::shape::ShapeAttr(line, draw_attr)
-    ));
-}
-
-/// 以绝对逻辑像素坐标绘制一段文本到 render（用于平行尺间期/心率标注）。
-fn draw_text_abs(render: &mut dyn Render, x: f32, y: f32, text: String, font_size: f32, color: Color) {
-    let text_shape = Text::new(x as i32, y as i32, text)
-        .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
-    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-    render.draw_shape(Shape::Text(
-        huiyu_gui_graphics::shape::ShapeAttr(text_shape, draw_attr)
-    ));
-}
-
 impl Widget for Canvas {
     fn render(&self, render: &mut dyn Render) {
-        // 脏子矩形裁剪：仅当声明了 damage_rects 时启用（增量局部重绘路径）。
-        // damage_rects 为空时维持历史行为——背景/边框整幅绘制、形状裁剪到画布矩形，零回归。
-        let has_damage = !self.damage_rects.is_empty();
-        if has_damage {
-            let (mut ux1, mut uy1) = (f32::MAX, f32::MAX);
-            let (mut ux2, mut uy2) = (f32::MIN, f32::MIN);
-            for &(rx, ry, rw, rh) in &self.damage_rects {
-                ux1 = ux1.min(rx);
-                uy1 = uy1.min(ry);
-                ux2 = ux2.max(rx + rw);
-                uy2 = uy2.max(ry + rh);
-            }
-            // 与画布矩形求交，得到本帧实际裁剪区域。
-            let cx1 = ux1.max(self.x);
-            let cy1 = uy1.max(self.y);
-            let cx2 = ux2.min(self.x + self.width);
-            let cy2 = uy2.min(self.y + self.height);
-            let cw = (cx2 - cx1).max(0.0);
-            let ch = (cy2 - cy1).max(0.0);
-            // 脏区与画布无交集：整帧无可见变化，直接跳过（含背景/边框），沿用上一帧像素。
-            if cw <= 0.0 || ch <= 0.0 {
-                return;
-            }
-            // 外层裁剪把背景/边框也收窄到脏区：增量路径下其余像素须保持不变，
-            // 否则整幅背景覆盖会把脏区外的画面抹成背景色，抵消子区域收益。
-            render.push_clip(cx1 as i32, cy1 as i32, cw as u32, ch as u32);
-        }
+        // 有效裁剪区：默认整画布；登记脏子矩形时收窄到变化子区（部分重绘），
+        // 使背景/边框/图元都只在该子区内落笔，其余像素沿用上一帧。
+        let (kx, ky, kw, kh) = self.effective_clip();
+        render.push_clip(kx, ky, kw, kh);
+        // 裁剪区的逻辑坐标边界（供逐图元包围盒相交测试）
+        let (kx1, ky1, kx2, ky2) = (kx as f32, ky as f32, kx as f32 + kw as f32, ky as f32 + kh as f32);
 
         // 绘制背景
         if let Some(bg_color) = self.background_color {
@@ -807,104 +603,21 @@ impl Widget for Canvas {
 
         // 绘制所有存储的形状：
         // 1) 按 (当前位置 - 烘焙原点) 平移，使内容随 ScrollView 滚动与背景/边框同步位移；
-        // 2) 裁剪到画布自身矩形，兜底防止绘制内容溢出到相邻区域（存在外层脏区裁剪时取交集）。
+        // 2) truncate_shapes 逐图元剔除：包围盒整体落在裁剪区外的图元直接跳过，
+        //    不进入后端绘制路径（bounding_box 返回 None 者保守一律绘制）。
         let dx = self.x - self.painted_x;
         let dy = self.y - self.painted_y;
-        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
         for shape in &self.shapes {
-            render.draw_shape(shape.clone().translate(dx, dy));
-        }
-
-        // 测幅值蒙版与选框叠加：坐标为绝对逻辑像素，与鼠标事件同一空间，仍受画布矩形裁剪。
-        let cx = self.x;
-        let cy = self.y;
-        let cx2 = self.x + self.width;
-        let cy2 = self.y + self.height;
-        // 当前选区：拖拽中优先取实时框，否则取测量完成后的持久结果
-        let sel = if self.is_selecting {
-            Some((
-                self.sel_x0.min(self.sel_x1),
-                self.sel_y0.min(self.sel_y1),
-                self.sel_x0.max(self.sel_x1),
-                self.sel_y0.max(self.sel_y1),
-            ))
-        } else {
-            self.result
-        };
-        let mask_color = Color::rgba(0, 0, 0, 90);
-        let border_color = Color::rgb(0, 0, 255);
-        if self.measure_mode {
-            match sel {
-                Some((sx0, sy0, sx1, sy1)) => {
-                    // 收窄到画布矩形
-                    let sx0 = sx0.max(cx);
-                    let sy0 = sy0.max(cy);
-                    let sx1 = sx1.min(cx2);
-                    let sy1 = sy1.min(cy2);
-                    // 选区之外四块暗矩形，形成挖孔蒙版
-                    draw_filled_rect(render, cx, cy, sx0, sy1, mask_color);
-                    draw_filled_rect(render, sx1, cy, cx2, sy1, mask_color);
-                    draw_filled_rect(render, sx0, cy, sx1, sy0, mask_color);
-                    draw_filled_rect(render, sx0, sy1, sx1, cy2, mask_color);
-                    // 选区蓝色边框
-                    draw_rect_border(render, sx0, sy0, sx1, sy1, border_color, 1.5);
-                }
-                None => {
-                    // 尚无选区：整幅暗化提示进入测量
-                    draw_filled_rect(render, cx, cy, cx2, cy2, mask_color);
+            let translated = shape.clone().translate(dx, dy);
+            if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
+                if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                    continue;
                 }
             }
-        } else if let Some((sx0, sy0, sx1, sy1)) = self.result {
-            // 退出测量模式后仍保留选框边框
-            draw_rect_border(render, sx0, sy0, sx1, sy1, border_color, 1.5);
-        }
-        // 峰值标注圆点
-        if let Some((px, py)) = self.peak {
-            let circle = Circle::new(px, py, 4.0);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)))
-                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
-            render.draw_shape(Shape::Circle(
-                huiyu_gui_graphics::shape::ShapeAttr(circle, draw_attr)
-            ));
-        }
-
-        // 平行尺：两条竖向卡尺线 + 顶部连接括号 + 间期/心率标注
-        if self.ruler_mode {
-            let lo = self.ruler_x1.min(self.ruler_x2);
-            let hi = self.ruler_x1.max(self.ruler_x2);
-            let cal = Color::rgb(0, 150, 60);
-            let top = self.y;
-            let bot = self.y + self.height;
-            draw_line_abs(render, self.ruler_x1, top, self.ruler_x1, bot, cal, 1.5);
-            draw_line_abs(render, self.ruler_x2, top, self.ruler_x2, bot, cal, 1.5);
-            // 顶部括号：水平连线 + 两端向下短刻度
-            let by = self.y + 10.0;
-            draw_line_abs(render, self.ruler_x1, by, self.ruler_x2, by, cal, 1.0);
-            draw_line_abs(render, self.ruler_x1, by, self.ruler_x1, by + 6.0, cal, 1.0);
-            draw_line_abs(render, self.ruler_x2, by, self.ruler_x2, by + 6.0, cal, 1.0);
-            // 间期换算：线间距(px) / px_per_sec * 1000 = ms；心率 = 60000 / ms
-            let ms = if self.ruler_px_per_sec > 0.0 {
-                (hi - lo) / self.ruler_px_per_sec * 1000.0
-            } else {
-                0.0
-            };
-            let label = if ms > 0.5 {
-                format!("{:.0} ms · {:.0} bpm", ms, 60000.0 / ms)
-            } else {
-                "0 ms".to_string()
-            };
-            let text_w = label.len() as f32 * 7.0;
-            let tx = ((lo + hi) * 0.5 - text_w * 0.5).clamp(self.x + 2.0, (self.x + self.width - text_w - 2.0).max(self.x + 2.0));
-            draw_text_abs(render, tx, self.y + 26.0, label, 13.0, cal);
+            render.draw_shape(translated);
         }
 
         render.pop_clip();
-
-        // 与上面的外层脏区裁剪配对弹出。
-        if has_damage {
-            render.pop_clip();
-        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -939,6 +652,7 @@ impl Widget for Canvas {
             "id" => self.id = value.to_string(),
             "background-color" => self.background_color = parse_color(value),
             "border-color" => self.border_color = parse_color(value),
+            "event-throttle" => self.event_throttle_ms = value.trim().parse::<u64>().unwrap_or(0),
             _ => {}
         }
     }

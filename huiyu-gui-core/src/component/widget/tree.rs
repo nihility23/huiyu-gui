@@ -691,6 +691,9 @@ pub struct Tree {
     pub border_radius: f32,
     /// 悬停状态下行背景颜色（可选）
     pub hover_bg_color: Option<String>,
+    /// 点击锁定（选中）状态下行背景颜色（可选，来自 `:clicked`）；
+    /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
+    pub clicked_bg_color: Option<String>,
 
     /// 节点点击回调
     click_callback: Option<TreeClickCallback>,
@@ -720,6 +723,7 @@ impl Tree {
             border_color: None,
             border_radius: 0.0,
             hover_bg_color: None,
+            clicked_bg_color: None,
             click_callback: None,
         }
     }
@@ -1251,7 +1255,8 @@ impl Tree {
         let icon_cx = indent_x + 8.0;
         let icon_cy = item_y + item_h / 2.0;
         let icon_color = theme.on_surface_color;
-        let mut arrow_offset = 0.0_f32;
+        // 始终预留箭头列宽度（20px），即使叶子节点无箭头——保证子节点相对父节点有可见缩进。
+        let arrow_offset = 20.0_f32;
 
         if has_children {
             use huiyu_gui_graphics::basic_shape::line::Line;
@@ -1292,7 +1297,8 @@ impl Tree {
                 render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
                 render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
             }
-            arrow_offset = 20.0; // 箭头占据的宽度
+            // arrow_offset already 20.0 (unconditionally reserved)
+
         }
 
         // 复选框（如果启用），在箭头右边
@@ -1545,7 +1551,8 @@ impl Tree {
         let icon_cx = x_indent + 8.0;
         let icon_cy = item_y + self.row_height / 2.0;
         let icon_color = theme.on_surface_color;
-        let mut arrow_offset = 0.0_f32;
+        // 始终预留箭头列宽度（20px），即使叶子节点无箭头——保证子节点相对父节点有可见缩进。
+        let arrow_offset = 20.0_f32;
 
         if has_children {
             use huiyu_gui_graphics::basic_shape::line::Line;
@@ -1586,7 +1593,8 @@ impl Tree {
                 render.draw_shape(Shape::Line(ShapeAttr(top_line, line_draw_attr.clone())));
                 render.draw_shape(Shape::Line(ShapeAttr(bottom_line, line_draw_attr)));
             }
-            arrow_offset = 20.0; // 箭头占据的宽度
+            // arrow_offset already 20.0 (unconditionally reserved)
+
         }
 
         // 复选框（如果启用），在箭头右边
@@ -1847,12 +1855,12 @@ impl Tree {
 
     /// 判断鼠标点击是否在复选框区域
     /// 复选框位于箭头右边，x = indent_x + arrow_offset
-    fn is_click_on_checkbox(&self, mx: f32, my: f32, item_x: f32, item_y: f32, depth: usize, has_children: bool) -> bool {
+    fn is_click_on_checkbox(&self, mx: f32, my: f32, item_x: f32, item_y: f32, depth: usize, _has_children: bool) -> bool {
         if !self.checkable {
             return false;
         }
         let indent_x = item_x + (depth as f32) * self.indent_width;
-        let arrow_offset = if has_children { 20.0 } else { 0.0 };
+        let arrow_offset = 20.0_f32; // 与渲染一致：始终预留箭头列
         let checkbox_x = indent_x + arrow_offset;
         let box_size = 14.0;
         let checkbox_y = item_y + (self.row_height - box_size) / 2.0;
@@ -1865,6 +1873,12 @@ impl Tree {
     fn draw_border(&self, render: &mut dyn Render) {
         use crate::component::widget::widget_trait::parse_color;
         let theme = crate::theme::get_theme();
+
+        // 未显式配置边框且未获得焦点时，不绘制任何边框——避免嵌在卡片内的 Tree
+        // 凭空画出一圈 theme.border_color 默认方框（表现为两侧多余竖线/毛刺，视觉像遮挡父容器边框）。
+        if self.border_width.is_none() && self.border_color.is_none() && !self.is_focused {
+            return;
+        }
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
         let border_color = if let Some(ref color) = self.border_color {
@@ -1904,7 +1918,12 @@ impl Tree {
         let theme = crate::theme::get_theme();
 
         let bg_color = if is_selected {
-            theme.list_item_bg_selected
+            if let Some(ref clicked_bg) = self.clicked_bg_color {
+                crate::component::widget::widget_trait::parse_color(clicked_bg)
+                    .unwrap_or(theme.list_item_bg_selected)
+            } else {
+                theme.list_item_bg_selected
+            }
         } else if is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 crate::component::widget::widget_trait::parse_color(hover_bg)

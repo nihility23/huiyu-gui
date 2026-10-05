@@ -67,7 +67,7 @@ VLayout {
                     HLayout {
                         width: match_parent height: 260px space: 16px
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #409EFF border-radius: 6px h-align: center v-align: center Label { text: "人间词话" font-size: 18px font-weight: bold color: #ffffff } }
+                            Label { text: "人间词话" font-size: 18px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #409EFF border-radius: 6px h-align: center v-align: center }
                             Label { text: "人间词话" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "王国维 · 文学" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -76,7 +76,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #67C23A border-radius: 6px h-align: center v-align: center Label { text: "时间简史" font-size: 18px font-weight: bold color: #ffffff } }
+                            Label { text: "时间简史" font-size: 18px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #67C23A border-radius: 6px h-align: center v-align: center }
                             Label { text: "时间简史" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "霍金 · 科技" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -85,7 +85,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #E6A23C border-radius: 6px h-align: center v-align: center Label { text: "万历十五年" font-size: 16px font-weight: bold color: #ffffff } }
+                            Label { text: "万历十五年" font-size: 16px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #E6A23C border-radius: 6px h-align: center v-align: center }
                             Label { text: "万历十五年" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "黄仁宇 · 历史" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -94,7 +94,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #F56C6C border-radius: 6px h-align: center v-align: center Label { text: "艺术的故事" font-size: 17px font-weight: bold color: #ffffff } }
+                            Label { text: "艺术的故事" font-size: 17px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #F56C6C border-radius: 6px h-align: center v-align: center }
                             Label { text: "艺术的故事" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "贡布里希 · 艺术" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -108,7 +108,7 @@ VLayout {
                     HLayout {
                         width: match_parent height: 260px space: 16px
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #7367f0 border-radius: 6px h-align: center v-align: center Label { text: "国富论" font-size: 18px font-weight: bold color: #ffffff } }
+                            Label { text: "国富论" font-size: 18px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #7367f0 border-radius: 6px h-align: center v-align: center }
                             Label { text: "国富论" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "亚当·斯密 · 经济" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -117,7 +117,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #00cfe8 border-radius: 6px h-align: center v-align: center Label { text: "心理学与生活" font-size: 15px font-weight: bold color: #ffffff } }
+                            Label { text: "心理学与生活" font-size: 15px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #00cfe8 border-radius: 6px h-align: center v-align: center }
                             Label { text: "心理学与生活" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "津巴多 · 心理" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -126,7 +126,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #ff9f43 border-radius: 6px h-align: center v-align: center Label { text: "活着" font-size: 20px font-weight: bold color: #ffffff } }
+                            Label { text: "活着" font-size: 20px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #ff9f43 border-radius: 6px h-align: center v-align: center }
                             Label { text: "活着" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "余华 · 文学" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -135,7 +135,7 @@ VLayout {
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding: 12px
-                            BoxLayout { width: match_parent height: 150px background-color: #13bf11 border-radius: 6px h-align: center v-align: center Label { text: "代码整洁之道" font-size: 15px font-weight: bold color: #ffffff } }
+                            Label { text: "代码整洁之道" font-size: 15px font-weight: bold color: #ffffff width: match_parent height: 150px background-color: #13bf11 border-radius: 6px h-align: center v-align: center }
                             Label { text: "代码整洁之道" font-size: 14px color: #303133 width: match_parent height: 22px }
                             Label { text: "马丁 · 科技" font-size: 12px color: #909399 width: match_parent height: 18px }
                             HLayout { width: match_parent height: 0 weight: 1 v-align: bottom
@@ -150,7 +150,7 @@ VLayout {
             # 分页器
             HLayout {
                 width: match_parent height: 40px space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 8px padding-left: 12px
-                BoxLayout { width: 40px height: 32px background-color: #409EFF border-radius: 4px h-align: center v-align: center Label { text: "1" font-size: 14px color: #ffffff } }
+                Label { text: "1" font-size: 14px color: #ffffff width: 40px height: 32px background-color: #409EFF border-radius: 4px h-align: center v-align: center }
                 BoxLayout { width: 40px height: 32px background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 4px h-align: center v-align: center Label { text: "2" font-size: 14px color: #606266 } }
                 BoxLayout { width: 40px height: 32px background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 4px h-align: center v-align: center Label { text: "3" font-size: 14px color: #606266 } }
                 BoxLayout { width: 40px height: 32px background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 4px h-align: center v-align: center Label { text: "4" font-size: 14px color: #606266 } }

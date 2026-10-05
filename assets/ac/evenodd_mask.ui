@@ -32,7 +32,8 @@ Window {
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
         # ===== 画布：模拟场景 + 蒙版全部在此绘制（绘制见 EvenOddMask::paint） =====
-        Canvas { id: mask_canvas width: match_parent height: 0 weight: 1 background-color: #f0f2f5 }
+        # 通用鼠标交互演示：在画布上「按下-拖拽-抬起」框选一个矩形选区（逻辑见 EvenOddMask 的 @mousedown/@mousedrag/@mouseup 回调）
+        Canvas { id: mask_canvas width: match_parent height: 0 weight: 1 background-color: #f0f2f5 @mousedown: "on_canvas_down" @mousedrag: "on_canvas_drag" @mouseup: "on_canvas_up" }
 
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 

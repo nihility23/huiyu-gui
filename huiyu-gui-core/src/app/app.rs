@@ -605,6 +605,11 @@ impl Application {
                     // frame_reusable 取自渲染器：标记 pixmap 是否仍完整保留上一帧已呈现画面。
                     // 增量分支只重绘脏控件并沿用其余像素，其前提是画面可复用；首帧、clear、
                     // resize 后 can_reuse_frame() 为 false，此时只能走全量分支重建完整帧。
+                    // 注意：此处不得探测 OS 软缓冲（如调用 surface.buffer_mut() 读 age）——那会让
+                    // 同一帧内出现两次 buffer_mut()（本探测 + present() 内的一次），前一次未 present
+                    // 即 drop 会破坏 softbuffer 的 age/内容记账，使 present() 的 age()!=1 全量兜底失效，
+                    // 表现为增量提交把脏矩形拷进一块实际已黑的 buffer → 鼠标移动时大面积黑屏。
+                    // OS 屏幕面丢失（最小化/遮挡恢复）改由 WindowEvent::Occluded 触发一次全量 draw() 处理。
                     let frame_reusable = {
                         let win = window.lock().unwrap();
                         win.render.can_reuse_frame()
@@ -798,13 +803,22 @@ impl Application {
         }
     }
 
-    /// 请求对当前（第一个）窗口执行一次全量重绘。
+    /// 请求对当前（第一个）窗口执行一次**全量**重绘。
+    ///
+    /// 语义：投递 `RenderRequest`，渲染前 `render.clear()` 抹掉整帧像素，再 `render_tree` 递归
+    /// 重建**所有**组件后 `present` 整帧提交。因整帧被清空重建，故**无需**任何组件处于脏态。
     ///
     /// 典型用法：在视图 `on_render` 中通过 `update_canvas_by_ui_name` 向 `Canvas` 填充
     /// 自定义绘制图元后，由于原地导航路径的 `on_render` 在 `present()` 之后才被调用，
     /// 新图元不会立刻出现在已提交的首帧上；调用本方法投递一次 `RenderRequest` 触发
     /// 下一次全量渲染，从而把 `Canvas` 图元可靠刷到屏幕。该重绘不会再次回调 `on_render`，
     /// 因此不会形成绘制循环。
+    ///
+    /// ⚠ 与 [`Canvas`](crate::component::widget::canvas::Canvas) 脏矩形的契约：全量路径会 `clear()`
+    /// 整帧，若此时画布 `damage_rects` 非空，其 `render` 会把绘制裁剪收窄到脏区、**裁剪区外像素不再被
+    /// 重画**，于是整帧清空后脏区之外将呈现空白。故凡走本方法（全量）刷新某画布前，必须先对其
+    /// [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    /// （或经 `WidgetFactory::clear_canvas_damage_rects`）复位为整画布绘制。
     pub fn request_redraw(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_current_window_id() {
@@ -813,12 +827,25 @@ impl Application {
         }
     }
 
-    /// 请求一次增量(脏区)重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
+    /// 请求一次**增量（脏区）**重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
     ///
     /// 与 [`Application::request_redraw`]（全量：`render.clear()` 抹掉整帧后重建）相对，
     /// 本方法投递 `RenderDirtyRequest` 走 `render_dirty_window` 的增量分支——沿用上一帧像素、
-    /// 只重绘被 `mark_dirty` 标记的组件。适用于 Canvas 内容局部变化的场景
-    /// （配合 `Canvas::set_damage_rect`/`add_damage_rect` 把裁剪收窄到真正变化的子区域）。
+    /// 只重绘被 `mark_dirty` 标记的组件。适用于内容局部变化、仅需刷新被标脏组件的场景，
+    /// 相比全量重绘可省去未变化组件的重建开销。
+    ///
+    /// 语义澄清——“脏”分两级，互不等同：
+    /// 1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。未标脏的 widget 直接沿用
+    ///    上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
+    /// 2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，
+    ///    脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
+    ///
+    /// 使用契约：
+    /// - 增量路径**不会**先 `clear` 整帧，故被重画的 widget 必须自行覆盖其脏区像素——
+    ///   **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
+    /// - 若本次改动使画布需**整体**复原（如尺寸变化、清除选区），应在画布上
+    ///   [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    ///   复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_current_window_id() {
@@ -856,6 +883,21 @@ impl Application {
     pub fn get_current_window_id() -> Option<u64> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         windows.keys().next().copied()
+    }
+
+    /// 获取当前窗口所绑定视图的**逻辑尺寸** `(宽, 高)`。
+    ///
+    /// 经由 `窗口 → view_id → ViewInfo.window_width/height` 解析，只反映**当前活跃视图**，
+    /// 不受导航后残留在 `VIEW_REGISTRY` 里的旧 view 尺寸污染。用 `try_read`（非阻塞）读取窗口表，
+    /// 若正被导航/重排的写锁占用则返回 `None`——调用方据此跳过本次检测即可，不会死锁。
+    ///
+    /// 用途见 [`WidgetFactory::view_window_size`]：固定尺寸画布的应用在 `on_update` 里比对它与上次
+    /// 快照，即可在窗口 resize（最大化/拖拽）导致整树重建清空画布后，精准触发一次重绘、消除白屏。
+    pub fn get_current_view_size() -> Option<(f32, f32)> {
+        let windows = Self::get_instance().windows.try_read().ok()?;
+        let view_id = windows.values().next()?.lock().unwrap().view_id;
+        drop(windows);
+        view_id.and_then(WidgetFactory::view_window_size)
     }
 
     /// 根据视图 ID 查找对应的窗口 ID
@@ -946,11 +988,21 @@ impl Application {
 
         WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
-        let windows_read = windows.read().await;
-        if let Some(window) = windows_read.get(&window_id) {
-            let mut win = window.lock().unwrap();
-            win.draw();
+        {
+            let windows_read = windows.read().await;
+            if let Some(window) = windows_read.get(&window_id) {
+                let mut win = window.lock().unwrap();
+                win.draw();
+            }
         }
+
+        // resize 走的是全量重建 + win.draw()，绕过了 render_dirty_window，因而不会触发
+        // on_dirty_update → View::on_update。依赖「on_update 里检测画布尺寸变化再重绘」契约的
+        // 自渲染组件（Canvas/Chart/Surface 等，如 ECG 画布）会因 build_widgets_for_view_sync 清空
+        // 重建后 shapes 一直空白，直到下次交互把某组件标脏才被动复原。这里在全量 draw 后主动补一次
+        // on_dirty_update，让视图按新尺寸走 on_update → repaint；on_update 内部比对 painted_w/h，
+        // 仅在尺寸真正变化时重绘，无额外开销、无重绘循环。
+        WidgetFactory::on_dirty_update(view_id).await;
     }
 
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
@@ -1008,7 +1060,7 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
                 }
             }
-            InnerEvent::MouseReleaseEvent(_, _mouse, _pos) => {
+            InnerEvent::MouseReleaseEvent(_, _mouse, pos) => {
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
@@ -1025,7 +1077,7 @@ impl Application {
                             let mut registry = widget_registry.lock().unwrap();
                             {
                                 let mut win = window.lock().unwrap();
-                                widget_events = registry.handle_mouse_release(win.render.as_mut());
+                                widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
                             }
                         }
                         
@@ -1544,6 +1596,74 @@ impl ApplicationHandler<UserEvent> for Application {
                     }
                 });
             }
+            WindowEvent::Occluded(occluded) => {
+                // 窗口从最小化 / 被完全遮挡中恢复显示（Windows 上 minimize→true、restore→false）。
+                // 关键：此时 OS 已丢弃窗口的屏幕后备面，但框架 CPU 侧 pixmap 仍完好，
+                // 增量重绘路径 render_dirty_window 会因「无脏组件 + can_reuse_frame=true」在 present
+                // 之前直接 return，丢失区域永不被重新上传 → 恢复后局部/整片黑屏。
+                // 置位 needs_full_redraw 并主动请求重绘，令下一次 RedrawRequested 走全量 draw()
+                // （clear + 重绘整树 + 全幅 present），可靠复原画面。与初始显示修复同源。
+                if !occluded {
+                    let wid: u64 = window_id.into();
+                    let windows = self.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                // Windows 补充路径：winit 0.30 的 Windows 后端不发送 WindowEvent::Occluded
+                // （该事件仅 macOS / Linux-X11 / iOS / Web 产生），故上面 Occluded(false) 的全量重绘
+                // 在 Windows 上永不触发。最小化 → 任务栏恢复时 OS 已丢弃窗口屏幕面，而 softbuffer 仍
+                // 报 age()==1，增量 present 只做局部上传 → 恢复后大面积黑屏（仅少数脏组件被重绘）。
+                // 恢复显示必然伴随重新获得焦点（WM_SETFOCUS），故在获得焦点时强制一次全量 draw()，
+                // 与 Occluded(false) 同源，补齐 Windows 缺失的通知。焦点变化为用户级低频动作，全量重绘开销可接受。
+                if focused {
+                    let wid: u64 = window_id.into();
+                    let windows = self.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorEntered { device_id: _ } => {
+                // 光标从窗口客户区外移入。Windows 上若窗口一直持有焦点、但其 OS 屏幕后备面
+                // 已被丢弃（如覆盖本窗口的另一窗口被移开、系统合成本区域失效），则既收不到
+                // Occluded（Windows 后端不发）也收不到 Focused(true)（焦点未变）→ 无人触发重绘。
+                // 增量路径 render_dirty_window 因「CPU pixmap 完好 → can_reuse_frame=true 且无脏组件」
+                // 在 present() 之前提前 return，丢失区域永不被重新上传 → 移入后出现留白，必须再滑动
+                // 鼠标让某控件变脏、走到 present() 才借 age()!=1 兜底整幅上传（即用户所述“只有鼠标滑动后才加载”）。
+                // 在光标进入这一低频时刻主动强制一次全量 draw()，即时补齐画面，语义与 Focused/Occluded 同源。
+                let wid: u64 = window_id.into();
+                let windows = self.windows.blocking_read();
+                if let Some(window) = windows.get(&wid) {
+                    let mut win = window.lock().unwrap();
+                    win.needs_full_redraw = true;
+                    win.winit_window.request_redraw();
+                }
+            }
+            WindowEvent::Moved(_position) => {
+                // Windows 补充路径：窗口一部分处于屏幕外时，最小化 → 任务栏恢复 → 再拖拽把原屏幕外
+                // 区域移入可视范围，该区域显示黑色。恢复瞬间 Focused(true) 虽走过一次全量 draw()，但
+                // 那时该区域仍在屏幕外、其像素未被上传到可见屏幕后备面；随后拖拽仅改变窗口位置，OS 不再
+                // 另发 Occluded(Windows 后端不发)/Focused(焦点未变)/CursorEntered(鼠标始终在客户区内)，
+                // 缺失触发点。OS 为新暴露区域派发的 RedrawRequested 落入增量 render_dirty_window，因
+                // 「CPU pixmap 完好 + 无脏组件」在 present() 前早退，新暴露区永不上传 → 黑。
+                // Moved 为拖拽级事件，置位 needs_full_redraw 并请求重绘，令随后 RedrawRequested 走全量
+                // draw()（clear+整树+present，buffer.age()!=1 时 force_full_damage 全幅上传）补齐暴露区。
+                // 与 Focused/Occluded/CursorEntered 同源；全量重绘仅在实际拖拽移动期间发生，松开即止。
+                let wid: u64 = window_id.into();
+                let windows = self.windows.blocking_read();
+                if let Some(window) = windows.get(&wid) {
+                    let mut win = window.lock().unwrap();
+                    win.needs_full_redraw = true;
+                    win.winit_window.request_redraw();
+                }
+            }
             WindowEvent::Resized(physical_size) => {
                 if physical_size.width == 0 || physical_size.height == 0 {
                     return;
@@ -1628,12 +1748,19 @@ impl ApplicationHandler<UserEvent> for Application {
                             tracing::debug!("Rebuilding widgets with new layout");
                             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
                             
-                            let windows = self.windows.read().await;
-                            if let Some(window) = windows.get(&wid) {
-                                let mut win = window.lock().unwrap();
-                                win.draw();
-                                tracing::debug!("Window redrawn with new scale factor");
+                            {
+                                let windows = self.windows.read().await;
+                                if let Some(window) = windows.get(&wid) {
+                                    let mut win = window.lock().unwrap();
+                                    win.draw();
+                                    tracing::debug!("Window redrawn with new scale factor");
+                                }
                             }
+
+                            // 与 Resized 路径同理：DPI 变化后的全量重建 + win.draw() 绕过了
+                            // render_dirty_window，不会触发 on_update。补一次 on_dirty_update，让依赖
+                            // 「检测尺寸变化再重绘」契约的自渲染组件（Canvas/Chart/Surface 等）按新尺寸 repaint。
+                            WidgetFactory::on_dirty_update(view_id).await;
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
                         }
