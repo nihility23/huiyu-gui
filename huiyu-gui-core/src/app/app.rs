@@ -1473,6 +1473,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 },
                 view_id: Some(view_id),
                 needs_full_redraw: true,
+                needs_full_present: false,
             };
             
             let window_id: u64 = arc_win.id().into();
@@ -1585,9 +1586,12 @@ impl ApplicationHandler<UserEvent> for Application {
                     if let Some(window) = windows.get(&window_id) {
                         let mut win = window.lock().unwrap();
                         // 仅在首次创建/resize/DPI 变化等需要全量重绘时走昂贵的 draw() 路径；
+                        // 拖动移动（尺寸未变）只需把已渲染画面整幅重新上传（轻量 present），
                         // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
                         if win.needs_full_redraw {
                             win.draw();
+                        } else if win.needs_full_present {
+                            win.republish_existing();
                         } else {
                             drop(win);
                             drop(windows);
@@ -1653,14 +1657,15 @@ impl ApplicationHandler<UserEvent> for Application {
                 // 另发 Occluded(Windows 后端不发)/Focused(焦点未变)/CursorEntered(鼠标始终在客户区内)，
                 // 缺失触发点。OS 为新暴露区域派发的 RedrawRequested 落入增量 render_dirty_window，因
                 // 「CPU pixmap 完好 + 无脏组件」在 present() 前早退，新暴露区永不上传 → 黑。
-                // Moved 为拖拽级事件，置位 needs_full_redraw 并请求重绘，令随后 RedrawRequested 走全量
-                // draw()（clear+整树+present，buffer.age()!=1 时 force_full_damage 全幅上传）补齐暴露区。
-                // 与 Focused/Occluded/CursorEntered 同源；全量重绘仅在实际拖拽移动期间发生，松开即止。
+                // 拖动只改变窗口位置、客户区尺寸未变，CPU 侧 pixmap 已是完整有效的一帧（屏幕外部分
+                // 亦已渲染在内），无需重跑渲染树。故仅置 needs_full_present，令随后 RedrawRequested
+                // 走轻量 republish_existing()（force_full_damage + present 整幅上传）补齐新暴露区，
+                // 相比旧的 needs_full_redraw 全量 draw() 省去每帧 clear + 整树重建的开销。
                 let wid: u64 = window_id.into();
                 let windows = self.windows.blocking_read();
                 if let Some(window) = windows.get(&wid) {
                     let mut win = window.lock().unwrap();
-                    win.needs_full_redraw = true;
+                    win.needs_full_present = true;
                     win.winit_window.request_redraw();
                 }
             }
@@ -1999,6 +2004,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         },
                         view_id: Some(view_id),
                         needs_full_redraw: true,
+                        needs_full_present: false,
                     };
                     
                     let window_id: u64 = arc_win.id().into();

@@ -7,6 +7,8 @@
 //! - 点击回调返回 (key: String, value: ItemValue)
 //! - 子组件点击事件（如模板中 Button 的 @click 回调）
 //! - 悬停高亮、选中状态、滚动条
+//! - 可搜索过滤（`searchable` + `set_search_keyword`）：按关键词隐藏不匹配的分支，
+//!   匹配节点及其祖先链保留可见、含匹配的祖先自动展开
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -60,7 +62,7 @@ pub trait TreeItemData: Send + Sync + 'static {
 // 改用全局类型转换注册表 + FieldAccessor 宏自动注册的方式
 
 use std::sync::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 类型转换函数类型：将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
 type AnyToTreeItemFn = fn(Box<dyn std::any::Any + Send + Sync>) -> Option<Box<dyn TreeItemData>>;
@@ -666,6 +668,18 @@ pub struct Tree {
     /// 是否显示复选框
     pub checkable: bool,
 
+    /// 是否可搜索（由 DSL `searchable` 属性驱动）：为 true 时才允许按关键词过滤节点；
+    /// 为 false 时即使设置了 `search_keyword` 也不生效（始终显示全部节点）。
+    pub searchable: bool,
+    /// 当前搜索关键词（原始文本，匹配时按大小写不敏感子串比较）；为空表示不过滤。
+    search_keyword: String,
+    /// 过滤生效时「可见」节点的路径集合：包含匹配节点本身及其全部祖先节点。
+    /// 非过滤态（未启用搜索或关键词为空）此集合为空，遍历时按“全部可见”处理。
+    filter_visible: HashSet<Vec<usize>>,
+    /// 过滤生效时需「强制展开」的祖先节点路径集合：自身不匹配但子树含匹配的节点，
+    /// 展开它们以露出深处的匹配项。非过滤态为空。
+    filter_expand: HashSet<Vec<usize>>,
+
     /// 垂直滚动偏移量
     pub scroll_offset: f32,
     /// 树控件是否获得焦点
@@ -711,6 +725,10 @@ impl Tree {
             selected_path: None,
             selection_mode: SelectionMode::Single,
             checkable: false,
+            searchable: false,
+            search_keyword: String::new(),
+            filter_visible: HashSet::new(),
+            filter_expand: HashSet::new(),
             scroll_offset: 0.0,
             is_focused: false,
             hovered_row_index: None,
@@ -733,12 +751,16 @@ impl Tree {
         self.roots = items.into_iter()
             .map(|item| InternalTreeNode::from_data(Box::new(item)))
             .collect();
+        // 数据更换后旧路径集合失效，按当前关键词重建过滤集。
+        self.rebuild_filter();
     }
 
     /// 清空所有数据
     pub fn clear_data(&mut self) {
         self.roots.clear();
         self.selected_path = None;
+        self.filter_visible.clear();
+        self.filter_expand.clear();
     }
 
     /// 获取根节点数量
@@ -769,6 +791,8 @@ impl Tree {
             .collect();
         // 恢复展开状态
         self.restore_expanded_states(&old_expanded);
+        // 数据重建后按当前关键词重建过滤集。
+        self.rebuild_filter();
     }
 
     /// 从 Box<dyn TreeItemData> 列表设置树的数据（推荐使用此方法）
@@ -781,6 +805,8 @@ impl Tree {
             .collect();
         // 恢复展开状态
         self.restore_expanded_states(&old_expanded);
+        // 数据重建后按当前关键词重建过滤集。
+        self.rebuild_filter();
     }
 
     /// 收集当前所有节点的展开状态（按 key 索引）
@@ -845,6 +871,102 @@ impl Tree {
     /// 设置节点布局模板（从 UI 文件的 TreeItemLayout 解析而来）
     pub fn set_item_layout_template(&mut self, template: Component) {
         self.item_layout_template = Some(template);
+    }
+
+    // ========== 搜索过滤 ==========
+
+    /// 设置是否可搜索（对应 DSL `searchable` 属性，构造时已解析；亦可在运行时切换）。
+    /// 关闭时立即清除过滤效果（显示全部节点）。
+    pub fn set_searchable(&mut self, searchable: bool) {
+        if self.searchable == searchable {
+            return;
+        }
+        self.searchable = searchable;
+        self.rebuild_filter();
+    }
+
+    /// 设置搜索关键词并重建过滤集（大小写不敏感的子串匹配）。
+    /// 空字符串表示清除过滤。仅当 `searchable == true` 时才会实际生效。
+    ///
+    /// 典型接入：配合一个搜索 Input，在其 `@input`/`@change` 回调中调用
+    /// `WidgetFactory::with_tree_by_id("tree_id", |tree| tree.set_search_keyword(&text))`。
+    pub fn set_search_keyword(&mut self, keyword: &str) {
+        if self.search_keyword == keyword {
+            return;
+        }
+        self.search_keyword = keyword.to_string();
+        self.rebuild_filter();
+        // 可见集变化，回到顶部避免旧滚动偏移落在新的短列表之外。
+        self.scroll_offset = 0.0;
+        self.hovered_row_index = None;
+    }
+
+    /// 读取当前搜索关键词。
+    pub fn search_keyword(&self) -> &str {
+        &self.search_keyword
+    }
+
+    /// 当前是否处于搜索过滤生效态：启用了 `searchable` 且关键词非空。
+    fn filter_active(&self) -> bool {
+        self.searchable && !self.search_keyword.is_empty()
+    }
+
+    /// 依据当前关键词重建 `filter_visible` / `filter_expand` 集合。
+    /// 非过滤态直接清空两者（遍历时按“全部可见”处理）。
+    fn rebuild_filter(&mut self) {
+        self.filter_visible.clear();
+        self.filter_expand.clear();
+        if !self.filter_active() {
+            return;
+        }
+        let needle = self.search_keyword.to_lowercase();
+        // 深度优先：返回该子树（含自身）是否存在匹配；沿途登记可见与强制展开路径。
+        fn walk(
+            node: &InternalTreeNode,
+            path: &mut Vec<usize>,
+            needle: &str,
+            visible: &mut HashSet<Vec<usize>>,
+            expand: &mut HashSet<Vec<usize>>,
+        ) -> bool {
+            let self_match = node.data.display_value().to_lowercase().contains(needle)
+                || node.data.key().to_lowercase().contains(needle);
+            let mut descendant_match = false;
+            for (i, child) in node.children.iter().enumerate() {
+                path.push(i);
+                if walk(child, path, needle, visible, expand) {
+                    descendant_match = true;
+                }
+                path.pop();
+            }
+            if self_match || descendant_match {
+                // 自身或子树含匹配 → 该节点可见
+                visible.insert(path.clone());
+            }
+            if descendant_match {
+                // 子树含匹配 → 需展开本节点以露出匹配后代
+                expand.insert(path.clone());
+            }
+            self_match || descendant_match
+        }
+        for (i, root) in self.roots.iter().enumerate() {
+            let mut path = vec![i];
+            walk(root, &mut path, &needle, &mut self.filter_visible, &mut self.filter_expand);
+        }
+    }
+
+    /// 给定路径的节点在当前状态下是否可见（非过滤态恒为 true）。
+    #[inline]
+    fn is_path_visible(&self, path: &[usize]) -> bool {
+        if !self.filter_active() {
+            return true;
+        }
+        self.filter_visible.contains(path)
+    }
+
+    /// 给定节点在当前状态下的有效展开态：用户展开，或过滤强制展开祖先。
+    #[inline]
+    fn is_effectively_expanded(&self, node: &InternalTreeNode, path: &[usize]) -> bool {
+        node.expanded || (self.filter_active() && self.filter_expand.contains(path))
     }
 
     // ========== 节点查询 ==========
@@ -993,13 +1115,17 @@ impl Tree {
     where
         F: FnMut(Vec<usize>, &InternalTreeNode),
     {
+        // 不可见（被过滤隐藏）节点不参与行计数，也不下钻。
+        if !self.is_path_visible(path_acc) {
+            return false;
+        }
         if *current == target {
             on_found(path_acc.clone(), node);
             return true;
         }
         *current += 1;
 
-        if node.expanded {
+        if self.is_effectively_expanded(node, path_acc) {
             for (i, child) in node.children.iter().enumerate() {
                 path_acc.push(i);
                 let found = self.collect_in_node(child, target, current, path_acc, on_found);
@@ -1063,9 +1189,29 @@ impl Tree {
 
     // ========== 可见行计算 ==========
 
-    /// 获取可见节点总数量
+    /// 获取可见节点总数量（过滤生效时仅计可见分支，与渲染/行映射保持一致）
     fn visible_count(&self) -> usize {
-        self.roots.iter().map(|r| r.visible_count()).sum()
+        if !self.filter_active() {
+            return self.roots.iter().map(|r| r.visible_count()).sum();
+        }
+        let mut count = 0usize;
+        let mut path: Vec<usize> = Vec::new();
+        self.count_visible_in(&self.roots, &mut path, &mut count);
+        count
+    }
+
+    /// 过滤态下递归累加可见节点数（跳过不可见节点，按有效展开下钻）
+    fn count_visible_in(&self, nodes: &[InternalTreeNode], path: &mut Vec<usize>, count: &mut usize) {
+        for (i, node) in nodes.iter().enumerate() {
+            path.push(i);
+            if self.is_path_visible(path) {
+                *count += 1;
+                if self.is_effectively_expanded(node, path) {
+                    self.count_visible_in(&node.children, path, count);
+                }
+            }
+            path.pop();
+        }
     }
 
     /// 最大滚动偏移量
@@ -2054,7 +2200,8 @@ impl Tree {
         let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
-        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height);
+        let mut path: Vec<usize> = Vec::new();
+        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path);
     }
 
     fn render_nodes_with_template(
@@ -2065,20 +2212,30 @@ impl Tree {
         y_offset: &mut f32,
         row_counter: &mut usize,
         item_height: f32,
+        path_acc: &mut Vec<usize>,
     ) {
         let template = self.item_layout_template.as_ref().unwrap();
 
-        for node in nodes {
+        for (i, node) in nodes.iter().enumerate() {
+            path_acc.push(i);
+            // 被过滤隐藏的节点：不占行、不计数、不下钻
+            if !self.is_path_visible(path_acc) {
+                path_acc.pop();
+                continue;
+            }
+            let expanded = self.is_effectively_expanded(node, path_acc);
             // 视口裁剪跳过
             if *y_offset + item_height < self.y {
                 *y_offset += item_height;
-                if node.expanded {
-                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height);
+                if expanded {
+                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc);
                 }
                 *row_counter += 1;
+                path_acc.pop();
                 continue;
             }
             if *y_offset > self.y + self.height {
+                path_acc.pop();
                 return;
             }
 
@@ -2089,7 +2246,7 @@ impl Tree {
             let key = node.data.key();
             let display = node.data.display_value();
             let has_children = node.data.has_children();
-            let is_expanded = node.expanded;
+            let is_expanded = expanded;
             let checked = node.checked;
             let indeterminate = node.indeterminate;
 
@@ -2104,9 +2261,10 @@ impl Tree {
             *y_offset += item_height;
             *row_counter += 1;
 
-            if node.expanded {
-                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height);
+            if expanded {
+                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc);
             }
+            path_acc.pop();
         }
     }
 
@@ -2114,7 +2272,8 @@ impl Tree {
     fn render_default(&self, render: &mut dyn Render) {
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
-        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter);
+        let mut path: Vec<usize> = Vec::new();
+        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path);
     }
 
     fn render_nodes_default(
@@ -2124,17 +2283,27 @@ impl Tree {
         depth: usize,
         y_offset: &mut f32,
         row_counter: &mut usize,
+        path_acc: &mut Vec<usize>,
     ) {
-        for node in nodes {
+        for (i, node) in nodes.iter().enumerate() {
+            path_acc.push(i);
+            // 被过滤隐藏的节点：不占行、不计数、不下钻
+            if !self.is_path_visible(path_acc) {
+                path_acc.pop();
+                continue;
+            }
+            let expanded = self.is_effectively_expanded(node, path_acc);
             if *y_offset + self.row_height < self.y {
                 *y_offset += self.row_height;
-                if node.expanded {
-                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter);
+                if expanded {
+                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc);
                 }
                 *row_counter += 1;
+                path_acc.pop();
                 continue;
             }
             if *y_offset > self.y + self.height {
+                path_acc.pop();
                 return;
             }
 
@@ -2145,15 +2314,16 @@ impl Tree {
             self.render_item_default(
                 render, *y_offset, depth, is_hovered, is_selected,
                 &node.data.key(), &node.data.display_value(),
-                node.data.has_children(), node.expanded, node.checked, node.indeterminate,
+                node.data.has_children(), expanded, node.checked, node.indeterminate,
             );
 
             *y_offset += self.row_height;
             *row_counter += 1;
 
-            if node.expanded {
-                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter);
+            if expanded {
+                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc);
             }
+            path_acc.pop();
         }
     }
 }

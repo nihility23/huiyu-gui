@@ -2092,6 +2092,15 @@ impl ScrollView {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.insert_char(c);
+                        // 冒泡内部 Input 的 @input（携带实时文本），供片段内的搜索框等逐字过滤。
+                        // 与内部 Slider/Select 的 @change 冒泡同模式：以组件 template_id 为源。
+                        let tid = self.template_id_of(wp);
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Input, tid)
+                                    .with_value(input.text.clone()),
+                            );
+                        }
                         self.mark_child_dirty(wp);
                         return true;
                     }
@@ -2139,16 +2148,30 @@ impl ScrollView {
             if let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
+                        let mut text_changed = false;
                         let handled = match key {
-                            "Backspace" => { input.backspace(); true }
-                            "Delete" => { input.delete(); true }
+                            "Backspace" => { input.backspace(); text_changed = true; true }
+                            "Delete" => { input.delete(); text_changed = true; true }
                             "ArrowLeft" => { input.move_cursor_left(); true }
                             "ArrowRight" => { input.move_cursor_right(); true }
                             "Home" => { input.move_cursor_home(); true }
                             "End" => { input.move_cursor_end(); true }
                             _ => false,
                         };
-                        if handled { self.mark_child_dirty(wp); return true; }
+                        if handled {
+                            // 删除类按键改变了文本，需同步冒泡 @input（与 handle_char_input 一致）
+                            if text_changed {
+                                let tid = self.template_id_of(wp);
+                                if tid != 0 {
+                                    self.pending_events.borrow_mut().push(
+                                        crate::event::event::Event::new(crate::event::event::EventType::Input, tid)
+                                            .with_value(input.text.clone()),
+                                    );
+                                }
+                            }
+                            self.mark_child_dirty(wp);
+                            return true;
+                        }
                     }
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
@@ -2217,6 +2240,14 @@ impl ScrollView {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.commit_ime_text(text);
+                        // IME 提交（如中文输入）改变了文本，同步冒泡 @input
+                        let tid = self.template_id_of(wp);
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Input, tid)
+                                    .with_value(input.text.clone()),
+                            );
+                        }
                         self.mark_child_dirty(wp);
                         return true;
                     }

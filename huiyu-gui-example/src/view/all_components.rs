@@ -417,6 +417,16 @@ impl AllComponents {
         debug!("[AllComponents] Tree item key={:?}", key);
     }
 
+    /// Tree 搜索框 `@input`：逐字符读取实时文本，命令式驱动 `id="ac_tree"` 的 Tree 过滤节点。
+    /// 搜索框位于右侧 `content_slot` 片段 ScrollView 内部，其打字经 ScrollView 冒泡
+    /// `@input`（携带输入文本）到此回调；命中后由 with_tree_by_id 自动标脏宿主重绘。
+    #[callback]
+    async fn on_tree_search(&mut self, event: &Event) {
+        let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        debug!("[AllComponents] Tree search keyword={:?}", kw);
+        WidgetFactory::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
+    }
+
     // ===== MenuBar / ToolBar @click 回调（更新 chrome_status 状态标签） =====
     #[callback]
     async fn on_menu_new(&mut self) { self.chrome_status = "MenuBar: 文件 / 新建".to_string(); }

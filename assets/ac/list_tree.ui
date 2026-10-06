@@ -17,6 +17,7 @@ VLayout {
             }
         }
     }
-    Label { text: "Tree 树形（可勾选）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
-    Tree { width: match_parent height: 240px checkable: true data: {{tree_data}} @click: "click_tree_item" }
+    Label { text: "Tree 树形（可搜索 / 可勾选）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Input { id: "ac_tree_search" placeholder: "输入关键词实时过滤树节点" clearable: true width: match_parent height: 38px font-size: 15px @input: "on_tree_search" }
+    Tree { id: "ac_tree" width: match_parent height: 240px checkable: true searchable: true data: {{tree_data}} @click: "click_tree_item" }
 }

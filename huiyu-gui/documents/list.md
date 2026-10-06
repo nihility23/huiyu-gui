@@ -66,6 +66,7 @@ List {
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
 | :hover 块 | 条目悬停背景（background-color） | — | 颜色值 | 主题色 |
+| :clicked 块 | 条目选中（锁定）背景（background-color） | — | 颜色值 | — |
 
 ## ListItemLayout（子节点）
 

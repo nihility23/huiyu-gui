@@ -118,6 +118,15 @@ Slider {
 - 拖动**松开**时不额外派发 `@change`（与 Element 的"松手提交"略有差异）。
 :::
 
+## 运行时方法（命令式）
+
+| 方法 | 说明 |
+|------|------|
+| `set_value(f32)` / `set_range(min, max)` / `set_step(f32)` | 运行期设值 / 范围 / 步长 |
+| `set_orientation(dir)` | 水平 / 垂直方向 |
+| `set_icon` / `set_hover_icon` / `set_active_icon` | 设三态手柄图标 |
+| `set_widget_attr(id, "icon"/"fill-color"/.., ..)` | 动态改图标与配色（如主题联动） |
+
 ## 相关组件
 
 - [Progress 进度条](progress.md)

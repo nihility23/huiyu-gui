@@ -53,6 +53,15 @@ Switch {
 - 与 CheckBox 不同：源码中 Switch 的点击处理**未做 disabled 拦截**，若需禁用请自行在回调中判断。
 :::
 
+## 运行时方法（命令式）
+
+| 方法 | 说明 |
+|------|------|
+| `set_checked(bool)` | 运行期设置开关态 |
+| `toggle()` | 切换开关 |
+| `checked`（字段） | 直接读取当前状态 |
+| `set_widget_attr(id, "color", ..)` | 动态改开启态颜色 |
+
 ## 相关组件
 
 - [Checkbox 多选框](checkbox.md)

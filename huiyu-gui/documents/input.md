@@ -61,6 +61,26 @@ Input { value: "Readonly content"  readonly: true }
 Input { value: "Disabled content"   disabled: true }
 ```
 
+### 受控值绑定（双向数据）
+
+`value` 可直接绑定模型字段 `{{text}}`：每次事件派发后框架重放绑定，把最新值刷回输入框；适合搜索框、表单回显等场景。
+
+```qml
+Input {
+    value: {{keyword}}
+    clearable: true
+    @input: "on_search"
+}
+```
+
+```rust
+#[callback]
+async fn on_search(&mut self, event: &Event) {
+    // 实时取当前文本（@input 每键都触发）
+    self.keyword = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+}
+```
+
 ## Input Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -78,6 +98,10 @@ Input { value: "Disabled content"   disabled: true }
 | password | 是否密码模式 | boolean | true / false | false |
 | show-password | 密码模式是否可切换明文 | boolean | true / false | false |
 | maxlength / minlength | 内容长度限制 | number | — | — |
+| background-color | 输入框背景色 | string | 颜色值 | 主题色 |
+| color | 文字颜色 | string | 颜色值 | 主题色 |
+| placeholder-font-color | 占位符文字颜色 | string | 颜色值 | 主题色 |
+| placeholder-font-size | 占位符字号 | number (px) | — | 同 font-size |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
@@ -138,6 +162,15 @@ async fn on_input_focus(&mut self) {
 - `disabled: true`：不响应点击，**不会**触发 `@focus`。
 - `readonly: true`：点击仍会聚焦（触发 `@focus`），但键盘输入被拦截，不会产生 `@input` / `@change`。
 :::
+
+## 运行时方法（命令式）
+
+| 方法 / 属性 | 说明 |
+|------|------|
+| `set_text(&str)` | 运行期设置内容（经 `set_widget_attr(id, "value", ..)` 亦可） |
+| `select_all()` | 全选当前文本 |
+| `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区 |
+| `is_readonly` / `is_disabled` | 只读仍聚焦但拦截输入；禁用不响应点击、不触发 `@focus` |
 
 ## 相关组件
 

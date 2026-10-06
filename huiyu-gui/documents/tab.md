@@ -83,6 +83,24 @@ Tab 不派发 DSL 事件；切页由点击标签栏内部处理，`selected_inde
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::
 
+## StackedWidget（无标签栏变体）
+
+`StackedWidget` / `QStackedWidget` / `StackedLayout` 与 `Tab` 共用 `TabControl` 实现，但**隐藏标签栏**（`show_header=false`、`tab_height=0`），每个直接子节点即一页（Qt 语义：一次只显示一个）。适合侧边栏/列表驱动的内容区切换。
+
+```qml
+StackedWidget {
+    id: pages
+    current: {{page_index}}     # 初始页（可绑定）
+    Label { text: "第 0 页" }
+    Input { placeholder: "第 1 页" }
+}
+```
+
+```rust
+// 按 ui_name 在当前窗口内切页
+WidgetFactory::set_stacked_page_by_ui_name("zoo.ui", 1);
+```
+
 ## 相关组件
 
 - [Container 容器](container.md)

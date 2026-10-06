@@ -4,9 +4,23 @@
 
 步骤条（Steps）以横向节点展示多步骤流程的进度，每个步骤是一个带序号的圆点和下方标签。步骤状态随当前步自动推导：**已完成**（绿色）、**当前**（蓝色）、**未开始**（灰色），亦可单独标记为**错误**（红色）。已完成步骤之间的连接线呈绿色。
 
-::: warning 注意
-Steps **不是 DSL 组件**，需在 Rust 侧构造步骤并调用 `render` 绘制。
+::: tip 用法
+Steps 同时支持 **DSL 声明**（`.ui` 中以 `Steps` 标签 + `Step` 子节点）与 **Rust API** 手动构造两种方式。
 :::
+
+### DSL 声明（.ui）
+
+```qml
+Steps {
+    width: 600px
+    height: 80px
+    current: 1                 # 当前步索引（从 0）
+    Step { label: "填写信息" }
+    Step { label: "确认订单" }
+    Step { label: "支付" }
+    Step { label: "完成" }
+}
+```
 
 ## 代码演示
 
@@ -34,6 +48,19 @@ steps.go_to_step(2);    // 跳到第 3 步
 ```rust
 steps.set_step_error(1);
 ```
+
+## Steps Attributes（DSL）
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| current | 当前步骤索引（从 0） | number | 0 |
+| width / height | 尺寸 | — | 宽至少 200 / 高 80 |
+
+### Step（子节点）
+
+| 参数 | 说明 | 类型 |
+|------|------|------|
+| label | 步骤标签文本 | string |
 
 ## Steps API
 

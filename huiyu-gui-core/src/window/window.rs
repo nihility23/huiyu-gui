@@ -134,6 +134,11 @@ pub struct Window{
     /// 是否需要全量重绘（首次创建、resize、DPI 变化等场景置位，
     /// 由 RedrawRequested 消费后清零，避免每帧走昂贵的全量重建路径）
     pub needs_full_redraw: bool,
+    /// 是否只需全量重新上传（present）当前已渲染画面，而不重跑渲染树。
+    /// 用于窗口拖动（Moved）：客户区尺寸未变，CPU 侧 pixmap 仍是完整有效的一帧
+    /// （含屏幕外部分），只需把它整幅重新提交给 OS 补齐因移动新暴露的屏幕区域，
+    /// 无需走昂贵的 draw()（clear + 整树重建）。由 RedrawRequested 消费后清零。
+    pub needs_full_present: bool,
 }
 
 impl Window {
@@ -177,8 +182,29 @@ impl Window {
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
         }
         self.present();
-        // 全量重绘完成，后续 OS 自发重绘请求走增量脏渲染路径
+        // 全量重绘完成（已整幅提交），后续 OS 自发重绘请求走增量脏渲染路径；
+        // 同时清除全量上传标志（本次 draw 已覆盖其效果）。
         self.needs_full_redraw = false;
+        self.needs_full_present = false;
+    }
+
+    /// 仅把当前已渲染的 pixmap 整幅重新上传（present）到屏幕，**不重跑渲染树**。
+    ///
+    /// 用于窗口拖动（`WindowEvent::Moved`）：此时客户区尺寸未变，CPU 侧 pixmap 仍是
+    /// 完整、有效的一帧（屏幕外部分也早已渲染在其中），只需 `force_full_damage` 让渲染层
+    /// 把整幅 pixmap 拷回 buffer 并全量提交，即可补齐因窗口移动新暴露的屏幕区域（否则该区
+    /// 因增量路径「无脏组件 + 画面可复用」早退而显黑）。相比 `draw()` 省去 clear + 整树重建，
+    /// 拖动期间每帧只做一次位图拷贝与上传，开销大幅下降。
+    pub fn republish_existing(&mut self) {
+        // 同 draw()：窗口最小化 / 不可见时客户区为 0x0，buffer_mut/present 会 panic，
+        // 且不复位标志，待恢复可见后由后续 RedrawRequested 补画。
+        let size = self.winit_window.inner_size();
+        if self.winit_window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.render.force_full_damage();
+        self.present();
+        self.needs_full_present = false;
     }
 
     /// 呈现渲染缓冲区到屏幕

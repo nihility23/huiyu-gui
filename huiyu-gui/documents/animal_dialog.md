@@ -4,9 +4,44 @@
 
 动物选择对话框（AnimalDialog）是一个模态对话框组件，供用户从预定义动物列表中选择一项。它继承 Dialog 的遮罩 + 标题栏 + 按钮布局范式：列表项以图标字符、名称、描述三行展示，选中项以半透明蓝色高亮，底部提供 Cancel / OK 两个操作按钮，确认后通过 `AnimalDialogResult::Ok(index)` 返回选中索引。
 
-::: warning 注意
-AnimalDialog **不是 DSL 组件**，无法在 `.ui` 文件中声明，只能通过 Rust API 构建与驱动。它是一个演示性的专用对话框实现，业务上通常用 [MessageDialog](message_dialog.md) 或 [Select](select.md) 替代。
+::: tip DSL 支持
+AnimalDialog **是 DSL 组件**，可在 `.ui` 中以 `AnimalDialog` 标签声明（缺省尺寸宽 420、高 360），子项 `AnimalOption` 逐个声明可选项（`name` / `icon` 取首字符 / `description`）。声明后默认隐藏，由命令式 `WidgetFactory::show_animal_dialog_by_ui_name` 触发显示。它是一个演示性的专用对话框，业务上通常用 [MessageBox](message_dialog.md) 或 [Select](select.md) 替代。
 :::
+
+### DSL 用法
+
+```qml
+Window {
+    # ... 页面内容
+    AnimalDialog {
+        title: "Choose a pet"
+        AnimalOption { name: "Cat"  icon: "🐱" description: "Friendly and independent" }
+        AnimalOption { name: "Dog"  icon: "🐶" description: "Loyal companion" }
+    }
+}
+```
+
+```rust
+#[callback]
+async fn choose_pet(&mut self) {
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_animal_dialog_by_ui_name(&self.ui_name);
+}
+```
+
+## AnimalDialog DSL Attributes
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| width / height | 弹窗尺寸（≤1 时回退默认） | number (px) | 420 × 360 |
+| title | 标题栏文字 | string | `"Select Animal"` |
+
+### AnimalOption（子节点）
+
+| 参数 | 说明 | 类型 |
+|------|------|------|
+| name | 动物名称（为空则忽略该项） | string |
+| icon | 图标字符（仅取首字符） | string |
+| description | 描述文本 | string |
 
 ## 代码演示
 

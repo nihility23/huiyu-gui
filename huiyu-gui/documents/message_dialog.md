@@ -4,9 +4,39 @@
 
 消息框（MessageBox，位于 `message_dialog` 模块）是一个模态对话框，用于向用户展示**信息 / 警告 / 错误 / 成功**四类消息，并根据消息类型显示对应图标与颜色。用户操作结果通过 `MessageBoxResult` 返回。
 
-::: warning 注意
-MessageBox **不是 DSL 组件**，需在 Rust 侧构造、`show()` 后调用 `render` 绘制，并按需 `set_result`。
+::: tip DSL 支持
+MessageBox **是 DSL 组件**，可在 `.ui` 中以 `MessageBox` 标签声明（缺省尺寸宽 400、高 200）。声明后默认隐藏，由命令式 `WidgetFactory::show_message_box_by_ui_name` 触发显示（注册 Overlay 模态浮层）；也可在 Rust 侧构造、`show()` 后调用 `render` 绘制，并按需 `set_result`。
 :::
+
+### DSL 用法
+
+```qml
+Window {
+    # ... 页面内容
+    MessageBox {
+        title: "提示"
+        message: "操作已完成"
+        type: "success"   # info / warning / error / success
+    }
+}
+```
+
+```rust
+#[callback]
+async fn show_msg(&mut self) {
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_message_box_by_ui_name(&self.ui_name);
+}
+```
+
+## MessageBox DSL Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| x / y | 弹窗位置（相对窗口） | number (px) | — | — |
+| width / height | 弹窗尺寸（≤1 时回退默认） | number (px) | — | 400 × 200 |
+| title | 标题栏文字 | string | — | `"Message"` |
+| message | 消息内容 | string | — | — |
+| type | 消息类型（决定图标与颜色） | string | info / warning / error / success | info |
 
 ## 代码演示
 

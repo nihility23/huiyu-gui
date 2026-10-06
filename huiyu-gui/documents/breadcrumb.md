@@ -4,9 +4,21 @@
 
 面包屑（Breadcrumb）用于展示当前页面在层级结构中的位置，并提供快速返回上层的路径导航。它由一系列**导航项**（`BreadcrumbItem`）和项之间的**分隔符**组成，最后一项以普通文本色显示（当前位置），其余项以链接色（蓝色）显示。
 
-::: warning 注意
-Breadcrumb **不是 DSL 组件**，不能在 `.ui` 文件中通过标签声明，需通过 Rust API 手动创建、添加项并调用 `render` 绘制、`handle_click` 处理点击。
+::: tip 用法
+Breadcrumb 同时支持 **DSL 声明**（`.ui` 中以 `Breadcrumb` 标签 + `BreadcrumbItem` 子节点）与 **Rust API** 手动创建两种方式。
 :::
+
+### DSL 声明（.ui）
+
+```qml
+Breadcrumb {
+    width: 400px
+    separator: "/"
+    BreadcrumbItem { label: "首页" href: "/" }
+    BreadcrumbItem { label: "用户管理" href: "/user" }
+    BreadcrumbItem { label: "详情" }    # 最后一项无 href（当前位置）
+}
+```
 
 ## 代码演示
 
@@ -50,6 +62,20 @@ if let Some(index) = bc.handle_click(mx, my) {
 ```rust
 bc.render(&mut *render);
 ```
+
+## Breadcrumb Attributes（DSL）
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| separator | 项之间分隔符 | string | `"›"` |
+| width / height | 尺寸 | — | 宽至少 200 / 高 30 |
+
+### BreadcrumbItem（子节点）
+
+| 参数 | 说明 | 类型 |
+|------|------|------|
+| label | 导航项文本 | string |
+| href | 关联链接（可省，最后一项常省） | string |
 
 ## Breadcrumb API
 

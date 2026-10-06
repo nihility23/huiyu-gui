@@ -1059,7 +1059,7 @@ impl Render for TinySkiaRender {
                 let x1 = acc.0.max(cx);
                 let y1 = acc.1.max(cy);
                 let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
-                let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                let y2 = (acc.1 + acc.3 as i32).min(cy + ch as i32);
                 let w = (x2 - x1).max(0) as u32;
                 let h = (y2 - y1).max(0) as u32;
                 acc = (x1, y1, w, h);
@@ -1171,7 +1171,7 @@ impl Render for TinySkiaRender {
                     let x1 = acc.0.max(cx);
                     let y1 = acc.1.max(cy);
                     let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
-                    let y2 = (acc.1 + acc.2 as i32).min(cy + ch as i32);
+                    let y2 = (acc.1 + acc.3 as i32).min(cy + ch as i32);
                     let w = (x2 - x1).max(0);
                     let h = (y2 - y1).max(0);
                     acc = (x1, y1, w as u32, h as u32);

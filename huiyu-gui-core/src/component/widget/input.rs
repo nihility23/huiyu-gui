@@ -251,15 +251,21 @@ impl Input {
     }
 
     pub fn backspace(&mut self) {
-        if self.is_readonly || self.cursor == 0 {
+        if self.is_readonly {
             return;
         }
-        
-        if self.selection_start.is_some() && self.selection_end.is_some() {
+
+        // 有非空选区先删选区，且必须置于「光标边界守卫」之前：当选区锚点落在文本
+        // 开头（cursor==0）时，原先的 cursor==0 守卫会提前 return 导致选区删不掉。
+        if self.has_nonempty_selection() {
             self.delete_selection();
             return;
         }
-        
+
+        if self.cursor == 0 {
+            return;
+        }
+
         let byte_idx = self.char_index_to_byte(self.cursor - 1);
         self.text.remove(byte_idx);
         self.cursor -= 1;
@@ -269,19 +275,29 @@ impl Input {
         if self.is_readonly {
             return;
         }
-        
+
+        // 同 backspace：有非空选区先删选区，再判边界守卫。若光标处于文本末尾
+        // （cursor>=char_count）且有选区，旧顺序会提前 return 使选区删不掉。
+        if self.has_nonempty_selection() {
+            self.delete_selection();
+            return;
+        }
+
         let char_count = self.text.chars().count();
         if self.cursor >= char_count {
             return;
         }
-        
-        if self.selection_start.is_some() && self.selection_end.is_some() {
-            self.delete_selection();
-            return;
-        }
-        
+
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.remove(byte_idx);
+    }
+
+    /// 是否存在「非空」选区（起终点均已是 Some 且不相等）。空选区（start==end）不算。
+    fn has_nonempty_selection(&self) -> bool {
+        match (self.selection_start, self.selection_end) {
+            (Some(s), Some(e)) => s != e,
+            _ => false,
+        }
     }
 
     pub fn move_cursor_left(&mut self) {
