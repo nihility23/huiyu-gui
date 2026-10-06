@@ -138,7 +138,7 @@ const PAGES: [&str; 35] = [
     "ac/media",
     "ac/animation",
     "ac/nav_api",
-    "ac/chrome_api",
+    "ac/menu_toolbar_api",
     "ac/data_api",
     "ac/dialog_api",
     "ac/surface",
@@ -189,8 +189,8 @@ pub struct AllComponents {
     pub frame_count: u64,
     /// FileDialog 原生文件选择结果（`{{file_status}}` 绑定）
     pub file_status: String,
-    /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{chrome_status}}` 绑定）
-    pub chrome_status: String,
+    /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{menu_toolbar_status}}` 绑定）
+    pub menu_toolbar_status: String,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -293,7 +293,7 @@ impl AllComponents {
         self.video_status = "尚未选择视频".to_string();
         self.frame_count = 0;
         self.file_status = "尚未选择文件".to_string();
-        self.chrome_status = "未触发".to_string();
+        self.menu_toolbar_status = "未触发".to_string();
     }
 
     /// 每次脏渲染收尾：兼顾两条重绘触发路径。
@@ -449,21 +449,21 @@ impl AllComponents {
         WidgetFactory::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
     }
 
-    // ===== MenuBar / ToolBar @click 回调（更新 chrome_status 状态标签） =====
+    // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
     #[callback]
-    async fn on_menu_new(&mut self) { self.chrome_status = "MenuBar: 文件 / 新建".to_string(); }
+    async fn on_menu_new(&mut self) { self.menu_toolbar_status = "MenuBar: 文件 / 新建".to_string(); }
     #[callback]
-    async fn on_menu_open(&mut self) { self.chrome_status = "MenuBar: 文件 / 打开".to_string(); }
+    async fn on_menu_open(&mut self) { self.menu_toolbar_status = "MenuBar: 文件 / 打开".to_string(); }
     #[callback]
-    async fn on_menu_copy(&mut self) { self.chrome_status = "MenuBar: 编辑 / 复制".to_string(); }
+    async fn on_menu_copy(&mut self) { self.menu_toolbar_status = "MenuBar: 编辑 / 复制".to_string(); }
     #[callback]
-    async fn on_menu_paste(&mut self) { self.chrome_status = "MenuBar: 编辑 / 粘贴".to_string(); }
+    async fn on_menu_paste(&mut self) { self.menu_toolbar_status = "MenuBar: 编辑 / 粘贴".to_string(); }
     #[callback]
-    async fn on_tool_save(&mut self) { self.chrome_status = "ToolBar: 保存".to_string(); }
+    async fn on_tool_save(&mut self) { self.menu_toolbar_status = "ToolBar: 保存".to_string(); }
     #[callback]
-    async fn on_tool_undo(&mut self) { self.chrome_status = "ToolBar: 撤销".to_string(); }
+    async fn on_tool_undo(&mut self) { self.menu_toolbar_status = "ToolBar: 撤销".to_string(); }
     #[callback]
-    async fn on_tool_redo(&mut self) { self.chrome_status = "ToolBar: 重做".to_string(); }
+    async fn on_tool_redo(&mut self) { self.menu_toolbar_status = "ToolBar: 重做".to_string(); }
 
     // ===== 通知 =====
     #[callback]
@@ -1027,11 +1027,11 @@ pub struct AcNavApi;
 #[huiyu_gui_macros::view_impl]
 impl AcNavApi {}
 
-/// 片段：菜单/工具/状态栏 API
-#[view("ac/chrome_api.ui")]
-pub struct AcChromeApi;
+/// 片段：菜单栏 MenuBar / 工具栏 ToolBar API
+#[view("ac/menu_toolbar_api.ui")]
+pub struct AcMenuToolbarApi;
 #[huiyu_gui_macros::view_impl]
-impl AcChromeApi {}
+impl AcMenuToolbarApi {}
 
 /// 片段：上传 Upload API
 #[view("ac/data_api.ui")]
@@ -1065,7 +1065,7 @@ mod tests {
             "ac/badge", "ac/divider", "ac/collapse", "ac/list_tree", "ac/table", "ac/tab",
             "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
             "ac/carousel", "ac/form", "ac/nested_scrollview", "ac/media", "ac/animation",
-            "ac/nav_api", "ac/chrome_api", "ac/data_api", "ac/dialog_api",
+            "ac/nav_api", "ac/menu_toolbar_api", "ac/data_api", "ac/dialog_api",
             "ac/surface", "ac/mask",
         ];
         for name in names {
