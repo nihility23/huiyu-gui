@@ -2,7 +2,22 @@
 
 ## 概述
 
-选项卡（TabControl，标签 `Tab` / `TabControl`）在顶部提供一排标签，点击标签切换下方内容页。每个标签页（`TabPage` / `TabItem`）可携带一个**内容模板**（其子组件即该页内容）。TabControl 会把鼠标、键盘、IME 等交互**转发**给当前页内的可交互组件（Input / TextArea / Slider / Splitter / Select / Button 等），并对内容做缓存以避免每帧重建。
+选项卡（Tab）在顶部提供一排标签，点击标签切换下方内容页。每个标签页（TabPage）可携带一个**内容模板**（其子组件即该页内容）。Tab 会把鼠标、键盘、IME 等交互**转发**给当前页内的可交互组件（Input / TextArea / Slider / Splitter / Select / Button 等），并对内容做缓存以避免每帧重建。
+
+## 命名关系：Tab / TabControl / TabPage / TabItem
+
+`Tab` 与 `TabControl` **没有功能区别**——它们是同一个组件的两种标签写法：源码里走**同一个 match 分支**，都构造出同一个 Rust 结构体 `tab::TabControl`。`TabPage` 与 `TabItem` 同理，是“标签页”子节点的两种写法。
+
+| 名称 | 角色 | 关系 |
+|------|------|------|
+| `Tab` | DSL 标签（**推荐主名**） | 与 `TabControl` 完全等价 |
+| `TabControl` | DSL 标签（别名）/ Rust 结构体名 | 与 `Tab` 完全等价；也是内部实现类型的名字 |
+| `TabPage` | 页子节点标签（**推荐主名**） | 与 `TabItem` 完全等价 |
+| `TabItem` | 页子节点标签（别名） | 与 `TabPage` 完全等价 |
+
+- 构造对照：`create_widget` 中 `"Tab" | "TabControl" => TabControl::new(...)`，`"TabPage" | "TabItem"` 解析为同一页。
+- 属性、事件、渲染、交互转发**完全一致**，任选其一书写即可；本手册统一用 `Tab` / `TabPage`。
+- 区别只在“为何两个名字”：`Tab` 是简写的主名，`TabControl` 沿用 Rust 结构体名（Qt `QTabWidget` 风格）作为兼容别名。
 
 ## 代码演示
 
@@ -32,15 +47,15 @@ Tab {
 ### 带样式的选项卡
 
 ```qml
-TabControl {
+Tab {
     width: 420px
     height: 320px
     background-color: #1e1e23
     border-color: #409EFF
     border-width: 1px
     border-radius: 6px
-    TabItem { title: "A" }
-    TabItem { title: "B" }
+    TabPage { title: "A" }
+    TabPage { title: "B" }
 }
 ```
 
@@ -54,7 +69,7 @@ TabControl {
 | border-color | 边框颜色 | string | 颜色值 | 无 |
 | border-radius | 边框圆角（px） | number | — | 0 |
 
-### TabPage / TabItem Attributes
+### TabPage Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
@@ -79,27 +94,9 @@ Tab 不派发 DSL 事件；切页由点击标签栏内部处理，`selected_inde
 
 ::: warning 注意
 - 标签宽度按标题字符数估算（`20 + 标题长度 × 9`），从左到右依次排布。
-- 仅标签栏区域（高度 `tab-height`）响应切页点击；页内组件的交互由 TabControl 转发。
+- 仅标签栏区域（高度 `tab-height`）响应切页点击；页内组件的交互由 Tab 转发。
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::
-
-## StackedWidget（无标签栏变体）
-
-`StackedWidget` / `QStackedWidget` / `StackedLayout` 与 `Tab` 共用 `TabControl` 实现，但**隐藏标签栏**（`show_header=false`、`tab_height=0`），每个直接子节点即一页（Qt 语义：一次只显示一个）。适合侧边栏/列表驱动的内容区切换。
-
-```qml
-StackedWidget {
-    id: pages
-    current: {{page_index}}     # 初始页（可绑定）
-    Label { text: "第 0 页" }
-    Input { placeholder: "第 1 页" }
-}
-```
-
-```rust
-// 按 ui_name 在当前窗口内切页
-WidgetFactory::set_stacked_page_by_ui_name("zoo.ui", 1);
-```
 
 ## 相关组件
 

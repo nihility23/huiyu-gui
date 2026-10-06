@@ -13,7 +13,7 @@
 |------|------|------|
 | [Button 按钮](button.md) | DSL | 常见操作按钮 |
 | [Link 文字链接](link.md) | DSL | 文字形式的超链接 |
-| [Label 文本标签](label.md) | DSL | 显示一段文本（别名 `Text`） |
+| [Label 文本标签](label.md) | DSL | 显示一段文本 |
 | [Image 图片](image.md) | DSL | 图片容器，多种填充模式 |
 | [QrCode 二维码](qr_code.md) | DSL | 二维码编码组件 |
 | [Barcode 条形码](barcode.md) | DSL | 一维条码编码组件 |
@@ -22,11 +22,11 @@
 | [Badge 徽标](badge.md) | DSL | 内容右上角数字 / 圆点标记 |
 | [Border 边框](border.md) | 通用 | 边框与圆角通用属性 |
 | [Color 色彩](color.md) | 通用 | 主题色板与颜色写法 |
-| [Container 布局容器](container.md) | DSL | Window / H/V/Box/Grid Layout / StackedWidget |
+| [Container 布局容器](container.md) | DSL | Window / H/V/Box/Grid Layout |
 | [Layout 布局框架](layout.md) | 内部 | `component/layout/` 底层布局类型体系 |
 | [ScrollView 滚动容器](scrollview.md) | DSL | 超出可视区域滚动 |
 | [Splitter 分隔器](splitter.md) | DSL | 可拖拽分隔条（`direction`/`ratio`） |
-| [Tab 标签页](tab.md) | DSL | 选项卡（TabControl / TabPage） |
+| [Tab 标签页](tab.md) | DSL | 选项卡（Tab / TabPage） |
 
 ## 表单
 

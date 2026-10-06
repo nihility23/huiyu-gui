@@ -2,7 +2,7 @@
 
 ## 概述
 
-属性动画（PropertyAnimation）对目标控件的指定属性（x / y / width / height / opacity）在 `from` 与 `to` 之间做平滑插值过渡，可配置持续时间、缓动曲线、循环、反向等。它是**非可视组件**，由渲染管线帧同步驱动，通过 `target` 指向要动画的控件。可在 `.ui` 文件中以 `PropertyAnimation`（别名 `PropAnim`）声明。
+属性动画（PropertyAnimation）对目标控件的指定属性（x / y / width / height / opacity）在 `from` 与 `to` 之间做平滑插值过渡，可配置持续时间、缓动曲线、循环、反向等。它是**非可视组件**，由渲染管线帧同步驱动，通过 `target` 指向要动画的控件。可在 `.ui` 文件中以 `PropertyAnimation` 声明。
 
 ## 代码演示
 
@@ -33,7 +33,7 @@ async fn on_anim_finished(&mut self) {
 ### 尺寸 + 循环
 
 ```qml
-PropAnim {
+PropertyAnimation {
     target: "box"
     property: "width"
     from: 100

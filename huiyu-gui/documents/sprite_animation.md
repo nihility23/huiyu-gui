@@ -2,7 +2,7 @@
 
 ## 概述
 
-精灵动画（SpriteAnimation）用于播放逐帧动画，支持两种模式：**精灵图模式**（一张大图按 `columns × rows` 网格切割为多帧）和**逐帧图片序列模式**（逗号分隔的多张图片路径）。可配置帧率、循环、自动播放与水平/垂直翻转。可在 `.ui` 文件中以 `SpriteAnimation`（别名 `SpriteAnim`）声明。
+精灵动画（SpriteAnimation）用于播放逐帧动画，支持两种模式：**精灵图模式**（一张大图按 `columns × rows` 网格切割为多帧）和**逐帧图片序列模式**（逗号分隔的多张图片路径）。可配置帧率、循环、自动播放与水平/垂直翻转。可在 `.ui` 文件中以 `SpriteAnimation` 声明。
 
 ## 代码演示
 
@@ -25,7 +25,7 @@ SpriteAnimation {
 ### 逐帧图片序列
 
 ```qml
-SpriteAnim {
+SpriteAnimation {
     frame-paths: "f0.png,f1.png,f2.png,f3.png"
     fps: 12
     flip-horizontal: true
