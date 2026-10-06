@@ -651,8 +651,12 @@ impl Application {
                             (t3 - t2).as_micros(),
                             (t3 - t0).as_micros()
                         );
-                    } else if overlay_just_removed {
-                        // Overlay 移除 → 恢复背景 + 渲染脏组件（不含 overlay）
+                    } else if overlay_just_removed && !has_overlay {
+                        // Overlay 移除且无剩余 overlay → 恢复背景 + 渲染脏组件（不含 overlay）。
+                        // 若同帧内既有注销又有注册/仍有其他 overlay（unregister 总会置
+                        // overlay_changed，has_overlay 也仍为 true），则落入下方“新增”分支：
+                        // 先恢复干净背景再叠画当前 overlay，否则悬停切换 Tooltip 或
+                        // 多 overlay 共存时会漏画/残影。
                         let mut win = window.lock().unwrap();
                         if win.render.has_saved_background() {
                             win.render.restore_background();
@@ -1167,6 +1171,16 @@ impl Application {
                         .unwrap_or_default()
                 };
 
+                // @keydown 携带的按键名：功能键用固定名（Enter/ArrowUp…），Ctrl 组合用命令串，
+                // 其余可打印键用字符本身（与 DOM keydown.key 语义对齐）。
+                let key_label: Option<String> = if let Some(n) = named {
+                    Some(n.to_string())
+                } else if let Some(c) = &ctrl_cmd {
+                    Some(c.clone())
+                } else {
+                    input_chars.first().map(|c| c.to_string())
+                };
+
                 if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
@@ -1194,6 +1208,12 @@ impl Application {
                                 }
                                 // 处理 Select filterable 模式下的 overlay 重注册
                                 registry.process_overlay_reregister();
+                                // 向聚焦的文本输入组件追加派发 @keydown（与上面的编辑处理独立，
+                                // 一次按键只派发一次，不改变文本内容）
+                                if let Some(kl) = &key_label {
+                                    let mut kd = registry.dispatch_key_down(kl);
+                                    widget_events.append(&mut kd);
+                                }
                                 // 键入产生的 Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
                             }
@@ -1202,6 +1222,47 @@ impl Application {
                         }
 
                         Self::render_dirty_window(windows, window_id).await;
+
+                        if !widget_events.is_empty() {
+                            if let Some(view_id) = view_id {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for widget_event in widget_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            InnerEvent::KeyReleaseEvent(_, key) => {
+                // 松键：向当前聚焦的文本输入组件派发 @keyup。
+                // 按键名组装：功能键固定名优先，否则取可打印字符（过滤控制字符，如 Enter 释放的 "\r"）。
+                let key_label: Option<String> = named_key_to_name(&key)
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        key.to_text()
+                            .filter(|t| !t.chars().any(|c| c.is_control()))
+                            .map(|t| t.to_string())
+                    });
+                if let Some(key_name) = key_label {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+
+                        let mut widget_events = Vec::new();
+                        if let Some(view_id) = view_id {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                widget_events = registry.dispatch_key_up(&key_name);
+                            }
+                            WidgetFactory::sync_bindings_to_view(view_id).await;
+                        }
 
                         if !widget_events.is_empty() {
                             if let Some(view_id) = view_id {
@@ -1862,6 +1923,11 @@ impl ApplicationHandler<UserEvent> for Application {
                         // 采集修饰键快照，随按键事件下发供快捷键判定
                         let mods = self.current_modifiers;
                         let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
+                    }
+                } else {
+                    // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（修饰键快照已在上方更新，此处无需携带）
+                    if let Some(sender) = &self.ui_sender {
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyReleaseEvent(window_id.into(), event.logical_key)));
                     }
                 }
             }

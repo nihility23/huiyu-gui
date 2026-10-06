@@ -109,14 +109,17 @@ async fn on_search(&mut self, event: &Event) {
 
 ## Input Events
 
-`Input` 实际派发以下 6 种事件（对照源码 `WidgetRegistry` 的事件发射逻辑）：
+`Input` 实际派发以下 9 种事件（对照源码 `WidgetRegistry` 的事件发射逻辑）：
 
 | 事件名 | 触发时机 | 回调参数 |
 |--------|----------|----------|
 | @focus | 点击输入框使其获得焦点，且此前**未**聚焦时 | 无 value；`event.widget_id` 为组件 ID |
 | @blur | 输入框失去焦点时（点击到别处、被浮层拦截等） | 无 value |
+| @keydown | 聚焦时**任意键按下**都触发（与文本是否改变无关，一次按键只触发一次） | `event.value` = 按键名（如 `"a"`/`"Enter"`/`"ArrowUp"`） |
+| @keyup | 聚焦时**任意键松开**触发 | `event.value` = 按键名 |
 | @input | 每次文本改变时（键入字符、退格/删除/方向键/Home/End 等编辑键、IME 上屏） | `event.value` = 当前文本 |
 | @change | **失去焦点时**，若内容相对聚焦时发生了变化才触发（Element 语义） | `event.value` = 当前文本 |
+| @confirm | 聚焦时按下**回车键**（单行提交，不插入换行、不改变文本） | `event.value` = 当前文本 |
 | @clear | 点击 `clearable` 清除按钮清空内容时 | 无 value（文本已被清空） |
 | @select | 鼠标在输入框内拖选文字并松开、产生选区时 | `event.value` = 被选中的文本 |
 
@@ -126,8 +129,11 @@ Input {
     clearable: true
     @focus: "on_input_focus"
     @blur:  "on_input_blur"
+    @keydown: "on_input_keydown"
+    @keyup: "on_input_keyup"
     @input: "on_input_input"
     @change: "on_input_change"
+    @confirm: "on_input_confirm"
     @clear: "on_input_clear"
     @select: "on_input_select"
 }
@@ -141,6 +147,13 @@ async fn on_input_change(&mut self, event: &Event) {
     info!("[zoo] Input value = {}", text);
 }
 
+// 按键事件（@keydown / @keyup）：value 为按键名
+#[callback]
+async fn on_input_keydown(&mut self, event: &Event) {
+    let key = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+    info!("[zoo] Input keydown = {}", key);
+}
+
 // 不带 value 的事件（@focus / @blur / @clear）可省略参数
 #[callback]
 async fn on_input_focus(&mut self) {
@@ -148,13 +161,21 @@ async fn on_input_focus(&mut self) {
 }
 ```
 
-::: tip @input 与 @change 的分工（与 Element 一致）
+::: tip @input / @change / @confirm 的分工（与 Element 一致）
 - `@input`：每次文本改变都触发，适合实时联动（如搜索建议）。
 - `@change`：只在**失焦**且内容相对聚焦时发生变化时触发一次，适合提交/校验。框架在聚焦瞬间快照文本，失焦时与快照比较决定是否派发；聚焦后未改动即失焦不会触发 `@change`。
+- `@confirm`：回车即触发（无论文本是否变化），适合搜索框/表单的“回车提交”；不伴随失焦，不会触发 `@change`。
+:::
+
+::: tip @keydown / @keyup 与 @input 的分工
+- `@keydown`/`@keyup`：原始键盘事件，**任何键**按下/松开都触发（功能键用固定名 `Enter`/`ArrowUp`/`Escape`…，可打印键用字符本身），与文本是否改变无关。适合快捷键、`Escape` 自定义关闭、按键拦截等场景。
+- `@input`：只在文本**实际改变**时触发，适合实时联动（如搜索建议）。
+- 一次击键的触发顺序：`@keydown` →（若改变文本）`@input` → `@keyup`。仅监听字符输入用 `@input` 更合适；需要捕获不改变文本的键（方向键、Esc、修饰键组合）则用 `@keydown`。
 :::
 
 ::: warning 注意
-- **没有**回车提交（submit）事件：回车键对单行 `Input` 不做特殊处理，也不会触发 `@change`。
+- 回车（@confirm）仅在**非只读、非禁用**且已聚焦时触发；`readonly`/`disabled` 输入框拦截键盘，不会产生 `@confirm`。
+- `@keydown`/`@keyup` 只要组件聚焦且**非禁用**即触发（`readonly` 仍会触发，因为它们是原始按键事件，不受只读拦截）。
 - `@focus` / `@blur` / `@clear` 事件不携带 `value`。
 :::
 

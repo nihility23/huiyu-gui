@@ -926,7 +926,8 @@ impl ScrollView {
         }
     }
 
-    /// 收起内部所有处于展开状态的 Select / DatePicker，并冒泡 Unregister Overlay 请求给 registry。
+    /// 收起内部所有处于展开状态的 Select / DatePicker，并注销内部 Tooltip 气泡 Overlay，
+    /// 冒泡 Unregister Overlay 请求给 registry。
     /// 由 set_scroll_offset 在偏移实际变化时调用；pending_overlay 由上层点击/滚轮/拖拽
     /// 派发结束后 `take_pending_overlay` 消费。
     fn collapse_inner_expanded_selects(&mut self) {
@@ -934,7 +935,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "Tooltip")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -943,11 +944,15 @@ impl ScrollView {
         }
         for wp in select_ptrs {
             let mut should_unregister = false;
+            // Select/DatePicker 收起会改变自身绘制（下拉箭头方向等），需登记脏子组件；
+            // Tooltip 内容层外观恒定（气泡在 Overlay 层），无需登记
+            let mut visual_changed = false;
             if let Ok(mut w) = wp.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_expanded {
                         select.is_expanded = false;
                         should_unregister = true;
+                        visual_changed = true;
                     }
                 }
                 // 内部 DatePicker：滚动时收起日历面板（Overlay 定锚屏幕坐标，不随内容滚动）
@@ -955,14 +960,22 @@ impl ScrollView {
                     if datepicker.is_expanded {
                         datepicker.is_expanded = false;
                         should_unregister = true;
+                        visual_changed = true;
                     }
+                }
+                // 内部 Tooltip：气泡 Overlay 定锚屏幕坐标、不随内容滚动，滚动即注销；
+                // 未注册时 registry 侧 unregister 为无操作（不产生重绘标志）
+                if let Some(tip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
+                    tip.hide();
+                    should_unregister = true;
                 }
             }
             if should_unregister {
                 let tid = self.template_id_of(&wp);
                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
-                // 收起改变了 Select 自身绘制（下拉箭头方向等），登记为脏子组件
-                self.mark_child_dirty(&wp);
+                if visual_changed {
+                    self.mark_child_dirty(&wp);
+                }
             }
         }
     }
@@ -1013,6 +1026,11 @@ impl ScrollView {
                     let inner_events = inner.take_pending_events();
                     if !inner_events.is_empty() {
                         self.pending_events.borrow_mut().extend(inner_events);
+                    }
+                    // 内层因滚动收起的 Select/Tooltip Overlay 注销请求同样上冒
+                    let inner_overlays = inner.take_pending_overlay();
+                    if !inner_overlays.is_empty() {
+                        self.pending_overlay.borrow_mut().extend(inner_overlays);
                     }
                     return scrolled;
                 }
@@ -1586,25 +1604,26 @@ impl ScrollView {
     /// 包含：拖拽中（Splitter/Slider）直接转发 + 普通 hover 处理
     pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
         if !self.is_inside(mx, my) {
-            // 鼠标移出容器：若上一个 hover 是可见的 Tooltip，需隐藏它并整页重绘以擦除气泡，
-            // 否则气泡会残留在容器外（离开容器不会再进入下方 hover 逻辑）。
+            // 鼠标移出容器：若上一个 hover 是 Tooltip，需注销其气泡 Overlay，
+            // 否则气泡会残留悬浮在容器外（离开容器不会再进入下方 hover 逻辑）。
+            // 气泡在 Overlay 层，注销即恢复背景快照擦除，无需整页重绘。
             let old_hover = self.hover_widget.borrow().clone();
             if let Some(old) = old_hover.as_ref() {
-                let mut hide = false;
+                let mut was_tip = false;
                 if let Ok(mut w) = old.lock() {
                     if let Some(tip) =
                         w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
                     {
-                        if tip.is_visible {
-                            tip.hide();
-                            hide = true;
-                        }
+                        tip.hide();
+                        was_tip = true;
                     }
                 }
-                if hide {
-                    self.needs_full_redraw.set(true);
+                if was_tip {
+                    let tid = self.template_id_of(old);
+                    if tid != 0 {
+                        self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                    }
                     *self.hover_widget.borrow_mut() = None;
-                    return true;
                 }
             }
             return false;
@@ -1753,6 +1772,11 @@ impl ScrollView {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
+                    // 内层 Tooltip/Select 冒泡的 Overlay 注册/注销请求继续上冒给 registry
+                    let inner_overlays = inner.take_pending_overlay();
+                    if !inner_overlays.is_empty() {
+                        self.pending_overlay.borrow_mut().extend(inner_overlays);
+                    }
                 } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::hoverable::Hoverable;
                     let was_hovered = splitter.is_hovered;
@@ -1836,29 +1860,29 @@ impl ScrollView {
             }
         }
 
-        // Tooltip：进入目标区显示气泡、离开目标区隐藏。气泡由子组件自身 render 绘制在内容层
-        // （受 ScrollView 视口整幅裁剪，而非子组件矩形裁剪），因此切换可见性后强制整页重绘：
-        // 既避免脏子组件增量路径把溢出目标矩形的气泡裁掉，也保证隐藏时擦除残留。
+        // Tooltip：进入目标区注册气泡 Overlay（浮于内容之上、不受 ScrollView 视口裁剪），
+        // 离开目标区注销。气泡不再画进内容层（无需整页重绘），统一经 Overlay 快照
+        // 合成路径显示/擦除。
         {
             let same_tip = matched
                 .as_ref()
                 .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
             if !same_tip {
-                let mut tip_changed = false;
-                // 离开旧 Tooltip
+                // 离开旧 Tooltip：注销其气泡 Overlay（未注册时 registry 侧为无操作）
                 if let Some(old) = old_hover.as_ref() {
                     if let Ok(mut w) = old.lock() {
                         if let Some(tip) =
                             w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
                         {
-                            if tip.is_visible {
-                                tip.hide();
-                                tip_changed = true;
+                            tip.hide();
+                            let tid = self.template_id_of(old);
+                            if tid != 0 {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
                             }
                         }
                     }
                 }
-                // 进入新 Tooltip
+                // 进入新 Tooltip：创建并注册 Overlay 条目
                 if let Some(m) = matched.as_ref() {
                     if let Ok(mut w) = m.lock() {
                         if let Some(tip) =
@@ -1870,15 +1894,20 @@ impl ScrollView {
                             // 直接以完全不透明态显示（demo 不做起始淡入动画，避免逐帧重注册开销）。
                             tip.fade_in_progress = 1.0;
                             tip.is_fading = false;
-                            tip.is_visible = true;
-                            tip.show_timer = Some(std::time::Instant::now());
-                            tip_changed = true;
+                            let tid = self.template_id_of(m);
+                            if tid != 0 {
+                                // Overlay 用屏幕坐标：注册时把内容坐标临时折算为屏幕坐标
+                                // （同 render_template_content 的偏移绘制手法），用完恢复。
+                                let (cx, cy) = (tip.x, tip.y);
+                                tip.x = cx - self.scroll_offset_x;
+                                tip.y = cy - self.scroll_offset;
+                                let entry = tip.create_overlay_entry(tid);
+                                tip.x = cx;
+                                tip.y = cy;
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(entry));
+                            }
                         }
                     }
-                }
-                if tip_changed {
-                    self.needs_full_redraw.set(true);
-                    changed = true;
                 }
             }
         }
@@ -2288,6 +2317,18 @@ impl ScrollView {
             if let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
+                        // 回车提交：冒泡 @confirm（event.value=当前文本）。
+                        // 单行输入框不插入换行、文本未改变，无需 mark_child_dirty/@input。
+                        if key == "Enter" {
+                            let tid = self.template_id_of(wp);
+                            if tid != 0 {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Confirm, tid)
+                                        .with_value(input.text.clone()),
+                                );
+                            }
+                            return true;
+                        }
                         let mut text_changed = false;
                         let handled = match key {
                             "Backspace" => { input.backspace(); text_changed = true; true }
@@ -2337,6 +2378,34 @@ impl ScrollView {
                         self.needs_full_redraw.set(true);
                         return true;
                     }
+                }
+            }
+        }
+        false
+    }
+
+    /// 向内部聚焦的文本输入组件派发 keydown/keyup（冒泡到 pending_events，携带内部 template id）。
+    /// 仅生成事件供回调，**不**改变文本内容。返回是否命中聚焦输入组件（供外层收集冒泡事件）。
+    pub fn dispatch_key_event(&mut self, ty: crate::event::event::EventType, key: &str) -> bool {
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                let hit = if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    input.is_focused && !input.is_disabled
+                } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    ta.is_focused
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    rich.is_focused
+                } else {
+                    false
+                };
+                if hit {
+                    let tid = self.template_id_of(wp);
+                    if tid != 0 {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(ty, tid).with_value(key),
+                        );
+                    }
+                    return true;
                 }
             }
         }
@@ -3070,7 +3139,7 @@ impl ScrollView {
         // 未显式配置边框（既无 border-width 也无 border-color）时不绘制任何边框。
         // 此前用 `border_width.unwrap_or(1.0)` 会给所有未设边框的 ScrollView 画上一圈
         // 1px theme.border_color（浅色主题下为 rgb(200,200,200) 灰）的幽灵边框，
-        // 表现为滚动区域上下边缘各一条常驻灰色横线（滚动时被 render_chrome 反复重绘，
+        // 表现为滚动区域上下边缘各一条常驻灰色横线（滚动时被 render_decoration 反复重绘，
         // 视觉上像"滚动时出现的线"）。仅当业务确实声明了边框才绘制。
         if self.border_width.is_none() && self.border_color.is_none() {
             return;
@@ -3270,7 +3339,7 @@ impl ScrollView {
     /// 为 false 时（无变化早退、脏子组件局部重绘）仅在各自签名相较上次绘制发生变化时才重绘——
     /// 这样当只有动画子组件（如 Loading）在自身矩形内刷新、未触及边框/滚动条带时，边框与整条
     /// 滚动条列都不会被无谓重画，脏区缩到动画本身那一小块。
-    fn render_chrome(&self, render: &mut dyn Render, force: bool) {
+    fn render_decoration(&self, render: &mut dyn Render, force: bool) {
         let bnew = self.border_signature();
         if force || *self.border_sig.borrow() != bnew {
             self.draw_border(render);
@@ -3339,7 +3408,7 @@ impl Widget for ScrollView {
             && self.dirty_children.borrow().is_empty()
             && render.can_reuse_frame()
             && !self.needs_full_redraw.get() {
-            self.render_chrome(render, false);
+            self.render_decoration(render, false);
             return;
         }
 
@@ -3350,11 +3419,17 @@ impl Widget for ScrollView {
             // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
             // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
             // 传入逻辑浮点 dy，由渲染层按 scale_factor 转物理像素。
+            // 底部叠加式横向滚动条画在内容带之上：若 blit 源区含该带，滚动条像素会
+            // 被逐帧垂直搬进内容中部且永不被覆盖（源/目标均裁在区域内），表现为带横向
+            // 滚动条时纵向滚动残留一根根“幽灵条”。故可见时把 blit 区收缩到其上方，
+            // 该条带内容每帧全量补绘（见下方 hb 条带重绘）。
+            let hbar_h = if self.is_hscrollbar_visible() { SCROLLBAR_H } else { 0.0 };
+            let blit_h = (self.height - hbar_h).max(0.0);
             let reused = render.blit_scroll(
                 self.x as i32,
                 self.y as i32,
                 inner_w as u32,
-                self.height as u32,
+                blit_h as u32,
                 0.0,
                 dy,
             );
@@ -3389,8 +3464,27 @@ impl Widget for ScrollView {
                     render.pop_clip();
                 }
 
+                // 横向滚动条带被排除在 blit 之外，其内容像素是上一帧的旧画面（可能还含
+                // 条带自身），必须随本帧滚动全量补绘；滚动条本体随后由 render_decoration 盖回。
+                if hbar_h > 0.0 {
+                    let hb_top = self.y + self.height - hbar_h;
+                    let hb_bg = Rectangle::new(
+                        self.x as i32,
+                        hb_top as i32,
+                        inner_w as i32,
+                        hbar_h as i32,
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(hb_bg,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+                    if self.content_template.borrow().is_some() {
+                        render.push_clip(self.x as i32, hb_top as i32, inner_w as u32, hbar_h as u32);
+                        self.render_template_content(render, Some((hb_top, self.y + self.height)));
+                        render.pop_clip();
+                    }
+                }
+
                 // 条带平移后需补画容器装饰（边框+滚动条），此处强制重绘
-                self.render_chrome(render, true);
+                self.render_decoration(render, true);
 
                 // 滚动后子组件位置已变，旧的待重绘标记失效
                 self.dirty_children.borrow_mut().clear();
@@ -3439,11 +3533,18 @@ impl Widget for ScrollView {
                                 touches_chrome = true;
                             }
                             let base_x = self.scrollbar_base_x();
-                            if !touches_chrome
+                            if !touches_decoration
                                 && cx + cw > base_x - SCROLLBAR_W
                                 && cx < base_x
                                 && vy + ch > self.y
                                 && vy < bottom {
+                                touches_chrome = true;
+                            }
+                            // 脏子组件覆盖到底部叠加式横向滚动条带：其重绘会盖掉滚动条
+                            // 像素，本帧必须连容器装饰一起补画，否则条带出现缺口残留。
+                            if !touches_chrome && self.is_hscrollbar_visible()
+                                && cx + cw > self.x && cx < self.x + self.inner_width()
+                                && vy + ch > bottom - SCROLLBAR_H && vy < bottom {
                                 touches_chrome = true;
                             }
                         }
@@ -3498,7 +3599,7 @@ impl Widget for ScrollView {
                 drop(dirty_children);
                 self.dirty_children.borrow_mut().clear();
 
-                self.render_chrome(render, touches_chrome);
+                self.render_decoration(render, touches_chrome);
                 self.last_render_offset.set(self.scroll_offset);
                 return;
             }

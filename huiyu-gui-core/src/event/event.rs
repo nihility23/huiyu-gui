@@ -145,6 +145,10 @@ pub enum EventType {
     Image,
     /// 链接事件（RichEditor 链接按钮触发）
     Link,
+    /// 键盘按下事件（聚焦的文本输入组件任意按键触发，value=按键名，如 "Enter"/"a"/"ArrowUp"）
+    KeyDown,
+    /// 键盘释放事件（聚焦的文本输入组件松键触发，value=按键名）
+    KeyUp,
 }
 
 impl EventType {
@@ -179,6 +183,8 @@ impl EventType {
             "scroll" => Some(EventType::Scroll),
             "image" => Some(EventType::Image),
             "link" => Some(EventType::Link),
+            "keydown" => Some(EventType::KeyDown),
+            "keyup" => Some(EventType::KeyUp),
             _ => None,
         }
     }

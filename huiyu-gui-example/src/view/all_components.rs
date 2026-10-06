@@ -382,6 +382,28 @@ impl AllComponents {
     #[callback]
     async fn on_input_change(&mut self, _event: &Event) { debug!("[AllComponents] Input changed"); }
 
+    /// Input 聚焦时按回车 → `@confirm`（event.value=当前文本，无论文本是否变化都触发）
+    #[callback]
+    async fn on_input_confirm(&mut self, event: &Event) {
+        let text = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+        debug!("[AllComponents] Input @confirm -> 回车提交: {:?}", text);
+    }
+
+    /// Input 聚焦时任意按键按下 → `@keydown`（event.value=按键名，如 "a"/"Enter"/"ArrowUp"）。
+    /// 与文本是否改变无关，一次按键只触发一次（适合快捷键/实时拦截）。
+    #[callback]
+    async fn on_input_keydown(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
+        debug!("[AllComponents] Input @keydown -> key={:?}", k);
+    }
+
+    /// Input 聚焦时松键 → `@keyup`（event.value=按键名）。
+    #[callback]
+    async fn on_input_keyup(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
+        debug!("[AllComponents] Input @keyup -> key={:?}", k);
+    }
+
     #[callback]
     async fn on_checkbox_change(&mut self) { debug!("[AllComponents] CheckBox changed"); }
 

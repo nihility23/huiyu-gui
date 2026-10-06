@@ -212,6 +212,44 @@ Window {
 颜色解析见 `parse_color`：支持 6/8 位十六进制（`#rrggbb` / `#rrggbbaa`）与关键字
 `red` / `green` / `blue` / `white` / `black` / `yellow` / `cyan` / `magenta` / `orange` / `purple` / `pink` / `gray`（`lightgray` / `darkgray`）/ `brown` / `transparent`。
 
+### 4.4 `Include` 标签（引用 / 复用其它 `.ui` 文件）
+
+`Include` 是一个特殊的 DSL 标签，用于把**另一个 `.ui` 文件的内容原地内联**到当前位置，从而复用公共 UI 片段（如统一的页头、页脚、按钮组、表单骨架等）。它不产生任何组件节点——展开后其内容就像直接写在当前位置一样。
+
+```qml
+Container {
+    width: match_parent
+    height: match_parent
+
+    # 引用公共页头（键写法，src / file / path 三者等价）
+    Include { src: "common/header.ui" }
+
+    HLayout {
+        width: match_parent
+        # 简写：省略键，直接给路径
+        Include { "common/toolbar.ui" }
+    }
+}
+```
+
+**路径解析规则**
+
+- `src` 路径**相对于当前 `.ui` 文件所在目录**解析（类似 C 的 `#include`）。
+  例如 `assets/course/course_home.ui` 中写 `Include { src: "common/header.ui" }`，
+  实际引用的是 `assets/course/common/header.ui`；若要引用 `assets/common/header.ui`，
+  写成 `Include { src: "../common/header.ui" }`。
+- 支持**递归 Include**：被引用的文件内部还可以继续 `Include` 别的文件。
+- **循环引用会被检测并报错**（编译期直接 `compile_error!`），并设有递归深度上限作为兜底。
+- 引用文件缺失同样在编译期报错。
+
+**展开时机**
+
+`Include` 在**编译期**由 `#[view]` 宏把 `.ui` 内容烤入 `ui_str` 时完成文本展开，运行期正常使用不受影响。
+热重载（`reload_ui`）在运行时读盘后**会再次展开** `Include`，因此被引用的公共文件改动也能被热重载捕获。
+
+> 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
+> 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
+
 ---
 
 ## 5. 数据绑定
@@ -276,6 +314,8 @@ pub struct ZooTreeData {
 ---
 
 ## 6. 事件与回调
+
+> 一次输入从操作系统 → winit → UI 消息循环 → 组件命中 → Rust 回调 → 重绘的完整链路，见 [§6.6 事件分发流程图](#66-事件分发流程图)。
 
 ### 6.1 合法事件全集（源码 `EventType::from_str`）
 
@@ -365,6 +405,36 @@ if let Some(view_info) = registry.get_by_ui_name("zoo.ui") {
 ```
 
 > 增量脏渲染**不清空旧像素**：改动几何（x / y / width / height）类属性可能留下拖影，需配合组件全量重绘或 `mark_dirty_full`。
+
+### 6.6 事件分发流程图
+
+输入事件与回调分发的完整链路（源码入口：`app.rs` 的 `window_event` / `handle_ui_message` / `handle_inner_event`，`widget_trait.rs` 的 `WidgetRegistry::handle_*`，`widget_factory.rs` 的 `ViewRegistry::trigger_event_with_callback`）：
+
+```mermaid
+flowchart TD
+    OS["OS 输入（鼠标 / 键盘 / 窗口）"] --> WE["winit window_event() —— 主线程"]
+    WE -->|"鼠标 / 键盘"| Q["转 UiMessage::InnerEvent，经 mpsc ui_sender 投递"]
+    WE -->|"Redraw / Occluded / Focused / Moved"| FLAG["置重绘标记 needs_full_redraw / needs_full_present"]
+    Q --> LOOP["handle_ui_message() —— tokio 异步 UI 消息循环"]
+    FLAG --> LOOP
+    LOOP -->|"合并高频 MouseMove / Wheel"| HIE["handle_inner_event() —— 按 InnerEvent 分支"]
+    LOOP -->|"RenderRequest / RenderDirtyRequest"| RND["render_dirty_window()：增量 / 全量重绘"]
+    HIE -->|"Pressed / Release / Move / Key / Wheel"| REG["WidgetRegistry：命中测试 + 更新组件状态（focused / hovered / value）"]
+    REG -->|"标脏 dirty_widgets"| RND
+    REG -->|"产出语义 Event（Click / Change / Input …）"| CB["ViewRegistry::trigger_event_with_callback()"]
+    CB --> MAP{"查 callback_handlers：(widget_id, event_type) → handler 名"}
+    MAP -->|"命中"| HC["View::handle_callback()：view_impl 分发到 callback 异步方法"]
+    MAP -->|"未命中 → 兜底取 event.value 作 handler 名"| HC
+    HC --> BIND["apply_attr_bindings()：模型改动回推组件（model → widget）"]
+    BIND --> RND
+    RND --> OUT["present：上传画面到窗口"]
+```
+
+关键说明：
+
+- **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。
+- **命中在注册表、回调经映射表**：`WidgetRegistry` 命中测试后把组件的内部状态改掉（如 focused/hovered/选中值）并**标脏**，同时把语义化 `Event` 收集返回；事件与 Rust 方法的桥接靠构建期从 `.ui` 的 `@click: "xxx"` 收集的 `callback_handlers: (widget_id, EventType) → handler 名` 映射。
+- **回调前后各重绘一次**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调后再重绘一次。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
 
 ---
 

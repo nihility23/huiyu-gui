@@ -1,8 +1,10 @@
 //! 轮播图模块
 //! 提供轮播/走马灯组件，支持自动播放、手动切换、指示点等功能
 
+use std::sync::Arc;
 use std::time::Instant;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -20,11 +22,22 @@ pub struct CarouselItem {
     pub content: String,
     /// 轮播项背景色
     pub bg_color: Option<Color>,
+    /// 幻灯片图片的 RGBA 像素数据（解码后共享引用）；为 `None` 表示纯文本幻灯片
+    pub image: Option<Arc<Vec<u8>>>,
+    /// 图片原始宽度（像素）
+    pub img_w: u32,
+    /// 图片原始高度（像素）
+    pub img_h: u32,
 }
 
 impl CarouselItem {
     pub fn new(content: &str) -> Self {
-        Self { content: content.to_string(), bg_color: None }
+        Self { content: content.to_string(), bg_color: None, image: None, img_w: 0, img_h: 0 }
+    }
+
+    /// 构造一个图片幻灯片：`content` 作为叠加在图片上的标题（可为空）。
+    pub fn with_image(content: &str, data: Arc<Vec<u8>>, w: u32, h: u32) -> Self {
+        Self { content: content.to_string(), bg_color: None, image: Some(data), img_w: w, img_h: h }
     }
 }
 
@@ -64,6 +77,44 @@ impl Carousel {
 
     pub fn add_item(&mut self, content: &str) {
         self.items.push(CarouselItem::new(content));
+    }
+
+    /// 追加一个图片幻灯片：从 `src` 路径加载图片（路径解析与 Image 控件一致），
+    /// `content` 为叠加显示的标题。加载失败时退化为纯文本幻灯片（保留标题）。
+    pub fn add_image_item(&mut self, content: &str, src: &str) {
+        match Self::load_rgba(src) {
+            Some((data, w, h)) => self.items.push(CarouselItem::with_image(content, data, w, h)),
+            None => {
+                tracing::warn!("Carousel: image '{}' 加载失败，退化为文本幻灯片", src);
+                self.items.push(CarouselItem::new(content));
+            }
+        }
+    }
+
+    /// 从路径加载图片为 RGBA 像素。优先按原路径打开（相对工作目录，如
+    /// `assets/image/a.jpg`），失败则相对可执行文件目录再试一次。
+    fn load_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+        let opened = image::open(path).or_else(|_| {
+            let abs = std::path::Path::new(path);
+            if abs.is_absolute() {
+                return Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound)));
+            }
+            match std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join(path))) {
+                Some(p) => image::open(p),
+                None => Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            }
+        });
+        match opened {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                Some((Arc::new(rgba.into_raw()), w, h))
+            }
+            Err(e) => {
+                tracing::warn!("Carousel failed to load image '{}': {}", path, e);
+                None
+            }
+        }
     }
 
     pub fn set_autoplay(&mut self, enabled: bool) {
@@ -194,22 +245,55 @@ impl Widget for Carousel {
             render.draw_shape(Shape::Rectangle(ShapeAttr(item_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(item_bg))))));
 
-            // 内容文本居中
+            // 图片幻灯片：以 Cover 方式铺满轮播区域（等比放大后裁剪溢出）
+            let has_image = item.image.is_some();
+            if let Some(ref data) = item.image {
+                let iw = item.img_w as f32;
+                let ih = item.img_h as f32;
+                if iw > 0.0 && ih > 0.0 && self.width > 0.0 && self.height > 0.0 {
+                    let scale = (self.width / iw).max(self.height / ih);
+                    let dw = iw * scale;
+                    let dh = ih * scale;
+                    let dx = self.x + (self.width - dw) / 2.0;
+                    let dy = self.y + (self.height - dh) / 2.0;
+                    render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+                    let img_data = ImageData::new(
+                        Arc::clone(data), item.img_w, item.img_h, dx, dy, dw, dh);
+                    render.draw_shape(Shape::Image(img_data));
+                    render.pop_clip();
+                }
+            }
+
+            // 内容文本：图片幻灯片作为左下标题，纯文本幻灯片居中显示
             let text_color = Color::rgb(230, 230, 240);
             let font_size = 16.0;
             let text_width = render.get_text_width(&item.content, font_size);
-            let text_x = self.x + (self.width - text_width) / 2.0;
-            let text_y = self.y + (self.height - font_size) / 2.0 - 10.0;
-            let text = Text::new(text_x as i32, text_y as i32, item.content.clone())
-                .with_font(Font::new(theme.font_family.clone(), font_size));
-            render.draw_shape(Shape::Text(ShapeAttr(text,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+            let (text_x, text_y) = if has_image {
+                (self.x + 12.0, self.y + self.height - font_size - 26.0)
+            } else {
+                (self.x + (self.width - text_width) / 2.0, self.y + (self.height - font_size) / 2.0 - 10.0)
+            };
+            if !item.content.is_empty() {
+                let text = Text::new(text_x as i32, text_y as i32, item.content.clone())
+                    .with_font(Font::new(theme.font_family.clone(), font_size));
+                render.draw_shape(Shape::Text(ShapeAttr(text,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+            }
 
-            // 页码
+            // 页码：图片幻灯片靠右下，纯文本幻灯片居中于标题下方
             let page_text = format!("{}/{}", self.current_index + 1, self.items.len());
             let page_font_size = 12.0;
-            let page_y = self.y + (self.height - page_font_size) / 2.0 + 10.0;
-            let page_text_shape = Text::new(text_x as i32, page_y as i32, page_text)
+            let page_x = if has_image {
+                self.x + self.width - render.get_text_width(&page_text, page_font_size) - 12.0
+            } else {
+                text_x
+            };
+            let page_y = if has_image {
+                self.y + self.height - page_font_size - 26.0
+            } else {
+                self.y + (self.height - page_font_size) / 2.0 + 10.0
+            };
+            let page_text_shape = Text::new(page_x as i32, page_y as i32, page_text)
                 .with_font(Font::new(theme.font_family.clone(), page_font_size));
             render.draw_shape(Shape::Text(ShapeAttr(page_text_shape,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(140, 140, 155)))))));
