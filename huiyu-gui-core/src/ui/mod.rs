@@ -16,6 +16,15 @@ pub use builder::UiBuilder;
 pub use widget_factory::WidgetFactory;
 pub use widget_factory::ViewInfo;
 pub use widget_factory::ViewRegistry;
+
+/// 展开 `.ui` 内容中的 `Include` 标签（复用其它 .ui 文件内容）。
+///
+/// 包装 [`huiyu_gui_ui::tree::include::expand_includes`]，供 `#[view]` 宏生成的
+/// `reload_ui`（热重载）经 `::huiyu_gui_core::ui::expand_ui_includes` 调用，
+/// 无需下游 crate 直接依赖 `huiyu-gui-ui`。
+pub fn expand_ui_includes(content: &str, base_dir: &std::path::Path) -> Result<String, String> {
+    huiyu_gui_ui::tree::include::expand_includes(content, base_dir)
+}
 pub use widget_factory::ViewId;
 pub use hot_reload::{start_hot_reload, watch_ui_file, register_view_for_hot_reload};
 pub use parse_cache::{parse_layout_cached, invalidate_cache, clear_cache, diff_components, compute_incremental_update};

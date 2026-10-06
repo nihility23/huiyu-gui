@@ -574,6 +574,10 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
 }
 
 /// Read and parse UI file, returning the content.
+///
+/// 读取后展开其中的 `Include` 标签（递归引用其它 .ui 文件内容），
+/// 相对路径以当前 .ui 文件所在目录为基准解析。展开结果被烤入 `ui_str`，
+/// 使编译期烤入与回调 handler 收集均覆盖 include 内容。
 fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
@@ -582,7 +586,10 @@ fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
         .ok_or_else(|| "Failed to get parent directory".to_string())?
         .join("assets")
         .join(ui_file_name);
-    fs::read_to_string(&ui_path).map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))
+    let content = fs::read_to_string(&ui_path)
+        .map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))?;
+    let base_dir = ui_path.parent().unwrap_or(Path::new("."));
+    huiyu_gui_ui::tree::include::expand_includes(&content, base_dir)
 }
 
 /// 回调方法的参数模式
@@ -1424,7 +1431,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             
             fn reload_ui(&mut self) -> bool {
                 if let Ok(content) = std::fs::read_to_string(&self.ui_path) {
-                    self.ui_str = content;
+                    // 热重载同样需展开 `Include` 标签，否则丢失引用内容。
+                    // 相对路径以当前 .ui 文件所在目录为基准解析。
+                    let base = ::std::path::Path::new(&self.ui_path)
+                        .parent()
+                        .unwrap_or(::std::path::Path::new("."))
+                        .to_path_buf();
+                    self.ui_str = ::huiyu_gui_core::ui::expand_ui_includes(&content, &base)
+                        .unwrap_or(content);
                     true
                 } else {
                     false

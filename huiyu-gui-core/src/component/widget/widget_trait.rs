@@ -3213,15 +3213,22 @@ impl WidgetRegistry {
                     
                     if was_hovered != is_hovered {
                         label.is_hovered = is_hovered;
-                        // 仅在 Label 有视觉 hover 效果时标脏：
+                        // 仅在 Label 有视觉 hover 效果时才触发重绘：
                         // 有背景（hover 会提亮）或配置了 hover_color/hover_bg_color。
-                        // 无背景的纯文本 Label 渲染输出与 is_hovered 无关，
-                        // 若仍标脏会导致增量重绘时旧文字不被清除（无背景矩形覆盖）→ 文字叠加变重。
+                        // 无背景的纯文本 Label 渲染输出与 is_hovered 无关，不标脏即可避免无谓重绘。
                         if label.background_color.is_some()
                             || label.hover_color.is_some()
                             || label.hover_bg_color.is_some()
                         {
-                            self.dirty_widgets.insert(*id);
+                            // 有背景 Label 的 hover 切换必须走【全量合成】，不能用无 Overlay 的增量
+                            // 就地重绘（app.rs render_dirty_window 增量分支）：该分支把脏控件直接画在
+                            // 保留的上一帧 pixmap 上，不先用父背景清底，指望控件用不透明矩形自覆盖。但
+                            // Label 背景矩形以 self.opacity 为 alpha，半透明（<255）时盖不住旧像素；即便
+                            // 不透明，其抗锯齿外缘一圈 coverage<1、字形边缘也会探出矩形，残留旧帧。于是
+                            // 每次 hover 进入/离开都在旧背景+旧字形上再叠一层 → 逐次累积：背景越 hover
+                            // 越深、文字边缘发虚重影（叠加副作用）。置 needs_full_render 令整棵树从父背景
+                            // 重刷一帧，彻底消除叠印。clear_dirty 每次 present 后复位，属一次性触发。
+                            self.needs_full_render = true;
                         }
                     }
                 }
