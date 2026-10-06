@@ -1226,6 +1226,8 @@ impl WidgetFactory {
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
             let scroll_offsets = widget_registry.get_all_scroll_offsets();
             let stacked_selections = widget_registry.get_all_stacked_selections();
+            // Tree 展开/选中态同样需在重建前抓出：clear() 后新 Tree 实例默认全折叠、无选中
+            let tree_states = widget_registry.get_all_tree_states();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -1340,8 +1342,11 @@ impl WidgetFactory {
 
             // 6. 最后恢复滚动偏移：必须在 List/Tree/Table 数据回填之后，
             // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
-            // 6.5 先恢复 Tab 选中页，再恢复滚动偏移（后者依赖各页组件已创建）
+            // 6.5 先恢复 Tab 选中页，再恢复 Tree 展开/选中态，最后恢复滚动偏移
+            //（滚动偏移依赖各组件已展开的行数，Tree 展开态需先于偏移恢复）
             widget_registry.restore_stacked_selections(&stacked_selections);
+
+            widget_registry.restore_tree_states(&tree_states);
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 

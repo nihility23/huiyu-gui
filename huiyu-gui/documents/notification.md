@@ -71,5 +71,5 @@ Notification {
 ## 相关组件
 
 - [Dialog 对话框](dialog.md)
-- [Popover 弹出面板](popover.md)
+- [Popup 弹出面板](popup.md)
 - [Loading 加载中](loading.md)

@@ -4607,6 +4607,92 @@ impl WidgetRegistry {
         false
     }
 
+    /// 收集所有 Tree 的展开节点路径与选中路径（顶层 + ScrollView/TabControl 内部缓存），
+    /// 供整树重建后恢复。窗口最大化/还原会 `clear()` 重建，新 Tree 实例默认全部折叠且无选中，
+    /// 故必须在重建前抓取展开/选中态。枚举范围与恢复一致，都需下钻容器内部（同 scroll offsets）。
+    pub fn get_all_tree_states(&self) -> Vec<(u64, Vec<Vec<usize>>, Option<Vec<usize>>)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                Self::collect_tree_states(&**w, *id, &mut result);
+            }
+        }
+        result
+    }
+
+    /// 单组件 Tree 状态收集（递归下钻 ScrollView/TabControl 内部）
+    fn collect_tree_states(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, Vec<Vec<usize>>, Option<Vec<usize>>)>) {
+        if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+            out.push((id, tree.collect_expanded_paths(), tree.get_selected_path().map(|p| p.to_vec())));
+            return;
+        }
+        if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_tree_states(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(tab) = widget.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+            for (iid, iwp) in tab.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_tree_states(&**iw, iid, out);
+                }
+            }
+        }
+    }
+
+    /// 整树重建（且 Tree 数据已回填）后恢复各 Tree 的展开与选中状态。
+    /// 必须在 set_tree_data_* 之后调用：数据尚未回填时路径无节点可展开/选中。
+    pub fn restore_tree_states(&mut self, snapshots: &[(u64, Vec<Vec<usize>>, Option<Vec<usize>>)]) {
+        for (widget_id, expanded, selected) in snapshots {
+            if expanded.is_empty() && selected.is_none() {
+                continue;
+            }
+            self.apply_tree_state_by_id(*widget_id, expanded, selected);
+        }
+    }
+
+    /// 按 id 写回 Tree 展开/选中态：先查顶层 widgets，未命中再下钻 ScrollView/TabControl 内部缓存
+    fn apply_tree_state_by_id(&mut self, widget_id: u64, expanded: &[Vec<usize>], selected: &Option<Vec<usize>>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.restore_expanded_paths(expanded);
+                    tree.restore_selected_path(selected);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                let inner = if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.find_widget_by_id(widget_id)
+                } else if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    tab.find_widget_by_id(widget_id)
+                } else {
+                    None
+                };
+                if let Some(inner_widget) = inner {
+                    drop(w);
+                    if let Ok(mut iw) = inner_widget.lock() {
+                        if let Some(tree) = iw.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                            tree.restore_expanded_paths(expanded);
+                            tree.restore_selected_path(selected);
+                            // 内部子组件不在脏区体系内，需整帧重绘才能体现展开/选中变化
+                            self.needs_full_render = true;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
     pub fn get_widget_id_by_binding(&self, field_name: &str) -> Option<u64> {
         self.reverse_bindings.iter()
             .find(|(_, name)| *name == field_name)
