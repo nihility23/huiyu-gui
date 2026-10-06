@@ -10,14 +10,15 @@
 //! 于是形成一处只透出底层场景的「聚光灯」高亮窗口（Android MaskView / SVG mask 同款效果）。
 //!
 //! 绘制驱动（View 实例驻留于主注册表，非 update_region 片段）：
-//! - 首帧：`on_render`（布局后回调）整画布重绘一次并 [`Application::request_redraw`] 刷到屏幕；
-//! - 交互：底部按钮经 [`WidgetFactory::update_all_canvases`] 命中 `mask_canvas` 重排图元后，
-//!   统一走 [`Application::request_redraw`] 全量重绘（清空 pixmap + 重绘所有组件）。
-//! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排场景。
+//! - 首帧：`on_render`（`present()` 之后回调）整画布重绘一次并投递 [`Application::request_redraw`] 刷到屏幕；
+//! - 交互：底部按钮/画布事件经 [`WidgetFactory::update_all_canvases`] 命中 `mask_canvas` 重排图元，
+//!   该 API 会把本视图登记为需全量渲染，回调结束后框架**自动**的 `render_dirty_window` 即清屏重画，
+//!   **无需**再手动 `request_redraw`；框选拖拽走 `update_all_canvases_incremental` + `damage_rects` 增量局部刷新。
+//! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排并投递一次重绘。
 //! 按钮文案与状态文本经 `{{}}` 属性绑定（回调后框架自动 `apply_attr_bindings` 推送）动态更新。
 //!
 //! 为何坚持全量重绘：底部状态 `Label` 无背景且 `Label::render` 只画字不清底，
-//! 增量路径沿用上一帧像素时新旧字形会同位叠印成乱码；[`Application::request_redraw`] 每次清屏重画可彻底规避。
+//! 增量路径沿用上一帧像素时新旧字形会同位叠印成乱码；`update_all_canvases` 触发的全量重绘每次清屏重画可彻底规避。
 
 use tracing::debug;
 use std::cell::Cell;
@@ -86,16 +87,22 @@ impl EvenOddMask {
         self.refresh_text();
     }
 
-    /// 首帧渲染收尾：此时布局已完成、Canvas 已具尺寸，绘制场景 + 蒙版并请求一次重绘刷上屏幕。
+    /// 首帧渲染收尾：此时布局已完成、Canvas 已具尺寸，绘制场景 + 蒙版刷上屏幕。
+    /// `on_render` 在 `present()` 之后才被调用，故绘制后需 [`Application::request_redraw`] 投递
+    /// 一次全量渲染把图元可靠刷到屏幕（该重绘不再回调 `on_render`，无循环）。
     async fn on_render(&mut self) {
         self.repaint();
+        Application::get_instance().request_redraw();
     }
 
     /// 脏渲染收尾：画布尺寸较上次绘制发生变化时按新尺寸重排场景（resize / 首帧尺寸回填兜底）。
+    /// `on_update` 在 `render_dirty_window` 清脏之后才被回调，本次标脏不会触发当帧渲染，
+    /// 故重排后同样投递一次全量重绘把新尺寸场景刷上屏幕（尺寸快照已更新，不会再触发，无循环）。
     async fn on_update(&mut self) {
         let (w, h) = self.canvas_wh();
         if w > 2.0 && h > 2.0 && ((w - self.painted_w).abs() > 0.5 || (h - self.painted_h).abs() > 0.5) {
             self.repaint();
+            Application::get_instance().request_redraw();
         }
     }
 
@@ -181,9 +188,11 @@ impl EvenOddMask {
             .unwrap_or((0.0, 0.0))
     }
 
-    /// 依据当前状态重绘蒙版画布，并请求一次全量重绘把图元刷到屏幕。
-    /// 全量重绘（`request_redraw`）会清空整帧像素后重绘所有组件：画布整幅重画、底部状态
-    /// `Label` 也重新落字，从根本上避免增量路径下的聚光灯残影与文本叠印（见模块头注释）。
+    /// 依据当前状态重绘蒙版画布。
+    /// [`WidgetFactory::update_all_canvases`] 会把命中的画布标脏并把本视图登记为需全量渲染，
+    /// 回调结束后框架自动的 `render_dirty_window` 即清空整帧重绘所有组件：画布整幅重画、底部
+    /// 状态 `Label` 也重新落字，从根本上避免增量路径下的聚光灯残影与文本叠印（见模块头注释）。
+    /// 故此处**无需**再手动 `Application::request_redraw()`。
     fn repaint(&mut self) {
         let (idx, mask) = (self.spot_index, self.mask_on);
         let mut painted = (0.0f32, 0.0f32);
@@ -197,15 +206,16 @@ impl EvenOddMask {
         });
         self.painted_w = painted.0;
         self.painted_h = painted.1;
-        Application::get_instance().request_redraw();
     }
 
     /// 部分重绘（演示 `damage_rects` + `truncate_shapes` 的局部刷新收益）：仅把 `band_local`
-    /// （画布局部坐标矩形）登记为脏区并请求增量重绘，选区外的场景图元被逐图元包围盒剔除、不重画，
-    /// 其余像素沿用上一帧。band 须覆盖「上一帧选区 ∪ 本帧选区」并留边距兜住描边与上方尺寸文字。
+    /// （画布局部坐标矩形）登记为脏区，选区外的场景图元被逐图元包围盒剔除、不重画，其余像素沿用
+    /// 上一帧。走 [`WidgetFactory::update_all_canvases_incremental`]（增量、不强制全量），回调
+    /// 结束后框架自动的 `render_dirty_window` 即按脏区局部提交——**无需**再手动 `request_redraw_dirty()`。
+    /// band 须覆盖「上一帧选区 ∪ 本帧选区」并留边距兜住描边与上方尺寸文字。
     fn repaint_partial(&mut self, band_local: (f32, f32, f32, f32)) {
         let (idx, mask) = (self.spot_index, self.mask_on);
-        WidgetFactory::update_all_canvases(|canvas| {
+        WidgetFactory::update_all_canvases_incremental(|canvas| {
             if canvas.id == "mask_canvas" {
                 Self::paint(canvas, idx, mask);
                 // 局部坐标 → 绝对裁剪坐标，四周外扩 8px 余量
@@ -219,7 +229,6 @@ impl EvenOddMask {
                 );
             }
         });
-        Application::get_instance().request_redraw_dirty();
     }
 
     /// 同步按钮文案与状态文本到绑定字段。

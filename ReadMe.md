@@ -45,54 +45,54 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 ### 2.1 DSL 组件（可写在 `.ui` 里）
 
-| 分类 | 标签 | 子节点 | 说明 | 分文档 |
-|------|------|--------|------|--------|
-| 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/button.md) |
-| 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/link.md) |
-| 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/label.md) |
-| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/image.md) |
-| 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/divider.md) |
-| 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/tooltip.md) |
-| 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/badge.md) |
-| 基础 | `MenuBar` | `Menu` / `MenuItem` | 顶部菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md) |
-| 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/tool_bar.md) |
-| 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/container.md) |
-| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/container.md) |
-| 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md) |
-| 布局 | `Splitter` | — | 可拖拽分隔条（`direction` / `ratio`） | [splitter.md](huiyu-gui/documents/splitter.md) |
-| 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md) |
-| 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md) |
-| 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md) |
-| 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md) |
-| 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md) |
-| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md) |
-| 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md) |
-| 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md) |
-| 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md) |
-| 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md) |
-| 数据 | `List` | `ListItemLayout` | 模板化数据列表 | [list.md](huiyu-gui/documents/list.md) |
-| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md) |
-| 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md) |
-| 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md) |
-| 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md) |
-| 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/loading.md) |
-| 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md) |
-| 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md) |
-| 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md) |
-| 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md) |
-| 数据 | `QrCode` | — | 二维码编码组件 | [image.md](huiyu-gui/documents/image.md) |
-| 数据 | `Barcode` | — | 一维条码编码组件 | [image.md](huiyu-gui/documents/image.md) |
-| 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md) |
-| 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md) |
-| 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md) |
-| 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md) |
-| 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md) |
-| 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md) |
-| 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/message_dialog.md) |
-| 浮层 | `ProgressDialog` | — | 阻塞式进度（`min` / `max` / `progress`） | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md) |
-| 浮层 | `AnimalDialog` | `AnimalOption` | 示例封装弹窗 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md) |
-| 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md) |
-| 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md) |
+| 分类 | 标签 | 子节点 | 说明 | 分文档                                                                |
+|------|------|--------|------|--------------------------------------------------------------------|
+| 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/button.md)                         |
+| 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/link.md)                             |
+| 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/label.md)                           |
+| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/image.md)                           |
+| 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/divider.md)                       |
+| 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/tooltip.md)                       |
+| 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/badge.md)                           |
+| 基础 | `MenuBar` | `Menu` / `MenuItem` | 顶部菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md)                     |
+| 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/tool_bar.md)                     |
+| 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/container.md)                   |
+| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/container.md)                   |
+| 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md)                 |
+| 布局 | `Splitter` | — | 可拖拽分隔条（`direction` / `ratio`） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
+| 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
+| 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
+| 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
+| 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md)                     |
+| 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
+| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
+| 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
+| 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md)                         |
+| 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md)                         |
+| 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md)                         |
+| 数据 | `List` | `ListItemLayout` | 模板化数据列表 | [list.md](huiyu-gui/documents/list.md)                             |
+| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md)                           |
+| 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md)                             |
+| 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md)                     |
+| 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md)                     |
+| 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/loading.md)                       |
+| 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md)                     |
+| 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
+| 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
+| 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
+| 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
+| 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
+| 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
+| 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md)                           |
+| 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
+| 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
+| 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md)             |
+| 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md)               |
+| 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/message_dialog.md)         |
+| 浮层 | `ProgressDialog` | — | 阻塞式进度（`min` / `max` / `progress`） | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md)       |
+| 浮层 | `AnimalDialog` | `AnimalOption` | 示例封装弹窗 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md)           |
+| 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md)     |
+| 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md)       |
 | 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
@@ -435,6 +435,34 @@ flowchart TD
 - **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。
 - **命中在注册表、回调经映射表**：`WidgetRegistry` 命中测试后把组件的内部状态改掉（如 focused/hovered/选中值）并**标脏**，同时把语义化 `Event` 收集返回；事件与 Rust 方法的桥接靠构建期从 `.ui` 的 `@click: "xxx"` 收集的 `callback_handlers: (widget_id, EventType) → handler 名` 映射。
 - **回调前后各重绘一次**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调后再重绘一次。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
+
+### 6.7 回调后自动重绘 vs 生命周期收尾手动重绘
+
+**结论：`#[callback]` 回调里基本不需要手动 `Application::get_instance().request_redraw()`；只有 `on_render` / `on_update` 这两条「生命周期收尾」才需要各自投递一次重绘。**
+
+事件回调（`@click` / `@change` / 画布鼠标事件等）派发结束后，框架**必定**自动渲染一帧（见 §6.6：`handle_inner_event` 分支末尾统一调 `render_dirty_window`，回调内先 `apply_attr_bindings` 把模型改动回推组件）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就会自动刷新：
+
+| 你在回调里做的事 | 谁负责渲染 | 要不要手动 `request_redraw()` |
+|------|------|------|
+| 改 `self.字段`（被 `{{字段}}` 绑定到 Label/Badge 等） | `apply_attr_bindings`→`set_widget_attr` 标脏；**文本变化时自动置 `needs_full_render`** | ❌ 不需要 |
+| `reg.set_widget_attr(id, …)` 运行时改属性 | 该方法内部 `mark_dirty` | ❌ 不需要 |
+| 命令式重绘 Canvas / Surface：`WidgetFactory::update_all_canvases` / `update_all_surfaces` | API 内部标脏宿主组件/容器**并登记 `needs_full_render`**，回调后自动整帧干净重绘 | ❌ 不需要 |
+| 高频局部刷新：`WidgetFactory::update_all_canvases_incremental` + `set_damage_rect` | API 只标脏、**不**强制全量，回调后按脏区增量提交 | ❌ 不需要 |
+| Tree / RichEditor / Video 命令式驱动（`with_tree_by_id` / `richtext_*` / `video_*`） | 这些 API 内部 `mark_dirty` 目标（含插槽宿主 ScrollView） | ❌ 不需要 |
+| 弹层 / 通知 / 显隐（`show_popup` / `notification` / `show_dialog` 等） | Overlay 状态置 `overlay_changed`/`overlay_dirty`，回调后自动合成 | ❌ 不需要 |
+
+**必须保留手动投递的两处生命周期路径**——它们的回调点**后面不会再自动渲染一帧**，若不自行投递，绘制结果要等到下一次用户事件才被动显示（首帧空白 / resize 后白屏）：
+
+| 生命周期方法 | 触发时机 | 为什么需手动投递 |
+|------|------|------|
+| `on_render` | 首帧 `present()`**之后**才被回调一次 | 图元绘制晚于首帧提交，需 `request_redraw()` 触发下一次全量渲染把图元刷上屏（该渲染不再回调 `on_render`，无循环） |
+| `on_update` | `render_dirty_window` **清脏之后**才被回调 | 本次 `mark_dirty` / `needs_full_render` 已错过当帧合成，需再投递一次重绘；务必用**尺寸快照 / 脏标志位**守卫，避免每次 `on_update` 都标脏导致连锁全量重绘掉帧 |
+
+**约定与注意**：
+
+- 全量投递（`request_redraw`）刷新某画布前，仍需先对其 `clear_damage_rects`（`update_all_canvases` 的整块重绘语义内部已处理）；全量渲染入口 `render_tree_for_view_sync` 会统一 `reset_all_canvas_damage`，不会因遗留脏子矩形留白。
+- 无背景的透明组件（如 Label）在**增量**重绘下会与上一帧叠印成乱码——`set_widget_attr` 在文本实际变化时已自动升级为全量，故绑定驱动的文本更新天然规避；自绘半透明内容也优先用全量语义的 `update_all_canvases`。
+- 外部高频动画 / ECG 式逐帧画布：请改用 `update_all_canvases_incremental`，不要用会强制全量的 `update_all_canvases`，以免每帧整树重建掉帧。
 
 ---
 
