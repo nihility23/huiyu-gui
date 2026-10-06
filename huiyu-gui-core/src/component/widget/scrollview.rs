@@ -3508,7 +3508,7 @@ impl Widget for ScrollView {
                 } else {
                     theme.surface_color
                 };
-                let mut touches_chrome = false;
+                let mut touches_decoration = false;
                 for child in dirty_children.iter() {
                     if let Ok(mut w) = child.lock() {
                         let (cx, cy) = w.get_position();
@@ -3524,13 +3524,13 @@ impl Widget for ScrollView {
                         }
                         // 该脏子组件是否覆盖到边框带或滚动条列：若是，本帧必须补画被其
                         // 盖住的容器装饰（否则旧边框残留）。居中动画等不贴边的组件不触发。
-                        if !touches_chrome {
+                        if !touches_decoration {
                             let bw = self.border_width.unwrap_or(1.0).max(2.0);
                             let right = self.x + self.width;
                             let bottom = self.y + self.height;
                             if cx < self.x + bw || cx + cw > right - bw
                                 || vy < self.y + bw || vy + ch > bottom - bw {
-                                touches_chrome = true;
+                                touches_decoration = true;
                             }
                             let base_x = self.scrollbar_base_x();
                             if !touches_decoration
@@ -3538,14 +3538,14 @@ impl Widget for ScrollView {
                                 && cx < base_x
                                 && vy + ch > self.y
                                 && vy < bottom {
-                                touches_chrome = true;
+                                touches_decoration = true;
                             }
                             // 脏子组件覆盖到底部叠加式横向滚动条带：其重绘会盖掉滚动条
                             // 像素，本帧必须连容器装饰一起补画，否则条带出现缺口残留。
-                            if !touches_chrome && self.is_hscrollbar_visible()
+                            if !touches_decoration && self.is_hscrollbar_visible()
                                 && cx + cw > self.x && cx < self.x + self.inner_width()
                                 && vy + ch > bottom - SCROLLBAR_H && vy < bottom {
-                                touches_chrome = true;
+                                touches_decoration = true;
                             }
                         }
                         // 子组件自身会在其边界内完整重绘（含背景），故无需额外铺底；
@@ -3599,7 +3599,7 @@ impl Widget for ScrollView {
                 drop(dirty_children);
                 self.dirty_children.borrow_mut().clear();
 
-                self.render_decoration(render, touches_chrome);
+                self.render_decoration(render, touches_decoration);
                 self.last_render_offset.set(self.scroll_offset);
                 return;
             }

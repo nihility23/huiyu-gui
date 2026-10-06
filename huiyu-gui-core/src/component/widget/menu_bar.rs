@@ -147,7 +147,7 @@ struct MenuPalette {
     shortcut_text: Color,
 }
 
-/// 深色主题调色板（历史默认，chrome_api 等既有场景沿用）
+/// 深色主题调色板（历史默认，menu_toolbar_api 等既有场景沿用）
 fn dark_palette() -> MenuPalette {
     MenuPalette {
         bar_bg: Color::rgb(45, 45, 50),

@@ -28,5 +28,5 @@ VLayout {
     }
 
     Label { text: "最近触发:" font-size: 14px color: #409eff width: match_parent height: 24px }
-    Label { text: {{chrome_status}} font-size: 14px color: #409eff width: match_parent height: 24px }
+    Label { text: {{menu_toolbar_status}} font-size: 14px color: #409eff width: match_parent height: 24px }
 }
