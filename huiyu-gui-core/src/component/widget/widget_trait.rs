@@ -491,8 +491,20 @@ impl WidgetRegistry {
                         .downcast_ref::<crate::component::widget::label::Label>()
                         .map(|l| l.text != value)
                         .unwrap_or(false);
+                // Label 绑定值未变 → 不标脏：绑定重放发生在每次事件派发之后，画布拖拽等高频增量帧
+                // 里若把「文本没变的 Label」也登记进脏集合，它会在一帧不变化的情况下被反复叠画到
+                // 上一帧 pixmap 上；其增量自擦除（bg 覆盖宽/prev_bg_w 条带）与抗锯齿边缘只要有一丝
+                // 测量偏差，就会逐帧累积成叠印残影（ecg_status 在 canvas 拖拽后叠印即此路径）。
+                // 文本未变的 Label 像素沿用上一帧即可，无需参与本帧合成；真正变化的组件会各自标脏。
+                let label_text_unchanged = attr_name == "text"
+                    && !text_changed
+                    && w.as_any()
+                        .downcast_ref::<crate::component::widget::label::Label>()
+                        .is_some();
                 w.set_attr(attr_name, value);
-                self.dirty_widgets.insert(id);
+                if !label_text_unchanged {
+                    self.dirty_widgets.insert(id);
+                }
                 if text_changed {
                     self.needs_full_render = true;
                 }
@@ -3397,7 +3409,8 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.handle_char_input(c) {
                         self.dirty_widgets.insert(*id);
-                        events.push(Event::new(EventType::Input, *id));
+                        // 收集内部 Input 冒泡的 @input（携带实时文本，供片段内搜索框逐字过滤）
+                        events.extend(scroll.take_pending_events());
                     }
                 }
                 // Table: 编辑模式下的字符输入
@@ -3607,7 +3620,8 @@ impl WidgetRegistry {
                     if scroll.handle_key_event(key, mods) {
                         self.dirty_widgets.insert(*id);
                         self.needs_full_render = true;
-                        events.push(Event::new(EventType::Input, *id));
+                        // 收集内部 Input 删除键冒泡的 @input（与打字一致，保证退格能更新搜索）
+                        events.extend(scroll.take_pending_events());
                         // 内部 Table Enter 提交：以对应 Table 的 template_id 发出 @change
                         for (tid, row, field, value) in scroll.take_inner_table_commits() {
                             events.push(Event::new(EventType::Change, tid)
@@ -3923,7 +3937,8 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.handle_ime_commit(text) {
                         self.dirty_widgets.insert(*id);
-                        events.push(Event::new(EventType::Input, *id));
+                        // 收集内部 Input IME 提交冒泡的 @input
+                        events.extend(scroll.take_pending_events());
                     }
                 }
                 // Table: 编辑模式下的 IME 输入
