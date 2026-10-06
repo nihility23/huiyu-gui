@@ -96,6 +96,6 @@ async fn on_dialog_close(&mut self) {
 
 ## 相关组件
 
-- [Popover 弹出面板](popover.md)
+- [Popup 弹出面板](popup.md)
 - [Notification 通知](notification.md)
 - [Button 按钮](button.md)

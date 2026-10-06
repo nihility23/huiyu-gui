@@ -1187,6 +1187,43 @@ impl Tree {
         }
     }
 
+    /// 收集当前所有展开节点的路径（供窗口 resize/reload 整树重建后恢复展开态）。
+    /// 路径以每层子节点索引表示，与数据顺序绑定；重建后数据不变时路径仍然有效。
+    pub fn collect_expanded_paths(&self) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        let mut path: Vec<usize> = Vec::new();
+        Self::collect_expanded_in(&self.roots, &mut path, &mut out);
+        out
+    }
+
+    fn collect_expanded_in(nodes: &[InternalTreeNode], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        for (i, node) in nodes.iter().enumerate() {
+            path.push(i);
+            if node.expanded {
+                out.push(path.clone());
+            }
+            Self::collect_expanded_in(&node.children, path, out);
+            path.pop();
+        }
+    }
+
+    /// 恢复展开态：对每个路径调用 expand_node（数据重建后默认全折叠，需重新展开）。
+    /// 路径在当前树中不存在时由 expand_node 静默跳过。
+    pub fn restore_expanded_paths(&mut self, paths: &[Vec<usize>]) {
+        for path in paths {
+            self.expand_node(path);
+        }
+    }
+
+    /// 恢复选中路径（数据重建后调用）：仅当路径在当前树中确实存在时才设置，避免残留越界路径。
+    pub fn restore_selected_path(&mut self, path: &Option<Vec<usize>>) {
+        if let Some(p) = path {
+            if self.find_node_by_path(p).is_some() {
+                self.selected_path = Some(p.clone());
+            }
+        }
+    }
+
     // ========== 可见行计算 ==========
 
     /// 获取可见节点总数量（过滤生效时仅计可见分支，与渲染/行映射保持一致）

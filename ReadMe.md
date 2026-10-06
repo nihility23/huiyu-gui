@@ -41,69 +41,71 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - **DSL 组件**：可在 `.ui` 文件里以标签形式直接书写（在 `create_widget` 的 `match tag` 中构造）。
 - **API 组件**：只能在 Rust 侧通过命令式 API 调用（不在 `create_widget` 中，无 `.ui` 标签）。
 
+> 每个组件在 `huiyu-gui/documents/` 下有一份独立分文档，统一含 **概述 / 代码演示 / Attributes / Events / 相关组件** 结构；所有属性、默认值、事件均逐一核实自源码 `create_widget` 与 `EventType`，不照搬第三方 UI 库。下表「分文档」列即指向对应文件。
+
 ### 2.1 DSL 组件（可写在 `.ui` 里）
 
-| 分类 | 标签 | 子节点 | 分文档 |
-|------|------|--------|--------|
-| 基础 | `Button` | — | [button.md](huiyu-gui/documents/button.md) |
-| 基础 | `Link` | — | [link.md](huiyu-gui/documents/link.md) |
-| 基础 | `Label` | — | [label.md](huiyu-gui/documents/label.md) |
-| 基础 | `Image` | — | [image.md](huiyu-gui/documents/image.md) |
-| 基础 | `Divider` | — | [divider.md](huiyu-gui/documents/divider.md) |
-| 基础 | `Tooltip` | — | [tooltip.md](huiyu-gui/documents/tooltip.md) |
-| 基础 | `Badge` | 内容子组件 | [badge.md](huiyu-gui/documents/badge.md) |
-| 布局 | `Window`（根） | 任意 | [container.md](huiyu-gui/documents/container.md) |
-| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | [container.md](huiyu-gui/documents/container.md) · [layout.md](huiyu-gui/documents/layout.md) |
-| 布局 | `ScrollView` | 任意 | [scrollview.md](huiyu-gui/documents/scrollview.md) |
-| 布局 | `Splitter` | — | [splitter.md](huiyu-gui/documents/splitter.md) |
-| 布局 | `Tab` | `TabPage` | [tab.md](huiyu-gui/documents/tab.md) |
-| 布局 | `Form` | `FormItem` | [form.md](huiyu-gui/documents/form.md) |
-| 表单 | `Input` | — | [input.md](huiyu-gui/documents/input.md) |
-| 表单 | `TextArea` | — | [textarea.md](huiyu-gui/documents/textarea.md) |
-| 表单 | `CheckBox` | — | [checkbox.md](huiyu-gui/documents/checkbox.md) |
-| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | [radio.md](huiyu-gui/documents/radio.md) |
-| 表单 | `Select` | `Option` | [select.md](huiyu-gui/documents/select.md) |
-| 表单 | `Switch` | — | [switch.md](huiyu-gui/documents/switch.md) |
-| 表单 | `Slider` | — | [slider.md](huiyu-gui/documents/slider.md) |
-| 数据 | `List` | `ListItemLayout` | [list.md](huiyu-gui/documents/list.md) |
-| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | [table.md](huiyu-gui/documents/table.md) |
-| 数据 | `Tree` | `TreeItemLayout` | [tree.md](huiyu-gui/documents/tree.md) |
-| 数据 | `Collapse` | `CollapseItem` / `Item` | [collapse.md](huiyu-gui/documents/collapse.md) |
-| 数据 | `Progress` | — | [progress.md](huiyu-gui/documents/progress.md) |
-| 数据 | `Loading` | — | [loading.md](huiyu-gui/documents/loading.md) |
-| 数据 | `Calendar` | — | [calendar.md](huiyu-gui/documents/calendar.md) |
-| 数据 | `DatePicker` | — | [date_picker.md](huiyu-gui/documents/date_picker.md) |
-| 数据 | `Carousel` | `CarouselItem` | [carousel.md](huiyu-gui/documents/carousel.md) |
-| 数据 | `Canvas` | — | [canvas.md](huiyu-gui/documents/canvas.md) |
-| 数据 | `QrCode` | — | [image.md](huiyu-gui/documents/image.md) |
-| 数据 | `Barcode` | — | [image.md](huiyu-gui/documents/image.md) |
-| 浮层 | `Dialog` | — | [dialog.md](huiyu-gui/documents/dialog.md) |
-| 浮层 | `Popup` | — | [popup.md](huiyu-gui/documents/popup.md) · [popover.md](huiyu-gui/documents/popover.md) |
-| 浮层 | `Notification` | — | [notification.md](huiyu-gui/documents/notification.md) |
-| 动画 | `SpriteAnimation` | — | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md) |
-| 动画 | `FrameAnimation` | — | [frame_animation.md](huiyu-gui/documents/frame_animation.md) |
-| 动画 | `PropertyAnimation` | — | [property_animation.md](huiyu-gui/documents/property_animation.md) |
+| 分类 | 标签 | 子节点 | 说明 | 分文档 |
+|------|------|--------|------|--------|
+| 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/button.md) |
+| 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/link.md) |
+| 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/label.md) |
+| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/image.md) |
+| 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/divider.md) |
+| 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/tooltip.md) |
+| 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/badge.md) |
+| 基础 | `MenuBar` | `Menu` / `MenuItem` | 顶部菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md) |
+| 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/tool_bar.md) |
+| 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/container.md) |
+| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/container.md) |
+| 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md) |
+| 布局 | `Splitter` | — | 可拖拽分隔条（`direction` / `ratio`） | [splitter.md](huiyu-gui/documents/splitter.md) |
+| 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md) |
+| 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md) |
+| 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md) |
+| 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md) |
+| 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md) |
+| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md) |
+| 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md) |
+| 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md) |
+| 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md) |
+| 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md) |
+| 数据 | `List` | `ListItemLayout` | 模板化数据列表 | [list.md](huiyu-gui/documents/list.md) |
+| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md) |
+| 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md) |
+| 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md) |
+| 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md) |
+| 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/loading.md) |
+| 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md) |
+| 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md) |
+| 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md) |
+| 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md) |
+| 数据 | `QrCode` | — | 二维码编码组件 | [image.md](huiyu-gui/documents/image.md) |
+| 数据 | `Barcode` | — | 一维条码编码组件 | [image.md](huiyu-gui/documents/image.md) |
+| 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md) |
+| 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md) |
+| 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md) |
+| 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md) |
+| 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md) |
+| 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md) |
+| 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/message_dialog.md) |
+| 浮层 | `ProgressDialog` | — | 阻塞式进度（`min` / `max` / `progress`） | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md) |
+| 浮层 | `AnimalDialog` | `AnimalOption` | 示例封装弹窗 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md) |
+| 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md) |
+| 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md) |
+| 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
 
-### 2.2 API 组件（Rust 命令式调用，无 `.ui` 标签）
+### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
-| 组件 | 分文档 | 入口 API |
-|------|--------|----------|
-| 面包屑 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md) | Rust 构造 |
-| 文件对话框 | [file_dialog.md](huiyu-gui/documents/file_dialog.md) | `WidgetFactory::show_file_dialog` |
-| 消息对话框 | [message_dialog.md](huiyu-gui/documents/message_dialog.md) | `WidgetFactory::show_message_dialog` |
-| 进度对话框 | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md) | `WidgetFactory::show_progress_dialog` |
-| 菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md) | Rust 构造 |
-| 工具栏 | [tool_bar.md](huiyu-gui/documents/tool_bar.md) | Rust 构造 |
+| 组件 | 分文档 | 入口 |
+|------|--------|------|
 | 状态栏 | [status_bar.md](huiyu-gui/documents/status_bar.md) | Rust 构造 |
-| 步骤条 | [steps.md](huiyu-gui/documents/steps.md) | Rust 构造 |
 | 滚轮选择器 | [picker.md](huiyu-gui/documents/picker.md) | Rust 构造 |
 | 高级树表 | [tree_view.md](huiyu-gui/documents/tree_view.md) | Rust 构造 |
-| 上传 | [upload.md](huiyu-gui/documents/upload.md) | Rust 构造 |
-| 动物弹窗示例 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md) | `WidgetFactory::show_animal_dialog_by_ui_name` |
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 
-> 完整分文档索引另见 [guide.md](huiyu-gui/documents/guide.md)。
+> 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
 ### 2.3 自绘组件重绘契约（Canvas / Surface）
 
@@ -750,16 +752,22 @@ Select {
 
 #### Switch（开关）
 
+胶囊形开关：点击在「开 / 关」两态间切换，比 `CheckBox` 更强调当前状态。开启态轨道填充主题色（或 `color` 指定的 `active_color`）、圆形滑块靠右；关闭态轨道置灰、滑块靠左；悬停时轨道颜色提亮。实际绘制尺寸按布局盒的 `宽 × 2/3`、`高 × 1/2` 计算并在盒内居中。
+
 ```qml
 Switch { width: 60px height: 36px checked: false color: #409eff @change: "on_switch_change" }
 ```
 
 | 属性 | 默认值 | 说明 |
 |------|--------|------|
-| `checked` | `false` | 初始状态 |
-| `color` | 组件默认 | 开启态填充色（`active_color`） |
+| `checked` | `false` | 初始开关状态（`"true"` / `"1"` 视为开启） |
+| `color` | 主题 `primary_color` | 开启态轨道填充色（`active_color`） |
+| `width` / `height` | — | 布局盒尺寸（绘制时取 2/3 宽、1/2 高并居中） |
 
-- 事件：`@change`。
+- 事件：仅 `@change`——点击后 `checked` **确实发生改变**才派发，`event.value.as_bool()` 为新状态；**无 `@click` / `@focus` / `@blur`**。
+- 无 `disabled` 拦截：点击总会 `toggle()`，如需禁用请在回调内自行判断并回写状态。
+- 可作 `Form` 字段控件参与校验 / 重置（`get_field_value`、`reset_form_fields_by_ui_name` 均支持 Switch）。
+- 命令式：`set_checked(bool)` / `toggle()` 改变状态；`set_widget_attr(id, "color", "#...")` 动态换开启色。
 
 #### Slider（滑块）
 
@@ -1192,7 +1200,7 @@ PropertyAnimation {
 
 ## 10. 相关资源
 
-- 分组件文档目录：`huiyu-gui/documents/`（索引见 [guide.md](huiyu-gui/documents/guide.md)）
+- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`
 - 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

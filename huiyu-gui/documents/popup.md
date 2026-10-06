@@ -1,8 +1,12 @@
-# Popup 弹出面板
+# Popup 弹出面板（Popover）
 
 ## 概述
 
 弹出面板（Popup）是一个轻量级的浮动内容面板，通过 **Overlay 层**渲染，因此可以覆盖在其兄弟组件之上。它带阴影、边框与内边距，支持"点击外部自动关闭"。可在 `.ui` 文件中通过 `Popup` 标签声明。
+
+::: tip 命名说明
+`Popover` 只是 Element UI 的叫法；本框架中它**不是独立的 DSL 标签**——对应的组件与标签统一为 `Popup`（同一实现）。本文即 Popup / Popover 的合并说明。
+:::
 
 ## 代码演示
 
@@ -26,11 +30,13 @@ Popup {
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
+| x / y | 弹出位置（相对窗口） | number (px) | — | 布局定位 |
+| width / height | 面板尺寸 | number (px) | — | 布局定位 |
 | content | 面板内容文本 | string | — | `""` |
-| visible | 是否可见 | boolean | true / false | false |
-| close-on-click-outside | 点击面板外部是否自动关闭 | boolean | true / false | true |
-| shadow | 是否显示阴影 | boolean | true / false | true |
-| padding | 内容内边距 | number (px) | — | 12 |
+| visible | 是否可见 | boolean | true / false | `false` |
+| close-on-click-outside | 点击面板外部是否自动关闭 | boolean | true / false | `true` |
+| shadow | 是否显示阴影 | boolean | true / false | `true` |
+| padding | 内容内边距 | number (px) | — | `12` |
 
 ## Popup API
 
@@ -44,10 +50,17 @@ Popup {
 | `handle_mouse_move(mx, my)` | 更新悬停状态 | — |
 | `create_overlay_entry(source_id)` | 生成 Overlay 渲染/点击条目（由框架收集） | `OverlayEntry` |
 
+## Popup Events
+
+::: warning 当前无事件
+`Popup` 目前**不派发任何可绑定事件**：点击外部关闭、显示 / 隐藏均只改变内部 `is_visible` 状态，不产生 `@change` / `@close`。显隐请通过 `visible` 字段双向绑定控制；需要"点击外部关闭后做某事"时，可在触发按钮的 `@click` 里自行切换 `visible`。
+:::
+
 ::: warning 注意
 - Popup 主体 `render` 为空，全部内容经 Overlay 层绘制，可盖在兄弟组件之上。
+- 属 Overlay 浮层，应放在 `Window` 下而非 ScrollView 内，以免随滚动偏移。
 - 背景/边框颜色取自主题（`surface_color` / `border_color`），当前 DSL 不解析自定义颜色属性。
-- 内容仅支持纯文本，靠 `padding` 定位在左上内边距处。
+- 内容仅支持纯文本，字号固定 14，靠 `padding` 定位在左上内边距处。
 :::
 
 ## 触发显示（命令式）
@@ -61,6 +74,5 @@ Popup {
 
 ## 相关组件
 
-- [Popover 气泡卡片](popover.md)
 - [Tooltip 文字提示](tooltip.md)
 - [Dialog 对话框](dialog.md)

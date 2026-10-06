@@ -32,7 +32,7 @@ Window {
 ### 内容组织
 
 - ScrollView 的子组件会被包装为一个内部 `VLayout` 垂直堆叠，`space` 作为它们的垂直间距。
-- 浮层类组件（[Dialog](dialog.md) / [Popover](popover.md)）应放在 `Window` 下而非 ScrollView 内，以免随滚动偏移。
+- 浮层类组件（[Dialog](dialog.md) / [Popup](popup.md)）应放在 `Window` 下而非 ScrollView 内，以免随滚动偏移。
 
 ```qml
 ScrollView {

@@ -86,4 +86,4 @@ Label { text: {{title}} }
 
 - [Textarea 文本域](textarea.md)
 - [Image 图片](image.md)
-- [Tooltip 文字提示](popover.md)
+- [Tooltip 文字提示](tooltip.md)

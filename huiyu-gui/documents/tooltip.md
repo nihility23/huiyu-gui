@@ -63,5 +63,4 @@ Tooltip {
 
 ## 相关组件
 
-- [Popover 气泡卡片](popover.md)
 - [Popup 弹出面板](popup.md)

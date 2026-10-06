@@ -33,7 +33,6 @@ pub mod size;
 pub mod margin;
 pub mod padding;
 pub mod gravity;
-pub mod orientation;
 pub mod position;
 pub mod bounds;
 pub mod color_style;

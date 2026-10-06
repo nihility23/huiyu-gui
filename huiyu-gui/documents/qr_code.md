@@ -34,11 +34,11 @@ QrCode {
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| data | 编码内容（缺失时回退 `value` / `text`） | string | — | — |
-| level | 纠错等级 | string | L / M / Q / H | M |
-| quiet-zone | 留白区模块数 | number | — | 组件默认 |
-| color | 前景（码点）颜色 | string | 颜色值 | 组件默认 |
-| background-color | 背景颜色 | string | 颜色值 | 组件默认 |
+| data | 编码内容（缺失时依次回退 `value` / `text`） | string | — | `""` |
+| level | 纠错等级（别名 `ec-level`） | string | L / M / Q / H | `M` |
+| quiet-zone | 四周留白模块数（别名 `margin` / `quiet_zone`） | number | — | `4` |
+| color | 前景（码点）颜色（别名 `foreground-color`） | string | 颜色值 | 黑色 `#000000` |
+| background-color | 背景颜色 | string | 颜色值 | 白色 `#ffffff` |
 
 > `data` 在构造流程中**最后设置**，以保证按最终的 `level` 与配色进行编码。
 
@@ -47,7 +47,8 @@ QrCode {
 QrCode 不派发 DSL 事件；内容更新通过 `{{}}` 绑定或运行期 `set_widget_attr(widget_id, "data", "...")` 触发重编码与重绘。
 
 ::: warning 注意
-- 编码内容长度需与所选纠错等级匹配，内容过大时编码可能失败。
+- 编码内容长度需与所选纠错等级匹配；内容过长编码失败（或 `data` 为空）时，仅绘制背景而不显示二维码。
+- 二维码在组件内按 `min(width, height)` 等比缩放并居中，四周保留 `quiet-zone` 静区以保证可扫描。
 - `color` / `background-color` 建议使用对比度足够的深浅组合，保证可扫描性。
 :::
 
