@@ -4,9 +4,22 @@
 
 工具栏（ToolBar）是一排等宽图标/文本按钮的横向集合，常用于承载快捷操作。每个按钮带唯一 `id`，支持图标或文本显示、悬停高亮和禁用置灰。点击命中时返回按钮 `id`。
 
-::: warning 注意
-ToolBar **不是 DSL 组件**，需在 Rust 侧添加按钮并调用 `render` / `handle_click` / `handle_hover`。
+::: tip 用法
+ToolBar 同时支持 **DSL 声明**（`.ui` 中 `ToolBar` + `ToolButton` 子节点）与 **Rust API** 手动构造两种方式。
 :::
+
+### DSL 声明（.ui）
+
+```qml
+ToolBar {
+    width: 400px
+    height: 36px
+    ToolButton { label: "新建" @click: "on_new" }
+    ToolButton { label: "保存" icon: "\u{1F4BE}" @click: "on_save" }
+}
+```
+
+> `icon` 取首个字符作为图标字形；按钮的 `id` 由 DSL 按出现顺序自动从 0 递增，`@click` 为对应 handler。
 
 ## 代码演示
 
@@ -39,6 +52,20 @@ if let Some(btn) = bar.buttons.iter_mut().find(|b| b.id == 3) {
     btn.set_enabled(false);
 }
 ```
+
+## ToolBar Attributes（DSL）
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| width / height | 尺寸 | — | 宽至少 200 / 高 40 |
+
+### ToolButton（子节点）
+
+| 参数 | 说明 | 类型 |
+|------|------|------|
+| label | 文本标签 | string |
+| icon | 图标（取首字符） | string |
+| @click | 点击回调 handler 名 | string |
 
 ## ToolBar API
 

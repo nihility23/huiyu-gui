@@ -54,6 +54,17 @@ Video {
 }
 ```
 
+### 视图层便捷命令（WidgetFactory）
+
+无需持有 `Video` 引用，可直接对当前视图内**全部** Video（穿透主注册表与插槽 ScrollView 内部缓存）下发：
+
+```rust
+// 加载并播放指定路径（内部依次 set_attr("src") + set_attr("play")）
+WidgetFactory::video_load_and_play("assets/movie.mp4");
+// 播放控制："play" / "pause" / "stop"
+WidgetFactory::video_command("pause");
+```
+
 ## Video Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |

@@ -50,6 +50,15 @@ Popup {
 - 内容仅支持纯文本，靠 `padding` 定位在左上内边距处。
 :::
 
+## 触发显示（命令式）
+
+除 `visible` 绑定外，可由 View 主动弹出：
+
+| 方法 | 说明 |
+|------|------|
+| `WidgetFactory::show_popup_by_ui_name(ui_name)` | 按视图名找到其 Popup 并显示 |
+| `registry.show_popup(widget_id)` | 按组件 ID 显示（回调中常用） |
+
 ## 相关组件
 
 - [Popover 气泡卡片](popover.md)

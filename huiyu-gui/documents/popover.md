@@ -2,6 +2,8 @@
 
 ## 概述
 
+> **与 Popup 同源**：Popover 即 Element 的叫法，本框架中对应组件为 `Popup`（同一个 DSL 标签与实现）；完整属性与 API 另见 [Popup 弹出面板](popup.md)。
+
 弹出面板（Popup，即 Element 中的 Popover）是在目标区域附近弹出一层浮层用来展示信息。与 [Dialog 对话框](dialog.md) 的区别是非模态、支持点击外部自动关闭。Popup 属于 Overlay 浮层，放在 `Window` 下，不随 ScrollView 滚动。
 
 ## 代码演示

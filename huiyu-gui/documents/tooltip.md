@@ -38,6 +38,9 @@ Tooltip {
 | gap | 提示框与目标的间距（px） | number | — | 8 |
 | max-width | 文本最大宽度（超出换行） | number (px) | — | 300 |
 | font-size | 文字字号 | number (px) | — | 12 |
+| background-color | 可见目标框背景色（设置后把悬停锚点区域画出来，否则不可见） | string | 颜色值 | — |
+| target-text | 目标框内显示文本（提示用户在哪里悬停） | string | — | — |
+| target-text-color | 目标框文字颜色 | string | 颜色值 | — |
 
 ## Tooltip API
 
@@ -48,6 +51,7 @@ Tooltip {
 | `update()` | 推进淡入动画（每帧调用） | — |
 | `get_opacity()` | 当前淡入透明度（0~1） | `f32` |
 | `create_overlay_entry(source_id)` | 生成 Overlay 渲染条目 | `OverlayEntry` |
+| `registry.show_tooltip(widget_id)` | 由回调按 ID 触发显示 | — |
 
 ::: warning 注意
 - Tooltip 的 `x/y/width/height` 表示**目标区域**（锚点），提示框实际位置依 `direction` 环绕该区域计算。

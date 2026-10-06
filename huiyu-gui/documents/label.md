@@ -69,6 +69,19 @@ Label { text: {{title}} }
 | v-align | 垂直对齐 | string | top / center / bottom | top |
 | :hover 块 | 悬停态样式（background-color / color） | — | 颜色值 | — |
 
+::: warning 增量渲染与背景色（重要）
+框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label **无背景**（背景透明），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时框架会自动走全量渲染，无需担⼼。
+:::
+
+## 运行时方法（命令式）
+
+| 方法 / 属性 | 说明 |
+|------|------|
+| `set_widget_attr(id, "text", ..)` | 动态改文本（文本变化会触发全量重绘避免叠印） |
+| `set_widget_attr(id, "color"/"background-color", ..)` | 动态改前景 / 背景色 |
+| `set_font_size` / `set_color` / `set_background` | 直接持有 `Label` 时的命令式设值 |
+| `set_h_align` / `set_v_align` | 运行期改对齐（`HAlign`/`VAlign`） |
+
 ## 相关组件
 
 - [Textarea 文本域](textarea.md)

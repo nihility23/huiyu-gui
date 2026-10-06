@@ -68,7 +68,14 @@ Progress {
 | track-color | 轨道底色 | string | 颜色值 | 主题色 |
 | bar-thickness | 进度条粗细 | number (px) | — | — |
 
-## Progress Methods（Rust 侧动态更新）
+## 运行时方法（命令式）
+
+| 方法 / 属性 | 说明 |
+|------|------|
+| `set_value(f32)` / `set_range(min, max)` | 运行期推进进度 / 改范围 |
+| `set_widget_attr(id, "value", ..)` | 最常见：回调中推进进度 |
+| `set_widget_attr(id, "status", ..)` | 切换 `normal`/`success`/`warning`/`error` 语义色 |
+| `set_widget_attr(id, "indeterminate", ..)` | 开/关不确定动画 |
 
 ```rust
 // 在回调中推进进度

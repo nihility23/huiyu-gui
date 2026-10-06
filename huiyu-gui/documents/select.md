@@ -131,6 +131,20 @@ Select {
 Select 位于 ScrollView 内部时，选项数据在视图重建（resize / reload）后仍会保持选中状态；模型字段更新后需重新推送 `options` 绑定数据。
 :::
 
+## 运行时方法（命令式）
+
+经 `WidgetRegistry` 向下转型为 `Select` 后可调用：
+
+| 方法 | 说明 |
+|------|------|
+| `set_options(Vec<SelectOption>)` | 整体替换选项集 |
+| `add_option(label, value)` / `add_options(..)` | 追加选项 |
+| `select_by_index(usize)` / `select_by_value(&str) -> bool` | 按索引 / 值选中（单选） |
+| `set_selected_indices(Vec<usize>)` | 批量设置选中项（多选） |
+| `toggle_option(orig_idx)` | 切换某项选中态（多选） |
+| `get_selected_value()` / `get_selected_values()` / `get_selected_value_string()` | 读取当前选中值（单选/多选/逗号串） |
+| `clear()` | 清空选中 |
+
 ## 相关组件
 
 - [Radio 单选框](radio.md)

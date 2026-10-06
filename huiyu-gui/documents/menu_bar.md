@@ -4,9 +4,25 @@
 
 菜单栏（MenuBar）是位于界面顶部的水平菜单条，由若干**顶级菜单**组成，每个顶级菜单可携带一个**下拉子菜单**。子菜单项支持普通项、复选框项、单选框项和分隔线，并可显示快捷键。点击顶级菜单展开对应子菜单，点击子项返回其索引。
 
-::: warning 注意
-MenuBar **不是 DSL 组件**，需在 Rust 侧构造菜单项并调用 `render` / `handle_click`。
+::: tip 用法
+MenuBar 同时支持 **DSL 声明**（`.ui` 中 `MenuBar` + `Menu`/`MenuItem` 子节点）与 **Rust API** 手动构造两种方式。
 :::
+
+### DSL 声明（.ui）
+
+```qml
+MenuBar {
+    width: 800px
+    theme: light               # light → 融入浅色顶部；默认深色
+    Menu {
+        label: "文件"
+        MenuItem { label: "新建" shortcut: "Ctrl+N" @click: "on_new" }
+        MenuItem { label: "打开" shortcut: "Ctrl+O" @click: "on_open" }
+    }
+}
+```
+
+> 子菜单项的 `@click` 作为 handler 名随 `MenuItem` 一起注册，点击时派发。分隔线/复选/单选等高级型态仍需 Rust API 构造。
 
 ## 代码演示
 
@@ -40,6 +56,21 @@ if let Some((menu_index, item_index)) = bar.handle_click(mx, my) {
     }
 }
 ```
+
+## MenuBar Attributes（DSL）
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| theme | 主题（`light` 融入浅底） | string | 深色 |
+| width | 菜单栏宽度（未给时回退 200） | number (px) | — |
+
+### Menu / MenuItem（子节点）
+
+| 参数 | 说明 | 适用 |
+|------|------|------|
+| label | 菜单/子项文本 | Menu / MenuItem |
+| shortcut | 快捷键文本 | Menu / MenuItem |
+| @click | 子项点击回调 handler 名 | MenuItem |
 
 ## MenuBar API
 

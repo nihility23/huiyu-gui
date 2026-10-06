@@ -4,9 +4,42 @@
 
 进度对话框（ProgressDialog）是一个模态对话框，用于展示长时间操作的进度：包含标题栏、状态消息、进度条与百分比文本，并支持取消。进度以 `min_value ~ max_value` 区间衡量，实际显示为百分比。
 
-::: warning 注意
-ProgressDialog **不是 DSL 组件**，需在 Rust 侧构造并在循环中更新进度、调用 `render` 绘制。
+::: tip DSL 支持
+ProgressDialog **是 DSL 组件**，可在 `.ui` 中以 `ProgressDialog` 标签声明（缺省尺寸宽 420、高 180）。声明后默认隐藏，由命令式 `WidgetFactory::show_progress_dialog_by_ui_name` 触发显示；运行中可经 `set_widget_attr` 推送 `progress` / `message` 更新进度，也可在 Rust 侧构造并在循环中 `set_progress`、调用 `render`。
 :::
+
+### DSL 用法
+
+```qml
+Window {
+    # ... 页面内容
+    ProgressDialog {
+        title: "正在处理"
+        message: "导出中…"
+        min: 0
+        max: 100
+        progress: 45
+    }
+}
+```
+
+```rust
+#[callback]
+async fn start_task(&mut self) {
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_progress_dialog_by_ui_name(&self.ui_name);
+}
+```
+
+## ProgressDialog DSL Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| x / y | 弹窗位置（相对窗口） | number (px) | — | — |
+| width / height | 弹窗尺寸（≤1 时回退默认） | number (px) | — | 420 × 180 |
+| title | 标题栏文字 | string | — | `"Progress"` |
+| message | 状态消息 | string | — | `"Working..."` |
+| min / max | 进度区间 | number | — | 0 / 100 |
+| progress | 初始进度值（自动 clamp 到区间） | number | — | 0 |
 
 ## 代码演示
 

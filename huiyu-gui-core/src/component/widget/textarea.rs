@@ -156,11 +156,15 @@ impl TextArea {
     }
 
     pub fn backspace(&mut self) {
-        if self.is_readonly || self.cursor == 0 { return; }
-        if self.selection_start.is_some() && self.selection_end.is_some() {
+        if self.is_readonly { return; }
+        // 有非空选区 → 优先删除选区，且必须在「光标边界守卫」之前判断：
+        // 否则当选区锚点落在文本开头（如从末尾向前 Shift+方向键 / 拖拽选中，cursor==0）时，
+        // 下面的 cursor==0 守卫会提前 return，导致全选后按 Backspace 删不掉。
+        if self.has_nonempty_selection() {
             self.delete_selection();
             return;
         }
+        if self.cursor == 0 { return; }
         let byte_idx = self.char_index_to_byte(self.cursor - 1);
         self.text.remove(byte_idx);
         self.cursor -= 1;
@@ -168,14 +172,26 @@ impl TextArea {
 
     pub fn delete(&mut self) {
         if self.is_readonly { return; }
-        let char_count = self.text.chars().count();
-        if self.cursor >= char_count { return; }
-        if self.selection_start.is_some() && self.selection_end.is_some() {
+        // 同 backspace：有非空选区先删选区，且置于边界守卫之前。
+        // select_all 会把 cursor 置为文本末尾 len，此时 cursor>=char_count 守卫若先行判定
+        // 会直接 return → 全选后按 Delete 删不掉（本 bug 的典型触发路径）。
+        if self.has_nonempty_selection() {
             self.delete_selection();
             return;
         }
+        let char_count = self.text.chars().count();
+        if self.cursor >= char_count { return; }
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.remove(byte_idx);
+    }
+
+    /// 是否存在「非空」选区（起终点均已是 Some 且不相等）。
+    /// 空选区（start==end）不算，交由普通的前/后删字符逻辑处理。
+    fn has_nonempty_selection(&self) -> bool {
+        match (self.selection_start, self.selection_end) {
+            (Some(s), Some(e)) => s != e,
+            _ => false,
+        }
     }
 
     fn char_index_to_byte(&self, char_idx: usize) -> usize {

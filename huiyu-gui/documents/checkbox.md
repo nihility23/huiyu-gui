@@ -77,6 +77,15 @@ CheckBox {
 - CheckBox 无 `@click` / `@focus` / `@blur`，交互结果统一通过 `@change` 的布尔值反映。
 :::
 
+## 运行时方法（命令式）
+
+| 方法 | 说明 |
+|------|------|
+| `set_checked(bool)` | 运行期设置勾选态 |
+| `toggle()` | 切换勾选（点击处理内部调用，会派发 `@change`） |
+| `checked`（字段） | 直接读取当前勾选态 |
+| `set_widget_attr(id, "text", ..)` | 动态改文字 |
+
 ## 相关组件
 
 - [Radio 单选框](radio.md)

@@ -61,19 +61,48 @@ Tree {
 }
 ```
 
+### 可搜索过滤（searchable）
+
+`searchable: true` 开启过滤能力（关键词经命令式 `set_search_keyword` 接入，常搭配一个搜索 `Input`）；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `WidgetFactory::with_tree_by_id` 定位。
+
+```qml
+Input { placeholder: "搜索…" @input: "on_tree_search" }
+Tree {
+    id: "ac_tree"
+    searchable: true
+    checkable: true
+    data: {{tree_data}}
+    @click: "click_tree_item"
+}
+```
+
+```rust
+#[callback]
+async fn on_tree_search(&mut self, event: &Event) {
+    let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+    huiyu_gui_core::ui::widget_factory::WidgetFactory::with_tree_by_id("ac_tree", |tree| {
+        tree.set_search_keyword(kw);
+    });
+}
+```
+
 ## Tree Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | data | 树节点数据（含 `children` 递归字段，`#[key]` 标记唯一键） | — | — | — |
+| id | 字符串标识，供 `WidgetFactory::with_tree_by_id` 命令式定位 | string | — | — |
 | checkable | 节点是否显示复选框 | boolean | true / false | false |
+| searchable | 是否可搜索过滤（关键词经 `set_search_keyword` 接入） | boolean | true / false | false |
 | row-height | 节点行高 | number (px) | — | — |
 | indent-width | 每级缩进宽度 | number (px) | — | — |
 | background-color | 背景色 | string | 颜色值 | — |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+| border | `border: 1px solid #x` 简写（仅当未显式写 border-width/color 时生效） | string | — | — |
 | :hover 块 | 节点悬停背景（background-color） | — | 颜色值 | 主题色 |
+| :clicked 块 | 选中（锁定）行背景（background-color） | — | 颜色值 | 主题色 |
 
 ## Tree Events
 
@@ -85,6 +114,21 @@ Tree {
 ::: warning 注意
 展开/折叠箭头触发的节点折叠**不派发**事件（仅改变可见行并触发重绘）；`@click` 只在点击到具体节点行时产生。
 :::
+
+## 运行时方法（命令式）
+
+推荐经 `WidgetFactory::with_tree_by_id(id, |tree| ..)` 命中并自动标脏重绘：
+
+| 方法 | 说明 |
+|------|------|
+| `set_data(Vec<T>)` / `set_data_any` / `clear_data()` | 运行时替换 / 清空树数据 |
+| `set_search_keyword(&str)` / `search_keyword()` | 设置 / 读取过滤关键词（需 `searchable`） |
+| `expand_all()` / `collapse_all()` | 展开全部 / 折叠全部 |
+| `expand_node(path)` / `collapse_node(path)` | 按路径展开 / 折叠单节点 |
+| `set_checked(path, bool)` / `set_checked_synced(path, bool)` | 设置勾选（后者联动子孙/祖先） |
+| `get_checked_keys()` | 读取全部已勾选节点的 `#[key]` |
+| `get_selected_key()` / `get_selected_path()` / `get_selected_display_value()` | 读取当前选中节点 |
+| `set_selection_mode(mode)` | 单选 / 多选 / 不选 |
 
 ## 相关组件
 
