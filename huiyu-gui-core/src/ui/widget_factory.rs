@@ -1680,6 +1680,23 @@ impl WidgetFactory {
         }
     }
 
+    /// 仅从全局注册表移除某视图的 Widget 树，**不触发其模型的 `on_destroy`**。
+    ///
+    /// 专用于清理「启动路径孤儿视图」：`load_ui` 的 `register_view_from_box` 会先建一棵完整
+    /// Widget 树以运行 `on_create`、初始化模型字段，但窗口实际渲染的是 `resumed` 中另建的视图
+    /// （共享同一 `view_ref` 模型、独立成树）。这棵首轮树并非任何窗口绑定的视图，若滞留注册表，
+    /// 会污染 `update_all_canvases` / `read_canvas_by_id` 等**按 id 遍历全部视图**的画布查找 API——
+    /// HashMap 随机迭代序下，resize 重绘契约可能读到孤儿那棵从未随窗口 resize 的旧尺寸画布而漏判
+    /// 重绘，导致窗口最大化后其 Canvas 被 `build_widgets_for_view_sync` 清空 shapes 后无人补画、持续空白。
+    ///
+    /// 与 [`unregister_view`] 的区别：本方法**绝不调用 `on_destroy`**。因孤儿视图与窗口视图共享同一个
+    /// 模型 `Arc`，若走 `unregister_view` 会在仍存活的窗口模型上误触发销毁钩子。此处只丢弃孤儿的组件树
+    /// （其 `ViewInfo` 随 `unregister` 返回后 drop，模型 `Arc` 仍由窗口视图持有而不被释放）。
+    pub fn remove_orphan_view(view_id: ViewId) {
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        registry.unregister(view_id);
+    }
+
     pub fn check_ui_is_window_root(ui_name: &str) -> bool {
         if let Some(view) = Self::create_view(ui_name) {
             let ui_content = view.get_ui_content();

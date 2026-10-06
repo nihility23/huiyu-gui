@@ -3963,6 +3963,16 @@ impl WidgetRegistry {
                     if let Some(field_name) = self.reverse_bindings.get(id) {
                         result.push((field_name.clone(), input.text.clone()));
                     }
+                } else if let Some(textarea) = w
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::textarea::TextArea>()
+                {
+                    // TextArea 与 Input 同为文本输入控件，需参与 widget→model 双向回写：
+                    // 否则在其内部选中删除/退格/打字后，绑定的 model 字段（如 text: {{content}}）
+                    // 不会被同步更新。回写后 sync_bindings_to_view 会 set_field 写回模型。
+                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                        result.push((field_name.clone(), textarea.text.clone()));
+                    }
                 }
             }
         }
