@@ -1,0 +1,148 @@
+# WidgetFactory 视图与组件工厂
+
+## 概述
+
+`WidgetFactory` 是 huiyu-gui 的**视图 / 组件工厂与应用级公用 API 入口**，围绕全局
+`VIEW_REGISTRY`（视图注册表）与 `VIEW_FACTORY_REGISTRY`（工厂注册表）工作：
+负责视图注册与生命周期、数据绑定同步、组件查找与命令式驱动、Canvas / Surface / Tree /
+Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热重载、导航与局部刷新。
+
+- 定义：[`huiyu-gui-core/src/ui/widget_factory.rs`](../../huiyu-gui-core/src/ui/widget_factory.rs) 的 `impl WidgetFactory`
+- 导入：`use huiyu_gui_core::ui::widget_factory::WidgetFactory;`（或 `use huiyu_gui_core::ui::WidgetFactory;`）
+- **全部为静态关联函数**（无 `self`），以 `WidgetFactory::xxx(...)` 调用。
+- `*_by_id` / `*_by_name` / `*_by_ui_name` 一类会**遍历全部视图**按标识命中；多数命中后自动 `mark_dirty` 触发重绘。
+
+> 视图工厂由 `#[view("x.ui")]` 宏在编译期以 `ui_name`（不含 `.ui`）注册，`create_view` 据此构建实例。
+
+---
+
+## 1. 视图工厂注册与创建
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `register_view_factory` | `pub fn register_view_factory(ui_name: &str, factory: ViewFactory)` | 注册视图工厂（`#[view]` 宏生成的 `ctor` 在启动时调用）。 |
+| `create_view` | `pub fn create_view(ui_name: &str) -> Option<Box<dyn View>>` | 按 `ui_name` 创建一个视图实例（未注册返回 `None`）。 |
+| `check_ui_is_window_root` | `pub fn check_ui_is_window_root(ui_name: &str) -> bool` | 判断某视图 `.ui` 的根节点是否为 `Window`。 |
+
+## 2. 注册表 / 引用访问
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `get_view_registry` | `pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>>` | 获取 `ViewRegistry` 的**一次性克隆**包装（对其中 `window_width/height/dpi` 的写入会随克隆丢弃——写尺寸须走 `update_view_window_size`）。 |
+| `get_view_ref` | `pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef>` | 获取指定视图的运行时模型引用。 |
+| `get_widget_registry_sync` | `pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>>` | 同步获取某视图的组件注册表。 |
+| `get_widget_registry` | `pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>>` | 异步版本（转调 `_sync`）。 |
+| `get_view_components` | `pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>>` | 获取某视图的组件树副本。 |
+| `clear_registry_sync` | `pub fn clear_registry_sync()` | 清空全局视图注册表（同步）。 |
+| `clear_registry` | `pub async fn clear_registry()` | 清空全局视图注册表（异步）。 |
+| `set_first_render_done` | `pub fn set_first_render_done(view_id: ViewId)` | 标记视图首帧已完成。 |
+
+## 3. 视图注册与注销（生命周期）
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `register_view` | `pub async fn register_view<V: View + 'static>(view: Box<V>) -> ViewId` | 注册一个具体视图：解析 `.ui` → 布局 → 建组件 → 触发 `on_create` → 同步数据与属性绑定。 |
+| `register_view_from_box` | `pub async fn register_view_from_box(view: Box<dyn View>) -> ViewId` | 以 `dyn View` 注册（同上流程，视图名 `dynamic_view`）。 |
+| `register_view_with_box` | `pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId` | 用已解析的组件 / 布局注册视图（底层入口）。 |
+| `register_view_with_components` | `pub async fn register_view_with_components(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId` | 以组件树注册（无模型引用，不触发数据同步）。 |
+| `register_view_with_components_and_view_ref` | `pub async fn register_view_with_components_and_view_ref(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, view_ref: Option<ViewRef>) -> ViewId` | 同上并可携带模型引用，注册后重推 options 与 `{{}}` 属性绑定。 |
+| `unregister_view` | `pub async fn unregister_view(view_id: ViewId)` | 注销视图并触发其模型 `on_destroy`。 |
+| `remove_orphan_view` | `pub fn remove_orphan_view(view_id: ViewId)` | 仅从注册表移除某视图的组件树，**不触发 `on_destroy`**。专用于清理启动路径"孤儿视图"（与窗口视图共享同一模型 `Arc`，误触 `on_destroy` 会伤及存活模型）。 |
+
+## 4. 浮层显示 / 隐藏（按 ui_name 遍历命中）
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `show_popup_by_ui_name` / `hide_popup_by_ui_name` | `pub fn show_popup_by_ui_name(_ui_name: &str)` / `hide...` | 显示 / 隐藏视图内的 `Popup`。 |
+| `show_dialog_by_ui_name` / `hide_dialog_by_ui_name` | `pub fn show_dialog_by_ui_name(_ui_name: &str)` / `hide...` | 显示 / 隐藏 `Dialog`（注册 / 注销 Overlay）。 |
+| `show_file_dialog_by_ui_name` | `pub fn show_file_dialog_by_ui_name(_ui_name: &str)` | 显示 `FileDialog` 模态浮层。 |
+| `show_message_box_by_ui_name` | `pub fn show_message_box_by_ui_name(_ui_name: &str)` | 显示 `MessageBox` 模态浮层。 |
+| `show_progress_dialog_by_ui_name` | `pub fn show_progress_dialog_by_ui_name(_ui_name: &str)` | 显示 `ProgressDialog` 模态浮层。 |
+| `show_animal_dialog_by_ui_name` | `pub fn show_animal_dialog_by_ui_name(_ui_name: &str)` | 显示 `AnimalDialog` 模态浮层。 |
+
+> 参数名带 `_` 前缀：当前实现遍历全部视图命中第一个同类浮层，`ui_name` 暂未参与过滤。
+
+## 5. Canvas 操作
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `update_canvas_by_ui_name` | `pub fn update_canvas_by_ui_name<F>(_ui_name: &str, f: F) -> bool` | 命中**第一个** Canvas，执行绘制闭包并标脏；主注册表无则回退 ScrollView 内部缓存。 |
+| `update_all_canvases` | `pub fn update_all_canvases<F>(f: F) -> usize` | 遍历所有视图全部 Canvas 各回调一次并标脏（按 `canvas.id` 分发），返回访问数量。**会标脏**。 |
+| `read_canvas_by_id` | `pub fn read_canvas_by_id<R, F>(id: &str, f: F) -> Option<R>` | 按 `id` **只读**查询 Canvas，**绝不标脏**（纯读尺寸等请用它，别用 `update_all_canvases` 以免连锁重绘）。 |
+| `set_canvas_damage_rect` | `pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32)` | 按 `id` 登记 Canvas 本帧脏子矩形（绝对逻辑像素）并标脏，供增量重绘裁剪。 |
+| `clear_canvas_damage_rects` | `pub fn clear_canvas_damage_rects(id: &str)` | 按 `id` 清空 Canvas 脏子矩形，恢复整画布绘制（全量重绘前必调）。 |
+
+## 6. Tree / Surface / Video / RichEditor 命令式驱动
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `with_tree_by_id` | `pub fn with_tree_by_id<F>(id: &str, f: F) -> bool` | 按 DSL 字符串 `id` 命中 `Tree`，执行 `&mut Tree` 闭包（如 `expand_all`）并标脏重绘。 |
+| `update_all_surfaces` | `pub fn update_all_surfaces<F>(f: F) -> usize` | 遍历所有 `Surface` 各回调一次并标脏，返回访问数量。 |
+| `video_load_and_play` | `pub fn video_load_and_play(path: &str) -> usize` | 让视图中的 `Video` 载入并播放 `path`，返回命中数量。 |
+| `video_command` | `pub fn video_command(cmd: &str) -> usize` | 向全部 `Video` 发送播放控制：`"play"` / `"pause"` / `"stop"`。 |
+| `richtext_hit_by_name` | `pub fn richtext_hit_by_name<F>(name: &str, f: F) -> bool` | 按 `name` 命中 `RichEditor` 执行闭包并标脏。 |
+| `richtext_insert_image` | `pub fn richtext_insert_image(name: &str, path: &str) -> bool` | 向指定 `RichEditor` 光标处内联插入图片。 |
+| `richtext_get_plain` | `pub fn richtext_get_plain(name: &str) -> Option<String>` | 只读获取指定 `RichEditor` 的纯文本（去样式标记），用于统计字数等。 |
+
+```rust
+// 点击按钮展开全部树节点（.ui 中 Tree 需写 id: "ac_tree"）
+WidgetFactory::with_tree_by_id("ac_tree", |tree| tree.expand_all());
+```
+
+## 7. 表单校验（按 ui_name 遍历命中）
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `validate_form_by_ui_name` | `pub fn validate_form_by_ui_name(_ui_name: &str) -> bool` | 校验视图内所有表单字段，写入 / 清除错误并重绘；返回是否全部通过。 |
+| `reset_form_fields_by_ui_name` | `pub fn reset_form_fields_by_ui_name(_ui_name: &str)` | 重置所有字段到初始值并清除错误（仿 `resetFields`）。 |
+| `clear_form_validate_by_ui_name` | `pub fn clear_form_validate_by_ui_name(_ui_name: &str)` | 清除所有校验提示但保留字段值（仿 `clearValidate`）。 |
+
+## 8. 数据绑定同步（View → Widget）
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `sync_view_data` | `pub async fn sync_view_data(view_id: ViewId)` | 从视图读数据字段推送到 Select options / List / Tree / Table，并重建数据缓存。 |
+| `sync_list_data_to_cache` | `pub async fn sync_list_data_to_cache(view_id: ViewId)` | 同步 List / Tree 数据到 widget 与缓存（供 resize 重建后恢复）。 |
+| `sync_bindings_to_view` | `pub async fn sync_bindings_to_view(view_id: ViewId)` | 把输入组件当前值反向同步回模型字段（widget → model）。 |
+| `apply_attr_bindings` | `pub async fn apply_attr_bindings(view_id: ViewId)` | 把模型 `{{field}}` 绑定属性的当前值应用到对应 widget 属性（model → widget）。 |
+
+## 9. 构建 / 布局 / 尺寸
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `build_widgets_for_view_sync` | `pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult])` | 整树重建：清旧组件、按新布局重建，并在重建前后保存 / 恢复 Select、滚动偏移、Tab、Tree 展开 / 选中等状态，末尾强制全量渲染防残影。 |
+| `build_widgets_for_view` | `pub async fn build_widgets_for_view(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult])` | 上者的异步包装。 |
+| `set_view_window_size` | `pub fn set_view_window_size(view_id: ViewId, width: u32, height: u32)` | 写入视图窗口尺寸并同步组件注册表。 |
+| `set_view_dpi` | `pub fn set_view_dpi(view_id: ViewId, dpi: f32)` | 写入视图 DPI。 |
+| `set_view_window_size_and_dpi` | `pub fn set_view_window_size_and_dpi(view_id: ViewId, width: u32, height: u32, dpi: f32)` | 同时写入尺寸与 DPI。 |
+| `update_view_window_size` | `pub fn update_view_window_size(view_id: ViewId, width: u32, height: u32, dpi: f32) -> Option<(u32, u32, Vec<Component>)>` | **resize 首选**：把新尺寸 / DPI 写入**全局**注册表并返回更新前旧尺寸与组件模板（避免经 `get_view_registry` 克隆写入被丢弃）。 |
+| `view_window_size` | `pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)>` | 只读获取视图当前记录的窗口逻辑尺寸。 |
+| `update_view_layout_results` | `pub fn update_view_layout_results(view_id: ViewId, layout_results: Vec<LayoutResult>)` | 更新视图布局结果缓存。 |
+
+## 10. 渲染
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `render_tree_for_view` | `pub async fn render_tree_for_view(render: &mut dyn Render, view_id: ViewId)` | 异步渲染视图整树（转调 `_async` 版）。 |
+| `render_tree_for_view_async` | `pub async fn render_tree_for_view_async(render: &mut dyn Render, view_id: ViewId)` | 渲染视图整树；首帧渲染后触发模型 `on_render`。 |
+| `render_tree_for_view_sync` | `pub fn render_tree_for_view_sync(render: &mut dyn Render, view_id: ViewId)` | 同步渲染整树；入口统一复位所有 Canvas 脏子矩形。 |
+| `render_with_layout` | `pub fn render_with_layout(render: &mut dyn Render, view_id: ViewId, components: &[Component], layout_results: &[LayoutResult])` | 以传入的组件 / 布局写回注册表并渲染。 |
+
+## 11. 热重载 / 导航 / 局部刷新 / 脏回调
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `reload_view` | `pub async fn reload_view(view_id: ViewId) -> bool` | 热重载视图：调 `View::reload_ui()` 重读 `.ui` → 解析 → 布局 → 重建（内部 `build_widgets_for_view_sync`）。返回是否成功。 |
+| `reload_view_sync` | `pub fn reload_view_sync(view_id: ViewId) -> bool` | 同步版热重载（用当前 tokio `Handle::block_on` 锁模型）。 |
+| `navigate_to_view` | `pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)>` | 底层导航：`new_window && Window 根` 新建窗口；否则当前窗口原地替换（触发 `on_leave` / `on_create`）。返回 `(新视图 id, 是否新窗口)`。 |
+| `update_region` | `pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool` | 局部刷新：命中 `id == slot` 节点，用 `content_ui` 替换其子树，仅重建并重绘该区域。 |
+| `on_dirty_update` | `pub async fn on_dirty_update(view_id: ViewId)` | 增量重绘后回调模型 `on_update`。 |
+| `on_view_leave` | `pub async fn on_view_leave(view_id: ViewId)` | 触发模型 `on_leave`（导航离开前）。 |
+
+---
+
+## 相关
+
+- [Application 应用与窗口管理](application.md)
+- [Include 文件引用](include.md)
+- [事件分发流程图（ReadMe §6.6）](../../ReadMe.md)
