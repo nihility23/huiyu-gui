@@ -125,10 +125,6 @@ pub struct TabControl {
     pub scroll_offset: f32,
     /// 内容实际高度（用于判断是否需要滚动条）
     pub content_total_height: f32,
-    /// 是否显示标签栏头部。
-    /// true（默认）为普通 Tab；false 复用为 Qt 风格 StackedWidget——
-    /// 无标签栏、内容区铺满整个组件，仅通过 current 索引切换页面。
-    pub show_header: bool,
 }
 
 impl TabControl {
@@ -148,7 +144,6 @@ impl TabControl {
             border_radius: 0.0,
             scroll_offset: 0.0,
             content_total_height: 0.0,
-            show_header: true,
         }
     }
 
@@ -1650,9 +1645,9 @@ impl Widget for TabControl {
         render.draw_shape(Shape::Rectangle(ShapeAttr(content_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(content_bg))))));
 
-        // 标签栏背景（仅普通 Tab 模式；StackedWidget 无表头时跳过）
+        // 标签栏背景
         let pages = self.pages.borrow();
-        if self.show_header {
+        {
             let header_bg = Color::rgb(38, 38, 42);
             let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.tab_height as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect,

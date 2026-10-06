@@ -427,4 +427,21 @@ impl Widget for Collapse {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    /// 声明为可点击组件：注册表基座点击路径以 `as_clickable().is_some()` 作为门禁，
+    /// 未实现 Clickable 时 Collapse 的标题点击分支（handle_click → toggle + 派发事件）
+    /// 永远不会被执行。返回 Some(self) 方能解锁展开/收起及 @click/@change 回调。
+    fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
+        Some(self)
+    }
+}
+
+/// Collapse 实现 Clickable 仅为满足 `as_clickable` 门禁所需（点击展开/收起与事件
+/// 派发在注册表 handle_mouse_click 的 Collapse 分支内以 handle_click 具体处理）。
+/// on_click/set_click_callback 在此不承载逻辑：面板切换依赖点击命中的具体索引，
+/// DSL 的 @click/@change 回调由注册表 callback_handlers 按事件类型分发，二者皆无需在此实现。
+impl crate::component::widget::widget_trait::Clickable for Collapse {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }

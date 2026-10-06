@@ -1312,7 +1312,8 @@ impl Application {
                 // self.runtime.block_on(WidgetFactory::sync_list_data_to_cache(view_id));
 
                 crate::ui::hot_reload::start_hot_reload();
-                self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(view_id));
+                // 热重载注册迁移至 resumed()：此处 view 尚未绑定窗口，真正在屏幕上渲染的是
+                // resumed 为窗口另建、共享同一模型的视图。在其上注册 reload_view 才会重建实际存活的组件树。
             } else {
                 panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name);
             }
@@ -1352,7 +1353,18 @@ impl ApplicationHandler<UserEvent> for Application {
         };
         
         let window_defs = std::mem::take(&mut self.window_definitions);
-        
+
+        // 清理启动路径产生的孤儿视图：load_ui 的 register_view_from_box 已建一棵完整 Widget 树
+        // （main_view_id），但它并非任何窗口实际渲染的视图——下面为每个 window_def 另建、共享同一模型
+        // view_ref 的新视图并绑定窗口。孤儿树若滞留全局注册表，会污染按 id 遍历「全部视图」的画布查找
+        // API（update_all_canvases / read_canvas_by_id）：HashMap 随机序下 resize 重绘契约可能读到孤儿那棵
+        // 从未随窗口 resize 的旧尺寸画布而漏判重绘，导致窗口最大化后其 Canvas 被清空 shapes 后无人补画、持续空白。
+        // main_view_ref 已把模型以 Arc 克隆取出并将共享给各窗口视图，故此处可安全仅丢弃孤儿的组件树本身（不触发 on_destroy）。
+        if let Some(orphan_view_id) = self.main_view_id {
+            WidgetFactory::remove_orphan_view(orphan_view_id);
+        }
+
+        let mut first_window_view_id: Option<ViewId> = None;
         for window_def in window_defs {
             let view_id = if let Some(ref vr) = main_view_ref {
                 self.runtime.block_on(
@@ -1375,6 +1387,9 @@ impl ApplicationHandler<UserEvent> for Application {
                 )
             };
             debug!("Created view {} for window '{}'", view_id, window_def.config.title);
+            if first_window_view_id.is_none() {
+                first_window_view_id = Some(view_id);
+            }
             
             // 使用逻辑像素创建窗口，winit自动处理DPI缩放
             let logical_width = window_def.config.width as f64;
@@ -1534,6 +1549,12 @@ impl ApplicationHandler<UserEvent> for Application {
                 let mut windows = self.windows.write().await;
                 windows.insert(window_id, win);
             });
+        }
+
+        // 为首个窗口视图注册热重载：编辑 .ui 时 reload_view 重建的应是屏幕上实际存活的组件树，
+        // 而非 load_ui 那棵已被清理的孤儿视图（两者共享同一模型，但只有窗口视图会真正渲染）。
+        if let Some(vid) = first_window_view_id {
+            self.runtime.block_on(crate::ui::hot_reload::register_view_for_hot_reload(vid));
         }
     }
 

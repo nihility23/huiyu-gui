@@ -740,17 +740,6 @@ impl WidgetFactory {
         count
     }
 
-    /// 通过 ui_name 切换 StackedWidget 到指定页（命令式 API，供 view 回调调用）。
-    /// 例如侧边 List 的 @click 回调中调用 `set_stacked_page_by_ui_name(&self.ui_name, index)`。
-    pub fn set_stacked_page_by_ui_name(_ui_name: &str, index: usize) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
-            let mut reg = widget_registry.lock().unwrap();
-            reg.set_stacked_page(index);
-        }
-    }
-
     /// 校验当前视图的表单（仿 Element Form.validate()）：对每个字段执行规则校验，
     /// 写入/清除错误提示并标脏重绘；返回整体是否全部通过。供提交按钮回调调用。
     pub fn validate_form_by_ui_name(_ui_name: &str) -> bool {
@@ -1351,7 +1340,7 @@ impl WidgetFactory {
 
             // 6. 最后恢复滚动偏移：必须在 List/Tree/Table 数据回填之后，
             // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
-            // 6.5 先恢复 StackedWidget/Tab 选中页，再恢复滚动偏移（后者依赖各页组件已创建）
+            // 6.5 先恢复 Tab 选中页，再恢复滚动偏移（后者依赖各页组件已创建）
             widget_registry.restore_stacked_selections(&stacked_selections);
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
@@ -1678,6 +1667,23 @@ impl WidgetFactory {
                 v.on_destroy().await;
             }
         }
+    }
+
+    /// 仅从全局注册表移除某视图的 Widget 树，**不触发其模型的 `on_destroy`**。
+    ///
+    /// 专用于清理「启动路径孤儿视图」：`load_ui` 的 `register_view_from_box` 会先建一棵完整
+    /// Widget 树以运行 `on_create`、初始化模型字段，但窗口实际渲染的是 `resumed` 中另建的视图
+    /// （共享同一 `view_ref` 模型、独立成树）。这棵首轮树并非任何窗口绑定的视图，若滞留注册表，
+    /// 会污染 `update_all_canvases` / `read_canvas_by_id` 等**按 id 遍历全部视图**的画布查找 API——
+    /// HashMap 随机迭代序下，resize 重绘契约可能读到孤儿那棵从未随窗口 resize 的旧尺寸画布而漏判
+    /// 重绘，导致窗口最大化后其 Canvas 被 `build_widgets_for_view_sync` 清空 shapes 后无人补画、持续空白。
+    ///
+    /// 与 [`unregister_view`] 的区别：本方法**绝不调用 `on_destroy`**。因孤儿视图与窗口视图共享同一个
+    /// 模型 `Arc`，若走 `unregister_view` 会在仍存活的窗口模型上误触发销毁钩子。此处只丢弃孤儿的组件树
+    /// （其 `ViewInfo` 随 `unregister` 返回后 drop，模型 `Arc` 仍由窗口视图持有而不被释放）。
+    pub fn remove_orphan_view(view_id: ViewId) {
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        registry.unregister(view_id);
     }
 
     pub fn check_ui_is_window_root(ui_name: &str) -> bool {
@@ -2052,12 +2058,6 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
-            } else if component.tag == "StackedWidget" || component.tag == "QStackedWidget" || component.tag == "StackedLayout" {
-                // StackedWidget 复用 TabControl，其每个子节点作为一个页面由内部延迟创建，
-                // 不走主递归（避免重复创建），但仍需注册内部子组件的绑定与回调
-                if !component.children.is_empty() {
-                    Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
-                }
             } else if component.tag == "Badge" {
                 // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
                 if !component.children.is_empty() {
@@ -2126,56 +2126,6 @@ impl WidgetFactory {
     /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
     /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
     /// callback_handlers，否则 ScrollView 冒泡的事件在 trigger_event_with_callback 中查不到 handler。
-    /// 递归注册 StackedWidget 各页面内部子组件的绑定信息
-    /// StackedWidget 复用 TabControl，页面内容组件由内部延迟创建（CachedWidget），
-    /// 不进 WidgetRegistry；但它们的 data/options/{{}} 绑定与 @event 回调仍需以
-    /// component.id 注册，以便数据同步与事件查找到目标（与 ScrollView 内部同模式）。
-    fn register_stacked_inner_bindings(
-        components: &[Component],
-        bindings: &mut HashMap<String, u64>,
-        reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut Vec<(String, u64)>,
-        callback_handlers: &mut HashMap<(u64, EventType), String>,
-        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-    ) {
-        for component in components {
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
-                continue;
-            }
-
-            for (attr_name, attr_value) in &component.attributes {
-                if let Some(event_name) = attr_name.strip_prefix('@') {
-                    if event_name != "click" {
-                        if let AttrValue::String(handler) = attr_value {
-                            if event_name == "filter-method" {
-                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
-                            } else if let Some(event_type) = EventType::from_str(event_name) {
-                                callback_handlers.insert((component.id, event_type), handler.clone());
-                            }
-                        }
-                    }
-                }
-                if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
-                        options_bindings.push((field_name.clone(), component.id));
-                    } else {
-                        bindings.insert(field_name.clone(), component.id);
-                        reverse_bindings.insert(component.id, field_name.clone());
-                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
-                    }
-                }
-            }
-
-            if component.tag == "Badge" && !component.children.is_empty() {
-                Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
-            }
-
-            if !component.children.is_empty() {
-                Self::register_stacked_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
-            }
-        }
-    }
-
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -2314,10 +2264,6 @@ impl WidgetFactory {
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染其 content template 子组件，避免双重渲染
                 // （不在此处递归渲染子组件）
-            } else if component.tag == "StackedWidget" || component.tag == "QStackedWidget" || component.tag == "StackedLayout" {
-                // StackedWidget 复用 TabControl，仅渲染当前页；其各页面子组件由内部延迟创建，
-                // 不进主 registry。若在此递归主渲染，页面子组件会因 registry.get 落空而走
-                // render_default 被画成灰色占位块（含标签名文字）覆盖在真实内容之上。
             } else if component.tag == "MenuBar" || component.tag == "ToolBar" {
                 // MenuBar/ToolBar 自渲染其菜单条与下拉 Overlay；其 Menu/MenuItem 子节点
                 // 不进主 registry。若在此递归主渲染，子节点会因 registry.get 落空而走
