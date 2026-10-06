@@ -10,9 +10,9 @@ VLayout {
         height: 220px
         autoplay: true
         interval: 2000
-        CarouselItem { text: "第一张幻灯片" }
-        CarouselItem { text: "第二张幻灯片" }
-        CarouselItem { text: "第三张幻灯片" }
+        CarouselItem { text: "风景 A" image: "assets/image/a.jpg" }
+        CarouselItem { text: "图标 B" image: "assets/image/b.png" }
+        CarouselItem { text: "鹦鹉" image: "assets/image/yingwu.png" }
     }
     Label { text: "提示：左右箭头切换，底部圆点跳转" font-size: 13px color: #909399 width: match_parent height: 24px }
 }

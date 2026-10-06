@@ -768,6 +768,31 @@ impl WidgetRegistry {
         !self.overlay_entries.is_empty()
     }
 
+    /// Overlay 源是否为 Tooltip（悬停穿透）。
+    ///
+    /// Tooltip 气泡由鼠标悬停驱动：不能参与鼠标移动的 Overlay 短路
+    /// （否则气泡存在时基础层收不到移动事件，离开目标区后永远无法注销），
+    /// 也不应拦截基础层点击（气泡对点击穿透，click_fn 恒返回 false）。
+    fn is_tooltip_overlay(&self, source_id: u64) -> bool {
+        match self.resolve_overlay_source(source_id) {
+            Some(w) => match w.lock() {
+                Ok(g) => g
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::tooltip::Tooltip>()
+                    .is_some(),
+                Err(_) => false,
+            },
+            None => false,
+        }
+    }
+
+    /// 是否存在非 Tooltip 的 Overlay（鼠标移动 hover 短路判定用）
+    fn has_blocking_overlay(&self) -> bool {
+        self.overlay_entries
+            .iter()
+            .any(|e| !self.is_tooltip_overlay(e.source_id))
+    }
+
     /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
     fn resolve_overlay_source(&self, source_id: u64) -> Option<WidgetPtr> {
         self.widgets.get(&source_id).cloned()
@@ -1447,6 +1472,11 @@ impl WidgetRegistry {
 
         // 检查点击是否在 overlay bounds 内（即使 click_fn 未命中，也不应传播到基础层）
         let click_in_overlay_bounds = self.overlay_entries.iter().any(|entry| {
+            // Tooltip 气泡对点击穿透：bounds 内不拦截（否则悬停后点击气泡覆盖的
+            // 下方组件会被吞掉）
+            if self.is_tooltip_overlay(entry.source_id) {
+                return false;
+            }
             let (bx, by, bw, bh) = entry.bounds;
             x >= bx && x <= bx + bw && y >= by && y <= by + bh
         });
@@ -2918,6 +2948,11 @@ impl WidgetRegistry {
 
         // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
         let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
+            // Tooltip 气泡对悬停穿透：不短路鼠标移动，基础层继续正常处理 hover
+            // （否则光标离开目标区后气泡永远无法注销）
+            if self.is_tooltip_overlay(entry.source_id) {
+                return false;
+            }
             let (bx, by, bw, bh) = entry.bounds;
             x >= bx && x <= bx + bw && y >= by && y <= by + bh
         });
@@ -3034,8 +3069,9 @@ impl WidgetRegistry {
         }
 
         // 如果有非模态 overlay 存在（如 Select 展开），清除基础层组件的 hover 状态
-        // 避免鼠标在非 overlay 区域移动时给基础层组件设置 hover
-        if self.has_overlay() && !has_modal_overlay {
+        // 避免鼠标在非 overlay 区域移动时给基础层组件设置 hover。
+        // Tooltip 气泡 Overlay 除外：它必须保持悬停穿透，否则气泡永不能注销。
+        if self.has_blocking_overlay() && !has_modal_overlay {
             for (id, widget) in self.widgets.iter() {
                 let mut need_dirty = false;
                 if let Ok(mut w) = widget.lock() {
@@ -3088,6 +3124,10 @@ impl WidgetRegistry {
 
         // 仅遍历"需要处理鼠标事件"的组件（懒缓存），跳过 Image/Divider 等无鼠标逻辑的组件，
         // 将每次鼠标移动的遍历与 downcast 开销从 O(全部widget) 降到 O(可交互widget)。
+        // 收集 ScrollView 内部冒泡的 Overlay 请求（Tooltip 气泡注册/注销等）延迟到循环外
+        // 应用（循环持有 self.widgets 借用，不能直接调 self.register_overlay）。
+        let mut scroll_inner_regs: Vec<(u64, Option<WidgetPtr>, OverlayEntry)> = Vec::new();
+        let mut scroll_inner_unregs: Vec<u64> = Vec::new();
         let mouse_ids = self.mouse_handled_ids();
         for id in &mouse_ids {
             if let Some(widget) = self.widgets.get(id) {
@@ -3315,6 +3355,19 @@ impl WidgetRegistry {
                     if scroll.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
+                    // 采捕内部 Tooltip 气泡等冒泡的 Overlay 注册/注销请求（循环后统一应用）
+                    for req in scroll.take_pending_overlay() {
+                        match req {
+                            crate::component::widget::scrollview::InnerSelectOverlayReq::Register(entry) => {
+                                let sid = entry.source_id;
+                                let inner = scroll.find_widget_by_id(sid);
+                                scroll_inner_regs.push((sid, inner, entry));
+                            }
+                            crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) => {
+                                scroll_inner_unregs.push(sid);
+                            }
+                        }
+                    }
                 }
                 // Badge: 转发鼠标移动到内部子组件（Button/Label hover）
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
@@ -3330,6 +3383,18 @@ impl WidgetRegistry {
                 }
             }
             }
+        }
+        // 应用 ScrollView 内部冒泡的 Overlay 注册/注销请求（Tooltip 气泡等）。
+        // 循环持有 self.widgets 借用，需延迟到这里；与点击路径同构。
+        for (sid, inner, entry) in scroll_inner_regs {
+            if let Some(inner) = inner {
+                self.overlay_inner_sources.insert(sid, inner);
+            }
+            self.register_overlay(entry);
+        }
+        for sid in scroll_inner_unregs {
+            self.overlay_inner_sources.remove(&sid);
+            self.unregister_overlay(sid);
         }
     }
 
@@ -3563,6 +3628,12 @@ impl WidgetRegistry {
 
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly && !input.is_disabled {
+                        // 回车提交：派发 @confirm（event.value=当前文本）。
+                        // 单行输入框不插入换行、文本未改变，故不标脏也不冒泡 @input。
+                        if key == "Enter" {
+                            events.push(Event::new(EventType::Confirm, *id).with_value(input.text.clone()));
+                            continue;
+                        }
                         let handled = match key {
                             "Backspace" => {
                                 input.backspace();
@@ -3653,6 +3724,47 @@ impl WidgetRegistry {
                                     .with_value(value));
                             }
                         }
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    /// 向当前聚焦的文本输入组件（Input/TextArea/RichEditor）派发 `@keydown`，携带按键名 key。
+    /// 仅生成事件供回调（快捷键、Esc 自定义关闭、实时拦截等），**不**改变组件文本状态
+    /// （实际编辑仍由 `handle_key_event`/`handle_char_input` 完成，二者相互独立，一次按键只派发一次）。
+    /// ScrollView 内部聚焦子组件经其 `pending_events` 冒泡（携带内部 template id）。
+    pub fn dispatch_key_down(&mut self, key: &str) -> Vec<Event> {
+        self.dispatch_key_event(EventType::KeyDown, key)
+    }
+
+    /// 向当前聚焦的文本输入组件派发 `@keyup`（松键），语义与 `dispatch_key_down` 对称。
+    pub fn dispatch_key_up(&mut self, key: &str) -> Vec<Event> {
+        self.dispatch_key_event(EventType::KeyUp, key)
+    }
+
+    /// keydown/keyup 共用派发实现：遍历组件树，向聚焦的可输入组件生成一个携带按键名的事件。
+    fn dispatch_key_event(&mut self, ty: EventType, key: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && !input.is_disabled {
+                        events.push(Event::new(ty, *id).with_value(key));
+                    }
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused {
+                        events.push(Event::new(ty, *id).with_value(key));
+                    }
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused {
+                        events.push(Event::new(ty, *id).with_value(key));
+                    }
+                } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    // 转发到 ScrollView 内部聚焦组件，命中后收集其冒泡的事件
+                    if scroll.dispatch_key_event(ty, key) {
+                        events.extend(scroll.take_pending_events());
                     }
                 }
             }
@@ -6497,7 +6609,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                     let content = get_attr_string(child, "content")
                         .or_else(|| get_attr_string(child, "text"))
                         .unwrap_or_default();
-                    carousel.add_item(&content);
+                    // 带 image/src 的项渲染为图片幻灯片，否则为纯文本幻灯片
+                    if let Some(src) = get_attr_string(child, "image")
+                        .or_else(|| get_attr_string(child, "src")) {
+                        carousel.add_image_item(&content, &src);
+                    } else {
+                        carousel.add_item(&content);
+                    }
                 }
             }
 

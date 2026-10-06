@@ -45,6 +45,40 @@ PropertyAnimation {
 }
 ```
 
+### 滚动字幕（Marquee）
+
+把一个带背景的 `Label`（固定宽度）的 `x` 从视口右外动画到左外，配合 `loop: true` + `linear` 缓动即得循环滚动的字幕条。
+当目标处于 `ScrollView`（如示例的 `content_slot`）内部时，属性动画的绝对 `x` 会被**裁剪到视口矩形**
+（`[self.x, self.x + inner_width]`），两端溢出的文字自动不可见，且不会污染相邻区域。
+
+```qml
+Label {
+    id: "marquee_text"
+    text: "欢迎使用 huiyu-gui 属性动画滚动字幕，由 PropertyAnimation 驱动，从右侧进入向左循环滚动，溢出部分自动裁剪。"
+    font-size: 18px
+    color: #ffd54d
+    background-color: #1f2329
+    width: 900px
+    height: 40px
+    v-align: center
+}
+PropertyAnimation {
+    target: "marquee_text"
+    property: "x"
+    # x 为绝对坐标语义：起点取视口右缘外（隐藏进入），终点取 左缘 - 文本宽（完全移出左边）
+    from: 1060
+    to: -680
+    duration: 10000
+    easing: "linear"
+    loop: true
+    auto-start: true
+}
+```
+
+> `from`/`to` 为绝对坐标，需根据目标所在容器（如 `content_slot` 视口 `x[221,1050]`）选取，
+> 使文字能完整从右侧进入、并从左侧完全退出（避免循环回到起点时文字残影）。
+> DSL 数字字面量支持可选前导负号（如 `to: -680`），因此终点可取到负值以让文字完全移出视口左侧。
+
 ## PropertyAnimation Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -82,6 +116,7 @@ PropertyAnimation {
 - `reverse` 为真时以 `to → from` 方向插值。
 - 缓动值别名：`width`/`w`、`height`/`h`、`opacity`/`alpha`；`ease-in-out`/`easeinout` 等两种写法均可。
 - 循环播放到达终点会重置计时继续，因此循环动画**不会**触发 `@finished`。
+- `x`/`y` 为**绝对坐标语义**（非相对偏移）；若目标在 `ScrollView` 内，动画矩形会被横向裁剪到视口 `[self.x, self.x + inner_width]`，移出部分不绘制（适用于滚动字幕）。若目标在顶层且移出容器，可能在相邻组件上残留拖影，位移区间应尽量落在容器内。
 :::
 
 ## 相关组件

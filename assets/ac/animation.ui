@@ -30,6 +30,29 @@ VLayout {
         loop: true
         auto-start: true
     }
+    Label { text: "滚动字幕（PropertyAnimation 驱动 Label.x，由 content_slot 视口裁剪循环滚动）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label {
+        id: "marquee_text"
+        text: "欢迎使用 huiyu-gui 属性动画滚动字幕，由 PropertyAnimation 驱动，从右侧进入向左循环滚动，溢出部分自动裁剪。"
+        font-size: 18px
+        color: #ffd54d
+        background-color: #1f2329
+        width: 900px
+        height: 40px
+        v-align: center
+    }
+    PropertyAnimation {
+        target: "marquee_text"
+        property: "x"
+        # x 为绝对坐标语义。content_slot 视口约 x[221,1050]，起点取右缘外（隐藏进入），
+        # 终点取 left - 文本宽（完全移出左边），由视口裁剪两端溢出，形成循环滚动。
+        from: 1060
+        to: -680
+        duration: 10000
+        easing: "linear"
+        loop: true
+        auto-start: true
+    }
     Label { text: "FrameAnimation 帧动画（每帧驱动计数）" font-size: 15px color: #606266 width: match_parent height: 26px }
     Label { text: {{frame_count}} font-size: 15px color: #606266 width: match_parent height: 26px }
     FrameAnimation {

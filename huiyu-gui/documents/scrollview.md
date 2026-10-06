@@ -60,21 +60,32 @@ ScrollView {
 
 | 操作 | 行为 |
 |------|------|
-| 滚轮 / 拖动滚动条 | 上下滚动内容 |
+| 滚轮 / 拖动滚动条 | 上下滚动内容，偏移变化时派发 `@scroll` |
 | 内容超出视口 | 自动显示右侧外挂滚动条 |
 | 内部交互组件（Button/Select 等） | 命中检测会扣除滚动偏移，坐标自动换算 |
 
 ## ScrollView Events
 
-ScrollView 本身不产生独立交互事件，而是把**内部内容组件**的事件转发出来（对照源码 `WidgetRegistry`）：
+ScrollView 自身产生 `@scroll` 事件，并把**内部内容组件**的事件转发出来（对照源码 `WidgetRegistry` / `ScrollView::set_scroll_offset`）：
 
 | 事件名 | 触发时机 | 回调参数 |
 |--------|----------|----------|
+| @scroll | 滚动偏移**实际变化**时（滚轮、拖滑块、点击轨道、程序滚动均经 `set_scroll_offset(_x)` 发出；内层嵌套 ScrollView 的滚动也会继续上冒） | `event.value` = 新滚动偏移（纵向为 scroll_offset，横向为 scroll_offset_x，同一事件类型不区分轴向） |
 | @click | 点击到内容里带 handler 的组件时 | `event.value` = 被点击子组件的 handler 名 |
-| @input | 键盘输入转发给内容中的输入组件、且内容发生变化时 | 无 value（值需从模型字段读取） |
+| @input | 键盘输入转发给内容中的输入组件、且内容发生变化时 | 无 value（内部输入组件自身的 `@input` 则携带其实时文本，以内部组件 id 派发） |
+
+```qml
+ScrollView {
+    id: "content_slot"
+    width: match_parent
+    height: match_parent
+    @scroll: "on_content_scroll"   # 回调里 event.value 即最新滚动偏移
+    # ... 内容
+}
+```
 
 ::: tip
-内部组件（Button/Input/Select…）通常直接在自己的节点上写 `@click` / `@change` 即可，事件会正常派发；ScrollView 的这两个事件用于在容器层统一处理内容点击的少数场景。
+内部组件（Button/Input/Select…）通常直接在自己的节点上写 `@click` / `@change` 即可，事件会正常派发；ScrollView 的这几个事件用于在容器层统一处理内容点击/滚动的少数场景（如滚动时隐藏悬浮元素、依据偏移做滚动阴影）。
 :::
 
 ::: warning 注意

@@ -117,7 +117,11 @@ enum RawToken {
     False,
     #[token("url")]
     Url,
-    #[regex(r"[0-9]+\.?[0-9]*", parse_number)]
+    // 支持可选前导负号：用于 PropertyAnimation 的 from/to、绝对坐标 x/y 等需要负值的场景。
+    // 安全性：DSL 中的连字符只出现在以字母开头的标识符里（如 font-size、ease-in-out），
+    // logos 按最长匹配整体识别为 Ident，不会走到本规则的 `-`；因此本规则只匹配
+    // 独立出现的负数（如 `to: -680`），不会与既有属性名/颜色冲突。
+    #[regex(r"-?[0-9]+\.?[0-9]*", parse_number)]
     Number(f32),
     #[regex(r"#[0-9a-fA-F]{6}")]
     Color6,
@@ -784,6 +788,22 @@ mod tests {
     fn clicked_pseudo_named_color_is_string() {
         let comps = parse_layout(r#"Tree { :clicked { background-color: gray } }"#);
         assert!(matches!(comps[0].clicked_attributes.get("background-color"), Some(AttrValue::String(s)) if s == "gray"));
+    }
+
+    #[test]
+    fn negative_number_value() {
+        // PropertyAnimation 的 to/from 等需要负数（如绝对坐标完全移出视口左侧）
+        let a = attrs_of(r#"PropertyAnimation { from: 1060; to: -680; duration: 10000 }"#);
+        assert!(matches!(a.get("from"), Some(AttrValue::Number(v, _)) if (*v - 1060.0).abs() < 1e-3));
+        assert!(matches!(a.get("to"), Some(AttrValue::Number(v, _)) if (*v + 680.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn hyphenated_ident_not_split_by_negative_support() {
+        // 含连字符的属性名应整体识别为 Ident，不被负数规则拆断
+        let a = attrs_of(r#"Button { border-left-width: 1; font-size: 12px }"#);
+        assert!(matches!(a.get("border-left-width"), Some(AttrValue::Number(1.0, _))));
+        assert!(matches!(a.get("font-size"), Some(AttrValue::Number(12.0, _))));
     }
 
     #[test]
