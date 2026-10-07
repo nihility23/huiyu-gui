@@ -8,6 +8,9 @@ VLayout {
     height: match_parent
     background-color: #f0f2f5
     space: 0
+    # 应用内全局快捷键（与焦点无关）：无论焦点在哪个组件（甚至无输入框聚焦），
+    # 只要窗口在前台收到按键都会进入 on_global_key（event.value=组合编码）。
+    @globalkeydown: "on_global_key"
 
     # ===== 顶部标题栏 =====
     HLayout {
@@ -124,6 +127,22 @@ VLayout {
         visible: false
         @confirm: "on_popup_confirm"
         @close: "on_popup_close"
+    }
+
+    # ===== 上下文菜单（命名 Popup，含菜单项；由「右键菜单」页 @contextmenu 在光标处弹出）=====
+    Popup {
+        name: "ctx_menu"
+        x: 0
+        y: 0
+        width: 150
+        height: 32
+        shadow: true
+        visible: false
+        MenuItem { label: "复制" }
+        MenuItem { label: "粘贴" }
+        MenuItem { label: "剪切" }
+        MenuItem { label: "删除" }
+        @select: "on_ctx_menu_select"
     }
     Dialog {
         x: 360

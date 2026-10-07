@@ -203,6 +203,25 @@ impl ViewRegistry {
         let ui_name = view_info.get_ui_name().to_string();
         self.ui_name_map.insert(ui_name, id);
         self.views.insert(id, view_info);
+
+        // 为新视图回注已存在的编程式全局快捷键：`register_global_shortcut` 仅覆盖当时已存在的视图，
+        // 之后新建/ navigate 出来的视图若不在此回注，其内部编程式快捷键将不生效。
+        // 锁序为 VIEW(调用方持写锁) -> GLOBAL(read) -> widget，与既有路径一致，无锁序反转；
+        // 且新视图的 widget_registry 刚创建、无并发持有者，锁竞争可忽略。
+        let shortcuts: Vec<(u64, String, String)> = GLOBAL_SHORTCUTS.read().unwrap().iter().cloned().collect();
+        if !shortcuts.is_empty() {
+            if let Some(vi) = self.views.get_mut(&id) {
+                for (synth_id, combo, handler) in &shortcuts {
+                    vi.callback_handlers
+                        .insert((*synth_id, EventType::GlobalKeyDown), handler.clone());
+                    let wr = vi.widget_registry.clone();
+                    if let Ok(mut reg) = wr.lock() {
+                        reg.add_global_shortcut(combo, *synth_id);
+                    }
+                }
+            }
+        }
+
         id
     }
 
@@ -289,6 +308,15 @@ static VIEW_REGISTRY: Lazy<Arc<RwLock<ViewRegistry>>> = Lazy::new(|| {
     Arc::new(RwLock::new(ViewRegistry::new()))
 });
 
+/// 全局快捷键合成 widget id 分配器：从一个极高基数递减，与真实组件 layout.id（低位递增）不重叠。
+static GLOBAL_SHORTCUT_ID_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x0000_FFFF_FFFF_FFFF);
+
+/// 编程式全局快捷键的进程级持久登记表：`Vec<(合成 widget id, 组合编码, 处理函数名)>`。
+/// 各视图整体重建（resize/热重载）会 `callback_handlers.clear()` 抹掉合成 id 的回调路由，
+/// 据此表在重建后回注，使 `register_global_shortcut` 注册的快捷键不随重建丢失。
+static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, String, String)>>> = Lazy::new(|| RwLock::new(Vec::new()));
+
 type ViewFactory = fn() -> Box<dyn View>;
 
 static VIEW_FACTORY_REGISTRY: Lazy<RwLock<HashMap<String, ViewFactory>>> = Lazy::new(|| {
@@ -358,6 +386,66 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(popup_id) = reg.find_popup_id() {
                 reg.show_popup(popup_id);
+            }
+        }
+    }
+
+    /// 在指定窗口坐标弹出命名上下文菜单（名为 `name` 且已声明 MenuItem 子节点的 Popup）。
+    /// 供 `@contextmenu` 回调解析出右键坐标后调用，在光标处弹出一个可点击菜单。
+    /// 返回是否命中并弹出。
+    pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        for (_view_id, view_info) in &registry.views {
+            let widget_registry = view_info.widget_registry.clone();
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.find_popup_id_by_name(name).is_some() {
+                return reg.show_popup_menu_at(name, x, y);
+            }
+        }
+        false
+    }
+
+    /// 编程式注册一条**应用内全局快捷键**：当 `combo` 精确命中时调用当前视图的
+    /// `#[callback]` 方法 `handler`（与 DSL `@globalkeydown` 同构，事件 value=组合编码）。
+    ///
+    /// 实现：分配一个高位合成 widget id（不与真实组件 id 冲突），将
+    /// `(合成 id, GlobalKeyDown) -> handler` 登记到各视图的 `callback_handlers`，并把
+    /// `(combo, 合成 id)` 存入各视图 `WidgetRegistry::global_shortcuts`。键盘事件只会在
+    /// 前台窗口的视图注册表上派发，因此仅活动视图会命中。
+    ///
+    /// `combo` 需使用与 `@keydown` 一致的组合编码：前缀固定 `Ctrl+Shift+Alt+`，
+    /// 字母小写，如 `"Ctrl+s"`、`"Ctrl+Shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`。
+    pub fn register_global_shortcut(combo: &str, handler: &str) {
+        // 合成 id 从一个极高的高位区间递减，避开真实 layout.id（由低位递增）。
+        let synth_id = GLOBAL_SHORTCUT_ID_COUNTER.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+
+        // 持久登记：按 combo 去重后追加 (合成 id, 组合编码, 处理函数名)，供整体重建后回注。
+        {
+            let mut gs = GLOBAL_SHORTCUTS.write().unwrap();
+            gs.retain(|(_, c, _)| c != combo);
+            gs.push((synth_id, combo.to_string(), handler.to_string()));
+        }
+
+        // 分阶段加锁，杜绝「持有 VIEW_REGISTRY 锁的同时再去锁 widget_registry」的跨注册表嵌套锁：
+        // 该嵌套会与其他「先锁 widget 再锁 VIEW」的路径形成潜在锁序反转，埋下死锁隐患。
+        // 阶段1：读锁仅快照各视图 widget_registry 的 Arc 后立刻释放，锁窗口内不做任何二次加锁。
+        let widget_registries: Vec<Arc<Mutex<WidgetRegistry>>> = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            registry.views.values().map(|v| v.widget_registry.clone()).collect()
+        };
+        // 阶段2：完全不持 VIEW_REGISTRY 锁，逐个仅锁 widget_registry 登记「组合 -> 合成 id」。
+        for wr in &widget_registries {
+            if let Ok(mut reg) = wr.lock() {
+                reg.add_global_shortcut(combo, synth_id);
+            }
+        }
+        // 阶段3：写锁仅登记 callback_handlers，锁窗口内不再触碰 widget_registry。
+        {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            for view_info in registry.views.values_mut() {
+                view_info
+                    .callback_handlers
+                    .insert((synth_id, EventType::GlobalKeyDown), handler.to_string());
             }
         }
     }
@@ -932,8 +1020,19 @@ impl WidgetFactory {
                             tracing::debug!("SYNC: cached {} List items for widget={}", count, widget_id);
                         }
                     } else {
-                        // List 失败：尝试 Tree（从 Vec 数据转换）
+                        // List 失败：先尝试 Cascader（目标 widget 是 Cascader 才成功，数据按 children 字段递归展开）
                         let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                        let cascader_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                            .map(|item| item.clone_any())
+                            .collect();
+                        {
+                            let mut reg_c = widget_registry.lock().unwrap();
+                            if reg_c.set_cascader_data(*widget_id, cascader_items) {
+                                tracing::debug!("SYNC: field='{}' cascader data ({} roots) synced for widget={}", field_name, item_count, widget_id);
+                                continue;
+                            }
+                        }
+                        // Cascader 失败：尝试 Tree（从 Vec 数据转换）
                         let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
                             .map(|item| item.clone_any())
                             .collect();
@@ -1183,15 +1282,23 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     let items_for_list = v.get_field_as_any_vec(field_name).unwrap_or_default();
                     if !reg.set_list_data_any(*widget_id, items_for_list) {
-                        // List 失败，尝试 Tree（从 Vec 数据转换）
-                        let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
-                        let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
+                        // List 失败：先尝试 Cascader（目标 widget 是 Cascader 才成功，数据按 children 字段递归展开）
+                        let cascader_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                            .unwrap_or_default()
                             .into_iter()
                             .map(|item| item.clone_any())
                             .collect();
-                        drop(reg);
-                        let mut reg2 = widget_registry.lock().unwrap();
-                        reg2.set_tree_data_any(*widget_id, tree_items);
+                        if !reg.set_cascader_data(*widget_id, cascader_items) {
+                            // Cascader 也失败，尝试 Tree（从 Vec 数据转换）
+                            let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                            let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
+                                .into_iter()
+                                .map(|item| item.clone_any())
+                                .collect();
+                            drop(reg);
+                            let mut reg2 = widget_registry.lock().unwrap();
+                            reg2.set_tree_data_any(*widget_id, tree_items);
+                        }
                     }
                     tracing::debug!("Synced data for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
                 } else if let Some(tree_items) = v.get_field_as_tree_items(field_name) {
@@ -1246,6 +1353,15 @@ impl WidgetFactory {
     }
 
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
+        // 先在任何锁之前快照编程式全局快捷键，避免回注时与 VIEW/widget 锁形成嵌套。
+        // 下面 callback_handlers.clear() 会抹掉合成 id 的回调路由，需在重建后据此回注。
+        let programmatic_shortcuts: Vec<(u64, String)> = GLOBAL_SHORTCUTS
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(id, _, h)| (*id, h.clone()))
+            .collect();
+
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = view_registry.get_mut(view_id) {
             view_info.layout_results = layout_results.to_vec();
@@ -1267,6 +1383,8 @@ impl WidgetFactory {
             let stacked_selections = widget_registry.get_all_stacked_selections();
             // Tree 展开/选中态同样需在重建前抓出：clear() 后新 Tree 实例默认全折叠、无选中
             let tree_states = widget_registry.get_all_tree_states();
+            // Cascader 级联数据与选中路径同样需在重建前抓出：重建后新实例无数据
+            let cascader_data = widget_registry.get_all_cascader_data();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -1280,6 +1398,16 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
             Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi, &bg_map);
             widget_registry.set_reverse_bindings(reverse_bindings);
+
+            // 回注编程式全局快捷键的回调路由：clear() 抹掉了 callback_handlers 里的
+            // 合成 id -> 处理函数名，而 WidgetRegistry::global_shortcuts(组合 -> 合成 id)
+            // 因 clear() 不触碰且同实例复用而仍在；此处仅恢复路由即可让编程式快捷键在
+            // resize/热重载整树重建后继续生效。
+            for (synth_id, handler) in &programmatic_shortcuts {
+                view_info
+                    .callback_handlers
+                    .insert((*synth_id, EventType::GlobalKeyDown), handler.clone());
+            }
             
             for (widget_id, selected_index) in select_states {
                 if widget_registry.set_select_selected_index(widget_id, selected_index) {
@@ -1309,14 +1437,24 @@ impl WidgetFactory {
                             let count = items.len();
                             // 先尝试 List
                             if !widget_registry.set_list_data_any(*widget_id, items) {
-                                // List 失败，尝试 Tree（从 Vec 数据转换）
-                                let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                                // List 失败：先尝试 Cascader（目标 widget 是 Cascader 才成功）
+                                let cascader_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
                                     .unwrap_or_default()
                                     .into_iter()
                                     .map(|item| item.clone_any())
                                     .collect();
-                                widget_registry.set_tree_data_any(*widget_id, tree_items);
-                                tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
+                                if widget_registry.set_cascader_data(*widget_id, cascader_items) {
+                                    tracing::debug!("RE-SYNC: field='{}' got {} Cascader items for widget={}", field_name, count, widget_id);
+                                } else {
+                                    // Cascader 也失败，尝试 Tree（从 Vec 数据转换）
+                                    let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .map(|item| item.clone_any())
+                                        .collect();
+                                    widget_registry.set_tree_data_any(*widget_id, tree_items);
+                                    tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
+                                }
                             } else {
                                 tracing::debug!("RE-SYNC: field='{}' got {} List items for widget={}", field_name, count, widget_id);
                             }
@@ -1348,6 +1486,14 @@ impl WidgetFactory {
                             }
                         }
                     }
+                }
+            }
+
+            // 2.5 恢复 Cascader 级联数据与确认选中路径（view_ref 重读失败时的兜底；
+            //     重读成功时 set_cascader_data 只覆盖 nodes 不清 confirmed，重复回注幂等）
+            for (widget_id, nodes, confirmed) in cascader_data {
+                if widget_registry.set_cascader_nodes(widget_id, nodes, confirmed) {
+                    tracing::debug!("Restored cascader data for widget id={}", widget_id);
                 }
             }
 
@@ -2092,6 +2238,13 @@ impl WidgetFactory {
                         if let AttrValue::String(handler) = attr_value {
                             callback_handlers.insert((layout.id, event_type), handler.clone());
                             tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, layout.id, handler);
+                            // 全局快捷键（应用内）：额外登记到注册表，使 dispatch_global_key
+                            // 能在「无组件聚焦」时向该 id 派发事件（普通 @keydown 仅走聚焦输入框）。
+                            match event_type {
+                                EventType::GlobalKeyDown => registry.mark_global_keydown(layout.id),
+                                EventType::GlobalKeyUp => registry.mark_global_keyup(layout.id),
+                                _ => {}
+                            }
                         }
                     }
                 }

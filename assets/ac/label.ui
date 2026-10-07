@@ -9,4 +9,7 @@ VLayout {
     Label { text: "大号加粗标签" font-size: 20px font-weight: bold color: #409EFF width: match_parent height: 32px }
     Label { text: "居中 + 背景色" font-size: 15px color: #ffffff background-color: #909399 h-align: center v-align: center width: match_parent height: 40px }
     Label { text: "右对齐标签" font-size: 15px color: #f56c6c h-align: right width: match_parent height: 28px }
+    Label { text: "【右键菜单】@contextmenu：任何标签/组件可挂右键回调（与 @click 同语法），事件 value 携带右键坐标 x,y" font-size: 15px color: #606266 width: match_parent height: 28px }
+    Label { text: "右键我试试 →" font-size: 15px color: #409EFF background-color: #ecf5ff h-align: center v-align: center width: 200px height: 40px @contextmenu: "on_label_ctxmenu" }
+    Label { text: {{ctx_status}} font-size: 14px color: #909399 width: match_parent height: 26px }
 }

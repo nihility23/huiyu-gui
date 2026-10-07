@@ -92,6 +92,35 @@ impl std::str::FromStr for AcTreeData {
     }
 }
 
+/// 「级联选择」页的 Cascader 演示数据（children 属性递归级联，与 AcTreeData 同构）
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+pub struct AcCascadeData {
+    #[key]
+    pub id: u64,
+    pub name: String,
+    pub children: Vec<AcCascadeData>,
+}
+impl AcCascadeData {
+    pub fn new(id: u64, name: &str) -> AcCascadeData {
+        AcCascadeData { id, name: name.to_string(), children: Vec::new() }
+    }
+    pub fn with_children(mut self, children: Vec<AcCascadeData>) -> AcCascadeData {
+        self.children = children;
+        self
+    }
+}
+impl std::fmt::Display for AcCascadeData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AcCascadeData(id={}, name={})", self.id, self.name)
+    }
+}
+impl std::str::FromStr for AcCascadeData {
+    type Err = std::convert::Infallible;
+    fn from_str(_s: &str) -> Result<Self, Self::Err> {
+        Ok(AcCascadeData::default())
+    }
+}
+
 /// 「表格」页的 Table 演示数据（列 field 对应结构体字段名）
 #[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
 pub struct AcTableData {
@@ -106,8 +135,8 @@ impl AcTableData {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 35 页）
-const PAGES: [&str; 35] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 38 页）
+const PAGES: [&str; 40] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -143,6 +172,11 @@ const PAGES: [&str; 35] = [
     "ac/dialog_api",
     "ac/surface",
     "ac/mask",
+    "ac/pagination",
+    "ac/color_picker",
+    "ac/cascader",
+    "ac/context_menu",
+    "ac/keyboard",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -168,6 +202,8 @@ pub struct AllComponents {
     pub tree_data: AcTreeData,
     /// Table 演示数据
     pub table_data: Vec<AcTableData>,
+    /// Cascader 级联演示数据（children 递归）
+    pub cascade_data: Vec<AcCascadeData>,
     /// Badge 徽标计数（`{{badge_count}}` 绑定）
     pub badge_count: String,
     /// 切到「画布」页后置位；片段重建、Canvas 就绪并完成绘制后复位
@@ -191,6 +227,21 @@ pub struct AllComponents {
     pub file_status: String,
     /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{menu_toolbar_status}}` 绑定）
     pub menu_toolbar_status: String,
+    /// Label 页 @contextmenu 右键触发状态（`{{ctx_status}}` 绑定）
+    pub ctx_status: String,
+    /// 右键菜单页状态文本（`{{ctx_menu_status}}` 绑定）：弹菜单/选中项/多组件右键回显
+    pub ctx_menu_status: String,
+    /// Input 页 @keydown 按键状态（`{{key_status}}` 绑定，组合键显示 Ctrl+/Shift+/Alt+ 前缀）
+    pub key_status: String,
+    /// 键盘事件页：@keydown 最近一次按下键（`{{kb_down_status}}` 绑定）
+    pub kb_down_status: String,
+    /// 键盘事件页：@keyup 最近一次松开键（`{{kb_up_status}}` 绑定，与 keydown 同编码对比）
+    pub kb_up_status: String,
+    /// 键盘事件页：组合键命中判定（`{{kb_hint}}` 绑定）
+    pub kb_hint: String,
+    /// 全局快捷键页：最近一次命中的应用内全局快捷键（`{{global_key_status}}` 绑定）。
+    /// 无论焦点在哪个组件（甚至无输入框聚焦）都会更新，体现“全局”与聚焦无关。
+    pub global_key_status: String,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -236,6 +287,11 @@ impl AllComponents {
             "专用对话框 Dialogs",
             "曲面 Surface",
             "遮罩 Mask",
+            "分页 Pagination",
+            "颜色选择 ColorPicker",
+            "级联选择 Cascader",
+            "右键菜单 ContextMenu",
+            "键盘事件 Keyboard",
         ] {
             self.categories.push(ComponentItem::new(title));
         }
@@ -272,6 +328,59 @@ impl AllComponents {
                 AcTreeData::new(3, "子节点 B"),
             ]);
 
+        // Cascader 演示数据：省 → 市 → 区 三级级联（北京/上海为两级分支，演示不同深度）
+        self.cascade_data = vec![
+            AcCascadeData::new(1, "浙江")
+                .with_children(vec![
+                    AcCascadeData::new(11, "杭州")
+                        .with_children(vec![
+                            AcCascadeData::new(111, "西湖区"),
+                            AcCascadeData::new(112, "拱墅区"),
+                            AcCascadeData::new(113, "余杭区"),
+                            AcCascadeData::new(114, "临平区"),
+                            AcCascadeData::new(115, "滨江区"),
+                        ]),
+                    AcCascadeData::new(12, "宁波")
+                        .with_children(vec![
+                            AcCascadeData::new(121, "鄞州区"),
+                            AcCascadeData::new(122, "镇海区"),
+                        ]),
+                ]),
+            AcCascadeData::new(2, "江苏")
+                .with_children(vec![
+                    AcCascadeData::new(21, "南京")
+                        .with_children(vec![
+                            AcCascadeData::new(211, "玄武区"),
+                            AcCascadeData::new(212, "秦淮区"),
+                        ]),
+                    AcCascadeData::new(22, "苏州")
+                        .with_children(vec![
+                            AcCascadeData::new(221, "金鸡湖"),
+                            AcCascadeData::new(222, "姑苏区"),
+                        ]),
+                ]),
+            AcCascadeData::new(3, "安徽")
+                .with_children(vec![
+                    AcCascadeData::new(31, "合肥")
+                        .with_children(vec![
+                            AcCascadeData::new(311, "蜀山区"),
+                            AcCascadeData::new(312, "包河区"),
+                        ]),
+                    AcCascadeData::new(32, "芜湖")
+                        .with_children(vec![AcCascadeData::new(321, "镜湖区")]),
+                ]),
+            AcCascadeData::new(4, "北京")
+                .with_children(vec![
+                    AcCascadeData::new(41, "朝阳区"),
+                    AcCascadeData::new(42, "海淀区"),
+                ]),
+            AcCascadeData::new(5, "上海")
+                .with_children(vec![
+                    AcCascadeData::new(51, "浦东新区"),
+                    AcCascadeData::new(52, "黄浦区"),
+                ]),
+        ];
+
         // Table 演示数据（行0-1 同城、行3-4 同城/同状态，用于演示合并列效果）
         self.table_data.push(AcTableData::new("张三", 28, "北京", "在职"));
         self.table_data.push(AcTableData::new("李四", 35, "北京", "在职"));
@@ -294,6 +403,17 @@ impl AllComponents {
         self.frame_count = 0;
         self.file_status = "尚未选择文件".to_string();
         self.menu_toolbar_status = "未触发".to_string();
+        self.ctx_status = "尚未触发右键（在「标签 Label」页右键蓝色标签体验 @contextmenu）".to_string();
+        self.ctx_menu_status = "尚未触发（在上方蓝色区域右键弹出菜单）".to_string();
+        self.key_status = "未在输入框中按键".to_string();
+        self.kb_down_status = "（等待按下）".to_string();
+        self.kb_up_status = "（等待松开）".to_string();
+        self.kb_hint = "聚焦输入框后按组合键".to_string();
+        self.global_key_status = "（尚未触发全局快捷键）".to_string();
+
+        // 编程式注册一条应用内全局快捷键：无论焦点在哪，按下 Ctrl+Alt+g 都会调用
+        // 本视图的 on_global_prog 回调（与 DSL @globalkeydown 同效，无需在任何组件上声明事件）。
+        WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
     }
 
     /// 每次脏渲染收尾：兼顾两条重绘触发路径。
@@ -389,19 +509,121 @@ impl AllComponents {
         debug!("[AllComponents] Input @confirm -> 回车提交: {:?}", text);
     }
 
-    /// Input 聚焦时任意按键按下 → `@keydown`（event.value=按键名，如 "a"/"Enter"/"ArrowUp"）。
-    /// 与文本是否改变无关，一次按键只触发一次（适合快捷键/实时拦截）。
+    /// Input 聚焦时任意按键按下 → `@keydown`（event.value=按键名，含组合键前缀：
+    /// 无修饰键为纯键名如 "a"/"Enter"；带修饰键编码为 "Ctrl+c"/"Shift+ArrowLeft"/"Ctrl+Alt+Delete"
+    /// 形式，前缀顺序固定 Ctrl+Shift+Alt+，字母归一为小写）。可据此实现快捷键判定。
     #[callback]
     async fn on_input_keydown(&mut self, event: &Event) {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
         debug!("[AllComponents] Input @keydown -> key={:?}", k);
+        // 快捷键判定实例：直接对组合键名做字符串匹配（前缀顺序固定 Ctrl+Shift+Alt+）
+        match k {
+            "Ctrl+Enter" => {
+                self.key_status = "快捷键 Ctrl+Enter → 提交".to_string();
+                Application::notification("快捷键", "Ctrl+Enter 提交", 
+                    huiyu_gui_core::component::widget::common::MessageType::Success, 2000);
+            }
+            "Ctrl+Shift+d" => {
+                self.key_status = "三段组合键 Ctrl+Shift+D 触发".to_string();
+                Application::notification("快捷键", "Ctrl+Shift+D 三段组合键生效", 
+                    huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+            }
+            "F2" => {
+                self.key_status = "功能键快捷键 F2 触发".to_string();
+                Application::notification("快捷键", "F2 重命名快捷键", 
+                    huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
+            }
+            "Escape" => {
+                self.key_status = "Escape 已捕获（可在此做关闭/取消逻辑）".to_string();
+            }
+            // 其余组合键（Ctrl+c/Shift+ArrowLeft 等）高亮回显，普通键仅显示键名
+            _ => {
+                let is_combo = k.starts_with("Ctrl+") || k.starts_with("Shift+") || k.starts_with("Alt+");
+                self.key_status = if is_combo {
+                    format!("组合键触发: {k}")
+                } else {
+                    format!("最近按键: {k}")
+                };
+            }
+        }
     }
 
-    /// Input 聚焦时松键 → `@keyup`（event.value=按键名）。
+    /// Input 聚焦时松键 → `@keyup`（event.value=按键名，与 @keydown 同构的组合编码）。
     #[callback]
     async fn on_input_keyup(&mut self, event: &Event) {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
         debug!("[AllComponents] Input @keyup -> key={:?}", k);
+    }
+
+    // ===== 键盘事件页（组合键 / 快捷键） =====
+    /// 聚焦输入框按键 → `@keydown`：回显组合编码并对常见快捷键做命中判定。
+    /// event.value 编码为 Ctrl+Shift+Alt+键名（前缀顺序固定、字母归一小写）。
+    #[callback]
+    async fn on_kb_keydown(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        debug!("[AllComponents] Keyboard @keydown -> key={:?}", k);
+        self.kb_down_status = k.clone();
+        self.kb_hint = match k.as_str() {
+            "Ctrl+s" => "命中 Ctrl+S（保存）".to_string(),
+            "Ctrl+Enter" => "命中 Ctrl+Enter（提交）".to_string(),
+            "Ctrl+Shift+d" => "命中 Ctrl+Shift+D（三段组合键）".to_string(),
+            "Alt+F4" => "命中 Alt+F4（关闭窗口）".to_string(),
+            "Escape" => "命中 Escape（可在此做关闭/取消）".to_string(),
+            "Ctrl+ArrowLeft" | "Ctrl+ArrowRight" | "Ctrl+ArrowUp" | "Ctrl+ArrowDown"
+            | "Shift+ArrowLeft" | "Shift+ArrowRight" | "Shift+ArrowUp" | "Shift+ArrowDown"
+            | "Ctrl+Home" | "Ctrl+End" | "Shift+Home" | "Shift+End" => {
+                format!("命中编辑类组合键 {k}（方向/边界 + 修饰键）")
+            }
+            _ => {
+                if k.starts_with("Ctrl+") || k.starts_with("Shift+") || k.starts_with("Alt+") {
+                    format!("组合键 {k}（未绑定动作）")
+                } else {
+                    format!("普通键 {k}")
+                }
+            }
+        };
+    }
+
+    /// 聚焦输入框松键 → `@keyup`：与 @keydown 同编码，用于松键对比/松键确认逻辑。
+    #[callback]
+    async fn on_kb_keyup(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        debug!("[AllComponents] Keyboard @keyup -> key={:?}", k);
+        self.kb_up_status = k;
+    }
+
+    // ===== 应用内全局快捷键（与焦点无关） =====
+    /// DSL 方式：声明在 shell 根容器上的 `@globalkeydown`，无论焦点在哪个组件（甚至
+    /// 无输入框聚焦），只要窗口在前台收到按键都会进入本回调（event.value=组合编码）。
+    /// 只对关心的组合键做处理，其余直接忽略，避免打字时频繁命中。
+    #[callback]
+    async fn on_global_key(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        match k.as_str() {
+            "Ctrl+Shift+g" => {
+                self.global_key_status = "命中全局快捷键 Ctrl+Shift+G（DSL @globalkeydown）".to_string();
+                Application::notification("全局快捷键", "Ctrl+Shift+G · 与焦点无关（DSL）",
+                    huiyu_gui_core::component::widget::common::MessageType::Success, 2200);
+            }
+            "Ctrl+Shift+p" => {
+                self.global_key_status = "命中全局快捷键 Ctrl+Shift+P（DSL @globalkeydown）".to_string();
+                Application::notification("全局快捷键", "Ctrl+Shift+P · 面板（DSL）",
+                    huiyu_gui_core::component::widget::common::MessageType::Info, 2200);
+            }
+            // 其余按键：全局回调不处理（仅由具体输入框的 @keydown 响应）
+            _ => {}
+        }
+    }
+
+    /// 编程式方式：on_create 里经 WidgetFactory::register_global_shortcut("Ctrl+Alt+g", ...) 注册，
+    /// 命中时框架直接回调本方法（event.value=组合编码），无需在 .ui 上声明任何事件。
+    #[callback]
+    async fn on_global_prog(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        debug!("[AllComponents] global shortcut (programmatic) -> key={:?}", k);
+        self.global_key_status = "命中全局快捷键 Ctrl+Alt+G（编程式 register_global_shortcut）".to_string();
+        Application::notification("全局快捷键", "Ctrl+Alt+G · 与焦点无关（编程式 API）",
+            huiyu_gui_core::component::widget::common::MessageType::Warning, 2200);
     }
 
     #[callback]
@@ -464,6 +686,61 @@ impl AllComponents {
     async fn on_tool_undo(&mut self) { self.menu_toolbar_status = "ToolBar: 撤销".to_string(); }
     #[callback]
     async fn on_tool_redo(&mut self) { self.menu_toolbar_status = "ToolBar: 重做".to_string(); }
+
+    // ===== 右键菜单 =====
+    /// Label 页右键演示：@contextmenu 派发（value="x,y" 窗口坐标），
+    /// 写入状态文本并弹通知；真实场景可据坐标弹出菜单（show_popup 等）
+    #[callback]
+    async fn on_label_ctxmenu(&mut self, event: &Event) {
+        let pos = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        self.ctx_status = format!("已触发 @contextmenu，右键坐标 ({})", pos);
+        Application::notification("右键菜单", &format!("右键位置: {}", pos),
+            huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+    }
+
+    /// 右键菜单页：在光标处弹出真实上下文菜单（命名 Popup "ctx_menu"）。
+    /// 从 @contextmenu 事件 value "x,y" 解析窗口坐标，交 WidgetFactory 定位弹出。
+    #[callback]
+    async fn on_ctx_show_menu(&mut self, event: &Event) {
+        let (x, y) = event.value.as_ref().and_then(|v| v.as_str())
+            .map(|s| {
+                let mut it = s.split(',');
+                let px = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                let py = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                (px, py)
+            })
+            .unwrap_or((0.0, 0.0));
+        let ok = WidgetFactory::show_context_menu("ctx_menu", x, y);
+        self.ctx_menu_status = if ok {
+            format!("已在 ({:.0}, {:.0}) 弹出上下文菜单——请点菜单项", x, y)
+        } else {
+            "弹出失败：未找到名为 ctx_menu 的 Popup".to_string()
+        };
+    }
+
+    /// 上下文菜单项被点击：@select 携带 value=标签、item_index=序号
+    #[callback]
+    async fn on_ctx_menu_select(&mut self, event: &Event) {
+        let label = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
+        self.ctx_menu_status = format!("已选择菜单项：{}（索引 {}）", label, idx);
+    }
+
+    /// 多组件右键回调演示（标签/按钮/图片）：仅回显坐标 + 通知
+    #[callback]
+    async fn on_ctx_simple(&mut self, event: &Event) {
+        let (x, y) = event.value.as_ref().and_then(|v| v.as_str())
+            .map(|s| {
+                let mut it = s.split(',');
+                let px = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                let py = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                (px, py)
+            })
+            .unwrap_or((0.0, 0.0));
+        self.ctx_menu_status = format!("右键命中，坐标 ({:.0}, {:.0})", x, y);
+        Application::notification("右键回调", &format!("@contextmenu ({:.0},{:.0})", x, y),
+            huiyu_gui_core::component::widget::common::MessageType::Info, 1500);
+    }
 
     // ===== 通知 =====
     #[callback]
@@ -1047,6 +1324,36 @@ pub struct AcMask;
 #[huiyu_gui_macros::view_impl]
 impl AcMask {}
 
+/// 片段：分页 Pagination
+#[view("ac/pagination.ui")]
+pub struct AcPagination;
+#[huiyu_gui_macros::view_impl]
+impl AcPagination {}
+
+/// 片段：颜色选择 ColorPicker
+#[view("ac/color_picker.ui")]
+pub struct AcColorPicker;
+#[huiyu_gui_macros::view_impl]
+impl AcColorPicker {}
+
+/// 片段：级联选择 Cascader
+#[view("ac/cascader.ui")]
+pub struct AcCascader;
+#[huiyu_gui_macros::view_impl]
+impl AcCascader {}
+
+/// 片段：右键菜单 ContextMenu
+#[view("ac/context_menu.ui")]
+pub struct AcContextMenu;
+#[huiyu_gui_macros::view_impl]
+impl AcContextMenu {}
+
+/// 片段：键盘事件 Keyboard（组合键 / 快捷键）
+#[view("ac/keyboard.ui")]
+pub struct AcKeyboard;
+#[huiyu_gui_macros::view_impl]
+impl AcKeyboard {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -1062,7 +1369,9 @@ mod tests {
             "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
             "ac/carousel", "ac/form", "ac/nested_scrollview", "ac/media", "ac/animation",
             "ac/nav_api", "ac/menu_toolbar_api", "ac/data_api", "ac/dialog_api",
-            "ac/surface", "ac/mask",
+            "ac/surface", "ac/mask", "ac/pagination", "ac/color_picker", "ac/cascader",
+            "ac/context_menu",
+            "ac/keyboard",
         ];
         for name in names {
             assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);

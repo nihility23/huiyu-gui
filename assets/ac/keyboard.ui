@@ -1,0 +1,28 @@
+// 片段：键盘事件 Keyboard（组合键 / 快捷键示例）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "Keyboard 键盘事件 · 组合键" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "聚焦输入框后按键：@keydown 在按下时触发，@keyup 在松开时触发。组合键统一编码为 Ctrl+Shift+Alt+键名（前缀顺序固定、字母归一为小写）。" font-size: 14px color: #606266 width: match_parent height: 40px }
+
+    Label { text: "【一】修饰键组合（Ctrl / Shift / Alt）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Input { placeholder: "在此按下 Ctrl+S / Ctrl+Enter / Ctrl+Shift+D / Alt+F4 等" width: 380px height: 40px font-size: 15px @keydown: "on_kb_keydown" @keyup: "on_kb_keyup" }
+
+    Label { text: "【二】方向键 + 修饰键（编辑类快捷键）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Input { placeholder: "在此按下 Ctrl+← / Shift+→ / Ctrl+Home / Shift+End 等" width: 380px height: 40px font-size: 15px @keydown: "on_kb_keydown" @keyup: "on_kb_keyup" }
+
+    Label { text: "【三】keydown 与 keyup 松键对比" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "按下 @keydown：{{kb_down_status}}" font-size: 14px color: #409EFF width: match_parent height: 24px }
+    Label { text: "松开 @keyup：{{kb_up_status}}" font-size: 14px color: #67c23a width: match_parent height: 24px }
+    Label { text: "命中判定：{{kb_hint}}" font-size: 14px color: #E6A23C width: match_parent height: 24px }
+
+    Label { text: "【四】应用内全局快捷键（与焦点无关）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "无需聚焦任何输入框（甚至切到其他分类页），只要窗口在前台，按下以下组合即触发：" font-size: 13px color: #606266 width: match_parent height: 22px }
+    Label { text: "· Ctrl+Shift+G / Ctrl+Shift+P — DSL @globalkeydown（声明在页面根容器）" font-size: 13px color: #409EFF width: match_parent height: 22px }
+    Label { text: "· Ctrl+Alt+G — 编程式 WidgetFactory::register_global_shortcut（无需在任何组件上声明事件）" font-size: 13px color: #67c23a width: match_parent height: 22px }
+    Label { text: "最近全局命中：{{global_key_status}}" font-size: 14px font-weight: bold color: #E6A23C width: match_parent height: 24px }
+
+    Label { text: "说明：同一物理按键先派发 @keydown（按下）后派发 @keyup（松开），二者 value 采用相同的组合键编码；据此可对快捷键做拦截、Esc 关闭、松键确认等逻辑。" font-size: 13px color: #909399 width: match_parent height: 40px }
+}

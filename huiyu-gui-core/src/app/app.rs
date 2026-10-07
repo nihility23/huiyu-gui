@@ -13,7 +13,7 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::event::{Event, InnerEvent, KeyMods, Pos, UiMessage};
+use crate::event::{Event, EventType, InnerEvent, KeyMods, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -68,6 +68,30 @@ fn named_key_to_name(key: &Key) -> Option<&'static str> {
             _ => return None,
         };
         return Some(name);
+    }
+    None
+}
+
+/// 功能键（NamedKey::F1–F24）→ 键号，其余返回 None。供 combo_key_label 拼接 "F2" 类键名
+///（to_text 对功能键返回空，named_key_to_name 仅覆盖编辑键）。
+fn function_key_number(key: &Key) -> Option<u8> {
+    if let Key::Named(named) = key {
+        let n = match named {
+            NamedKey::F1 => 1,
+            NamedKey::F2 => 2,
+            NamedKey::F3 => 3,
+            NamedKey::F4 => 4,
+            NamedKey::F5 => 5,
+            NamedKey::F6 => 6,
+            NamedKey::F7 => 7,
+            NamedKey::F8 => 8,
+            NamedKey::F9 => 9,
+            NamedKey::F10 => 10,
+            NamedKey::F11 => 11,
+            NamedKey::F12 => 12,
+            _ => return None,
+        };
+        return Some(n);
     }
     None
 }
@@ -633,6 +657,12 @@ impl Application {
                         let t1 = std::time::Instant::now();
                         if has_overlay {
                             let registry = widget_registry.lock().unwrap();
+                            // 必须先 flush 基础层再快照背景：render_tree_for_view_sync 只把控件图元缓冲进
+                            // layers，尚未落到 pixmap。若不 flush 就 save_background，快照到的是 clear 后的
+                            // 纯色底（30,30,35 近黑）。之后 overlay hover 走 `has_overlay && overlay_dirty`
+                            // 分支的 restore_background 会把这层黑底盖回画面 → 表现为「弹出菜单/浮层能显示、
+                            // 其下整页变黑」。与 overlay_just_changed / has_overlay 分支保持一致：先 flush 再存。
+                            win.render.flush_shapes();
                             win.render.save_background();
                             registry.render_overlays(win.render.as_mut());
                         }
@@ -1009,10 +1039,34 @@ impl Application {
         WidgetFactory::on_dirty_update(view_id).await;
     }
 
+    /// 组装 @keydown/@keyup 携带的按键名：统一「修饰键前缀 + 基础键」组合编码，
+    /// 前缀顺序 Ctrl+Shift+Alt+（如 "Ctrl+c"、"Shift+ArrowLeft"、"Ctrl+Alt+Delete"）。
+    /// 无修饰键时返回纯键名（功能键固定名/字符本身），与旧行为一致；
+    /// 带修饰键时字符取归一基础键（字母小写，符号原样取 to_text 结果）。
+    /// 仅用于事件通道；组件编辑命令通道（handle_key_event/handle_char_input）仍走原名。
+    fn combo_key_label(key: &Key, mods: KeyMods) -> Option<String> {
+        let mut prefix = String::new();
+        if mods.ctrl { prefix.push_str("Ctrl+"); }
+        if mods.shift { prefix.push_str("Shift+"); }
+        if mods.alt { prefix.push_str("Alt+"); }
+        let base: Option<String> = if let Some(n) = named_key_to_name(key) {
+            Some(n.to_string())
+        } else if let Some(f) = function_key_number(key) {
+            // F1–F12 功能键：与 DOM keydown.key 语义对齐（to_text 对功能键返回空）
+            Some(format!("F{f}"))
+        } else {
+            key.to_text()
+                .and_then(|t| t.chars().find(|c| !c.is_control()))
+                .map(|c| c.to_lowercase().next().unwrap_or(c).to_string())
+        };
+        let base = base?;
+        Some(if prefix.is_empty() { base } else { format!("{prefix}{base}") })
+    }
+
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
         match event {
-            InnerEvent::MousePressedEvent(_, _mouse, pos) => {
+            InnerEvent::MousePressedEvent(_, mouse, pos) => {
                 let mut widget_events: Vec<Event> = Vec::new();
                 {
                     let windows_read = windows.read().await;
@@ -1030,7 +1084,13 @@ impl Application {
                                 let mut registry = widget_registry.lock().unwrap();
                                 {
                                     let mut win = window.lock().unwrap();
-                                    widget_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
+                                    // 右键不进左键交互链（不展开下拉/不聚焦/不按压按钮），
+                                    // 仅对命中组件派发 @contextmenu（value="x,y" 窗口坐标）
+                                    widget_events = if mouse == Mouse::Right {
+                                        registry.handle_context_menu(pos.x, pos.y)
+                                    } else {
+                                        registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
+                                    };
                                 }
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
@@ -1171,17 +1231,14 @@ impl Application {
                         .unwrap_or_default()
                 };
 
-                // @keydown 携带的按键名：功能键用固定名（Enter/ArrowUp…），Ctrl 组合用命令串，
-                // 其余可打印键用字符本身（与 DOM keydown.key 语义对齐）。
-                let key_label: Option<String> = if let Some(n) = named {
-                    Some(n.to_string())
-                } else if let Some(c) = &ctrl_cmd {
-                    Some(c.clone())
-                } else {
-                    input_chars.first().map(|c| c.to_string())
-                };
+                // @keydown 携带的按键名：统一组合编码（无修饰键为纯键名，行为与旧版一致；
+                // 含 Ctrl/Shift/Alt 时按 "Ctrl+Shift+Alt+键" 前缀，键名匹配见 View handler）
+                let key_label: Option<String> = Self::combo_key_label(&key, mods);
 
-                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() {
+                // 功能键（F1–F12）无编辑行为但仍需进入派发块（仅发 @keydown）
+                let is_fn_key = function_key_number(&key).is_some();
+
+                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() || is_fn_key {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);
@@ -1213,6 +1270,10 @@ impl Application {
                                 if let Some(kl) = &key_label {
                                     let mut kd = registry.dispatch_key_down(kl);
                                     widget_events.append(&mut kd);
+                                    // 应用内全局快捷键：与是否聚焦无关，向声明 @globalkeydown 的组件
+                                    // 及编程式命中的组合派发（回调内部自行 match 关心的键）。
+                                    let mut gk = registry.dispatch_global_key(kl, EventType::GlobalKeyDown);
+                                    widget_events.append(&mut gk);
                                 }
                                 // 键入产生的 Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
@@ -1234,16 +1295,10 @@ impl Application {
                     }
                 }
             }
-            InnerEvent::KeyReleaseEvent(_, key) => {
+            InnerEvent::KeyReleaseEvent(_, key, mods) => {
                 // 松键：向当前聚焦的文本输入组件派发 @keyup。
-                // 按键名组装：功能键固定名优先，否则取可打印字符（过滤控制字符，如 Enter 释放的 "\r"）。
-                let key_label: Option<String> = named_key_to_name(&key)
-                    .map(|s| s.to_string())
-                    .or_else(|| {
-                        key.to_text()
-                            .filter(|t| !t.chars().any(|c| c.is_control()))
-                            .map(|t| t.to_string())
-                    });
+                // 按键名与 @keydown 同构的组合编码（含 Ctrl/Shift/Alt 前缀）。
+                let key_label: Option<String> = Self::combo_key_label(&key, mods);
                 if let Some(key_name) = key_label {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
@@ -1260,6 +1315,9 @@ impl Application {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.dispatch_key_up(&key_name);
+                                // 应用内全局松键：向声明 @globalkeyup 的组件派发（与聚焦无关）。
+                                let mut gk = registry.dispatch_global_key(&key_name, EventType::GlobalKeyUp);
+                                widget_events.append(&mut gk);
                             }
                             WidgetFactory::sync_bindings_to_view(view_id).await;
                         }
@@ -1925,9 +1983,11 @@ impl ApplicationHandler<UserEvent> for Application {
                         let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
                     }
                 } else {
-                    // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（修饰键快照已在上方更新，此处无需携带）
+                    // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（携带修饰键快照，
+                    // 与 @keydown 对称支持 Ctrl/Shift/Alt 组合键判定）
                     if let Some(sender) = &self.ui_sender {
-                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyReleaseEvent(window_id.into(), event.logical_key)));
+                        let mods = self.current_modifiers;
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyReleaseEvent(window_id.into(), event.logical_key, mods)));
                     }
                 }
             }

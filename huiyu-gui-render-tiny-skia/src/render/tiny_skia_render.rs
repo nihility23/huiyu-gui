@@ -20,7 +20,7 @@ use huiyu_gui_graphics::basic_shape::triangle::Triangle;
 use huiyu_gui_graphics::layer::Layer;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style};
@@ -1080,38 +1080,20 @@ impl Render for TinySkiaRender {
     }
 
     fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
-        // 从 RGBA 数据创建 tiny-skia Pixmap
-        // tiny-skia 要求预乘 alpha 格式，需要转换
-        let mut premultiplied = Vec::with_capacity(data.len());
-        for chunk in data.chunks(4) {
-            let r = chunk[0] as u32;
-            let g = chunk[1] as u32;
-            let b = chunk[2] as u32;
-            let a = chunk[3] as u32;
-            premultiplied.push(((r * a + 128) / 255) as u8);
-            premultiplied.push(((g * a + 128) / 255) as u8);
-            premultiplied.push(((b * a + 128) / 255) as u8);
-            premultiplied.push(chunk[3]);
+        if img_width == 0 || img_height == 0 || dst_w <= 0.0 || dst_h <= 0.0 {
+            return;
         }
-
-        if let Some(src_pixmap) = Pixmap::from_vec(premultiplied, tiny_skia::IntSize::from_wh(img_width, img_height).unwrap()) {
-            if let Ok(mut pixmap) = self.pixmap.write() {
-                let scale_x = dst_w / img_width as f32;
-                let scale_y = dst_h / img_height as f32;
-                let transform = Transform::from_translate(dst_x * self.scale_factor, dst_y * self.scale_factor)
-                    .post_scale(scale_x * self.scale_factor, scale_y * self.scale_factor);
-                let paint = PixmapPaint::default();
-                // 登记脏区：目标绘制矩形（逻辑）
-                self.add_damage_logical(dst_x, dst_y, dst_w, dst_h, None);
-                pixmap.draw_pixmap(
-                    0, 0,
-                    src_pixmap.as_ref(),
-                    &paint,
-                    transform,
-                    None,
-                );
-            }
-        }
+        // 关键：把位图封装为 Shape::Image 推入图层走延迟合成，而非直接写 pixmap。
+        // 本方法若在 flush_shapes 之前直接写 pixmap，随后被合成的 draw_shape 图层
+        // （如 ColorPicker 面板背景矩形）会覆盖其上，表现为 SV 色卡/色相条一片空白。
+        // 与 Image/Slider/Carousel 等组件一致（见 image.rs 中「纳入 Shape 渲染管线，
+        // 避免被后续 flush 覆盖」）。预乘转换与 DPI 缩放交由 draw_image_shape 统一处理。
+        let img_data = huiyu_gui_graphics::basic_shape::image_data::ImageData::new(
+            std::sync::Arc::new(data.to_vec()),
+            img_width, img_height,
+            dst_x, dst_y, dst_w, dst_h,
+        );
+        self.draw_shape(Shape::Image(img_data));
     }
 
     fn resize(&mut self, width: u32, height: u32) {
