@@ -74,7 +74,6 @@ impl RichTextDemo {
                 debug!("[RichTextDemo] image pick cancelled");
             }
         }
-        Application::get_instance().request_redraw();
     }
 
     /// 编辑器失焦且内容变化时派发 `@change`（携带纯文本）：刷新底部字数统计。

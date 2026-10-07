@@ -16,7 +16,7 @@
 mod view;
 
 use huiyu_gui_core::app::app::Application;
-use huiyu_gui_core::theme::{set_theme_by_type, ThemeType};
+use huiyu_gui_core::theme::{set_theme_by_type, register_theme, light_theme, ThemeType, Color};
 
 /// 应用程序主函数
 /// 
@@ -35,6 +35,19 @@ fn main() {
     // 示例界面均为浅色设计，切换到浅色主题，避免 Input/Select/TextArea/滚动条
     // 沿用默认深灰主题而呈现为深色/近黑（如 Select 下拉面板、ScrollView 滚动条）。
     set_theme_by_type(ThemeType::Light);
+
+    // 演示【Rust 侧扩展自定义主题】：克隆浅色主题为基准，改几处关键色后按名注册为 "rose"。
+    // 注册即可在运行时用 set_theme_by_name("rose") 切换（见 launcher 视图的主题按钮）。
+    let mut rose = light_theme();
+    rose.primary_color = Color::rgb(233, 30, 99);
+    rose.surface_color = Color::rgb(255, 245, 248);
+    rose.background_color = Color::rgb(252, 228, 236);
+    rose.on_surface_color = Color::rgb(60, 20, 35);
+    rose.on_background_color = Color::rgb(60, 20, 35);
+    rose.label_text_color = Color::rgb(60, 20, 35);
+    rose.border_color = Color::rgb(240, 180, 200);
+    register_theme("rose", rose);
+
     app.set_start_view("ac/launcher");
     app.run();
 }

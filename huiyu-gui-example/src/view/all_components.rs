@@ -354,21 +354,21 @@ impl AllComponents {
         Application::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
-    /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）
+    /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）。
+    /// paint_all 内部经 `update_all_canvases` 标脏并登记需全量渲染，回调后框架自动重绘，无需手动 request_redraw。
     #[callback]
     async fn draw_demo_canvas(&mut self) {
         if AcCanvas::paint_all() {
             self.canvas_dirty = false;
-            Application::get_instance().request_redraw();
         }
     }
 
-    /// 「曲面」页按钮：手动重新提交全部示例曲面帧（实现在 AcSurface::paint_all）
+    /// 「曲面」页按钮：手动重新提交全部示例曲面帧（实现在 AcSurface::paint_all）。
+    /// paint_all 内部经 `update_all_surfaces` 标脏并登记需全量渲染，回调后框架自动重绘，无需手动 request_redraw。
     #[callback]
     async fn draw_demo_surface(&mut self) {
         if AcSurface::paint_all() {
             self.surface_dirty = false;
-            Application::get_instance().request_redraw();
         }
     }
 
@@ -543,7 +543,6 @@ impl AllComponents {
                 debug!("[AllComponents] native file pick cancelled");
             }
         }
-        Application::get_instance().request_redraw();
     }
     #[callback]
     async fn show_msg_box(&mut self) {
@@ -622,21 +621,18 @@ impl AllComponents {
                 debug!("[AllComponents] Video pick cancelled");
             }
         }
-        Application::get_instance().request_redraw();
     }
     #[callback]
     async fn video_pause(&mut self) {
         WidgetFactory::video_command("pause");
         self.video_status = "已暂停".to_string();
         debug!("[AllComponents] Video pause triggered");
-        Application::get_instance().request_redraw();
     }
     #[callback]
     async fn video_resume(&mut self) {
         WidgetFactory::video_command("play");
         self.video_status = "播放中".to_string();
         debug!("[AllComponents] Video resume triggered");
-        Application::get_instance().request_redraw();
     }
 
     // ===== 帧动画 =====

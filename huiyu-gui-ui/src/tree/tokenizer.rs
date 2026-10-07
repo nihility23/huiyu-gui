@@ -125,6 +125,8 @@ enum RawToken {
     Number(f32),
     #[regex(r"#[0-9a-fA-F]{6}")]
     Color6,
+    #[regex(r"#[0-9a-fA-F]{8}")]
+    Color8,
     #[regex(r"#[0-9a-fA-F]{3}")]
     Color3,
     #[regex(r#""[^"]*""#)]
@@ -156,6 +158,10 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
         RawToken::False => Some(Token::Bool(false)),
         RawToken::Number(n) => Some(Token::Number(n)),
         RawToken::Color6 => {
+            let s = lex.slice().to_string();
+            Some(Token::Color(s))
+        }
+        RawToken::Color8 => {
             let s = lex.slice().to_string();
             Some(Token::Color(s))
         }
@@ -753,6 +759,16 @@ mod tests {
             other => panic!("expected Values, got {:?}", other),
         }
         assert!(matches!(a.get("color"), Some(AttrValue::Color(_))));
+    }
+
+    #[test]
+    fn color_8_hex_alpha_single_token() {
+        // #rrggbbaa 必须整体识别为单个颜色 token（曾被拆成 #rrggbb + 残串），
+        // 否则主题/组件写 alpha 色会解析断裂
+        let a = attrs_of(r#"Box { background-color: #112233aa; color: #ff0000 }"#);
+        assert!(matches!(a.get("background-color"), Some(AttrValue::Color(c)) if c == "#112233aa"),
+            "8 位 alpha 颜色应完整保留，实际={:?}", a.get("background-color"));
+        assert!(matches!(a.get("color"), Some(AttrValue::Color(c)) if c == "#ff0000"));
     }
 
     #[test]

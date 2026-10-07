@@ -2,6 +2,27 @@
 # 应用起始页：以卡片形式汇集各大示例应用的入口，点击卡片按钮进入各自的 home 页。
 # 根为 Window，main.rs 通过 set_start_view("ac/launcher") 作为启动界面。
 # 卡片按钮回调经 navigate_to_view_in_place 复用当前窗口，避免对 Window 根目标另开新弹窗。
+
+# 演示【DSL 侧扩展自定义主题】：在 .ui 里直接声明一个名为 "ocean" 的主题，
+# extends 指定以已注册的 "dark_gray" 为基准模板，仅需覆盖想改的字段（其余沿用基准）。
+# 该块在解析期被自动提取并注册进全局主题表，不会作为 widget 参与布局；
+# 运行时通过 set_theme_by_name("ocean") 应用（见下方主题切换条按钮）。
+Theme {
+    name: "ocean"
+    extends: "dark_gray"
+    primary-color: #4fc3f7
+    surface-color: #0e2a38
+    background-color: #08202e
+    on-surface-color: #d7f3ff
+    on-background-color: #d7f3ff
+    label-text-color: #e1f5fe
+    border-color: #1b4a61
+    button-bg-hover: #4fc3f7
+    button-text-color: #08202e
+    input-bg-normal: #12384a
+    select-dropdown-bg: #0e2a38
+}
+
 Window {
     title: "Huiyu GUI - 启动中心"
     width: 1080px
@@ -43,6 +64,24 @@ Window {
                 Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
                 Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
             }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 主题切换演示条（点击即时切换全局主题并全量重绘当前窗口）=====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 12px
+            padding-left: 40px
+            padding-right: 40px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "主题：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            Button { text: "浅色" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px @click: "theme_light" }
+            Button { text: "灰色" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #607d8b border-width: 0 border-radius: 6px @click: "theme_gray" }
+            Button { text: "深灰" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #37474f border-width: 0 border-radius: 6px @click: "theme_dark_gray" }
+            Button { text: "海洋(DSL)" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #0e7490 border-width: 0 border-radius: 6px @click: "theme_ocean" }
+            Button { text: "玫瑰(Rust)" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #e91e63 border-width: 0 border-radius: 6px @click: "theme_rose" }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 

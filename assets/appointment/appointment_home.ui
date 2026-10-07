@@ -23,7 +23,7 @@ Window {
                 BoxLayout { width: 34px height: 34px background-color: #ffffff border-radius: 17px h-align: center v-align: center
                     Label { text: "Logo" font-size: 10px font-weight: bold color: #2b6cf5 width: wrap_content height: wrap_content }
                 }
-                Label { text: "七尾医疗服务后台" font-size: 16px font-weight: bold color: #ffffff width: wrap_content height: match_parent v-align: center }
+                Label { text: "七尾医疗服务后台" font-size: 16px font-weight: bold color: #ffffff background-color: #2b6cf5 width: wrap_content height: match_parent v-align: center }
             }
             VLayout { width: match_parent height: 8px background-color: #2b6cf5 }
 
@@ -48,7 +48,7 @@ Window {
                 BoxLayout { width: 0 height: match_parent weight: 1 }
                 HLayout { width: wrap_content height: match_parent space: 8px v-align: center padding-right: 24px
                     BoxLayout { width: 36px height: 36px margin-top: 14px background-color: #2b6cf5 border-radius: 18px h-align: center v-align: center
-                        Label { text: "S" font-size: 16px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                        Label { text: "S" font-size: 16px font-weight: bold color: #ffffff background-color: #2b6cf5 width: wrap_content height: wrap_content }
                     }
                     MenuBar { width: 82px height: match_parent theme: light
                                             Menu { label: "Sam  ▾"
@@ -67,17 +67,17 @@ Window {
                     # 页面标题
                     HLayout { width: match_parent height: 28px space: 10px v-align: center
                         BoxLayout { width: 24px height: 8px background-color: #2b6cf5 border-radius: 4px }
-                        Label { text: "首页" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: match_parent v-align: center }
+                        Label { text: "首页" font-size: 22px font-weight: bold color: #1f2329 background-color: #eef1f6 width: wrap_content height: match_parent v-align: center }
                     }
 
-                    Label { text: "数据总览" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 24px }
+                    Label { text: "数据总览" font-size: 16px font-weight: bold color: #303133 background-color: #eef1f6 width: match_parent height: 24px }
 
                     # ===== 统计卡片行 =====
                     HLayout { width: match_parent height: 108px space: 16px
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border-radius: 10px padding: 16px v-align: center
                             HLayout { width: match_parent height: 56px space: 12px v-align: center
                                 BoxLayout { width: 52px height: 52px background-color: #4a90e2 border-radius: 8px h-align: center v-align: center
-                                    Label { text: "+" font-size: 26px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                                    Label { text: "+" font-size: 26px font-weight: bold color: #ffffff background-color: #4a90e2 width: wrap_content height: wrap_content }
                                 }
                                 Label { text: "500" font-size: 28px font-weight: bold color: #1f2329 width: 0 height: match_parent weight: 1 v-align: center }
                                 Label { text: "↗" font-size: 18px color: #2b6cf5 width: wrap_content height: match_parent v-align: top }
@@ -87,7 +87,7 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border-radius: 10px padding: 16px v-align: center
                             HLayout { width: match_parent height: 56px space: 12px v-align: center
                                 BoxLayout { width: 52px height: 52px background-color: #e05c6c border-radius: 8px h-align: center v-align: center
-                                    Label { text: "✚" font-size: 22px color: #ffffff width: wrap_content height: wrap_content }
+                                    Label { text: "✚" font-size: 22px color: #ffffff background-color: #e05c6c width: wrap_content height: wrap_content }
                                 }
                                 Label { text: "400" font-size: 28px font-weight: bold color: #1f2329 width: 0 height: match_parent weight: 1 v-align: center }
                                 Label { text: "↗" font-size: 18px color: #2b6cf5 width: wrap_content height: match_parent v-align: top }
@@ -97,7 +97,7 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border-radius: 10px padding: 16px v-align: center
                             HLayout { width: match_parent height: 56px space: 12px v-align: center
                                 BoxLayout { width: 52px height: 52px background-color: #a8d911 border-radius: 8px h-align: center v-align: center
-                                    Label { text: "¥" font-size: 24px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                                    Label { text: "¥" font-size: 24px font-weight: bold color: #ffffff background-color: #a8d911 width: wrap_content height: wrap_content }
                                 }
                                 Label { text: "50000" font-size: 26px font-weight: bold color: #1f2329 width: 0 height: match_parent weight: 1 v-align: center }
                                 Label { text: "↗" font-size: 18px color: #2b6cf5 width: wrap_content height: match_parent v-align: top }
@@ -107,7 +107,7 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border-radius: 10px padding: 16px v-align: center
                             HLayout { width: match_parent height: 56px space: 12px v-align: center
                                 BoxLayout { width: 52px height: 52px background-color: #f5a623 border-radius: 8px h-align: center v-align: center
-                                    Label { text: "↗" font-size: 24px color: #ffffff width: wrap_content height: wrap_content }
+                                    Label { text: "↗" font-size: 24px color: #ffffff background-color: #f5a623 width: wrap_content height: wrap_content }
                                 }
                                 Label { text: "40000" font-size: 26px font-weight: bold color: #1f2329 width: 0 height: match_parent weight: 1 v-align: center }
                                 Label { text: "↗" font-size: 18px color: #2b6cf5 width: wrap_content height: match_parent v-align: top }
@@ -117,7 +117,7 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border-radius: 10px padding: 16px v-align: center
                             HLayout { width: match_parent height: 56px space: 12px v-align: center
                                 BoxLayout { width: 52px height: 52px background-color: #b06ee8 border-radius: 8px h-align: center v-align: center
-                                    Label { text: "♥" font-size: 24px color: #ffffff width: wrap_content height: wrap_content }
+                                    Label { text: "♥" font-size: 24px color: #ffffff background-color: #b06ee8 width: wrap_content height: wrap_content }
                                 }
                                 Label { text: "678" font-size: 28px font-weight: bold color: #1f2329 width: 0 height: match_parent weight: 1 v-align: center }
                                 Label { text: "↗" font-size: 18px color: #2b6cf5 width: wrap_content height: match_parent v-align: top }
@@ -248,12 +248,12 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 2 space: 10px background-color: #ffffff border-radius: 10px padding: 20px
                             Label { text: "实时挂号" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 24px }
                             HLayout { width: match_parent height: 36px space: 0 background-color: #f5f7fa v-align: center
-                                Label { text: "头像" width: 60px height: match_parent v-align: center h-align: center font-size: 13px color: #909399 }
-                                Label { text: "患者姓名" width: 90px height: match_parent v-align: center font-size: 13px color: #909399 }
-                                Label { text: "患者手机号码" width: 140px height: match_parent v-align: center font-size: 13px color: #909399 }
-                                Label { text: "挂号科室" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 }
-                                Label { text: "挂号费" width: 80px height: match_parent v-align: center font-size: 13px color: #909399 }
-                                Label { text: "挂号时间" width: 160px height: match_parent v-align: center font-size: 13px color: #909399 }
+                                Label { text: "头像" width: 60px height: match_parent v-align: center h-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "患者姓名" width: 90px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "患者手机号码" width: 140px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "挂号科室" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "挂号费" width: 80px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "挂号时间" width: 160px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
                             }
                             HLayout { width: match_parent height: 44px space: 0 v-align: center
                                 BoxLayout { width: 60px height: 32px h-align: center v-align: center
@@ -280,9 +280,9 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border-radius: 10px padding: 20px
                             Label { text: "热门科室" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 24px }
                             HLayout { width: match_parent height: 36px space: 0 background-color: #f5f7fa v-align: center
-                                Label { text: "排名" width: 50px height: match_parent v-align: center font-size: 13px color: #909399 }
-                                Label { text: "科室" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 }
-                                Label { text: "挂号量" width: 60px height: match_parent v-align: center font-size: 13px color: #909399 }
+                                Label { text: "排名" width: 50px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "科室" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "挂号量" width: 60px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
                             }
                             HLayout { width: match_parent height: 40px space: 0 v-align: center
                                 BoxLayout { width: 24px height: 24px background-color: #e05c6c border-radius: 12px h-align: center v-align: center
@@ -303,9 +303,9 @@ Window {
                         VLayout { width: 0 height: match_parent weight: 1 space: 10px background-color: #ffffff border-radius: 10px padding: 20px
                             Label { text: "热门医生" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 24px }
                             HLayout { width: match_parent height: 36px space: 0 background-color: #f5f7fa v-align: center
-                                Label { text: "排名" width: 50px height: match_parent v-align: center font-size: 13px color: #909399 }
-                                Label { text: "患者姓名" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 }
-                                Label { text: "挂号量" width: 60px height: match_parent v-align: center font-size: 13px color: #909399 }
+                                Label { text: "排名" width: 50px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "患者姓名" width: 0 height: match_parent weight: 1 v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
+                                Label { text: "挂号量" width: 60px height: match_parent v-align: center font-size: 13px color: #909399 background-color: #f5f7fa }
                             }
                             HLayout { width: match_parent height: 40px space: 0 v-align: center
                                 BoxLayout { width: 24px height: 24px background-color: #e05c6c border-radius: 12px h-align: center v-align: center

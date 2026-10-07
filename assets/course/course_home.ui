@@ -19,7 +19,7 @@ VLayout {
         background-color: #409EFF
         padding-left: 24px
         padding-right: 24px
-        Label { text: "课程中心" font-size: 20px font-weight: bold color: #ffffff width: 120px height: match_parent v-align: center }
+        Label { text: "课程中心" font-size: 20px font-weight: bold color: #ffffff background-color: #409EFF width: 120px height: match_parent v-align: center }
         Input { width: 0 weight: 1 height: 36px margin-left: 16px margin-right: 16px font-size: 14px placeholder: "搜索课程、讲师、技能…" background-color: #ffffff border-width: 0 border-radius: 18px }
         Button { text: "基础课程" width: 96px height: 64px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "nav_1" }
         Button { text: "进阶课程" width: 96px height: 64px font-size: 14px color: #d9ecff background-color: #409EFF border-width: 0 :hover { background-color: #66b1ff; } @click: "nav_2" }
@@ -71,11 +71,11 @@ VLayout {
                     width: match_parent
                     height: wrap_content
                     space: 10px
-                    Label { text: "开启你的学习之旅" font-size: 26px font-weight: bold color: #ffffff width: match_parent height: 36px }
-                    Label { text: "10000+ 优质课程，名师在线指导，随时随地学习" font-size: 14px color: #d9ecff width: match_parent height: 24px }
+                    Label { text: "开启你的学习之旅" font-size: 26px font-weight: bold color: #ffffff background-color: #337ecc width: match_parent height: 36px }
+                    Label { text: "10000+ 优质课程，名师在线指导，随时随地学习" font-size: 14px color: #d9ecff background-color: #337ecc width: match_parent height: 24px }
                 }
             }
-            Label { text: "热门推荐" font-size: 17px font-weight: bold color: #303133 width: match_parent height: 28px }
+            Label { text: "热门推荐" font-size: 17px font-weight: bold color: #303133 background-color: #f0f2f5 width: match_parent height: 28px }
             VLayout {
                 width: match_parent
                 height: wrap_content

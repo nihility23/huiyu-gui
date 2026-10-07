@@ -154,6 +154,10 @@ pub struct ScrollView {
     cached_widgets: RefCell<Vec<CachedWidget>>,
     /// 按 template_id 索引的缓存 map，加速查找
     cached_widget_map: RefCell<HashMap<u64, WidgetPtr>>,
+    /// 内容子树的「继承底色来源」映射（component.id → BgSource）。
+    /// ensure_content_widgets 以本 ScrollView 自身 background-color 为种子沿内容模板计算，
+    /// 供 create_single_widget 为无显式底色的内部 Label 注入，替代旧「恒铺主题 surface(白)」语义。
+    inner_bg_map: RefCell<HashMap<u64, crate::component::widget::label::BgSource>>,
     /// 缓存的布局位置（避免每帧重新计算）
     cached_layout: RefCell<Option<CachedLayout>>,
     /// 当前 hover 的交互组件缓存。鼠标移动时只对"命中组件"和"上一个 hover 组件"
@@ -256,6 +260,7 @@ impl ScrollView {
             content_template: RefCell::new(None),
             cached_widgets: RefCell::new(Vec::new()),
             cached_widget_map: RefCell::new(HashMap::new()),
+            inner_bg_map: RefCell::new(HashMap::new()),
             cached_layout: RefCell::new(None),
             hover_widget: RefCell::new(None),
             focused_child: RefCell::new(None),
@@ -309,6 +314,13 @@ impl ScrollView {
         // 为 inner_width()（已扣除滚动条独占列）。若这里用 self.width，match_parent 子项
         // 会按整宽计算，文本换行的自然高度随之改变，越靠下的组件 y 偏移累积越大，
         // 导致点击落在错误组件上（点击事件传播错乱）。统一使用 inner_width()。
+        // 以本 ScrollView 自身底色为种子沿内容模板计算继承底色，供内部无显式底色 Label 注入
+        {
+            let seed = self.background_color.map(crate::component::widget::label::BgSource::Explicit);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(&template), seed, &mut bg_map);
+            *self.inner_bg_map.borrow_mut() = bg_map;
+        }
         let cached = self.collect_all_widgets(&template, self.x, self.y, self.inner_width(), self.height);
         let mut map = HashMap::new();
         for c in &cached {
@@ -554,6 +566,11 @@ impl ScrollView {
             // Badge 工厂拿不到子布局、内容不渲染，故此处为其递归构造子布局树再创建
             let layout = self.build_badge_layout(template, x, y, width, height);
             if let Some(w) = crate::component::widget::widget_trait::create_widget(template, &layout, 1.0) {
+                // Badge 内部子 Label 不进 registry，须经 apply_inherited_bg 走 Badge 特例注入继承底色。
+                {
+                    let bg_map = self.inner_bg_map.borrow();
+                    crate::component::widget::widget_trait::apply_inherited_bg(&w, template, &bg_map);
+                }
                 widgets.push(CachedWidget {
                     template_id: template.id,
                     tag: template.tag.clone(),
@@ -777,7 +794,13 @@ impl ScrollView {
             x, y, width, height,
             children: Vec::new(),
         };
-        create_widget(component, &layout, 1.0)
+        let widget = create_widget(component, &layout, 1.0);
+        // 无显式底色的内部 Label 注入继承底色（映射由 ensure_content_widgets 以本容器底色播种算出）
+        if let Some(w) = &widget {
+            let bg_map = self.inner_bg_map.borrow();
+            crate::component::widget::widget_trait::apply_inherited_bg(w, component, &bg_map);
+        }
+        widget
     }
 
     /// 通过 component id 在缓存中查找 widget 实例

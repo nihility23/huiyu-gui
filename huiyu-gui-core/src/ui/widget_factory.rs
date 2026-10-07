@@ -486,35 +486,64 @@ impl WidgetFactory {
 
     /// 遍历所有视图中的**全部** Canvas（主注册表 + 插槽 ScrollView 内部缓存两路都扫），
     /// 每个 Canvas 各回调一次，供多画布场景按 `canvas.id` 分发各自的绘制逻辑。
+    ///
+    /// **自动触发重绘**：这是「内容已变、需整块重画」的绘制分发入口。命中的画布会被
+    /// `mark_dirty`（插槽内部画布则标脏其宿主 ScrollView），同时把所属视图登记为
+    /// `needs_full_render`——于是**回调派发结束后框架自动调用的 `render_dirty_window`**
+    /// 直接走一次干净的全量渲染。`#[callback]` 回调**无需**再手动
+    /// `Application::get_instance().request_redraw()`：既省去「增量 + 另排全量消息」的
+    /// 二次提交（只渲染一次），又规避透明/半透明组件在增量路径下的叠印残影。
+    /// 若确要增量局部刷新（配合 `damage_rects`），改用 [`update_all_canvases_incremental`]。
     /// 返回回调实际访问到的 Canvas 数量。
-    pub fn update_all_canvases<F>(mut f: F) -> usize
+    pub fn update_all_canvases<F>(f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        Self::update_all_canvases_impl(f, true)
+    }
+
+    /// [`update_all_canvases`] 的**增量**变体：命中画布只 `mark_dirty`（含插槽宿主容器），
+    /// **不**登记 `needs_full_render`，交由回调结束后的自动渲染走局部重画——配合
+    /// [`Canvas::set_damage_rect`](crate::component::widget::canvas::Canvas::set_damage_rect)
+    /// 把绘制裁剪收窄到脏子区，仅重绘变化区域。面向 Chart/ECG/框选等高频局部刷新场景。
+    pub fn update_all_canvases_incremental<F>(f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        Self::update_all_canvases_impl(f, false)
+    }
+
+    /// 画布分发核心：`force_full=true` 时把实际绘制到画布的视图登记为需全量渲染。
+    fn update_all_canvases_impl<F>(mut f: F, force_full: bool) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
         let registry = VIEW_REGISTRY.read().unwrap();
         let mut count = 0usize;
-        // 1. 主注册表路径：逐视图把所有主注册表 Canvas 回调一遍
+        // 逐视图：先扫主注册表 Canvas，再扫插槽 ScrollView 内部 Canvas（两路无交集，不重复绘制）。
+        // 记录本视图实际绘制到的画布数，force_full 且命中时把该视图标记为需全量渲染，
+        // 使回调后框架自动的 render_dirty_window 一次性干净重绘（替代手动 request_redraw）。
         for (_view_id, view_info) in &registry.views {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
+            let mut painted_here = 0usize;
             for canvas_id in reg.find_all_canvas_ids() {
                 if let Some(widget_ptr) = reg.get(canvas_id) {
                     if let Ok(mut w) = widget_ptr.lock() {
                         if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
                             f(canvas);
-                            count += 1;
+                            painted_here += 1;
                         }
                     }
                 }
                 reg.mark_dirty(canvas_id);
             }
-        }
-        // 2. 内部缓存路径：update_region 片段创建的 Canvas 位于插槽 ScrollView 内部，不进主注册表，
-        //    与主注册表无交集（不会重复绘制），无论主注册表是否命中都要扫描
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
-            let mut reg = widget_registry.lock().unwrap();
-            count += reg.with_all_inner_canvases_mut(&mut f);
+            // 插槽内部画布：with_all_inner_canvases_mut 绘制后已标脏各自宿主 ScrollView
+            painted_here += reg.with_all_inner_canvases_mut(&mut f);
+            count += painted_here;
+            if force_full && painted_here > 0 {
+                reg.request_full_render();
+            }
         }
         count
     }
@@ -552,13 +581,13 @@ impl WidgetFactory {
     }
 
     /// 按 DSL `id` 命中 Canvas、登记本帧脏子矩形（绝对逻辑像素 `x,y,w,h`）并标脏，
-    /// 供随后 [`Application::request_redraw_dirty`](crate::app::app::Application::request_redraw_dirty)
-    /// 走增量重绘——`Canvas::render` 会把绘制裁剪收窄到该子区，仅重绘变化区域。
-    /// 面向 Chart/Surface/富交互画布「局部内容变化」的高性能场景。基于已验证的
-    /// [`update_all_canvases`] 分发（主注册表画布自动标脏）。
+    /// 供回调结束后框架自动的 `render_dirty_window` 走**增量**重绘——`Canvas::render` 会把
+    /// 绘制裁剪收窄到该子区，仅重绘变化区域。**无需**再手动 `request_redraw_dirty()`。
+    /// 面向 Chart/Surface/富交互画布「局部内容变化」的高性能场景。基于增量分发
+    /// [`update_all_canvases_incremental`]（主注册表画布自动标脏、不强制全量）。
     pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
         let id = id.to_string();
-        Self::update_all_canvases(|canvas| {
+        Self::update_all_canvases_incremental(|canvas| {
             if canvas.id == id {
                 canvas.set_damage_rect(x, y, width, height);
             }
@@ -644,6 +673,11 @@ impl WidgetFactory {
 
     /// 遍历所有视图中的**全部** Surface（主注册表 + 插槽 ScrollView 内部缓存两路都扫），
     /// 每个 Surface 各回调一次，供多曲面场景按 `surface.id` 分发各自的绘制逻辑。
+    ///
+    /// **自动触发重绘**：与 [`update_all_canvases`] 同构——命中的曲面会被 `mark_dirty`
+    /// （插槽内部曲面则标脏其宿主 ScrollView），并把所属视图登记为 `needs_full_render`，
+    /// 使回调结束后框架自动的 `render_dirty_window` 一次性干净重绘。`#[callback]` 回调
+    /// **无需**再手动 `Application::get_instance().request_redraw()`。
     /// 返回回调实际访问到的 Surface 数量。
     pub fn update_all_surfaces<F>(mut f: F) -> usize
     where
@@ -651,27 +685,28 @@ impl WidgetFactory {
     {
         let registry = VIEW_REGISTRY.read().unwrap();
         let mut count = 0usize;
-        // 1. 主注册表路径
+        // 逐视图：先扫主注册表 Surface，再扫插槽 ScrollView 内部 Surface（两路无交集）。
         for (_view_id, view_info) in &registry.views {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
+            let mut painted_here = 0usize;
             for surface_id in reg.find_all_surface_ids() {
                 if let Some(widget_ptr) = reg.get(surface_id) {
                     if let Ok(mut w) = widget_ptr.lock() {
                         if let Some(surface) = w.as_any_mut().downcast_mut::<crate::component::widget::surface::Surface>() {
                             f(surface);
-                            count += 1;
+                            painted_here += 1;
                         }
                     }
                 }
                 reg.mark_dirty(surface_id);
             }
-        }
-        // 2. 内部缓存路径（update_region 片段创建的 Surface 位于插槽 ScrollView 内部）
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
-            let mut reg = widget_registry.lock().unwrap();
-            count += reg.with_all_inner_surfaces_mut(&mut f);
+            // 插槽内部曲面：with_all_inner_surfaces_mut 绘制后已标脏各自宿主 ScrollView
+            painted_here += reg.with_all_inner_surfaces_mut(&mut f);
+            count += painted_here;
+            if painted_here > 0 {
+                reg.request_full_render();
+            }
         }
         count
     }
@@ -812,7 +847,9 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -1109,7 +1146,9 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -1237,7 +1276,9 @@ impl WidgetFactory {
             view_info.attr_bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi, &bg_map);
             widget_registry.set_reverse_bindings(reverse_bindings);
             
             for (widget_id, selected_index) in select_states {
@@ -1738,7 +1779,9 @@ impl WidgetFactory {
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+                    let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -1867,6 +1910,10 @@ impl WidgetFactory {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
             let mut reverse = HashMap::new();
+            // 局部重建同样为插槽子树算出继承底色：以插槽节点自身底色为种子（parent_ctx=None，
+            // 插槽通常是自带底色的独立区域，如 ScrollView），使片段内无显式底色的 Label 不再铺白。
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(&comp), None, &mut bg_map);
             Self::build_widgets_recursive(
                 std::slice::from_ref(&comp),
                 std::slice::from_ref(&lay),
@@ -1877,6 +1924,7 @@ impl WidgetFactory {
                 &mut view_info.options_bindings,
                 &mut view_info.attr_bindings,
                 dpi,
+                &bg_map,
             );
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
@@ -1960,11 +2008,12 @@ impl WidgetFactory {
         options_bindings: &mut Vec<(String, u64)>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
+        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
                 }
                 continue;
             }
@@ -1978,6 +2027,9 @@ impl WidgetFactory {
             }
             
             if let Some(widget) = create_widget(component, layout, dpi) {
+                // 无显式 background-color 的 Label 注入「最近纯色祖先」底色，替代旧「恒铺主题 surface(白)」
+                // 语义，避免在非白底容器上出现白框/白字吞没。详见 widget_trait::apply_inherited_bg。
+                crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
 
@@ -2069,7 +2121,7 @@ impl WidgetFactory {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
             }
 
             // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，
