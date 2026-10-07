@@ -25,8 +25,8 @@ Window {
                 height: match_parent
                 h-align: start
                 v-align: center
-                Label { text: "🏥" font-size: 20px width: wrap_content height: match_parent v-align: center color: #ffffff }
-                Label { text: "  健康体检系统" font-size: 18px font-weight: bold color: #ffffff width: wrap_content height: match_parent v-align: center }
+                Label { text: "🏥" font-size: 20px width: wrap_content height: match_parent v-align: center color: #ffffff background-color: #5a5a9e }
+                Label { text: "  健康体检系统" font-size: 18px font-weight: bold color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
             }
             BoxLayout {
                 width: 0
@@ -35,8 +35,8 @@ Window {
                 h-align: end
                 v-align: center
                 Button { text: "← 返回首页" width: wrap_content height: 34px margin-right: 16px font-size: 14px color: #ffffff background-color: #6b6bb0 border-width: 0 border-radius: 6px :hover { background-color: #7a7ac0; } @click: "back_to_launcher" }
-                Label { text: "内科 ▾" font-size: 14px color: #ffffff width: wrap_content height: match_parent v-align: center }
-                Label { text: "    🔔" font-size: 16px color: #ffffff width: wrap_content height: match_parent v-align: center }
+                Label { text: "内科 ▾" font-size: 14px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
+                Label { text: "    🔔" font-size: 16px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
             }
         }
 
@@ -68,7 +68,7 @@ Window {
                         border-radius: 26px
                         h-align: center
                         v-align: center
-                        Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                        Label { text: "张" font-size: 22px font-weight: bold color: #ffffff background-color: #5a5a9e width: wrap_content height: wrap_content }
                     }
                 }
 
@@ -105,7 +105,7 @@ Window {
                         padding-right: 20px
                         v-align: center
                         BoxLayout { width: 48px height: 48px background-color: #ecf5ff border-radius: 24px h-align: center v-align: center
-                            Label { text: "张" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+                            Label { text: "张" font-size: 20px font-weight: bold color: #409EFF background-color: #ecf5ff width: wrap_content height: wrap_content }
                         }
                         VLayout { width: wrap_content height: match_parent space: 2px v-align: center
                             Label { text: "张明 医生" font-size: 18px font-weight: bold color: #303133 width: match_parent height: 26px }
@@ -137,7 +137,7 @@ Window {
                     }
 
                     # 当前排队人员标题
-                    Label { text: "当前排队人员" font-size: 17px font-weight: bold color: #409EFF width: match_parent height: 28px }
+                    Label { text: "当前排队人员" font-size: 17px font-weight: bold color: #409EFF background-color: #f0f2f5 width: match_parent height: 28px }
 
                     # 患者卡片网格 - 第 1 行
                     HLayout {
