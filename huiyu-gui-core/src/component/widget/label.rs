@@ -46,6 +46,21 @@ pub enum FontWeight {
     Light,
 }
 
+/// Label 无显式 background-color 时的底色来源。
+///
+/// 构建期由框架沿祖先链解析出「最近的可继承纯色祖先」并注入到 Label，
+/// 使 Label 不再无脑铺 `theme.surface_color`（浅色主题=白）而在非白底容器上出现白框。
+/// 主题兜底用枚举变体标记（而非烘焙具体色值），以便运行时切换主题仍能跟随。
+#[derive(Clone, Copy)]
+pub enum BgSource {
+    /// 继承自某个祖先的字面纯色（构建期烘焙，与主题无关）
+    Explicit(Color),
+    /// 动态读取主题 surface 色兜底
+    ThemeSurface,
+    /// 动态读取主题 background 色兜底
+    ThemeBackground,
+}
+
 /// 文本标签结构体
 /// 用于显示静态文本的UI组件，支持背景、边框和多行显示
 pub struct Label {
@@ -94,6 +109,9 @@ pub struct Label {
     /// 上一帧背景矩形实际绘制宽度（内部可变）：动态文本变短时用于擦除上一帧更长文字
     /// 残留在更右侧的像素，避免增量重绘后出现重影。仅缓存最近一帧宽度，不单调增长。
     prev_bg_w: Cell<f32>,
+    /// 无显式 background-color 时的继承底色来源（构建期注入，见 [`BgSource`]）。
+    /// None 时行为回退为旧语义：铺 theme.surface_color。
+    pub inherited_bg: Option<BgSource>,
 }
 
 impl Label {
@@ -123,6 +141,7 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            inherited_bg: None,
         }
     }
 
@@ -147,6 +166,7 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            inherited_bg: None,
         }
     }
 
@@ -171,6 +191,11 @@ impl Label {
 
     pub fn clear_background(&mut self) {
         self.background_color = None;
+    }
+
+    /// 设置构建期注入的继承底色来源（仅在无显式 background-color 时生效，见 render 三级兜底）。
+    pub fn set_inherited_bg(&mut self, src: Option<BgSource>) {
+        self.inherited_bg = src;
     }
 
     pub fn set_font_size(&mut self, size: f32) {
@@ -231,10 +256,19 @@ impl Label {
         // 始终绘制背景矩形：增量渲染时旧文字像素需被覆盖，否则文本变化会产生重叠残影。
         // 无显式 background_color 时使用 theme.surface_color（浅色主题为白色），与大多数父容器一致。
         {
+            // 三级兜底解析底色来源：显式 background-color > 构建期注入的继承纯色祖先 > 主题 surface。
+            // 继承来源为主题变体时动态读取当前主题色（不破坏运行时换肤），为字面色时直接使用烘焙值。
+            let resolved_inherited = match self.inherited_bg {
+                Some(BgSource::Explicit(c)) => Some(c),
+                Some(BgSource::ThemeBackground) => Some(_theme.background_color),
+                Some(BgSource::ThemeSurface) => Some(_theme.surface_color),
+                None => None,
+            };
+            let base = self.background_color.or(resolved_inherited);
             let bg_color = if self.is_hovered {
                 if let Some(ref hover_bg) = self.hover_bg_color {
-                    parse_color(hover_bg).unwrap_or(self.background_color.unwrap_or(_theme.surface_color))
-                } else if let Some(bg_color) = self.background_color {
+                    parse_color(hover_bg).unwrap_or(base.unwrap_or(_theme.surface_color))
+                } else if let Some(bg_color) = base {
                     Color::rgba(
                         (bg_color.red as f32 * 1.1).min(255.0) as u8,
                         (bg_color.green as f32 * 1.1).min(255.0) as u8,
@@ -244,7 +278,7 @@ impl Label {
                 } else {
                     _theme.surface_color
                 }
-            } else if let Some(bg_color) = self.background_color {
+            } else if let Some(bg_color) = base {
                 Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity)
             } else {
                 _theme.surface_color

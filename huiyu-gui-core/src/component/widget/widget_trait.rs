@@ -7826,6 +7826,89 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     }
 }
 
+/// 解析单个组件节点的「可继承纯色底色」，用于构建期沿祖先链为无显式底色的 Label 播种继承源。
+///
+/// 返回值语义：
+/// - `background-color` 为（半）透明以外的纯色 → `Some(Explicit(c))`，可作为子树的继承底色；
+/// - `background-color` 完全透明（alpha=0）→ `None`：视为透明容器，子组件继续向上穿透继承；
+/// - 带图片/渐变背景（`background: url(...)` 或 `background-image`）→ `Some(ThemeSurface)`：
+///   中断祖先链并退化为主题 surface 兜底，避免把祖父纯色铺在图片之上（也不劣于旧「白框」语义）；
+/// - 无任何背景属性 → `None`：透明容器，子组件穿透继承父链底色。
+pub(crate) fn node_solid_bg(component: &Component) -> Option<crate::component::widget::label::BgSource> {
+    use crate::component::widget::label::BgSource;
+    if let Some(c) = get_attr_color(component, "background-color") {
+        if c.alpha == 0 {
+            return None;
+        }
+        return Some(BgSource::Explicit(c));
+    }
+    let has_image_bg = matches!(component.attributes.get("background"), Some(AttrValue::Url(_)))
+        || component.attributes.contains_key("background-image");
+    if has_image_bg {
+        return Some(BgSource::ThemeSurface);
+    }
+    None
+}
+
+/// 构建期沿祖先链计算每个组件的「继承底色来源」，产出 `component.id → BgSource` 映射。
+///
+/// 语义：`out[c.id] = c 的祖先（不含 c 自身）解析出的有效纯色`，供 Label 在 render 时
+/// 无显式 background-color 时以此铺底。自身纯色会打断父链（自身即子树的祖先色）；
+/// `Window` 无自身底色时以 `ThemeBackground` 兜底播种，使整页 Label 跟随主题背景色。
+/// 纯计算，一次 O(n) 遍历组件树，不改动任何组件，也不依赖运行时父子指针。
+pub(crate) fn compute_inherited_bg_map(
+    components: &[Component],
+    parent_ctx: Option<crate::component::widget::label::BgSource>,
+    out: &mut HashMap<u64, crate::component::widget::label::BgSource>,
+) {
+    use crate::component::widget::label::BgSource;
+    for c in components {
+        // 本节点从祖先继承到的底色（Label 自身消费此值，与自身 background-color 无关）
+        if let Some(bgs) = parent_ctx {
+            out.insert(c.id, bgs);
+        }
+        // 自身纯色优先于继承（打断父链）；Window 无底色时以主题背景兜底播种
+        let own = node_solid_bg(c).or(if c.tag == "Window" { Some(BgSource::ThemeBackground) } else { None });
+        let child_ctx = own.or(parent_ctx);
+        compute_inherited_bg_map(&c.children, child_ctx, out);
+    }
+}
+
+/// 把继承底色注入刚创建的 Label/Text 控件：仅当该控件无显式 background-color 时生效。
+/// 非 Label/Text、或该 id 无继承来源、或已有显式底色时均为无操作。
+/// 供各构建路径在 `create_widget` 返回后统一调用，避免为 `create_widget` 增加父上下文参数
+/// 而波及全部 40+ 组件的调用点。
+///
+/// 特例 `Badge`：其内容子件（Label）由工厂内部创建、不进 registry，主树注入够不到，
+/// 故这里下转 Badge 并把 `bg_map` 转交 [`Badge::inject_inherited_bg`]，沿完整祖先链为其子 Label 播种继承色。
+pub(crate) fn apply_inherited_bg(
+    widget: &WidgetPtr,
+    component: &Component,
+    bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+) {
+    if component.tag == "Badge" {
+        if let Ok(mut w) = widget.lock() {
+            if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                badge.inject_inherited_bg(bg_map);
+            }
+        }
+        return;
+    }
+    if component.tag != "Label" && component.tag != "Text" {
+        return;
+    }
+    if let Some(&bgs) = bg_map.get(&component.id) {
+        if let Ok(mut w) = widget.lock() {
+            if let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
+                if label.background_color.is_none() {
+                    label.set_inherited_bg(Some(bgs));
+                }
+            }
+        }
+    }
+}
+
+
 /// 从伪类属性 map（`:hover`/`:clicked`）中取出颜色字符串。
 /// 兼容两种解析形态：`#rrggbb` 会被 tokenizer 解析为 [AttrValue::Color]，
 /// 而命名颜色或带引号的值解析为 [AttrValue::String]。返回原始字符串，

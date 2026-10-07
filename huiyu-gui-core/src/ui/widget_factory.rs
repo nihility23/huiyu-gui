@@ -847,7 +847,9 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -1144,7 +1146,9 @@ impl WidgetFactory {
         
         {
             let mut reg = widget_registry.lock().unwrap();
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -1272,7 +1276,9 @@ impl WidgetFactory {
             view_info.attr_bindings.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi);
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi, &bg_map);
             widget_registry.set_reverse_bindings(reverse_bindings);
             
             for (widget_id, selected_index) in select_states {
@@ -1773,7 +1779,9 @@ impl WidgetFactory {
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
-                    Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0);
+                    let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -1902,6 +1910,10 @@ impl WidgetFactory {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
             let mut reverse = HashMap::new();
+            // 局部重建同样为插槽子树算出继承底色：以插槽节点自身底色为种子（parent_ctx=None，
+            // 插槽通常是自带底色的独立区域，如 ScrollView），使片段内无显式底色的 Label 不再铺白。
+            let mut bg_map = HashMap::new();
+            crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(&comp), None, &mut bg_map);
             Self::build_widgets_recursive(
                 std::slice::from_ref(&comp),
                 std::slice::from_ref(&lay),
@@ -1912,6 +1924,7 @@ impl WidgetFactory {
                 &mut view_info.options_bindings,
                 &mut view_info.attr_bindings,
                 dpi,
+                &bg_map,
             );
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
@@ -1995,11 +2008,12 @@ impl WidgetFactory {
         options_bindings: &mut Vec<(String, u64)>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
+        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
                 }
                 continue;
             }
@@ -2013,6 +2027,9 @@ impl WidgetFactory {
             }
             
             if let Some(widget) = create_widget(component, layout, dpi) {
+                // 无显式 background-color 的 Label 注入「最近纯色祖先」底色，替代旧「恒铺主题 surface(白)」
+                // 语义，避免在非白底容器上出现白框/白字吞没。详见 widget_trait::apply_inherited_bg。
+                crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
 
@@ -2104,7 +2121,7 @@ impl WidgetFactory {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
             }
 
             // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，

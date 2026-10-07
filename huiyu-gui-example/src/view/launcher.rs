@@ -15,12 +15,23 @@
 
 use tracing::debug;
 use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::theme::set_theme_by_name;
 use huiyu_gui_macros::view;
 
 /// 在当前窗口内原地进入目标 home 页（对 Window 根也不新建窗口）
 fn enter(ui_name: &str) {
     debug!("launcher enter: {}", ui_name);
     Application::get_instance().navigate_to_view_in_place(ui_name);
+}
+
+/// 切换全局主题并对当前窗口执行一次全量重绘（重绘时各组件按新主题的默认色重建）。
+fn switch_theme(name: &str) {
+    debug!("launcher switch theme: {}", name);
+    if set_theme_by_name(name) {
+        Application::get_instance().request_redraw();
+    } else {
+        debug!("theme '{}' not registered", name);
+    }
 }
 
 /// 启动中心视图模型
@@ -35,6 +46,13 @@ impl Launcher {
     #[callback] pub async fn goto_appointment_home(&mut self) { enter("appointment/appointment_home"); }
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
+
+    // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
+    #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }
+    #[callback] pub async fn theme_gray(&mut self) { switch_theme("gray"); }
+    #[callback] pub async fn theme_dark_gray(&mut self) { switch_theme("dark_gray"); }
+    #[callback] pub async fn theme_ocean(&mut self) { switch_theme("ocean"); }
+    #[callback] pub async fn theme_rose(&mut self) { switch_theme("rose"); }
 }
 
 #[cfg(test)]

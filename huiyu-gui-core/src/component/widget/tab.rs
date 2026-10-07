@@ -125,6 +125,9 @@ pub struct TabControl {
     pub scroll_offset: f32,
     /// 内容实际高度（用于判断是否需要滚动条）
     pub content_total_height: f32,
+    /// 页面模板子树的「继承底色来源」映射（component.id → BgSource）。
+    /// 以 TabControl 自身 background-color 为种子沿当前页模板计算，供内部无显式底色 Label 注入。
+    inner_bg_map: RefCell<HashMap<u64, crate::component::widget::label::BgSource>>,
 }
 
 impl TabControl {
@@ -144,6 +147,7 @@ impl TabControl {
             border_radius: 0.0,
             scroll_offset: 0.0,
             content_total_height: 0.0,
+            inner_bg_map: RefCell::new(HashMap::new()),
         }
     }
 
@@ -568,6 +572,9 @@ impl TabControl {
         };
         drop(pages); // 释放 borrow 再 borrow_mut
 
+        // 顶层构建当前页前先刷新继承底色映射（覆盖整棵模板子树，下方两条分支均可按 id 命中）
+        self.refresh_inner_bg_map(&template);
+
         // 对于 VLayout/HLayout 容器模板，不创建 content_widgets，
         // 让渲染走 render_template_content 分支（递归渲染所有子组件）
         if template.tag == "VLayout" || template.tag == "HLayout" || template.tag == "BoxLayout" {
@@ -659,7 +666,23 @@ impl TabControl {
             x, y, width, height,
             children: Vec::new(),
         };
-        create_widget(component, &layout, 1.0)
+        let widget = create_widget(component, &layout, 1.0);
+        // 无显式底色的内部 Label 注入继承底色（映射由 refresh_inner_bg_map 以本容器底色播种算出）
+        if let Some(w) = &widget {
+            let bg_map = self.inner_bg_map.borrow();
+            crate::component::widget::widget_trait::apply_inherited_bg(w, component, &bg_map);
+        }
+        widget
+    }
+
+    /// 以 TabControl 自身底色为种子，沿页面模板子树计算「继承底色来源」映射，
+    /// 供 create_single_widget 为内部无显式底色的 Label 注入，替代旧「恒铺主题 surface(白)」语义。
+    /// 在每次顶层构建页面前调用一次（映射覆盖整棵模板子树，递归创建的叶子均可按 id 命中）。
+    fn refresh_inner_bg_map(&self, template: &Component) {
+        let seed = self.background_color.map(crate::component::widget::label::BgSource::Explicit);
+        let mut bg_map = HashMap::new();
+        crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(template), seed, &mut bg_map);
+        *self.inner_bg_map.borrow_mut() = bg_map;
     }
 
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
@@ -821,6 +844,8 @@ impl TabControl {
             };
 
             if let Some(template) = template {
+                // 顶层构建该页前刷新继承底色映射（覆盖整棵模板子树，两条分支均可按 id 命中）
+                self.refresh_inner_bg_map(&template);
                 if template.tag == "VLayout" || template.tag == "HLayout" || template.tag == "BoxLayout" {
                     let cached = self.collect_all_widgets(&template, self.x + 8.0, content_y + 8.0, self.width - 16.0, content_h - 16.0);
                     let mut map = HashMap::new();

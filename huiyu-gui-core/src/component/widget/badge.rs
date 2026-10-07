@@ -85,6 +85,27 @@ impl Badge {
         self.content_widgets.borrow().len()
     }
 
+    /// 沿祖先链为 Badge 内部**无显式底色**的子 Label 注入继承底色（构建期调用）。
+    ///
+    /// Badge 的内容子件由工厂内部创建、不进全局 registry，故主树注入够不到它们；
+    /// 这里按 `bg_map[component.id]` 命中后下转 Label 并写入 `inherited_bg`。
+    /// 该 `bg_map` 由 `compute_inherited_bg_map` 沿完整组件树（含 Badge 后代）算出，
+    /// 因而子 Label 能正确继承 Badge 所在容器的底色，而非恒铺主题 surface（浅色＝白框）。
+    pub fn inject_inherited_bg(&mut self, bg_map: &std::collections::HashMap<u64, crate::component::widget::label::BgSource>) {
+        use crate::component::widget::label::Label;
+        for (id, widget) in self.content_widgets.borrow().iter() {
+            if let Some(&bgs) = bg_map.get(id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(label) = w.as_any_mut().downcast_mut::<Label>() {
+                        if label.background_color.is_none() {
+                            label.set_inherited_bg(Some(bgs));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// 按 component.id 查找内部子组件并设置属性（供 {{}} 绑定推送），命中返回 true
     pub fn set_child_attr(&mut self, child_id: u64, attr_name: &str, value: &str) -> bool {
         for (id, widget) in self.content_widgets.borrow().iter() {

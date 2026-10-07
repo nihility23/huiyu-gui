@@ -209,8 +209,32 @@ Window {
 
 ### 4.3 颜色
 
-颜色解析见 `parse_color`：支持 6/8 位十六进制（`#rrggbb` / `#rrggbbaa`）与关键字
-`red` / `green` / `blue` / `white` / `black` / `yellow` / `cyan` / `magenta` / `orange` / `purple` / `pink` / `gray`（`lightgray` / `darkgray`）/ `brown` / `transparent`。
+所有颜色属性（`background-color` / `color` / `border-color` / 各组件分组色，以及 [§6.9](#69-主题系统与自定义主题) 的 `Theme {}` 块字段）统一由 `parse_color` 解析，支持三类写法：
+
+| 写法 | 格式 | 说明 |
+|------|------|------|
+| 3 位十六进制 | `#abc` | 简写，自动展开为 `#aabbcc`（不透明） |
+| 6 位十六进制 | `#rrggbb` | 不透明色，如 `#409EFF` |
+| 8 位十六进制 | `#rrggbbaa` | **带透明度**（alpha）色，末两位为 alpha：`00`＝全透明、`ff`＝全不透明 |
+| 关键字 | `red` / `transparent` 等 | 见下 |
+
+**关键字全集**：`red` / `green` / `blue` / `white` / `black` / `yellow` / `cyan` / `magenta` / `orange` / `purple` / `pink` / `gray`（`grey`）/ `lightgray` / `darkgray` / `brown` / `transparent`（＝`#00000000` 全透明）。
+
+#### 带透明度的颜色（`#rrggbbaa`）
+
+末两位 alpha 控制该颜色的不透明程度，绘制时按 alpha 与底层混合，可用于半透明遮罩、淡色分割线、悬浮高亮等：
+
+```qml
+Box {
+    background-color: #00000066   # 黑色 40% 不透明的半透明遮罩底
+    border-color:     #ffffff1a   # 白色约 10% 不透明的淡描边
+}
+```
+
+> 词法器（`huiyu-gui-ui::tree::tokenizer`）已将 `#rrggbbaa` **原生识别为单个颜色 token**。此前 8 位十六进制会被拆成 `#rrggbb` + 残串导致解析断裂；现无论普通组件样式还是主题声明，写 alpha 色都可直接生效（对应单测 `color_8_hex_alpha_single_token`）。
+
+> `transparent`（alpha=0）在 [§6.8 底色继承](#68-label-底色继承可免写-background-color) 中被视为「透明容器」，会**穿透**继承更上层祖先的纯色，而非铺透明底。
+
 
 ### 4.4 `Include` 标签（引用 / 复用其它 `.ui` 文件）
 
@@ -464,6 +488,139 @@ flowchart TD
 - 无背景的透明组件（如 Label）在**增量**重绘下会与上一帧叠印成乱码——`set_widget_attr` 在文本实际变化时已自动升级为全量，故绑定驱动的文本更新天然规避；自绘半透明内容也优先用全量语义的 `update_all_canvases`。
 - 外部高频动画 / ECG 式逐帧画布：请改用 `update_all_canvases_incremental`，不要用会强制全量的 `update_all_canvases`，以免每帧整树重建掉帧。
 
+### 6.8 Label 底色继承（可免写 `background-color`）
+
+**背景**：`Label` 渲染时**始终铺一块不透明背景矩形**（增量重绘要靠它盖住上一帧文字，否则会叠印成残影）。旧实现下，未显式写 `background-color` 的 Label 一律铺 `theme.surface_color`（浅色主题＝白色），于是当它被放进**非白底容器**（彩色标题栏、灰底列表、卡片表头）时，就会出现刺眼的「白框」，甚至白底吞掉白字。
+
+**现规则（构建期沿祖先链注入继承底色）**：Label 无显式 `background-color` 时，改铺「**最近的可继承纯色祖先**」的底色；找不到才回退主题色。等价于「父/祖先是什么纯色底，Label 就长什么样底」，从此在非白底容器里无需逐个补 `background-color`。
+
+底色解析为**三级兜底**（`Label::render`）：
+
+1. 自身显式 `background-color` → 直接用（字面覆盖，最高优先级）；
+2. 否则用构建期注入的 `inherited_bg`（`BgSource`）：
+   - `Explicit(c)`：继承到的**具体祖先字面色**（构建期烘焙，与主题无关）；
+   - `ThemeSurface` / `ThemeBackground`：**动态读当前主题**的 `surface_color` / `background_color`，故运行时换肤仍跟随；
+3. 二者皆无 → 回退 `theme.surface_color`（旧语义）。
+
+**祖先链解析规则**（`compute_inherited_bg_map` / `node_solid_bg`，构建期一次 O(n) 遍历组件树，产出 `component.id → BgSource`）：
+
+| 祖先节点情形 | 对子树的影响 |
+|------|------|
+| 有 `background-color`（非全透明） | 其纯色成为子树的继承源，**打断更上层的祖先链** |
+| 无背景属性（透明容器） | 穿透，继续继承更上层的祖先色 |
+| `background-color: transparent`（alpha=0） | 视为透明，穿透继承 |
+| 带图片 / 渐变底（`background: url(...)` / `background-image`） | **中断继承并退化为 `ThemeSurface`**，绝不把祖父纯色铺在图片之上 |
+| 根 `Window` 无自身底色 | 以 `ThemeBackground` 兜底播种，使整页 Label 跟随主题背景 |
+
+**接入的构建路径**（覆盖全部 DSL 子树，Label 注入均在其 `create_widget` 之后按 `component.id` 命中）：
+
+1. 主树 `build_widgets_recursive`（含 `register_view_*` / `navigate_to_view` / `build_widgets_for_view_sync` 四条全量构建入口）；
+2. `update_region` 局部重建（以插槽节点自身底色为种子）；
+3. `ScrollView` 内容子树（以该 ScrollView 自身 `background-color` 为种子）；
+4. `Tab` / `TabPage` 内容子树（以 `TabControl` 自身 `background-color` 为种子）；
+5. `Badge` 包裹的内容子件（其子 Label 由工厂内部创建、不进全局 registry，`apply_inherited_bg` 特判 `Badge` 后按 `bg_map` 转交 `Badge::inject_inherited_bg`，沿完整祖先链为其子 Label 播种继承色；含嵌套在 ScrollView/Tab 内的 Badge）。
+
+**约定与注意**：
+
+- 需要与祖先色**不同**的 Label，仍照旧显式写 `background-color`（第 1 级最高优先，覆盖继承）。
+- 只有「有显式不透明祖先底」时才继承到具体色；若整条链都没有纯色，则回退主题色——此时若祖先其实是图片/渐变，图片容器已把链打断为 `ThemeSurface`，不会串色。
+- 该继承是**构建期静态解析**（运行时模型是扁平 `id→widget`、无父子指针），故换肤只对「主题兜底」那两级生效；继承自字面色祖先的 Label 不随主题变（本就写死了颜色）。
+- 悬停态（`is_hovered`）沿用同一 `base` 色做 1.1× 提亮，继承来的底色也会有 hover 反馈。
+- **Badge 场景**：`Badge { Label {...} }` 包裹的内容 Label 由 Badge 内部创建（不进全局 registry），现已自动沿完整祖先链继承底色——把 Badge 放进彩色 / 灰底容器时，其内 Label 与该容器同色，**无需再手写 `background-color`**，白框问题消除。若 Badge 自身写了 `background-color`，则以其为种子向下传播。
+
+---
+
+### 6.9 主题系统与自定义主题
+
+框架提供一套**全局主题**（`theme::Theme`），集中定义各组件在无显式样式时回退使用的默认颜色与字体。运行时通过全局静态 `RwLock` 持有当前主题，组件 `render` 时读取 `theme::get_theme()`，故**切换主题 + 全量重绘即可换肤**。
+
+**三个预设主题**（`ThemeType` / 同名录入注册表）：
+
+| 名称 | 类型枚举 | 基调 |
+|------|----------|------|
+| `light` | `ThemeType::Light` | 浅底深字（示例界面所用） |
+| `gray` | `ThemeType::Gray` | 中性灰 |
+| `dark_gray` | `ThemeType::DarkGray` | 深灰（框架 `Default`） |
+
+**全局 API**（`huiyu_gui_core::theme`）：
+
+| 函数 | 作用 |
+|------|------|
+| `set_theme(Theme)` | 直接应用一个主题实例（不记录名称） |
+| `set_theme_by_type(ThemeType)` | 应用三个预设之一，并记录当前主题名 |
+| `set_theme_by_name(&str) -> bool` | **按名切换**：命中注册表则应用并返回 `true`，否则保持现状 `false` |
+| `register_theme(name, Theme)` | 注册 / 覆盖一个命名主题（不立即生效） |
+| `get_registered_theme(name) -> Option<Theme>` | 取已注册主题克隆 |
+| `list_themes() -> Vec<String>` | 列出全部已注册主题名 |
+| `current_theme_name() -> String` | 当前生效主题名 |
+| `get_theme()` | 读当前主题（返回 `RwLock` 读锁） |
+
+> 注册表在启动即预置 `light` / `gray` / `dark_gray` 三项，因此 `set_theme_by_name("light")` 与 `set_theme_by_type(ThemeType::Light)` 等价。
+
+#### 扩展自定义主题 · 方式一：Rust 运行期注册
+
+`Theme` 的字段均为 `pub`，最省事的做法是**克隆一个预设为基准**，只改想覆盖的字段，再按名注册：
+
+```rust
+use huiyu_gui_core::theme::{light_theme, register_theme, set_theme_by_name, Color};
+
+let mut rose = light_theme();            // 以浅色主题为基准
+rose.primary_color = Color::rgb(233, 30, 99);
+rose.background_color = Color::rgb(252, 228, 236);
+rose.surface_color = Color::rgb(255, 245, 248);
+register_theme("rose", rose);            // 注册，暂不生效
+
+// 运行期任意时刻（如按钮回调）切换：
+set_theme_by_name("rose");
+// 切换后需触发一次全量重绘让所有组件按新主题重画：
+// Application::get_instance().request_redraw();
+```
+
+#### 扩展自定义主题 · 方式二：`.ui` DSL 声明 `Theme { ... }` 块
+
+在任意 `.ui` 文件里可写**顶层** `Theme { ... }` 块声明主题。它在**解析期被自动提取并注册**（`extract_dsl_themes`），**不会**作为组件参与布局：
+
+```qml
+Theme {
+    name: "ocean"          # 必填：主题名（注册键）
+    extends: "dark_gray"   # 可选：以某已注册主题为基准模板，未列字段沿用之；缺省为 dark_gray
+    # active: true         # 可选：注册后立即应用为当前主题
+    primary-color: #4fc3f7 # 颜色字段用 #rrggbb 或带 alpha 的 #rrggbbaa；键名下划线/连字符两种写法皆可
+    surface-color: #0e2a38
+    background-color: #08202e
+    on-surface-color: #d7f3ff
+    label-text-color: #e1f5fe
+    font-size: 15          # 亦支持 font-family: "Microsoft YaHei"
+}
+
+Window { ... }             # 主题块之后照常写界面
+```
+
+- 可覆盖的键＝`Theme` 的全部字段名（连字符或下划线写法均可），包括各组件的 `button-*` / `input-*` / `select-*` / `list-*` / `checkbox-*` / `radio-*` 等分组色。
+- `extends` 让自定义只需写「差异字段」，其余继承基准。
+- 颜色值与全局样式属性同规格：`#rgb` / `#rrggbb` / `#rrggbbaa`（带 alpha）皆可，词法器已原生识别 8 位十六进制为单个颜色 token（此前会被拆断）。
+- 声明式注册的主题同样进入全局注册表，可用 `set_theme_by_name("ocean")` 切换。
+
+#### 运行时切换与重绘
+
+主题影响的是组件**默认色**；已在 `.ui` 里写死 `background-color` 等显式样式的节点**不随主题变**。切换后必须触发一次**全量重绘**才能看到效果：
+
+```rust
+if set_theme_by_name("ocean") {
+    Application::get_instance().request_redraw();   // clear 整帧 + 按新主题重建
+}
+```
+
+> 与 §6.8 的边界：Label 底色继承中，`BgSource::ThemeSurface` / `ThemeBackground` 两级是**动态读当前主题**的，故换肤会跟随；而 `Explicit(c)`（继承自写死纯色祖先）在构建期烘焙，不随主题变。
+
+#### 示例接线
+
+`huiyu-gui-example` 的 `ac/launcher` 起始页演示了两种方式：
+
+- Rust 侧：`main.rs` 注册 `rose`（克隆 `light_theme` 改色）。
+- DSL 侧：`assets/ac/launcher.ui` 顶部声明 `Theme { name: "ocean" ... }`。
+- 顶部主题条 5 个按钮分别 `set_theme_by_name` 到 `light`/`gray`/`dark_gray`/`ocean`/`rose`，并在回调里 `request_redraw()`。
+
 ---
 
 ## 7. 布局系统
@@ -613,7 +770,7 @@ Label { text: "Label" font-size: 14px color: #e0e0e0 width: 120px height: 36px h
 | `text` | `""` | 文本 |
 | `font-size` | `14` | 字号 |
 | `color` | `theme.label_text_color` | 文字色 |
-| `background-color` | — | 背景色（有背景时整块矩形填充，无残影） |
+| `background-color` | 继承祖先底色 | 背景色；不写时自动铺「最近纯色祖先」底（无祖先则回退主题 surface），见 §6.8 |
 | `border-width` / `border-color` | — | 边框 |
 | `border-radius` | `0` | 圆角 |
 | `h-align` | left | `left` / `center` / `right` |

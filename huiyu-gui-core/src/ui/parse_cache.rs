@@ -50,7 +50,11 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
     }
 
     // 缓存未命中或内容已变化，执行解析
-    let components = huiyu_gui_ui::tree::tokenizer::parse_layout(content);
+    let mut components = huiyu_gui_ui::tree::tokenizer::parse_layout(content);
+
+    // 提取并注册 DSL 中声明的 `Theme { ... }` 块（顶层），并从组件树移除，
+    // 使主题声明不会进入后续布局/构建。注册后的主题存入全局注册表，可在任意视图按名切换。
+    crate::theme::extract_dsl_themes(&mut components);
 
     // 更新缓存
     {

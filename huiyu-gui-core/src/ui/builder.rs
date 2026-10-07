@@ -33,7 +33,10 @@ impl UiBuilder {
     /// # 返回值
     /// 返回解析后的组件列表
     pub fn parse(content: &str) -> Result<Vec<Component>, String> {
-        Ok(parse_layout(content))
+        let mut components = parse_layout(content);
+        // 提取并注册 DSL 声明的顶层 `Theme { ... }` 块，避免其进入布局/构建。
+        crate::theme::extract_dsl_themes(&mut components);
+        Ok(components)
     }
 
     /// 对组件树执行布局计算（使用默认窗口配置）
