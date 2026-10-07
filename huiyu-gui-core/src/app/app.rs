@@ -31,7 +31,7 @@ use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
 
@@ -1054,13 +1054,29 @@ impl Application {
         } else if let Some(f) = function_key_number(key) {
             // F1–F12 功能键：与 DOM keydown.key 语义对齐（to_text 对功能键返回空）
             Some(format!("F{f}"))
+        } else if let Some(t) = key.to_text().and_then(|t| t.chars().find(|c| !c.is_control())) {
+            // 常规可打印字符（Ctrl/Shift 组合下 logical_key 仍为 Character）
+            Some(t.to_lowercase().next().unwrap_or(t).to_string())
+        } else if let Key::Unidentified(NativeKey::Windows(vk)) = key {
+            // AltGr(Ctrl+Alt) 会把字母/数字吞成 Unidentified，但 Windows VK 码仍在
+            // NativeKey::Windows(vk)，据此还原基础键名，使 Ctrl+Alt+<字母/数字> 组合也能拼出 combo。
+            Self::base_from_windows_vk(*vk as u64)
         } else {
-            key.to_text()
-                .and_then(|t| t.chars().find(|c| !c.is_control()))
-                .map(|c| c.to_lowercase().next().unwrap_or(c).to_string())
+            None
         };
         let base = base?;
         Some(if prefix.is_empty() { base } else { format!("{prefix}{base}") })
+    }
+
+    /// 由 Windows 虚拟键码还原基础键名（覆盖 A–Z 与 0–9，其余返回 None）。
+    /// 专用于 AltGr(Ctrl+Alt) 下 `logical_key` 退化为 Unidentified 时的组合键兑底还原。
+    fn base_from_windows_vk(raw: u64) -> Option<String> {
+        let ch = match raw {
+            0x30..=0x39 => (b'0' + (raw - 0x30) as u8) as char,
+            0x41..=0x5A => (b'a' + (raw - 0x41) as u8) as char,
+            _ => return None,
+        };
+        Some(ch.to_string())
     }
 
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
@@ -1238,7 +1254,7 @@ impl Application {
                 // 功能键（F1–F12）无编辑行为但仍需进入派发块（仅发 @keydown）
                 let is_fn_key = function_key_number(&key).is_some();
 
-                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() || is_fn_key {
+                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() || is_fn_key || key_label.is_some() {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);

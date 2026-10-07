@@ -360,6 +360,11 @@ pub struct ZooTreeData {
 | `cancel` | `Cancel` | Dialog / 输入取消 |
 | `close` | `Close` | Dialog / Popup / Notification |
 | `validate` | `Validate` | FormItem 校验结果 |
+| `contextmenu` | `ContextMenu` | 任意组件右键，`value="x,y"` 窗口坐标（供在光标处弹上下文菜单） |
+| `keydown` | `KeyDown` | Input / TextArea / RichEditor（**仅聚焦时**按键，`value`=组合编码，见 §6.10） |
+| `keyup` | `KeyUp` | 同上，松键时触发 |
+| `globalkeydown` | `GlobalKeyDown` | **应用内全局**按键（与焦点无关，见 §6.10） |
+| `globalkeyup` | `GlobalKeyUp` | 同上，全局松键 |
 
 > `@finished`（PropertyAnimation）、`@hover` 等**不在** `EventType` 中，不会经通用回调分发触发——`PropertyAnimation::@finished` 由动画组件内部按方法名直接调用（见 [§8 动画](#8-组件详解)）。
 
@@ -620,6 +625,101 @@ if set_theme_by_name("ocean") {
 - Rust 侧：`main.rs` 注册 `rose`（克隆 `light_theme` 改色）。
 - DSL 侧：`assets/ac/launcher.ui` 顶部声明 `Theme { name: "ocean" ... }`。
 - 顶部主题条 5 个按钮分别 `set_theme_by_name` 到 `light`/`gray`/`dark_gray`/`ocean`/`rose`，并在回调里 `request_redraw()`。
+
+---
+
+### 6.10 键盘事件与全局快捷键
+
+#### 聚焦键盘事件 `@keydown` / `@keyup`
+
+只向**当前聚焦**的文本输入组件（`Input` / `TextArea` / `RichEditor`）派发：按下触发 `@keydown`、松键触发 `@keyup`，`event.value` 为组合编码。**不改变组件文本内容**（编辑仍由内部逻辑完成），仅供快捷键判定 / Esc 关闭 / 松键确认等。
+
+#### 组合键编码（`@keydown` / `@keyup` / 全局共用）
+
+前缀顺序固定 `Ctrl+Shift+Alt+`，只有实际按下的修饰键才入前缀；字母归一为**小写**，命名键 / 功能键取其名：
+
+| 按下 | `value` |
+|------|---------|
+| 字母 `s` | `s` |
+| `Ctrl`+`S` | `Ctrl+s` |
+| `Ctrl`+`Shift`+`D` | `Ctrl+Shift+d` |
+| `Ctrl`+`Enter` | `Ctrl+Enter` |
+| `Ctrl`+`←` | `Ctrl+ArrowLeft` |
+| `Alt`+`F4` | `Alt+F4` |
+
+> 无修饰键时即纯键名（`Enter` / `Backspace` / `Delete` / `Escape` / `ArrowUp` / `Home` / `Tab` 等，以及单字母）。
+
+```qml
+Input { placeholder: "聚焦后按 Ctrl+S / Enter / Esc" @keydown: "on_input_keydown" @keyup: "on_input_keyup" }
+```
+
+```rust
+#[callback]
+async fn on_input_keydown(&mut self, event: &Event) {
+    let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
+    match k {
+        "Ctrl+s"     => { /* 保存 */ }
+        "Ctrl+Enter" => { /* 提交 */ }
+        "Escape"     => { /* 关闭 / 取消 */ }
+        _ => {}
+    }
+}
+```
+
+#### 应用内全局快捷键（与焦点无关）
+
+只要**窗口在前台**，无论焦点在哪个组件（甚至没有任何输入框聚焦），按键都会触发——用于 `Ctrl+S` 保存、`Ctrl+Shift+P` 命令面板等全局操作。提供两种声明方式，共用同一底层派发（`WidgetRegistry::dispatch_global_key`）：
+
+**方式一：DSL `@globalkeydown` / `@globalkeyup`**
+
+在任意组件（通常是 **shell / 根容器**）声明事件，回调**会对每个按键都触发**，在回调内 `match` 关心的组合（其余直接忽略，避免打字时频繁命中）：
+
+```qml
+VLayout {
+    width: match_parent
+    height: match_parent
+    @globalkeydown: "on_global_key"     # 无论焦点在哪都会进入
+}
+```
+
+```rust
+#[callback]
+async fn on_global_key(&mut self, event: &Event) {
+    let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+    match k.as_str() {
+        "Ctrl+Shift+g" => Application::notification("全局", "Ctrl+Shift+G", MessageType::Success, 2000),
+        "Ctrl+Shift+p" => { /* 打开命令面板 */ }
+        _ => {}
+    }
+}
+```
+
+**方式二：编程式 `WidgetFactory::register_global_shortcut`**
+
+无需在任何 `.ui` 声明事件，直接按**精确组合**绑定一个回调方法名（命中才触发，无需 `match`）：
+
+```rust
+// 一般在 on_create 里注册（视图已注册到 VIEW_REGISTRY）
+async fn on_create(&mut self) {
+    WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
+}
+
+#[callback]
+async fn on_global_prog(&mut self, event: &Event) {
+    // event.value 仍为命中的组合编码
+}
+```
+
+> `#[view_impl]` 宏会把**所有** `#[callback]` 方法纳入 `handle_callback` 分发表，因此编程式注册的 `on_global_prog` 即使不出现在任何 `.ui` 中也能被正确调用。`combo` 需使用与上表一致的组合编码（字母小写）。
+
+**实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs` 的 `KeyPressEvent`/`KeyReleaseEvent` 分支在 `dispatch_key_down/up` 后追加 `dispatch_global_key`（`widget_trait.rs`）→ 事件经 `trigger_event_with_callback` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
+
+**注意**：
+- 全局派发**不依赖聚焦**，与输入框自身的 `@keydown` 会**同时触发**（一次按键各走各的），互不干扰。
+- `register_global_shortcut` 只对调用时**已存在**的视图生效；且 `WidgetRegistry` 若整体重建（`register_shortcut` 存入其中）会丢失——`update_region` 局部重建不清注册表，无影响。
+- 不要将全局快捷键绑到与编辑冲突的组合（如 `Ctrl+c/v/x/a/z`）。
+
+> 可运行演示见示例应用 `ac/keyboard` 页（`huiyu-gui-example`）。
 
 ---
 

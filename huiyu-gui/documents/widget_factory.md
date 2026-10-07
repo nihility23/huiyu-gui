@@ -139,6 +139,20 @@ WidgetFactory::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 | `on_dirty_update` | `pub async fn on_dirty_update(view_id: ViewId)` | 增量重绘后回调模型 `on_update`。 |
 | `on_view_leave` | `pub async fn on_view_leave(view_id: ViewId)` | 触发模型 `on_leave`（导航离开前）。 |
 
+## 12. 全局快捷键与上下文菜单
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `register_global_shortcut` | `pub fn register_global_shortcut(combo: &str, handler: &str)` | 编程式注册**应用内全局快捷键**（与焦点无关）：当 `combo` 精确命中时调用当前视图的 `#[callback]` 方法 `handler`。内部用高位合成 widget id 登记到各视图 `callback_handlers` 与 `WidgetRegistry::global_shortcuts`。`combo` 用与 `@keydown` 一致的组合编码（`Ctrl+Shift+Alt+` 前缀、字母小写，如 `"Ctrl+Alt+g"`）。只作用于调用时**已存在**的视图，一般放在 `on_create`。 |
+| `show_context_menu` | `pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool` | 在窗口坐标 `(x, y)` 弹出**命名上下文菜单**（名为 `name` 且已声明 `MenuItem` 子节点的 `Popup`），供 `@contextmenu` 回调解析出右键坐标后调用。返回是否命中并弹出。 |
+
+```rust
+// 无论焦点在哪，按 Ctrl+Alt+G 都回调 on_global_prog（通常在 on_create 里注册）
+WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
+```
+
+> 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见 [ReadMe §6.10 键盘事件与全局快捷键](../../ReadMe.md)。
+
 ---
 
 ## 相关
