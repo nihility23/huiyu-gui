@@ -1009,23 +1009,34 @@ impl Application {
         let Some((old_width, old_height, components)) =
             WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return };
 
-        // 窗口大小未实际变化时，跳过重建，避免 TabControl 等内部状态丢失导致布局抖动
+        // 窗口大小未实际变化时，跳过昂贵的整树重建，避免 TabControl 等内部状态丢失导致布局抖动。
+        //
+        // 但「逻辑尺寸未变」不等于「可以整体早退」：跨屏拖动触发 DPI 变化时，Windows 会按新
+        // DPI 重新计算窗口物理尺寸以保持逻辑尺寸不变（如 100%→150%，逻辑宽高不变、物理宽高
+        // 变大），此时 Resized 携带的 logical_width/height 与旧值相同，size_changed 判定为
+        // false；但 softbuffer 的 Surface 尺寸是按物理像素申请的，若跳过 win.draw()（内部
+        // resize_surface() 会用最新的物理 inner_size() 重新 resize Surface + render），缓冲区
+        // 会一直停留在旧 DPI 对应的物理尺寸上，OS/DWM 只能把这块小位图拉伸铺满新物理尺寸的
+        // 窗口客户区，表现为「拖到扩展屏后文字发虚、分辨率变低」。
+        // 故：逻辑尺寸未变时仍需走一次 draw()（不重建 Widget 树，仅按当前物理尺寸重画），
+        // 只有连物理尺寸都未变（真正无变化的重复 Resized）才可以完全跳过。
         let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
             || (old_height as f32 - new_height as f32).abs() > 0.5;
-        if !size_changed {
-            return;
+
+        if size_changed {
+            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                &components, logical_width as u32, logical_height as u32
+            );
+
+            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
         }
-
-        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-            &components, logical_width as u32, logical_height as u32
-        );
-
-        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
         {
             let windows_read = windows.read().await;
             if let Some(window) = windows_read.get(&window_id) {
                 let mut win = window.lock().unwrap();
+                // 无论逻辑尺寸是否变化，都要按当前物理 inner_size() 重新 resize_surface + draw，
+                // 保证缓冲区物理尺寸与 OS 侧窗口客户区严格一致（DPI 变化后尤为关键，见上方注释）。
                 win.draw();
             }
         }
@@ -1861,67 +1872,34 @@ impl ApplicationHandler<UserEvent> for Application {
                 self.runtime.block_on(async {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&wid) {
-                        let (view_id, old_scale) = {
+                        let view_id = {
                             let win = window.lock().unwrap();
-                            (win.view_id, win.scale_factor)
+                            win.view_id
                         };
                         
-                        // 不再调整窗口物理尺寸，因为 winit 会自动处理
-                        // 只需要重新计算布局（逻辑像素不变）和更新 scale_factor
-                        
                         if let Some(view_id) = view_id {
-                            tracing::debug!("Processing scale factor change for view {}", view_id);
+                            tracing::debug!("Processing scale factor change for view {} (defer to Resized)", view_id);
                             
-                            // 获取逻辑尺寸（scale factor变化后逻辑尺寸不变）
-                            let (logical_width, logical_height) = {
-                                let win = window.lock().unwrap();
-                                let logical_size = win.winit_window.inner_size().to_logical::<f32>(win.winit_window.scale_factor());
-                                (logical_size.width as u32, logical_size.height as u32)
-                            };
-                            
-                            // 尺寸/DPI 写入全局注册表（与 resize 同源，避免写入一次性克隆
-                            // 导致 build_widgets_for_view_sync 读到陈旧宽高）
-                            tracing::debug!("Updating view scale from {} to {}", old_scale, new_scale);
-                            let components = match WidgetFactory::update_view_window_size(
-                                view_id, logical_width, logical_height, new_scale) {
-                                Some((_, _, components)) => components,
-                                None => {
-                                    tracing::warn!("View {} not found in registry", view_id);
-                                    return;
-                                }
-                            };
-                            
-                            // 更新窗口的 scale_factor
+                            // 关键时序：ScaleFactorChanged 触发时，winit 尚未把窗口 resize 到 OS
+                            // 建议的新物理尺寸——此刻 inner_size() 仍是旧 DPI 对应的旧物理值，而
+                            // scale_factor() 已更新为新值。若在此用 inner_size()/新scale 反推逻辑
+                            // 尺寸会得到错误值（如 200%→100% 时把旧物理 2160x1440 ÷ 1.0 当成逻辑
+                            // 尺寸），据此重建出一帧错误布局，随后还要被 Resized 再纠正一次（双重
+                            // 重建 + 一帧闪烁）。
+                            // 而逻辑尺寸在纯 DPI 变化下本应保持不变（PerMonitorV2 契约），真正携带
+                            // 正确物理尺寸的是紧随其后的 Resized 事件。故这里只更新缩放因子（供渲染
+                            // 层按新 DPI 光栅化文本/图元）并同步注册表 DPI，把布局重算与绘制全部
+                            // 推迟到随后的 Resized→handle_window_resize 统一处理。
+                            // 同时置位 needs_full_redraw 兜底：万一某些平台未派发 Resized，下一次
+                            // RedrawRequested 仍会按稳定后的物理尺寸全量 draw()（含 resize_surface）。
                             {
-                                let windows = self.windows.read().await;
-                                if let Some(window) = windows.get(&wid) {
-                                    let mut win = window.lock().unwrap();
-                                    win.scale_factor = new_scale;
-                                    win.render.set_scale_factor(new_scale);
-                                }
+                                let mut win = window.lock().unwrap();
+                                win.scale_factor = new_scale;
+                                win.render.set_scale_factor(new_scale);
+                                win.needs_full_redraw = true;
+                                win.winit_window.request_redraw();
                             }
-                            
-                            tracing::debug!("Recalculating layout with scale {} for logical {}x{}", new_scale, logical_width, logical_height);
-                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                                &components, logical_width, logical_height
-                            );
-                            
-                            tracing::debug!("Rebuilding widgets with new layout");
-                            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
-                            
-                            {
-                                let windows = self.windows.read().await;
-                                if let Some(window) = windows.get(&wid) {
-                                    let mut win = window.lock().unwrap();
-                                    win.draw();
-                                    tracing::debug!("Window redrawn with new scale factor");
-                                }
-                            }
-
-                            // 与 Resized 路径同理：DPI 变化后的全量重建 + win.draw() 绕过了
-                            // render_dirty_window，不会触发 on_update。补一次 on_dirty_update，让依赖
-                            // 「检测尺寸变化再重绘」契约的自渲染组件（Canvas/Chart/Surface 等）按新尺寸 repaint。
-                            WidgetFactory::on_dirty_update(view_id).await;
+                            WidgetFactory::set_view_dpi(view_id, new_scale);
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
                         }

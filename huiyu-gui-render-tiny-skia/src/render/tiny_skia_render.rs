@@ -23,7 +23,7 @@ use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, Mutex};
-use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style};
+use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
 use huiyu_gui_common::util::font_util::load_msyh_font;
 
@@ -76,17 +76,54 @@ pub struct TinySkiaRender {
     present_rects: Mutex<Option<Vec<DamageRect>>>,
 }
 
-/// 缓存的单行文本光栅化结果（物理像素 RGBA8，premultiplied 前的普通 RGBA）
+/// 缓存的单行文本光栅化结果。
+/// - 灰度模式（subpixel=false）：data 为物理像素 RGBA，长度 = w*h*4（沿用既有预乘约定）。
+/// - 子像素模式（subpixel=true）：data 为每像素 3 字节的 R/G/B 子像素覆盖度，长度 = w*h*3；
+///   text_rgb 保存文字颜色，blit 时按子像素通道分别混合到背景。
 struct CachedTextBitmap {
     w: u32,
     h: u32,
-    /// 行内像素数据，长度 = w * h * 4
+    /// 像素数据（灰度 RGBA 4/像素，或子像素覆盖度 RGB 3/像素）
     data: Vec<u8>,
+    /// 是否为子像素(ClearType 风格)光栅化结果
+    subpixel: bool,
+    /// 子像素模式下的文字颜色 RGB（灰度模式忽略）
+    text_rgb: [u8; 3],
+}
+
+/// 子像素光栅化期间收集的单字形任务：从 buffer 布局阶段提取，用于在释放 font_system
+/// 可变借用后，再以 swash 逐字形光栅化（get_font 需要 &mut font_system，与 buffer 借用冲突）。
+struct GlyphJob {
+    cache_key: CacheKey,
+    /// 字形整数放置原点 X（物理像素，含行内偏移，未加 padding）
+    x: i32,
+    /// 字形整数放置原点 Y（物理像素，已含 baseline 行偏移）
+    y: i32,
+    color: CosmicColor,
 }
 
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
 /// 避免最后一个字或字符边缘被裁切。光栅化与 blit 必须共用同一值（blit 时目标坐标减 PAD）。
 const TEXT_CACHE_PAD: i32 = 8;
+
+/// 文字光栅化的超采样倍率。以 `TEXT_SUPERSAMPLE×` 物理分辨率先光栅化字形，再盒式降采样
+/// 回物理尺寸缓存。
+/// 实测结论：在 100% 屏上 2× 与 1× 视觉几乎无差（灰度 AA 发虚的根因是笔画落在像素之间被摊薄，
+/// 超采样只是把摊薄算得更精确，并不会把笔画吸附回像素网格），对锐利度无可感知提升却多花约 ss² 的
+/// 一次性光栅化开销，故默认置 1（等价原始 1× 路径，零开销）。渲染空间的基础设施保留于此，供后续
+/// 直接驱动 swash 做 hinting / LCD 子像素（方案3）时复用。
+const TEXT_SUPERSAMPLE: usize = 1;
+
+/// 是否启用 ClearType 风格 LCD 子像素文字渲染（方案3 spike）。
+/// 启用后仅在低 DPI（scale_factor < 1.5，典型 100% 屏）生效，高 DPI 仍走灰度 AA。
+/// 假设物理子像素排列为 RGB（绝大多数 LCD）；若屏幕为 BGR 或非 RGB，小字边缘会出现
+/// 方方向相反的彩色纹。如需关闭改回灰度，置 false 即可。
+const TEXT_SUBPIXEL: bool = true;
+
+/// 子像素彩边抑制强度（0~100）。把每个像素的 R/G/B 三子像素覆盖度向它们的均值靠拢：
+/// 0 = 纯子像素（最锐利，但笔画边缘彩色纹最明显）；100 = 三通道等覆盖（等价灰度，无彩边但
+/// 失去子像素锐度）。取中间值可在保留大部分横向锐度的同时压掉"毛刺"般的彩色描边。默认 40。
+const TEXT_SUBPIXEL_FRINGE: u32 = 40;
 
 /// 把框架的字重枚举映射为 cosmic-text 的 Weight 常量。
 fn map_weight(w: FontWeight) -> Weight {
@@ -682,17 +719,28 @@ impl TinySkiaRender {
         // 未命中：执行真实的字形光栅化
         // 缓存位图四周预留 TEXT_CACHE_PAD 像素，用于容纳字形的 side bearing /
         // 上下伸部（如 g、y、p 的下沉），避免最后一个字或字符边缘被裁切。
+        // 文字超采样：以 TEXT_SUPERSAMPLE× 物理分辨率光栅化字形，再盒式降采样回物理尺寸。
+        // 灰度 AA 在小字号 / 低 DPI（如 100% 屏）下边缘覆盖度计算粗糙、笔画发虚；先在更高分辨率
+        // 求覆盖度再平均，可得到更平滑、更接近字形真实轮廓的边缘过渡，缓解发虚。位图仍按物理尺寸
+        // 缓存与 blit，故对滚动、脏区、缓存 key 等下游逻辑完全透明。倍率为 1 时等价于原始 1× 路径。
+        // 子像素分支：低 DPI（scale_factor < 1.5，典型 100% 屏）且开关开启时走 ClearType 风格
+        // LCD 子像素光栅化；否则走原灰度 AA 路径（含超采样基础设施，ss 恒为 1）。
+        let cached = if TEXT_SUBPIXEL && self.scale_factor < 1.5 {
+            self.rasterize_text_subpixel(text, color)
+        } else {
+        let ss = TEXT_SUPERSAMPLE as f32;
         let physical_font_size = text.font.size * self.scale_factor;
-        let line_height = physical_font_size * 1.2;
-        let metrics = Metrics::new(physical_font_size, line_height);
+        let render_font_size = physical_font_size * ss;
+        let render_line_height = render_font_size * 1.2;
+        let metrics = Metrics::new(render_font_size, render_line_height);
 
         let mut font_system = self.font_system.lock().unwrap();
         let mut buffer = Buffer::new(&mut font_system, metrics);
 
         let mut buffer = buffer.borrow_with(&mut font_system);
 
-        // max_width也转为物理像素
-        let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
+        // max_width 转为物理像素后再按超采样倍率放大（render 空间）
+        let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
         buffer.set_size(max_width, None);
 
         let attrs = Attrs::new()
@@ -702,7 +750,7 @@ impl TinySkiaRender {
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
-        // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确物理行宽，
+        // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确行宽（render 空间），
         // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
         // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
         let mut text_line_w = 0.0f32;
@@ -712,47 +760,220 @@ impl TinySkiaRender {
             }
         }
 
-        // 位图尺寸 = 文本物理尺寸 + 两侧各 TEXT_CACHE_PAD 余量
-        let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
-        let bmp_h = ((line_height.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
-        let mut bmp_data = vec![0u8; (bmp_w * bmp_h * 4) as usize];
+        // 高分辨率临时位图（render 空间）：尺寸 = render 文本尺寸 + 两侧各 PAD×ss 余量
+        let pad_r = TEXT_CACHE_PAD * TEXT_SUPERSAMPLE as i32;
+        let rw = ((text_line_w.ceil() as i32) + pad_r * 2).max(1) as u32;
+        let rh = ((render_line_height.ceil() as i32) + pad_r * 2).max(1) as u32;
+        let mut rdata = vec![0u8; (rw * rh * 4) as usize];
 
         let mut swash_cache = self.swash_cache.lock().unwrap();
 
-        // 光栅化到 bmp_data（相对原点 (PAD,PAD)），而非直接写 pixmap。
-        // 注意：blit 时目标坐标需减去该 PAD，最终像素落点与原直接绘制路径完全一致。
+        // 光栅化到 rdata（相对原点 (PAD×ss, PAD×ss)），而非直接写 pixmap。
         buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
             let (cr, cg, cb, ca) = color.as_rgba_tuple();
             if ca == 0 {
                 return;
             }
-            let bx = x + TEXT_CACHE_PAD;
-            let by = y + TEXT_CACHE_PAD;
+            let bx = x + pad_r;
+            let by = y + pad_r;
             let inv_a = 255u16.saturating_sub(ca as u16);
             for row in 0..h as i32 {
                 let py = by + row;
-                if py < 0 || py as u32 >= bmp_h {
+                if py < 0 || py as u32 >= rh {
                     continue;
                 }
-                let row_start = (py as usize) * (bmp_w as usize);
+                let row_start = (py as usize) * (rw as usize);
                 for col in 0..w as i32 {
                     let px = bx + col;
-                    if px < 0 || px as u32 >= bmp_w {
+                    if px < 0 || px as u32 >= rw {
                         continue;
                     }
                     let dst_idx = (row_start + px as usize) * 4;
-                    bmp_data[dst_idx]     = ((inv_a as u32 * bmp_data[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
-                    bmp_data[dst_idx + 1] = ((inv_a as u32 * bmp_data[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
-                    bmp_data[dst_idx + 2] = ((inv_a as u32 * bmp_data[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
-                    bmp_data[dst_idx + 3] = ((inv_a as u32 * bmp_data[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                    rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                    rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                    rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                    rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
                 }
             }
         });
+        drop(swash_cache);
 
-        let cached = CachedTextBitmap { w: bmp_w, h: bmp_h, data: bmp_data };
+        // 盒式降采样：render 空间 rw×rh → 物理空间 fw×fh（每 ss×ss 块求平均），保持位图与 blit 契约不变
+        let fw = (rw / TEXT_SUPERSAMPLE as u32).max(1);
+        let fh = (rh / TEXT_SUPERSAMPLE as u32).max(1);
+        let mut bmp_data = vec![0u8; (fw * fh * 4) as usize];
+        let n = (TEXT_SUPERSAMPLE * TEXT_SUPERSAMPLE) as u32;
+        for fy in 0..fh {
+            for fx in 0..fw {
+                let mut acc = [0u32; 4];
+                for sy in 0..TEXT_SUPERSAMPLE as u32 {
+                    for sx in 0..TEXT_SUPERSAMPLE as u32 {
+                        let ry = fy * TEXT_SUPERSAMPLE as u32 + sy;
+                        let rx = fx * TEXT_SUPERSAMPLE as u32 + sx;
+                        if ry < rh && rx < rw {
+                            let i = ((ry as usize) * (rw as usize) + rx as usize) * 4;
+                            for c in 0..4 {
+                                acc[c] += rdata[i + c] as u32;
+                            }
+                        }
+                    }
+                }
+                let o = ((fy as usize) * (fw as usize) + fx as usize) * 4;
+                for c in 0..4 {
+                    bmp_data[o + c] = (acc[c] / n) as u8;
+                }
+            }
+        }
+
+        CachedTextBitmap { w: fw, h: fh, data: bmp_data, subpixel: false, text_rgb: [0, 0, 0] }
+        };
         // 先 blit 到目标（带 clip），再存入缓存供后续复用
         self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
         self.text_bitmap_cache.lock().unwrap().insert(cache_key, cached);
+    }
+
+    /// 以 ClearType 风格 LCD 子像素（swash `Format::Subpixel`）光栅化单行文本，返回子像素缓存位图。
+    ///
+    /// 绕过 cosmic-text 的 `Buffer::draw`（其内部 `with_pixels` 只处理灰度 `Content::Mask`，
+    /// 对 `Content::SubpixelMask` 直接忽略），改为逐字形自建 `ScaleContext` 并以 `hint(true)` +
+    /// `Format::Subpixel` 渲染，得到每像素 R/G/B 三子像素覆盖度。因 `get_font` 需 `&mut font_system`
+    /// 与 `buffer` 的可变借用冲突，故先在布局阶段把字形收集为 `GlyphJob` 列表、释放借用后再光栅化。
+    fn rasterize_text_subpixel(&self, text: &Text, color: CosmicColor) -> CachedTextBitmap {
+        let physical_font_size = text.font.size * self.scale_factor;
+        let line_height = physical_font_size * 1.2;
+        let metrics = Metrics::new(physical_font_size, line_height);
+
+        // 布局阶段：收集字形任务 + 测量行宽。buffer 可变借用 font_system，故结束后再光栅化。
+        let (jobs, text_line_w) = {
+            let mut font_system = self.font_system.lock().unwrap();
+            let mut buffer = Buffer::new(&mut font_system, metrics);
+            let mut buffer = buffer.borrow_with(&mut font_system);
+            let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
+            buffer.set_size(max_width, None);
+            let attrs = Attrs::new()
+                .family(Family::Name(&text.font.family))
+                .weight(map_weight(text.font.weight))
+                .style(map_style(text.font.style));
+            buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+            buffer.shape_until_scroll(true);
+
+            let mut line_w = 0.0f32;
+            let mut jobs: Vec<GlyphJob> = Vec::new();
+            for run in buffer.layout_runs() {
+                if run.line_w > line_w {
+                    line_w = run.line_w;
+                }
+                let line_y = run.line_y as i32;
+                for glyph in run.glyphs.iter() {
+                    let pg = glyph.physical((0., 0.), 1.0);
+                    jobs.push(GlyphJob {
+                        cache_key: pg.cache_key,
+                        x: pg.x,
+                        y: line_y + pg.y,
+                        color: glyph.color_opt.unwrap_or(color),
+                    });
+                }
+            }
+            (jobs, line_w)
+        }; // font_system 可变借用在此释放
+
+        let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let bmp_h = ((line_height.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        // 每像素 3 字节子像素覆盖度（R/G/B）
+        let mut cov = vec![0u8; (bmp_w * bmp_h * 3) as usize];
+
+        let mut font_system = self.font_system.lock().unwrap();
+        let mut context = swash::scale::ScaleContext::new();
+        for job in &jobs {
+            let ck = job.cache_key;
+            let font = match font_system.get_font(ck.font_id) {
+                Some(f) => f,
+                None => continue,
+            };
+            let sfont = font.as_swash();
+            let size = f32::from_bits(ck.font_size_bits);
+            let mut scaler = context.builder(sfont).size(size).hint(true).build();
+            let offset = swash::zeno::Vector::new(ck.x_bin.as_float(), ck.y_bin.as_float());
+            let transform = if ck.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+                Some(swash::zeno::Transform::skew(
+                    swash::zeno::Angle::from_degrees(14.0),
+                    swash::zeno::Angle::from_degrees(0.0),
+                ))
+            } else {
+                None
+            };
+            let image = swash::scale::Render::new(&[
+                swash::scale::Source::ColorOutline(0),
+                swash::scale::Source::ColorBitmap(swash::scale::StrikeWith::BestFit),
+                swash::scale::Source::Outline,
+            ])
+            .format(swash::zeno::Format::Subpixel)
+            .offset(offset)
+            .transform(transform)
+            .render(&mut scaler, ck.glyph_id);
+
+            let img = match image {
+                Some(i) => i,
+                None => continue,
+            };
+            let gx = job.x + img.placement.left + TEXT_CACHE_PAD;
+            let gy = job.y - img.placement.top + TEXT_CACHE_PAD;
+            let w = img.placement.width as usize;
+            let h = img.placement.height as usize;
+            match img.content {
+                // LCD 子像素掩码：每像素 4 字节（R/G/B 覆盖度 + A=0）
+                swash::scale::image::Content::SubpixelMask => {
+                    for oy in 0..h {
+                        for ox in 0..w {
+                            let px = gx + ox as i32;
+                            let py = gy + oy as i32;
+                            if px < 0 || py < 0 || px as u32 >= bmp_w || py as u32 >= bmp_h {
+                                continue;
+                            }
+                            let si = (oy * w + ox) * 4;
+                            let di = ((py as usize) * (bmp_w as usize) + px as usize) * 3;
+                            for c in 0..3 {
+                                let src = img.data[si + c];
+                                if src > cov[di + c] {
+                                    cov[di + c] = src;
+                                }
+                            }
+                        }
+                    }
+                }
+                // 灰度掩码（位图 emoji 等）：把单通道覆盖度复制到 R/G/B
+                swash::scale::image::Content::Mask => {
+                    for oy in 0..h {
+                        for ox in 0..w {
+                            let px = gx + ox as i32;
+                            let py = gy + oy as i32;
+                            if px < 0 || py < 0 || px as u32 >= bmp_w || py as u32 >= bmp_h {
+                                continue;
+                            }
+                            let si = oy * w + ox;
+                            let di = ((py as usize) * (bmp_w as usize) + px as usize) * 3;
+                            let src = img.data[si];
+                            for c in 0..3 {
+                                if src > cov[di + c] {
+                                    cov[di + c] = src;
+                                }
+                            }
+                        }
+                    }
+                }
+                // 彩色位图（emoji）：子像素路径无法处理，跳过（极少见）
+                swash::scale::image::Content::Color => {}
+            }
+        }
+
+        let (cr, cg, cb, _) = color.as_rgba_tuple();
+        CachedTextBitmap {
+            w: bmp_w,
+            h: bmp_h,
+            data: cov,
+            subpixel: true,
+            text_rgb: [cr, cg, cb],
+        }
     }
 
     /// 将缓存的文本位图 blit 到 pixmap 的目标物理坐标，并应用 clip 裁剪
@@ -778,6 +999,59 @@ impl TinySkiaRender {
                 y2 = y2.min(cy2);
             }
             self.add_damage(x1, y1, x2 - x1, y2 - y1);
+        }
+
+        // 子像素分支：data 为每像素 3 字节 R/G/B 覆盖度，pixmap 为 RGBA 字节序（byte0=R）。
+        // 把红/绿/蓝子像素覆盖度分别混合到背景对应通道：dst = dst*(255-cov)/255 + text*cov/255。
+        if cached.subpixel {
+            let [tr, tg, tb] = cached.text_rgb;
+            for by in 0..bmp_h {
+                let draw_y = origin_y + by;
+                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
+                    continue;
+                }
+                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                    if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+                        continue;
+                    }
+                }
+                let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
+                let src_row_start = (by as usize) * (bmp_w as usize);
+                for bx in 0..bmp_w {
+                    let draw_x = origin_x + bx;
+                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
+                        continue;
+                    }
+                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                        if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                            continue;
+                        }
+                    }
+                    let src_idx = (src_row_start + bx as usize) * 3;
+                    let (cov_r, cov_g, cov_b) =
+                        (cached.data[src_idx], cached.data[src_idx + 1], cached.data[src_idx + 2]);
+                    if cov_r == 0 && cov_g == 0 && cov_b == 0 {
+                        continue;
+                    }
+                    // 彩边抑制：将三通道覆盖度向均值靠拢（fr=0 时保持纯子像素，fr=100 时退化为灰度）。
+                    let (cr, cg, cb) = if TEXT_SUBPIXEL_FRINGE == 0 {
+                        (cov_r as u32, cov_g as u32, cov_b as u32)
+                    } else {
+                        let fr = TEXT_SUBPIXEL_FRINGE;
+                        let mean = (cov_r as u32 + cov_g as u32 + cov_b as u32) / 3;
+                        (
+                            (cov_r as u32 * (100 - fr) + mean * fr) / 100,
+                            (cov_g as u32 * (100 - fr) + mean * fr) / 100,
+                            (cov_b as u32 * (100 - fr) + mean * fr) / 100,
+                        )
+                    };
+                    let dst_idx = (dst_row_start + draw_x as usize) * 4;
+                    pixmap_data[dst_idx]     = ((pixmap_data[dst_idx]     as u32 * (255 - cr) + tr as u32 * cr) / 255) as u8;
+                    pixmap_data[dst_idx + 1] = ((pixmap_data[dst_idx + 1] as u32 * (255 - cg) + tg as u32 * cg) / 255) as u8;
+                    pixmap_data[dst_idx + 2] = ((pixmap_data[dst_idx + 2] as u32 * (255 - cb) + tb as u32 * cb) / 255) as u8;
+                }
+            }
+            return;
         }
 
         for by in 0..bmp_h {
