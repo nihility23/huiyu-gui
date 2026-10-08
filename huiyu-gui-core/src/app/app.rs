@@ -13,7 +13,7 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::event::{Event, InnerEvent, KeyMods, Pos, UiMessage};
+use crate::event::{Event, EventType, InnerEvent, KeyMods, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::{Window, WindowAttr};
 use huiyu_gui_common::util::time_util;
@@ -31,7 +31,7 @@ use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowLevel};
 use winit::window::WindowId;
 
@@ -68,6 +68,30 @@ fn named_key_to_name(key: &Key) -> Option<&'static str> {
             _ => return None,
         };
         return Some(name);
+    }
+    None
+}
+
+/// 功能键（NamedKey::F1–F24）→ 键号，其余返回 None。供 combo_key_label 拼接 "F2" 类键名
+///（to_text 对功能键返回空，named_key_to_name 仅覆盖编辑键）。
+fn function_key_number(key: &Key) -> Option<u8> {
+    if let Key::Named(named) = key {
+        let n = match named {
+            NamedKey::F1 => 1,
+            NamedKey::F2 => 2,
+            NamedKey::F3 => 3,
+            NamedKey::F4 => 4,
+            NamedKey::F5 => 5,
+            NamedKey::F6 => 6,
+            NamedKey::F7 => 7,
+            NamedKey::F8 => 8,
+            NamedKey::F9 => 9,
+            NamedKey::F10 => 10,
+            NamedKey::F11 => 11,
+            NamedKey::F12 => 12,
+            _ => return None,
+        };
+        return Some(n);
     }
     None
 }
@@ -633,6 +657,12 @@ impl Application {
                         let t1 = std::time::Instant::now();
                         if has_overlay {
                             let registry = widget_registry.lock().unwrap();
+                            // 必须先 flush 基础层再快照背景：render_tree_for_view_sync 只把控件图元缓冲进
+                            // layers，尚未落到 pixmap。若不 flush 就 save_background，快照到的是 clear 后的
+                            // 纯色底（30,30,35 近黑）。之后 overlay hover 走 `has_overlay && overlay_dirty`
+                            // 分支的 restore_background 会把这层黑底盖回画面 → 表现为「弹出菜单/浮层能显示、
+                            // 其下整页变黑」。与 overlay_just_changed / has_overlay 分支保持一致：先 flush 再存。
+                            win.render.flush_shapes();
                             win.render.save_background();
                             registry.render_overlays(win.render.as_mut());
                         }
@@ -979,23 +1009,34 @@ impl Application {
         let Some((old_width, old_height, components)) =
             WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return };
 
-        // 窗口大小未实际变化时，跳过重建，避免 TabControl 等内部状态丢失导致布局抖动
+        // 窗口大小未实际变化时，跳过昂贵的整树重建，避免 TabControl 等内部状态丢失导致布局抖动。
+        //
+        // 但「逻辑尺寸未变」不等于「可以整体早退」：跨屏拖动触发 DPI 变化时，Windows 会按新
+        // DPI 重新计算窗口物理尺寸以保持逻辑尺寸不变（如 100%→150%，逻辑宽高不变、物理宽高
+        // 变大），此时 Resized 携带的 logical_width/height 与旧值相同，size_changed 判定为
+        // false；但 softbuffer 的 Surface 尺寸是按物理像素申请的，若跳过 win.draw()（内部
+        // resize_surface() 会用最新的物理 inner_size() 重新 resize Surface + render），缓冲区
+        // 会一直停留在旧 DPI 对应的物理尺寸上，OS/DWM 只能把这块小位图拉伸铺满新物理尺寸的
+        // 窗口客户区，表现为「拖到扩展屏后文字发虚、分辨率变低」。
+        // 故：逻辑尺寸未变时仍需走一次 draw()（不重建 Widget 树，仅按当前物理尺寸重画），
+        // 只有连物理尺寸都未变（真正无变化的重复 Resized）才可以完全跳过。
         let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
             || (old_height as f32 - new_height as f32).abs() > 0.5;
-        if !size_changed {
-            return;
+
+        if size_changed {
+            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                &components, logical_width as u32, logical_height as u32
+            );
+
+            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
         }
-
-        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-            &components, logical_width as u32, logical_height as u32
-        );
-
-        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
         {
             let windows_read = windows.read().await;
             if let Some(window) = windows_read.get(&window_id) {
                 let mut win = window.lock().unwrap();
+                // 无论逻辑尺寸是否变化，都要按当前物理 inner_size() 重新 resize_surface + draw，
+                // 保证缓冲区物理尺寸与 OS 侧窗口客户区严格一致（DPI 变化后尤为关键，见上方注释）。
                 win.draw();
             }
         }
@@ -1009,10 +1050,50 @@ impl Application {
         WidgetFactory::on_dirty_update(view_id).await;
     }
 
+    /// 组装 @keydown/@keyup 携带的按键名：统一「修饰键前缀 + 基础键」组合编码，
+    /// 前缀顺序 Ctrl+Shift+Alt+（如 "Ctrl+c"、"Shift+ArrowLeft"、"Ctrl+Alt+Delete"）。
+    /// 无修饰键时返回纯键名（功能键固定名/字符本身），与旧行为一致；
+    /// 带修饰键时字符取归一基础键（字母小写，符号原样取 to_text 结果）。
+    /// 仅用于事件通道；组件编辑命令通道（handle_key_event/handle_char_input）仍走原名。
+    fn combo_key_label(key: &Key, mods: KeyMods) -> Option<String> {
+        let mut prefix = String::new();
+        if mods.ctrl { prefix.push_str("Ctrl+"); }
+        if mods.shift { prefix.push_str("Shift+"); }
+        if mods.alt { prefix.push_str("Alt+"); }
+        let base: Option<String> = if let Some(n) = named_key_to_name(key) {
+            Some(n.to_string())
+        } else if let Some(f) = function_key_number(key) {
+            // F1–F12 功能键：与 DOM keydown.key 语义对齐（to_text 对功能键返回空）
+            Some(format!("F{f}"))
+        } else if let Some(t) = key.to_text().and_then(|t| t.chars().find(|c| !c.is_control())) {
+            // 常规可打印字符（Ctrl/Shift 组合下 logical_key 仍为 Character）
+            Some(t.to_lowercase().next().unwrap_or(t).to_string())
+        } else if let Key::Unidentified(NativeKey::Windows(vk)) = key {
+            // AltGr(Ctrl+Alt) 会把字母/数字吞成 Unidentified，但 Windows VK 码仍在
+            // NativeKey::Windows(vk)，据此还原基础键名，使 Ctrl+Alt+<字母/数字> 组合也能拼出 combo。
+            Self::base_from_windows_vk(*vk as u64)
+        } else {
+            None
+        };
+        let base = base?;
+        Some(if prefix.is_empty() { base } else { format!("{prefix}{base}") })
+    }
+
+    /// 由 Windows 虚拟键码还原基础键名（覆盖 A–Z 与 0–9，其余返回 None）。
+    /// 专用于 AltGr(Ctrl+Alt) 下 `logical_key` 退化为 Unidentified 时的组合键兑底还原。
+    fn base_from_windows_vk(raw: u64) -> Option<String> {
+        let ch = match raw {
+            0x30..=0x39 => (b'0' + (raw - 0x30) as u8) as char,
+            0x41..=0x5A => (b'a' + (raw - 0x41) as u8) as char,
+            _ => return None,
+        };
+        Some(ch.to_string())
+    }
+
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
         match event {
-            InnerEvent::MousePressedEvent(_, _mouse, pos) => {
+            InnerEvent::MousePressedEvent(_, mouse, pos) => {
                 let mut widget_events: Vec<Event> = Vec::new();
                 {
                     let windows_read = windows.read().await;
@@ -1027,11 +1108,19 @@ impl Application {
                         
                         if let Some(view_id) = view_id {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                // 统一锁序为 window → widget_registry：与主线程 win.draw()/render_dirty_window
+                                // 及 RenderRequest 路径一致。若先锁 widget 再锁 window，会与「焦点恢复/任务栏
+                                // 还原/鼠标移入/resize 触发的全量 draw()（持 window 等 widget）」形成 ABBA 死锁，
+                                // 表现为切走再回来或拖拽窗口大小时整个窗口无响应。
+                                let mut win = window.lock().unwrap();
                                 let mut registry = widget_registry.lock().unwrap();
-                                {
-                                    let mut win = window.lock().unwrap();
-                                    widget_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
-                                }
+                                // 右键不进左键交互链（不展开下拉/不聚焦/不按压按钮），
+                                // 仅对命中组件派发 @contextmenu（value="x,y" 窗口坐标）
+                                widget_events = if mouse == Mouse::Right {
+                                    registry.handle_context_menu(pos.x, pos.y)
+                                } else {
+                                    registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
+                                };
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
                             }
@@ -1078,11 +1167,10 @@ impl Application {
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
+                            let mut win = window.lock().unwrap();
                             let mut registry = widget_registry.lock().unwrap();
-                            {
-                                let mut win = window.lock().unwrap();
-                                widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
-                            }
+                            widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
                         }
                         
                         WidgetFactory::sync_bindings_to_view(view_id).await;
@@ -1112,14 +1200,13 @@ impl Application {
                     let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
+                            let mut win = window.lock().unwrap();
                             // 合并为单次锁：同时处理 drag 和 move，避免双重锁开销
                             let mut registry = widget_registry.lock().unwrap();
-                            let is_dragging = {
-                                let mut win = window.lock().unwrap();
-                                let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
-                                drag_events = evs;
-                                dragging
-                            };
+                            let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                            drag_events = evs;
+                            let is_dragging = dragging;
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
                                 registry.handle_mouse_move(pos.x, pos.y);
@@ -1171,17 +1258,14 @@ impl Application {
                         .unwrap_or_default()
                 };
 
-                // @keydown 携带的按键名：功能键用固定名（Enter/ArrowUp…），Ctrl 组合用命令串，
-                // 其余可打印键用字符本身（与 DOM keydown.key 语义对齐）。
-                let key_label: Option<String> = if let Some(n) = named {
-                    Some(n.to_string())
-                } else if let Some(c) = &ctrl_cmd {
-                    Some(c.clone())
-                } else {
-                    input_chars.first().map(|c| c.to_string())
-                };
+                // @keydown 携带的按键名：统一组合编码（无修饰键为纯键名，行为与旧版一致；
+                // 含 Ctrl/Shift/Alt 时按 "Ctrl+Shift+Alt+键" 前缀，键名匹配见 View handler）
+                let key_label: Option<String> = Self::combo_key_label(&key, mods);
 
-                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() {
+                // 功能键（F1–F12）无编辑行为但仍需进入派发块（仅发 @keydown）
+                let is_fn_key = function_key_number(&key).is_some();
+
+                if named.is_some() || ctrl_cmd.is_some() || !input_chars.is_empty() || is_fn_key || key_label.is_some() {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
                     drop(windows_read);
@@ -1213,6 +1297,10 @@ impl Application {
                                 if let Some(kl) = &key_label {
                                     let mut kd = registry.dispatch_key_down(kl);
                                     widget_events.append(&mut kd);
+                                    // 应用内全局快捷键：与是否聚焦无关，向声明 @globalkeydown 的组件
+                                    // 及编程式命中的组合派发（回调内部自行 match 关心的键）。
+                                    let mut gk = registry.dispatch_global_key(kl, EventType::GlobalKeyDown);
+                                    widget_events.append(&mut gk);
                                 }
                                 // 键入产生的 Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
@@ -1234,16 +1322,10 @@ impl Application {
                     }
                 }
             }
-            InnerEvent::KeyReleaseEvent(_, key) => {
+            InnerEvent::KeyReleaseEvent(_, key, mods) => {
                 // 松键：向当前聚焦的文本输入组件派发 @keyup。
-                // 按键名组装：功能键固定名优先，否则取可打印字符（过滤控制字符，如 Enter 释放的 "\r"）。
-                let key_label: Option<String> = named_key_to_name(&key)
-                    .map(|s| s.to_string())
-                    .or_else(|| {
-                        key.to_text()
-                            .filter(|t| !t.chars().any(|c| c.is_control()))
-                            .map(|t| t.to_string())
-                    });
+                // 按键名与 @keydown 同构的组合编码（含 Ctrl/Shift/Alt 前缀）。
+                let key_label: Option<String> = Self::combo_key_label(&key, mods);
                 if let Some(key_name) = key_label {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
@@ -1260,6 +1342,9 @@ impl Application {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.dispatch_key_up(&key_name);
+                                // 应用内全局松键：向声明 @globalkeyup 的组件派发（与聚焦无关）。
+                                let mut gk = registry.dispatch_global_key(&key_name, EventType::GlobalKeyUp);
+                                widget_events.append(&mut gk);
                             }
                             WidgetFactory::sync_bindings_to_view(view_id).await;
                         }
@@ -1787,67 +1872,34 @@ impl ApplicationHandler<UserEvent> for Application {
                 self.runtime.block_on(async {
                     let windows = self.windows.read().await;
                     if let Some(window) = windows.get(&wid) {
-                        let (view_id, old_scale) = {
+                        let view_id = {
                             let win = window.lock().unwrap();
-                            (win.view_id, win.scale_factor)
+                            win.view_id
                         };
                         
-                        // 不再调整窗口物理尺寸，因为 winit 会自动处理
-                        // 只需要重新计算布局（逻辑像素不变）和更新 scale_factor
-                        
                         if let Some(view_id) = view_id {
-                            tracing::debug!("Processing scale factor change for view {}", view_id);
+                            tracing::debug!("Processing scale factor change for view {} (defer to Resized)", view_id);
                             
-                            // 获取逻辑尺寸（scale factor变化后逻辑尺寸不变）
-                            let (logical_width, logical_height) = {
-                                let win = window.lock().unwrap();
-                                let logical_size = win.winit_window.inner_size().to_logical::<f32>(win.winit_window.scale_factor());
-                                (logical_size.width as u32, logical_size.height as u32)
-                            };
-                            
-                            // 尺寸/DPI 写入全局注册表（与 resize 同源，避免写入一次性克隆
-                            // 导致 build_widgets_for_view_sync 读到陈旧宽高）
-                            tracing::debug!("Updating view scale from {} to {}", old_scale, new_scale);
-                            let components = match WidgetFactory::update_view_window_size(
-                                view_id, logical_width, logical_height, new_scale) {
-                                Some((_, _, components)) => components,
-                                None => {
-                                    tracing::warn!("View {} not found in registry", view_id);
-                                    return;
-                                }
-                            };
-                            
-                            // 更新窗口的 scale_factor
+                            // 关键时序：ScaleFactorChanged 触发时，winit 尚未把窗口 resize 到 OS
+                            // 建议的新物理尺寸——此刻 inner_size() 仍是旧 DPI 对应的旧物理值，而
+                            // scale_factor() 已更新为新值。若在此用 inner_size()/新scale 反推逻辑
+                            // 尺寸会得到错误值（如 200%→100% 时把旧物理 2160x1440 ÷ 1.0 当成逻辑
+                            // 尺寸），据此重建出一帧错误布局，随后还要被 Resized 再纠正一次（双重
+                            // 重建 + 一帧闪烁）。
+                            // 而逻辑尺寸在纯 DPI 变化下本应保持不变（PerMonitorV2 契约），真正携带
+                            // 正确物理尺寸的是紧随其后的 Resized 事件。故这里只更新缩放因子（供渲染
+                            // 层按新 DPI 光栅化文本/图元）并同步注册表 DPI，把布局重算与绘制全部
+                            // 推迟到随后的 Resized→handle_window_resize 统一处理。
+                            // 同时置位 needs_full_redraw 兜底：万一某些平台未派发 Resized，下一次
+                            // RedrawRequested 仍会按稳定后的物理尺寸全量 draw()（含 resize_surface）。
                             {
-                                let windows = self.windows.read().await;
-                                if let Some(window) = windows.get(&wid) {
-                                    let mut win = window.lock().unwrap();
-                                    win.scale_factor = new_scale;
-                                    win.render.set_scale_factor(new_scale);
-                                }
+                                let mut win = window.lock().unwrap();
+                                win.scale_factor = new_scale;
+                                win.render.set_scale_factor(new_scale);
+                                win.needs_full_redraw = true;
+                                win.winit_window.request_redraw();
                             }
-                            
-                            tracing::debug!("Recalculating layout with scale {} for logical {}x{}", new_scale, logical_width, logical_height);
-                            let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                                &components, logical_width, logical_height
-                            );
-                            
-                            tracing::debug!("Rebuilding widgets with new layout");
-                            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
-                            
-                            {
-                                let windows = self.windows.read().await;
-                                if let Some(window) = windows.get(&wid) {
-                                    let mut win = window.lock().unwrap();
-                                    win.draw();
-                                    tracing::debug!("Window redrawn with new scale factor");
-                                }
-                            }
-
-                            // 与 Resized 路径同理：DPI 变化后的全量重建 + win.draw() 绕过了
-                            // render_dirty_window，不会触发 on_update。补一次 on_dirty_update，让依赖
-                            // 「检测尺寸变化再重绘」契约的自渲染组件（Canvas/Chart/Surface 等）按新尺寸 repaint。
-                            WidgetFactory::on_dirty_update(view_id).await;
+                            WidgetFactory::set_view_dpi(view_id, new_scale);
                         } else {
                             tracing::warn!("No view_id for window {}", wid);
                         }
@@ -1925,9 +1977,11 @@ impl ApplicationHandler<UserEvent> for Application {
                         let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
                     }
                 } else {
-                    // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（修饰键快照已在上方更新，此处无需携带）
+                    // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（携带修饰键快照，
+                    // 与 @keydown 对称支持 Ctrl/Shift/Alt 组合键判定）
                     if let Some(sender) = &self.ui_sender {
-                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyReleaseEvent(window_id.into(), event.logical_key)));
+                        let mods = self.current_modifiers;
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyReleaseEvent(window_id.into(), event.logical_key, mods)));
                     }
                 }
             }

@@ -18,6 +18,7 @@ repository = {workspace = true}
 tiny-skia = { workspace = true }
 kurbo = { workspace = true }
 cosmic-text = { workspace = true }
+swash = { workspace = true }
 tracing = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }

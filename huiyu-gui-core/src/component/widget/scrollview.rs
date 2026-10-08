@@ -842,13 +842,15 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "Tab" | "Tooltip" |
+            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
             "MenuBar" | "ToolBar" |
             // Upload：点击整个上传区域调起原生图片选择器（组件自包含，无需 @click 回调）
-            "Upload"
+            "Upload" |
+            // Pagination：页数卡片/跳转子/每页条数 chips 点击冒泡 @change/@sizechange
+            "Pagination"
         )
     }
 
@@ -949,7 +951,7 @@ impl ScrollView {
         }
     }
 
-    /// 收起内部所有处于展开状态的 Select / DatePicker，并注销内部 Tooltip 气泡 Overlay，
+    /// 收起内部所有处于展开状态的 Select / DatePicker / ColorPicker / Cascader，并注销内部 Tooltip 气泡 Overlay，
     /// 冒泡 Unregister Overlay 请求给 registry。
     /// 由 set_scroll_offset 在偏移实际变化时调用；pending_overlay 由上层点击/滚轮/拖拽
     /// 派发结束后 `take_pending_overlay` 消费。
@@ -958,7 +960,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "Tooltip")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "Tooltip")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -982,6 +984,22 @@ impl ScrollView {
                 if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
                     if datepicker.is_expanded {
                         datepicker.is_expanded = false;
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
+                }
+                // 内部 ColorPicker：滚动时收起调色面板（Overlay 定锚屏幕坐标，不随内容滚动）
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    if cp.is_expanded {
+                        cp.close_expanded();
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
+                }
+                // 内部 Cascader：滚动时收起级联面板（Overlay 定锚屏幕坐标，不随内容滚动）
+                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                    if ca.is_expanded {
+                        ca.close_expanded();
                         should_unregister = true;
                         visual_changed = true;
                     }
@@ -1192,6 +1210,33 @@ impl ScrollView {
 
     // ======================== 交互转发 ========================
 
+    /// 右键菜单命中：收集内容区 bounds 包含点击点（屏幕坐标）的所有组件 template_id
+    /// （含 Label 等非交互组件，template_id 即 @contextmenu 注册的组件 id），
+    /// 供 registry 派发 ContextMenu 事件；嵌套 ScrollView 递归下钻。
+    pub fn collect_context_menu_targets(&self, mx: f32, my: f32) -> Vec<u64> {
+        if !self.is_inside(mx, my) {
+            return Vec::new();
+        }
+        // 屏幕坐标 → 内容空间（与 handle_content_click 同惯例：加回滚动偏移）
+        let cx = mx + self.scroll_offset_x;
+        let cy = my + self.scroll_offset;
+        let mut ids: Vec<u64> = Vec::new();
+        for c in self.cached_widgets.borrow().iter() {
+            if cx >= c.x && cx <= c.x + c.width && cy >= c.y && cy <= c.y + c.height {
+                ids.push(c.template_id);
+                // 嵌套 ScrollView：继续以屏幕坐标下钻（内层自带 viewport 判断与偏移换算）
+                if c.tag == "ScrollView" {
+                    if let Ok(w) = c.widget.lock() {
+                        if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                            ids.extend(inner.collect_context_menu_targets(mx, my));
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    }
+
     /// 处理内容区域的鼠标点击
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     /// `render` 用于 Input/TextArea 根据点击位置测量文本宽度以定位光标
@@ -1378,6 +1423,35 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
+                // Pagination（SV 内部）：卡片/chips/跳转框自绘命中，diff 后冒泡 @change/@sizechange；
+                // 跳转框占据 focused_child（字符/按键经 handle_char_input/key_event 转发）
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    use crate::operation::clickable::Clickable;
+                    let before = pg.snapshot();
+                    if pg.handle_mouse_click(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let after = pg.snapshot();
+                        if after.page_size != before.page_size && tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::SizeChange, tid)
+                                    .with_value(after.page_size as f64),
+                            );
+                        }
+                        if after.current != before.current && tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                    .with_value(after.current as f64),
+                            );
+                        }
+                        if pg.is_jumper_focused() {
+                            // 内部跳转框聚焦：清除其它输入焦点，同一时刻只有一个输入源
+                            self.clear_other_input_focus(&widget_ptr);
+                            *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                        }
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                }
                 if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
                     switch.toggle();
                     self.mark_child_dirty(&widget_ptr);
@@ -1549,6 +1623,72 @@ impl ScrollView {
                             self.mark_child_dirty(&widget_ptr);
                         }
                         crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
+                    }
+                    if handled {
+                        return Some(String::new());
+                    }
+                }
+                // 内部 ColorPicker：点击色块弹出/收起调色面板，面板 Overlay 冒泡给 registry 处理。
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    cp.scroll_offset = self.scroll_offset;
+                    let tid = self.template_id_of(&widget_ptr);
+                    let action = cp.handle_click(mx, adjusted_y, tid);
+                    let handled = !matches!(action, crate::component::widget::color_picker::CpClickAction::Ignored);
+                    match action {
+                        crate::component::widget::color_picker::CpClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(e));
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::color_picker::CpClickAction::Close(hex) => {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            // 收起时颜色有变化则冒泡 @change（与顶层 ColorPicker 语义一致）
+                            if let Some(h) = hex {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(h),
+                                );
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::color_picker::CpClickAction::Keep(_) => {
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::color_picker::CpClickAction::Ignored => {}
+                    }
+                    if handled {
+                        return Some(String::new());
+                    }
+                }
+                // 内部 Cascader：点击输入框弹出/收起级联面板，面板 Overlay 冒泡给 registry 处理。
+                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                    ca.scroll_offset = self.scroll_offset;
+                    let tid = self.template_id_of(&widget_ptr);
+                    let action = ca.handle_click(mx, adjusted_y, tid);
+                    let handled = !matches!(action, crate::component::widget::cascader::CascaderClickAction::Ignored);
+                    match action {
+                        crate::component::widget::cascader::CascaderClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(e));
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::cascader::CascaderClickAction::Close(path) => {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            // 选中叶子收起时冒泡 @change（与顶层 Cascader 语义一致）
+                            if let Some(p) = path {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(p),
+                                );
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::cascader::CascaderClickAction::Keep => {
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::cascader::CascaderClickAction::Ignored => {}
                     }
                     if handled {
                         return Some(String::new());
@@ -1757,6 +1897,26 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                        // 移出 Pagination：清除卡片悬停高亮
+                        if pg.clear_hover() {
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                        // 移出 ColorPicker：清除色块悬停态
+                        if cp.is_hovered && !cp.is_expanded {
+                            cp.is_hovered = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                        // 移出 Cascader：清除输入框悬停态
+                        if ca.is_hovered && !ca.is_expanded {
+                            ca.is_hovered = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     } else if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
                         // 移出 ToolBar：清除按钮悬停态
                         if tool_bar.buttons.iter().any(|b| b.is_hovered) {
@@ -1852,11 +2012,33 @@ impl ScrollView {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
+                } else if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    // 内部 ColorPicker：色块 hover（面板内交互经 Overlay 命中/拖拽续传路径处理）
+                    cp.scroll_offset = self.scroll_offset;
+                    let (base_changed, _panel_changed) = cp.handle_mouse_move(mx, my);
+                    if base_changed {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                    // 内部 Cascader：输入框 hover（面板内交互经 Overlay 命中路径处理）
+                    ca.scroll_offset = self.scroll_offset;
+                    let (base_changed, _panel_changed) = ca.handle_mouse_move(mx, my);
+                    if base_changed {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
                 } else if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     // 悬停 Input：置 is_hovered，使可清除输入框的 × 按钮显示（否则清除按钮永不出现）
                     let was_hovered = input.is_hovered;
                     input.is_hovered = true;
                     if was_hovered != input.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    // 悬停 Pagination：卡片级命中高亮（组件内纯估算布局命中，与绘制一致）
+                    if pg.handle_move(mx, adjusted_y) {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
@@ -2312,6 +2494,12 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    if pg.on_char(c) {
+                        self.mark_child_dirty(wp);
+                        self.needs_full_redraw.set(true);
+                        return true;
+                    }
                 }
             }
         }
@@ -2384,6 +2572,34 @@ impl ScrollView {
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     if rich.is_focused {
                         if rich.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
+                    }
+                } else if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    if pg.is_jumper_focused() {
+                        let before = pg.current;
+                        let changed = match key {
+                            "Backspace" => pg.on_backspace(),
+                            "Enter" => pg.on_enter(),
+                            "Escape" => pg.on_escape(),
+                            _ => false,
+                        };
+                        if changed {
+                            self.mark_child_dirty(wp);
+                            self.needs_full_redraw.set(true);
+                            if pg.current != before {
+                                let tid = self.template_id_of(wp);
+                                if tid != 0 {
+                                    self.pending_events.borrow_mut().push(
+                                        crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                            .with_value(pg.current as f64),
+                                    );
+                                }
+                            }
+                            // 提交/取消后跳转框失焦，释放 focused_child 缓存
+                            if !pg.is_jumper_focused() {
+                                *self.focused_child.borrow_mut() = None;
+                            }
+                            return true;
+                        }
                     }
                 }
             }
@@ -2530,6 +2746,8 @@ impl ScrollView {
                     return textarea.is_focused;
                 } else if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
                     return rich.is_focused;
+                } else if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
+                    return pg.is_jumper_focused();
                 }
             }
         }
@@ -2602,6 +2820,13 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                // Pagination 跳转框：其它输入获焦时释放其聚焦态（全局单一输入源）
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    if pg.is_jumper_focused() {
+                        pg.on_escape();
+                        changed = true;
+                    }
+                }
                 // 失焦后需重绘该组件（边框/光标变化）
                 if changed {
                     drop(w);
@@ -2636,8 +2861,21 @@ impl ScrollView {
                 if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
                     if datepicker.is_hovered { datepicker.is_hovered = false; changed = true; }
                 }
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    if cp.is_hovered && !cp.is_expanded { cp.is_hovered = false; changed = true; }
+                }
+                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                    if ca.is_hovered && !ca.is_expanded { ca.is_hovered = false; changed = true; }
+                }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_hovered { button.is_hovered = false; changed = true; }
+                }
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    // 跳转框聚焦/卡片悬停高亮随失焦清除（光标竖线需整页重绘擦除）
+                    if pg.clear_interaction() {
+                        self.needs_full_redraw.set(true);
+                        changed = true;
+                    }
                 }
                 // 失焦/失悬停后该组件的边框、光标等视觉需要重绘；ScrollView 增量渲染只重绘
                 // dirty_children，因此必须把发生变化的子组件登记为脏，否则旧焦点边框会残留。

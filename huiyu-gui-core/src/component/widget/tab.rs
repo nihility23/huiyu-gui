@@ -894,6 +894,25 @@ impl TabControl {
         )
     }
 
+    /// 右键菜单命中：收集当前页内容区 bounds 包含点击点（屏幕坐标）的组件 template_id
+    /// （含 Label 等非交互组件），供 registry 派发 ContextMenu 事件
+    pub fn collect_context_menu_targets(&self, mx: f32, my: f32) -> Vec<u64> {
+        let content_y = self.y + self.tab_height;
+        let content_h = self.height - self.tab_height;
+        if mx < self.x || mx > self.x + self.width || my < content_y || my > content_y + content_h {
+            return Vec::new();
+        }
+        let adjusted_y = my + self.scroll_offset;
+        let pages = self.pages.borrow();
+        let Some(page) = pages.get(self.selected_index) else {
+            return Vec::new();
+        };
+        page.cached_widgets.iter()
+            .filter(|c| mx >= c.x && mx <= c.x + c.width && adjusted_y >= c.y && adjusted_y <= c.y + c.height)
+            .map(|c| c.template_id)
+            .collect()
+    }
+
     /// 处理内容区域的鼠标点击
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     pub fn handle_content_click(&mut self, mx: f32, my: f32) -> Option<String> {

@@ -79,6 +79,10 @@ quote = "1.0.40"
 syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
 proc-macro2 = "1.0"
 cosmic-text = "0.14"
+# 直接驱动 swash 做 LCD 子像素字形光栅化（方案3 spike）。
+# 版本必须与 cosmic-text 0.14.2 依赖的 swash 完全一致，否则 Font::as_swash() 返回的
+# swash::FontRef 类型与本 crate 直接引入的 swash 不兼容。用 = 精确锁定。
+swash = "=0.2.7"
 notify = "8.0.0"
 logos = "0.15"
 qrcode = { version = "0.14", default-features = false }

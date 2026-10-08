@@ -115,8 +115,8 @@ async fn on_search(&mut self, event: &Event) {
 |--------|----------|----------|
 | @focus | 点击输入框使其获得焦点，且此前**未**聚焦时 | 无 value；`event.widget_id` 为组件 ID |
 | @blur | 输入框失去焦点时（点击到别处、被浮层拦截等） | 无 value |
-| @keydown | 聚焦时**任意键按下**都触发（与文本是否改变无关，一次按键只触发一次） | `event.value` = 按键名（如 `"a"`/`"Enter"`/`"ArrowUp"`） |
-| @keyup | 聚焦时**任意键松开**触发 | `event.value` = 按键名 |
+| @keydown | 聚焦时**任意键按下**都触发（与文本是否改变无关，一次按键只触发一次） | `event.value` = 按键名，含组合键前缀（如 `"a"`/`"Enter"`/`"Ctrl+c"`/`"Shift+ArrowUp"`） |
+| @keyup | 聚焦时**任意键松开**触发 | `event.value` = 按键名（与 @keydown 同构的组合编码） |
 | @input | 每次文本改变时（键入字符、退格/删除/方向键/Home/End 等编辑键、IME 上屏） | `event.value` = 当前文本 |
 | @change | **失去焦点时**，若内容相对聚焦时发生了变化才触发（Element 语义） | `event.value` = 当前文本 |
 | @confirm | 聚焦时按下**回车键**（单行提交，不插入换行、不改变文本） | `event.value` = 当前文本 |
@@ -147,11 +147,18 @@ async fn on_input_change(&mut self, event: &Event) {
     info!("[zoo] Input value = {}", text);
 }
 
-// 按键事件（@keydown / @keyup）：value 为按键名
+// 按键事件（@keydown / @keyup）：value 为按键名，带修饰键时含组合前缀
 #[callback]
 async fn on_input_keydown(&mut self, event: &Event) {
     let key = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
     info!("[zoo] Input keydown = {}", key);
+    // 快捷键判定：直接匹配组合键名（前缀顺序固定 Ctrl+Shift+Alt+，字母归一为小写）
+    match key {
+        "Ctrl+a" => info!("[zoo] 全选快捷键"),
+        "Ctrl+Shift+k" => info!("[zoo] 三段组合键"),
+        "Escape" => info!("[zoo] 关闭"),
+        _ => {}
+    }
 }
 
 // 不带 value 的事件（@focus / @blur / @clear）可省略参数
@@ -169,6 +176,7 @@ async fn on_input_focus(&mut self) {
 
 ::: tip @keydown / @keyup 与 @input 的分工
 - `@keydown`/`@keyup`：原始键盘事件，**任何键**按下/松开都触发（功能键用固定名 `Enter`/`ArrowUp`/`Escape`…，可打印键用字符本身），与文本是否改变无关。适合快捷键、`Escape` 自定义关闭、按键拦截等场景。
+- **组合键编码**：按下时携带 Ctrl/Shift/Alt 修饰键，value 按固定顺序拼接前缀 `Ctrl+Shift+Alt+键名`（如 `"Ctrl+c"`、`"Shift+ArrowLeft"`、`"Ctrl+Alt+Delete"`）；字母归一为小写，无修饰键时为纯键名（与旧行为兼容）。@keyup 携带松开瞬间的修饰键快照，编码与 @keydown 同构。
 - `@input`：只在文本**实际改变**时触发，适合实时联动（如搜索建议）。
 - 一次击键的触发顺序：`@keydown` →（若改变文本）`@input` → `@keyup`。仅监听字符输入用 `@input` 更合适；需要捕获不改变文本的键（方向键、Esc、修饰键组合）则用 `@keydown`。
 :::

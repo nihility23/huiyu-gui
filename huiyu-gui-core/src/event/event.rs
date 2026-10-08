@@ -103,6 +103,8 @@ impl DragData {
 pub enum EventType {
     /// 点击事件
     Click,
+    /// 右键菜单事件（任意 widget 右键按下即派发，value="x,y" 窗口坐标，供 View 弹菜单定位）
+    ContextMenu,
     /// 鼠标按下事件（Canvas 通用鼠标交互：携带画布局部坐标 "x,y"）
     MouseDown,
     /// 鼠标拖拽事件（Canvas 按下后移动，携带画布局部坐标 "x,y"）
@@ -117,6 +119,8 @@ pub enum EventType {
     Blur,
     /// 值改变事件
     Change,
+    /// 每页条数改变事件（Pagination size-changer 触发，value=新的 page_size）
+    SizeChange,
     /// 输入事件
     Input,
     /// 清除事件
@@ -149,6 +153,13 @@ pub enum EventType {
     KeyDown,
     /// 键盘释放事件（聚焦的文本输入组件松键触发，value=按键名）
     KeyUp,
+    /// 应用内全局键盘按下事件（value=组合编码，如 "Ctrl+s"/"Ctrl+Shift+d"/"Alt+F4"）。
+    /// 与 `KeyDown` 的区别：**不要求任何组件聚焦**——只要窗口在前台即派发，
+    /// 供声明 `@globalkeydown` 的组件（通常是 shell/根容器）或经
+    /// [`WidgetFactory::register_global_shortcut`] 注册的快捷键触发。
+    GlobalKeyDown,
+    /// 应用内全局键盘释放事件（与 `GlobalKeyDown` 对称，value=组合编码）
+    GlobalKeyUp,
 }
 
 impl EventType {
@@ -162,6 +173,7 @@ impl EventType {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "click" => Some(EventType::Click),
+            "contextmenu" => Some(EventType::ContextMenu),
             "mousedown" => Some(EventType::MouseDown),
             "mousedrag" => Some(EventType::MouseDrag),
             "mouseup" => Some(EventType::MouseUp),
@@ -169,6 +181,7 @@ impl EventType {
             "focus" => Some(EventType::Focus),
             "blur" => Some(EventType::Blur),
             "change" => Some(EventType::Change),
+            "sizechange" => Some(EventType::SizeChange),
             "input" => Some(EventType::Input),
             "clear" => Some(EventType::Clear),
             "select" => Some(EventType::Select),
@@ -185,6 +198,8 @@ impl EventType {
             "link" => Some(EventType::Link),
             "keydown" => Some(EventType::KeyDown),
             "keyup" => Some(EventType::KeyUp),
+            "globalkeydown" => Some(EventType::GlobalKeyDown),
+            "globalkeyup" => Some(EventType::GlobalKeyUp),
             _ => None,
         }
     }
@@ -325,8 +340,8 @@ pub struct KeyMods {
 pub enum InnerEvent {
     /// 按键按下事件（窗口ID，按键，修饰键状态）
     KeyPressEvent(WindowId, Key, KeyMods),
-    /// 按键释放事件（窗口ID，按键）
-    KeyReleaseEvent(WindowId, Key),
+    /// 按键释放事件（窗口ID，按键，修饰键状态快照——与 KeyPressEvent 对称，供 @keyup 组合键判定）
+    KeyReleaseEvent(WindowId, Key, KeyMods),
     
     /// 鼠标单击事件（窗口ID，鼠标按钮，位置）
     MouseClickEvent(WindowId, Mouse, Pos),
