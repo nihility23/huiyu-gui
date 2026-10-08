@@ -231,6 +231,14 @@ pub trait Widget: Send {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
 
+    /// 是否为「可交互」组件：需要被 ScrollView / Tab 等容器命中并接收转发的鼠标事件
+    /// （点击 / 拖拽 / 悬停 / 滚轮）。默认 false——纯展示组件（Label / Image / Divider /
+    /// 容器 / 布局）不参与命中，避免其矩形抢占与之重叠的子组件点击。
+    ///
+    /// 设计意图：把「是否可交互」下沉为组件自身的能力声明，容器据此自动纳入命中集合，
+    /// 新增可交互组件只需覆写本方法，无需在容器侧维护组件类型白名单/黑名单。
+    fn is_interactive(&self) -> bool { false }
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现支持 width/height，各组件可覆盖以支持更多属性
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -2887,9 +2895,11 @@ impl WidgetRegistry {
                 // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
-                    if scroll.handle_mouse_release() {
+                    if scroll.handle_mouse_release(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
+                    // 回收内部 Canvas 抬起冒泡的 @mouseup
+                    events.extend(scroll.take_pending_events());
                 }
                 // Badge: 复位内部子组件（Button）的按下态
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
@@ -3076,6 +3086,8 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Input, tid).with_value(val));
                                 }
                             }
+                            // 回收内部 Canvas 拖拽冒泡的 @mousedrag
+                            events.extend(scroll.take_pending_events());
                         }
                     }
                     // Canvas 鼠标交互：拖拽目标已登记为画布 → 派发 @mousedrag（画布局部坐标），
@@ -3255,6 +3267,8 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Input, tid).with_value(val));
                             }
                         }
+                        // 回收内部 Canvas 拖拽冒泡的 @mousedrag
+                        events.extend(scroll.take_pending_events());
                     }
                 }
             }
@@ -5693,6 +5707,32 @@ impl WidgetRegistry {
             self.mark_dirty(scroll_id);
         }
         count
+    }
+
+    /// 只读遍历所有插槽 ScrollView 内部缓存的 Canvas（命中第一个 id 相同即回调返回），
+    /// 与 [`with_all_inner_canvases_mut`] 的区别：**只读、绝不 mark_dirty**。
+    /// 供 [`crate::ui::widget_factory::WidgetFactory::read_canvas_by_id`] 补扫内层画布——
+    /// 放进 ScrollView 的 Canvas 不在主注册表顶层，而在其内部缓存里，仅靠 find_all_canvas_ids 会漏读。
+    pub fn read_inner_canvas_by_id<R, F>(&self, id: &str, mut f: F) -> Option<R>
+    where
+        F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
+    {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_tid, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(canvas) = iw.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                                if canvas.id == id {
+                                    return Some(f(canvas));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 复位主注册表与内部缓存中全部 Canvas 的脏子矩形（damage_rects）。
