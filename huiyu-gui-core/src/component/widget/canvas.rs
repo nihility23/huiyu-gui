@@ -646,6 +646,10 @@ impl Widget for Canvas {
         self
     }
 
+    /// Canvas 声明为可交互：其矩形需被 ScrollView 命中并转发 mousedown/mousedrag/mouseup，
+    /// 使画布在滚动容器内同样支持框选、平行尺、测幅值等自定义鼠标交互（与顶层一致）。
+    fn is_interactive(&self) -> bool { true }
+
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         use crate::component::widget::widget_trait::parse_color;
         match attr_name {

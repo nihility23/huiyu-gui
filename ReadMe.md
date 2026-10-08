@@ -99,9 +99,6 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 | 组件 | 分文档 | 入口 |
 |------|--------|------|
-| 状态栏 | [status_bar.md](huiyu-gui/documents/status_bar.md) | Rust 构造 |
-| 滚轮选择器 | [picker.md](huiyu-gui/documents/picker.md) | Rust 构造 |
-| 高级树表 | [tree_view.md](huiyu-gui/documents/tree_view.md) | Rust 构造 |
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 

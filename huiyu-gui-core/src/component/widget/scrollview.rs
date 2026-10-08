@@ -208,6 +208,13 @@ pub struct ScrollView {
     border_sig: RefCell<String>,
     /// 上一次实际绘制的滚动条视觉签名（是否显示 + 滑块几何）。据此跳过无变化的整列重刷。
     scrollbar_sig: RefCell<String>,
+
+    /// 内部正在被鼠标拖拽的 Canvas：(template_id, widget 指针)。
+    /// 内部 Canvas 不在 registry 顶层 widgets 中，其 mousedown/mousedrag/mouseup 须由本容器
+    /// 转发；记录拖拽目标使随后移动转 @mousedrag、抬起转 @mouseup（与顶层 Canvas 交互语义一致）。
+    dragging_canvas: RefCell<Option<(u64, WidgetPtr)>>,
+    /// 内部 Canvas @mousedrag 上一次实际派发时刻，配合 event_throttle_ms 前缘节流。
+    canvas_drag_last_at: RefCell<Option<std::time::Instant>>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -273,6 +280,8 @@ impl ScrollView {
             anim_rects: RefCell::new(HashMap::new()),
             border_sig: RefCell::new(String::new()),
             scrollbar_sig: RefCell::new(String::new()),
+            dragging_canvas: RefCell::new(None),
+            canvas_drag_last_at: RefCell::new(None),
         }
     }
 
@@ -326,9 +335,10 @@ impl ScrollView {
         for c in &cached {
             map.insert(c.template_id, c.widget.clone());
         }
-        // 交互子集缓存：仅保留可交互组件（含矩形），命中检测只遍历它
+        // 交互子集缓存：命中检测只遍历它。可交互判定 = 组件自身能力（Widget::is_interactive，
+        // 如 Canvas）OR 旧有 tag 白名单（兼容既有组件，零回归）；新组件只需覆写 is_interactive 即自动纳入。
         let interactive: Vec<CachedWidget> = cached.iter()
-            .filter(|c| self.is_interactive_tag(&c.tag))
+            .filter(|c| Self::widget_is_interactive(&c.widget) || self.is_interactive_tag(&c.tag))
             .cloned()
             .collect();
         // 动画子集缓存：抽出 Loading / 不确定态 Progress / Carousel / SpriteAnimation /
@@ -838,6 +848,12 @@ impl ScrollView {
         candidates
     }
 
+    /// 查询组件自身是否声明为可交互（Widget::is_interactive）。锁获取失败时保守返回 false。
+    /// 与 `is_interactive_tag` 互补：前者是组件能力声明（新组件首选），后者是旧有类型白名单。
+    fn widget_is_interactive(widget: &WidgetPtr) -> bool {
+        widget.lock().map(|w| w.is_interactive()).unwrap_or(false)
+    }
+
     fn is_interactive_tag(&self, tag: &str) -> bool {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
@@ -1052,8 +1068,9 @@ impl ScrollView {
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().find(|c| {
-                self.is_interactive_tag(&c.tag)
-                    && mx >= c.x && mx <= c.x + c.width
+                // interactive_widgets 已按可交互能力预筛（含 Canvas 等能力驱动组件），
+                // 此处不再重复 is_interactive_tag 门控，否则能力驱动组件会被排除。
+                mx >= c.x && mx <= c.x + c.width
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
@@ -1306,8 +1323,9 @@ impl ScrollView {
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().find(|c| {
-                self.is_interactive_tag(&c.tag)
-                    && mx >= c.x && mx <= c.x + c.width
+                // interactive_widgets 已按可交互能力预筛（含 Canvas 等能力驱动组件），
+                // 此处不再重复 is_interactive_tag 门控，否则能力驱动组件会被排除。
+                mx >= c.x && mx <= c.x + c.width
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
@@ -1318,7 +1336,7 @@ impl ScrollView {
             let candidates: Vec<String> = {
                 let cw = self.interactive_widgets.borrow();
                 cw.iter()
-                    .filter(|c| self.is_interactive_tag(&c.tag) && mx >= c.x && mx <= c.x + c.width)
+                    .filter(|c| mx >= c.x && mx <= c.x + c.width)
                     .map(|c| format!("{}:y=[{:.1},{:.1}]", c.tag, c.y, c.y + c.height))
                     .collect()
             };
@@ -1328,6 +1346,21 @@ impl ScrollView {
         }
         if let Some(widget_ptr) = matched {
             if let Ok(mut w) = widget_ptr.lock() {
+                // Canvas：命中画布矩形 → 派发 @mousedown（画布局部坐标 "x,y"），并登记为拖拽目标，
+                // 使随后移动经 handle_content_drag 转 @mousedrag、抬起经 handle_mouse_release 转 @mouseup。
+                // 与顶层 Canvas 交互语义一致，令 ScrollView 内的画布同样支持框选/平行尺等自定义交互。
+                if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                    let lx = mx - canvas.x;
+                    let ly = adjusted_y - canvas.y;
+                    let tid = self.template_id_of(&widget_ptr);
+                    self.pending_events.borrow_mut().push(
+                        crate::event::event::Event::new(crate::event::event::EventType::MouseDown, tid)
+                            .with_value(format!("{:.1},{:.1}", lx, ly)),
+                    );
+                    *self.dragging_canvas.borrow_mut() = Some((tid, widget_ptr.clone()));
+                    *self.canvas_drag_last_at.borrow_mut() = None;
+                    return Some(String::new());
+                }
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::clickable::Clickable;
                     if splitter.handle_mouse_click(mx, adjusted_y) {
@@ -1841,8 +1874,9 @@ impl ScrollView {
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().find(|c| {
-                self.is_interactive_tag(&c.tag)
-                    && mx >= c.x && mx <= c.x + c.width
+                // interactive_widgets 已按可交互能力预筛（含 Canvas 等能力驱动组件），
+                // 此处不再重复 is_interactive_tag 门控，否则能力驱动组件会被排除。
+                mx >= c.x && mx <= c.x + c.width
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
@@ -2134,6 +2168,33 @@ impl ScrollView {
         let mx = mx + self.scroll_offset_x;
         let mut any_dragging = false;
         let mut inputs: Vec<(u64, f32)> = Vec::new();
+        // 内部 Canvas 拖拽：目标已登记 → 派发 @mousedrag（画布局部坐标），按 event_throttle_ms 前缘节流。
+        // 拖拽态必须保持（即使本采样点被节流丢弃），直到抬起清除目标。
+        let dragging_canvas = self.dragging_canvas.borrow().clone();
+        if let Some((tid, widget)) = dragging_canvas {
+            any_dragging = true;
+            let (ox, oy, throttle) = match widget.lock() {
+                Ok(w) => match w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                    Some(c) => (c.x, c.y, c.event_throttle_ms),
+                    None => (0.0, 0.0, 0),
+                },
+                Err(_) => (0.0, 0.0, 0),
+            };
+            let lx = mx - ox;
+            let ly = adjusted_y - oy;
+            let now = std::time::Instant::now();
+            let dispatch = throttle == 0 || match self.canvas_drag_last_at.borrow().as_ref() {
+                Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
+                None => true,
+            };
+            if dispatch {
+                *self.canvas_drag_last_at.borrow_mut() = Some(now);
+                self.pending_events.borrow_mut().push(
+                    crate::event::event::Event::new(crate::event::event::EventType::MouseDrag, tid)
+                        .with_value(format!("{:.1},{:.1}", lx, ly)),
+                );
+            }
+        }
         let drag_candidates = self.find_drag_candidates();
         for widget_ptr in &drag_candidates {
             if let Ok(mut w) = widget_ptr.lock() {
@@ -2206,8 +2267,9 @@ impl ScrollView {
         std::mem::take(&mut *self.pending_events.borrow_mut())
     }
 
-    /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table）
-    pub fn handle_mouse_release(&mut self) -> bool {
+    /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table/Canvas）
+    /// `mx, my` 为屏幕坐标，供内部 Canvas 计算抬起时的画布局部坐标。
+    pub fn handle_mouse_release(&mut self, mx: f32, my: f32) -> bool {
         let was_dragging = self.is_thumb_dragging;
         self.is_thumb_dragging = false;
         // 横向滑块拖拽同样在释放时复位（与纵向独立）。
@@ -2215,6 +2277,27 @@ impl ScrollView {
         self.is_thumb_dragging_x = false;
 
         let mut any_released = was_dragging || was_dragging_x;
+        // 内部 Canvas：抬起若正在拖拽 → 派发 @mouseup（画布局部坐标），清除拖拽目标，
+        // 结束一次「按下-拖拽-抬起」序列（与顶层 Canvas 语义一致）。
+        let dragging_canvas = self.dragging_canvas.borrow().clone();
+        if let Some((tid, widget)) = dragging_canvas {
+            let adjusted_y = my + self.scroll_offset;
+            let mx = mx + self.scroll_offset_x;
+            let (ox, oy) = match widget.lock() {
+                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
+                    .map(|c| (c.x, c.y)).unwrap_or((0.0, 0.0)),
+                Err(_) => (0.0, 0.0),
+            };
+            let lx = mx - ox;
+            let ly = adjusted_y - oy;
+            self.pending_events.borrow_mut().push(
+                crate::event::event::Event::new(crate::event::event::EventType::MouseUp, tid)
+                    .with_value(format!("{:.1},{:.1}", lx, ly)),
+            );
+            *self.dragging_canvas.borrow_mut() = None;
+            *self.canvas_drag_last_at.borrow_mut() = None;
+            any_released = true;
+        }
         // 优化：只遍历拖拽候选（Splitter/Slider，通常 0~2 个），避免对全部交互组件加锁遍历
         let candidates = self.find_drag_candidates();
         for widget_ptr in &candidates {

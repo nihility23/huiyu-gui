@@ -755,9 +755,13 @@ impl Application {
                         win.present();
                     } else {
                         // 无 Overlay → 增量渲染
+                        // 锁序必须与本函数其它分支及主线程全量 draw() 一致：window → widget_registry。
+                        // 若先锁 widget_registry 再锁 window，会与「焦点恢复/任务栏还原/鼠标移入触发的
+                        // 全量 draw()（持 window 等 widget_registry）」构成 ABBA 死锁，表现为切走再切回
+                        // 或拖拽窗口大小时整个窗口彻底无响应（未响应）。
                         let t0 = std::time::Instant::now();
-                        let registry = widget_registry.lock().unwrap();
                         let mut win = window.lock().unwrap();
+                        let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         let t1 = std::time::Instant::now();
                         registry.render_dirty_widgets(win.render.as_mut());

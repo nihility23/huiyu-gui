@@ -641,6 +641,7 @@ impl WidgetFactory {
     {
         for widget_registry in Self::snapshot_widget_registries() {
             let reg = widget_registry.lock().unwrap();
+            // ① 主注册表顶层 Canvas
             for canvas_id in reg.find_all_canvas_ids() {
                 if let Some(widget_ptr) = reg.get(canvas_id) {
                     if let Ok(w) = widget_ptr.lock() {
@@ -651,6 +652,11 @@ impl WidgetFactory {
                         }
                     }
                 }
+            }
+            // ② 插槽 ScrollView 内部缓存 Canvas：放进滚动容器的画布不在主注册表顶层，
+            // 仅扫 find_all_canvas_ids 会漏读；此处只读补扫内层缓存（不 mark_dirty）。
+            if let Some(result) = reg.read_inner_canvas_by_id(id, &mut f) {
+                return Some(result);
             }
         }
         None
