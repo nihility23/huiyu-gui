@@ -28,6 +28,7 @@ pub mod carousel;
 pub mod menu_bar;
 pub mod message_dialog;
 pub mod popup;
+pub mod context_menu;
 pub mod progress_dialog;
 pub mod progress;
 pub mod loading;

@@ -1601,14 +1601,12 @@ impl WidgetRegistry {
             x >= bx && x <= bx + bw && y >= by && y <= by + bh
         });
 
-        // 无论是否命中 overlay，都检查是否有需要关闭的 Popup（close_on_click_outside）
-        // 如果点击不在 popup overlay 区域内，就应该关闭 popup
+        // 无论是否命中 overlay，都检查是否有需要关闭的 Popup 文本面板（close_on_click_outside）
         let mut popups_to_close: Vec<u64> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
                 if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
                     if popup.is_visible && popup.close_on_click_outside {
-                        // 检查点击是否在 popup 区域内
                         let inside = x >= popup.x && x <= popup.x + popup.width
                             && y >= popup.y && y <= popup.y + popup.height;
                         if !inside {
@@ -1633,6 +1631,36 @@ impl WidgetRegistry {
         }
         if !popups_to_close.is_empty() {
             self.overlay_changed = true;
+        }
+
+        // 上下文菜单（ContextMenu）：点击落在所有已展开面板之外 → 关闭整条菜单链并派发 @close。
+        // 命中判定用 menu_contains_point 覆盖级联展开的全部子面板并集。
+        let mut menus_to_close: Vec<u64> = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(menu) = w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>() {
+                    if menu.is_visible && menu.close_on_click_outside
+                        && !menu.menu_contains_point(x, y, self.window_width, self.window_height) {
+                        menus_to_close.push(*id);
+                    }
+                }
+            }
+        }
+        for id in &menus_to_close {
+            if let Some(widget) = self.widgets.get(id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(menu) = w.as_any_mut().downcast_mut::<crate::component::widget::context_menu::ContextMenu>() {
+                        menu.hide();
+                    }
+                }
+            }
+            self.unregister_overlay(*id);
+            self.dirty_widgets.insert(*id);
+            events.push(Event::new(EventType::Close, *id));
+        }
+        if !menus_to_close.is_empty() {
+            self.overlay_changed = true;
+            self.needs_full_render = true;
         }
 
         if let Some(hit_source_id) = overlay_hit {
@@ -1817,35 +1845,45 @@ impl WidgetRegistry {
                             }
                         }
                     }
-                    // Popup handling
+                    // Popup 文本面板处理
                     if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                         if popup.is_visible {
-                            if !popup.items.is_empty() {
-                                // 上下文菜单模式：命中项 → 派发 @select（value=标签、item_index=序号），随后关闭菜单。
-                                // 点击面板内非项区/面板外均直接关闭（不派发）。
-                                if let Some(i) = popup.item_index_at(x, y) {
-                                    let label = popup.items[i].clone();
-                                    events.push(Event::new(EventType::Select, hit_source_id)
-                                        .with_value(label).with_item_index(i));
-                                }
-                                popup.hide();
-                                popup.hovered_item.store(-1, std::sync::atomic::Ordering::Relaxed);
+                            let clicked_inside = popup.handle_mouse_click(x, y);
+                            if !popup.is_visible {
+                                // Popup closed（handle_mouse_click 内因点击外部而关闭）
                                 overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                                self.needs_full_render = true;
+                            } else if clicked_inside {
+                                // 点击落在 Popup 内部 → 语义「确定」：派发 @confirm，面板保持显示
+                                events.push(Event::new(EventType::Confirm, hit_source_id));
+                                let overlay = popup.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
                             } else {
-                                let clicked_inside = popup.handle_mouse_click(x, y);
-                                if !popup.is_visible {
-                                    // Popup closed（handle_mouse_click 内因点击外部而关闭）
+                                // 点击在外部但不自动关闭（close_on_click_outside=false）：仅刷新 Overlay
+                                let overlay = popup.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
+                    // 上下文菜单（ContextMenu）处理：叶子命中 → 派发 @select（value=标签、item_index=根层序号）并关闭整个菜单；
+                    // 分支/分割线/面板留白 → 保持展开（级联子菜单继续可见）；面板外 → 关闭（不派发）。
+                    if let Some(menu) = w.as_any_mut().downcast_mut::<crate::component::widget::context_menu::ContextMenu>() {
+                        if menu.is_visible {
+                            use crate::component::widget::context_menu::MenuClickAction;
+                            match menu.menu_click(x, y, self.window_width, self.window_height) {
+                                MenuClickAction::Select { label, index } => {
+                                    events.push(Event::new(EventType::Select, hit_source_id)
+                                        .with_value(label).with_item_index(index as usize));
+                                    menu.hide();
                                     overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                                } else if clicked_inside {
-                                    // 点击落在 Popup 内部 → 语义「确定」：派发 @confirm，面板保持显示
-                                    events.push(Event::new(EventType::Confirm, hit_source_id));
-                                    let overlay = popup.create_overlay_entry(hit_source_id);
-                                    overlay_action = Some(OverlayAction::Register(overlay));
-                                } else {
-                                    // 点击在外部但不自动关闭（close_on_click_outside=false）：仅刷新 Overlay
-                                    let overlay = popup.create_overlay_entry(hit_source_id);
-                                    overlay_action = Some(OverlayAction::Register(overlay));
+                                    self.needs_full_render = true;
+                                }
+                                MenuClickAction::Branch => {
+                                    // 命中分支/分割线/留白：保持菜单展开，无需变更 Overlay
+                                }
+                                MenuClickAction::Close => {
+                                    menu.hide();
+                                    overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                    self.needs_full_render = true;
                                 }
                             }
                         }
@@ -2677,7 +2715,7 @@ impl WidgetRegistry {
                                 if !popup.is_visible {
                                     overlay_actions.push(OverlayAction::Unregister(*id));
                                 } else {
-                                    let overlay = popup.create_overlay_entry(*id);
+                                    let overlay = popup.create_overlay_entry(*id, self.window_width, self.window_height);
                                     overlay_actions.push(OverlayAction::Register(overlay));
                                 }
                             }
@@ -3478,21 +3516,37 @@ impl WidgetRegistry {
                 }
             }
 
-            // 打开的 Popup 上下文菜单：菜单项悬停高亮（仅重绘 Overlay 层）
+            // 打开的上下文菜单（ContextMenu）：菜单项悬停高亮 + 级联子菜单展开。
+            // 悬停/展开路径变化时以新 bounds 重注册 Overlay（子面板可能超出原并集矩形）。
             {
-                let mut popup_hover_changed = false;
-                for (_pid, widget) in self.widgets.iter() {
+                let mut menu_refresh: Vec<u64> = Vec::new();
+                for (pid, widget) in self.widgets.iter() {
                     if let Ok(w) = widget.lock() {
-                        if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
-                            if popup.is_visible && !popup.items.is_empty() && popup.update_menu_hover(x, y) {
-                                popup_hover_changed = true;
+                        if let Some(menu) = w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>() {
+                            if menu.is_visible && !menu.items.is_empty()
+                                && menu.update_menu_hover(x, y, self.window_width, self.window_height) {
+                                menu_refresh.push(*pid);
                             }
                         }
                     }
                 }
-                if popup_hover_changed {
-                    self.overlay_dirty = true;
+                for pid in menu_refresh {
+                    let entry = {
+                        match self.widgets.get(&pid) {
+                            Some(widget) => {
+                                if let Ok(w) = widget.lock() {
+                                    w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>()
+                                        .map(|m| m.create_overlay_entry(pid, self.window_width, self.window_height))
+                                } else { None }
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(e) = entry {
+                        self.register_overlay(e);
+                    }
                 }
+                self.overlay_dirty = true;
             }
 
             // 鼠标在 overlay 区域内，清除所有基础层组件的 hover 状态
@@ -6191,7 +6245,7 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.show();
-                    overlay_entry = Some(popup.create_overlay_entry(id));
+                    overlay_entry = Some(popup.create_overlay_entry(id, self.window_width, self.window_height));
                     self.dirty_widgets.insert(id);
                 }
             }
@@ -6201,22 +6255,36 @@ impl WidgetRegistry {
         }
     }
 
-    /// 在指定窗口坐标弹出命名上下文菜单（Popup 需已声明 items）。
+    /// 按 name 查找 ContextMenu 的 widget id（上下文菜单需按名定位弹出）
+    pub fn find_context_menu_id_by_name(&self, name: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(m) = w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>() {
+                    if m.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 在指定窗口坐标弹出命名上下文菜单（名为 `name` 的 ContextMenu，需已声明菜单项）。
     /// 定位到 (x,y)、按项数自适应高度、注册 Overlay 并强制重绘。返回是否命中并弹出。
-    pub fn show_popup_menu_at(&mut self, name: &str, x: f32, y: f32) -> bool {
-        let id = match self.find_popup_id_by_name(name) {
+    pub fn show_context_menu_at(&mut self, name: &str, x: f32, y: f32) -> bool {
+        let id = match self.find_context_menu_id_by_name(name) {
             Some(i) => i,
             None => return false,
         };
         let mut overlay_entry = None;
         if let Some(widget) = self.widgets.get(&id) {
             if let Ok(mut w) = widget.lock() {
-                if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
-                    if popup.items.is_empty() {
+                if let Some(menu) = w.as_any_mut().downcast_mut::<crate::component::widget::context_menu::ContextMenu>() {
+                    if menu.items.is_empty() {
                         return false;
                     }
-                    popup.show_menu_at(x, y, self.window_width, self.window_height);
-                    overlay_entry = Some(popup.create_overlay_entry(id));
+                    menu.show_menu_at(x, y, self.window_width, self.window_height);
+                    overlay_entry = Some(menu.create_overlay_entry(id, self.window_width, self.window_height));
                     self.dirty_widgets.insert(id);
                 }
             }
@@ -8059,22 +8127,107 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(AttrValue::String(s)) = component.attributes.get("name") {
                 popup.name = s.clone();
             }
-            // 菜单项：子节点 MenuItem { label/text: "..." }（非空则 Popup 作为上下文菜单）
-            for child in &component.children {
-                let tag_lower = child.tag.to_lowercase();
-                if tag_lower == "menuitem" || tag_lower == "menu-item" {
-                    if let Some(label) = get_attr_string(child, "label")
-                        .or_else(|| get_attr_string(child, "text")) {
-                        if !label.is_empty() {
-                            popup.items.push(label);
-                        }
-                    }
-                }
-            }
 
             tracing::debug!("Created Popup at ({}, {}) size ({}, {}), content='{}', close_on_click_outside={}, shadow={}, visible={}, padding={}",
                 layout.x, layout.y, layout.width, layout.height, popup.content, popup.close_on_click_outside, popup.show_shadow, popup.is_visible, popup.padding);
             Some(Arc::new(Mutex::new(Box::new(popup) as Box<dyn Widget>)))
+        }
+        "ContextMenu" => {
+            let mut menu = crate::component::widget::context_menu::ContextMenu::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(AttrValue::String(s)) = component.attributes.get("name") {
+                menu.name = s.clone();
+            }
+            match component.attributes.get("close-on-click-outside") {
+                Some(AttrValue::Bool(b)) => menu.close_on_click_outside = *b,
+                Some(AttrValue::String(s)) => menu.close_on_click_outside = s != "false" && s != "0",
+                _ => {}
+            }
+            // 菜单项：子节点 ContextMenuItem { label/text: "..." }（亦兼容 MenuItem 别名）；
+            // 分割线：子节点 ContextMenuSeparator { }（或 MenuItem { type: "separator" }），占一行且不可点击；
+            // 级联子菜单：项内再嵌套 ContextMenuItem 子节点，悬停父项时在其右侧展开子面板（可任意深度）；
+            // 富样式：icon / shortcut(accelerator/key) / enabled|disabled / color / background-color(bg) /
+            //         font-size / font-family / font-weight(bold) 均可逐项覆盖。
+            fn build_context_menu_items(children: &[Component]) -> Vec<crate::component::widget::context_menu::ContextMenuItem> {
+                use crate::component::widget::context_menu::ContextMenuItem;
+                fn attr_bool(ch: &Component, key: &str) -> Option<bool> {
+                    match ch.attributes.get(key) {
+                        Some(AttrValue::Bool(b)) => Some(*b),
+                        Some(AttrValue::String(s)) => Some(!(s == "false" || s == "0")),
+                        _ => None,
+                    }
+                }
+                let mut out = Vec::new();
+                for ch in children {
+                    let tag = ch.tag.to_lowercase();
+                    if tag == "contextmenuseparator" || tag == "menu-separator" || tag == "menuseparator" {
+                        out.push(ContextMenuItem::separator());
+                    } else if tag == "contextmenuitem" || tag == "menu-item" || tag == "menuitem" {
+                        let is_sep = get_attr_string(ch, "type")
+                            .map(|t| t.trim().eq_ignore_ascii_case("separator"))
+                            .unwrap_or(false);
+                        if is_sep {
+                            out.push(ContextMenuItem::separator());
+                            continue;
+                        }
+                        let label = get_attr_string(ch, "label").or_else(|| get_attr_string(ch, "text"));
+                        let kids = build_context_menu_items(&ch.children);
+                        match label {
+                            Some(l) if !l.is_empty() => {
+                                let mut node = if kids.is_empty() {
+                                    ContextMenuItem::leaf(l)
+                                } else {
+                                    ContextMenuItem::branch(l, kids)
+                                };
+                                if let Some(ic) = get_attr_string(ch, "icon") {
+                                    node.icon = Some(ic);
+                                }
+                                if let Some(sc) = get_attr_string(ch, "shortcut")
+                                    .or_else(|| get_attr_string(ch, "accelerator"))
+                                    .or_else(|| get_attr_string(ch, "key"))
+                                {
+                                    node.shortcut = Some(sc);
+                                }
+                                node.enabled = match attr_bool(ch, "enabled") {
+                                    Some(v) => v,
+                                    None => !attr_bool(ch, "disabled").unwrap_or(false),
+                                };
+                                if let Some(c) = get_attr_color(ch, "color") {
+                                    node.color = Some(c);
+                                }
+                                if let Some(c) = get_attr_color(ch, "background-color").or_else(|| get_attr_color(ch, "bg")) {
+                                    node.background_color = Some(c);
+                                }
+                                if let Some(s) = get_attr_float(ch, "font-size") {
+                                    node.font_size = Some(s);
+                                }
+                                if let Some(f) = get_attr_string(ch, "font-family") {
+                                    node.font_family = Some(f);
+                                }
+                                if let Some(w) = get_attr_string(ch, "font-weight") {
+                                    node.bold = w.eq_ignore_ascii_case("bold") || w == "true" || w == "700";
+                                }
+                                if attr_bool(ch, "bold").unwrap_or(false) {
+                                    node.bold = true;
+                                }
+                                out.push(node);
+                            }
+                            _ => {
+                                if !kids.is_empty() {
+                                    out.extend(kids);
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            menu.items = build_context_menu_items(&component.children);
+
+            tracing::debug!("Created ContextMenu name='{}' at ({}, {}) size ({}, {}) with {} root items",
+                menu.name, layout.x, layout.y, layout.width, layout.height, menu.items.len());
+            Some(Arc::new(Mutex::new(Box::new(menu) as Box<dyn Widget>)))
         }
         "Radio" | "RadioGroup" => {
             let mut radio = crate::component::widget::radio::RadioGroup::new(

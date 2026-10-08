@@ -698,7 +698,7 @@ impl AllComponents {
             huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
     }
 
-    /// 右键菜单页：在光标处弹出真实上下文菜单（命名 Popup "ctx_menu"）。
+    /// 右键菜单页：在光标处弹出真实上下文菜单（命名 ContextMenu "ctx_menu"）。
     /// 从 @contextmenu 事件 value "x,y" 解析窗口坐标，交 WidgetFactory 定位弹出。
     #[callback]
     async fn on_ctx_show_menu(&mut self, event: &Event) {
@@ -714,7 +714,7 @@ impl AllComponents {
         self.ctx_menu_status = if ok {
             format!("已在 ({:.0}, {:.0}) 弹出上下文菜单——请点菜单项", x, y)
         } else {
-            "弹出失败：未找到名为 ctx_menu 的 Popup".to_string()
+            "弹出失败：未找到名为 ctx_menu 的 ContextMenu".to_string()
         };
     }
 
