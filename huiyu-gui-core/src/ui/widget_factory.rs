@@ -356,6 +356,17 @@ impl WidgetFactory {
         Self::get_widget_registry_sync(view_id)
     }
 
+    /// 分阶段加锁辅助：在**短 VIEW_REGISTRY 读锁**窗口内仅快照各视图 `widget_registry` 的 Arc，
+    /// 返回即释放读锁；调用方随后逐个锁 `widget_registry` 时**不再持有 VIEW_REGISTRY 锁**。
+    ///
+    /// 目的：根除「持 VIEW_REGISTRY 锁的同时再锁 widget_registry」的嵌套。全局锁层级约定为
+    /// `windows(tokio) → window → VIEW_REGISTRY → widget_registry → 单 widget`；一旦某路径「持 widget
+    /// 再取 VIEW」即与嵌套路径构成 ABBA 锁序反转死锁。范式参见 [`Self::register_global_shortcut`]。
+    fn snapshot_widget_registries() -> Vec<Arc<Mutex<WidgetRegistry>>> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.views.values().map(|v| v.widget_registry.clone()).collect()
+    }
+
     pub fn clear_registry_sync() {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.clear();
@@ -380,9 +391,7 @@ impl WidgetFactory {
     /// 通过 ui_name 显示 Popup
     /// 遍历所有 view 查找包含 Popup 的 widget_registry 并显示
     pub fn show_popup_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(popup_id) = reg.find_popup_id() {
                 reg.show_popup(popup_id);
@@ -394,9 +403,7 @@ impl WidgetFactory {
     /// 供 `@contextmenu` 回调解析出右键坐标后调用，在光标处弹出一个可点击菜单。
     /// 返回是否命中并弹出。
     pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.find_popup_id_by_name(name).is_some() {
                 return reg.show_popup_menu_at(name, x, y);
@@ -453,9 +460,7 @@ impl WidgetFactory {
     /// 通过 ui_name 隐藏 Popup
     /// 遍历所有 view 查找包含 Popup 的 widget_registry 并隐藏
     pub fn hide_popup_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(popup_id) = reg.find_popup_id() {
                 reg.hide_popup(popup_id);
@@ -466,9 +471,7 @@ impl WidgetFactory {
     /// 通过 ui_name 显示 Dialog
     /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并显示
     pub fn show_dialog_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(dialog_id) = reg.find_dialog_id() {
                 reg.show_dialog(dialog_id);
@@ -479,9 +482,7 @@ impl WidgetFactory {
     /// 通过 ui_name 隐藏 Dialog
     /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并隐藏
     pub fn hide_dialog_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(dialog_id) = reg.find_dialog_id() {
                 reg.hide_dialog(dialog_id);
@@ -491,9 +492,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub fn show_file_dialog_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_file_dialog_id() {
                 reg.show_file_dialog(id);
@@ -503,9 +502,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 MessageBox（注册 Overlay 模态浮层）。
     pub fn show_message_box_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_message_box_id() {
                 reg.show_message_box(id);
@@ -515,9 +512,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 ProgressDialog（注册 Overlay 模态浮层）。
     pub fn show_progress_dialog_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_progress_dialog_id() {
                 reg.show_progress_dialog(id);
@@ -527,9 +522,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 AnimalDialog（注册 Overlay 模态浮层）。
     pub fn show_animal_dialog_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_animal_dialog_id() {
                 reg.show_animal_dialog(id);
@@ -545,9 +538,8 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        let widget_registries = Self::snapshot_widget_registries();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(canvas_id) = reg.find_canvas_id() {
                 if let Some(widget_ptr) = reg.get(canvas_id) {
@@ -562,8 +554,7 @@ impl WidgetFactory {
             }
         }
         // 兜底：主注册表无 Canvas → 在 ScrollView 内部缓存中查找并绘制
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_inner_canvas_mut(&mut f) {
                 return true;
@@ -606,13 +597,12 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
+        let widget_registries = Self::snapshot_widget_registries();
         let mut count = 0usize;
         // 逐视图：先扫主注册表 Canvas，再扫插槽 ScrollView 内部 Canvas（两路无交集，不重复绘制）。
         // 记录本视图实际绘制到的画布数，force_full 且命中时把该视图标记为需全量渲染，
         // 使回调后框架自动的 render_dirty_window 一次性干净重绘（替代手动 request_redraw）。
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             let mut painted_here = 0usize;
             for canvas_id in reg.find_all_canvas_ids() {
@@ -649,9 +639,7 @@ impl WidgetFactory {
     where
         F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let reg = widget_registry.lock().unwrap();
             for canvas_id in reg.find_all_canvas_ids() {
                 if let Some(widget_ptr) = reg.get(canvas_id) {
@@ -711,9 +699,7 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::rich_text::RichEditor),
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_richtext_by_name(name, &mut f) {
                 return true;
@@ -735,9 +721,7 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::tree::Tree),
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_tree_by_id(id, &mut f) {
                 return true;
@@ -748,9 +732,7 @@ impl WidgetFactory {
 
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
     pub fn richtext_get_plain(name: &str) -> Option<String> {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let reg = widget_registry.lock().unwrap();
             if let Some(plain) = reg.read_richtext_plain(name) {
                 return Some(plain);
@@ -771,11 +753,10 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::surface::Surface),
     {
-        let registry = VIEW_REGISTRY.read().unwrap();
+        let widget_registries = Self::snapshot_widget_registries();
         let mut count = 0usize;
         // 逐视图：先扫主注册表 Surface，再扫插槽 ScrollView 内部 Surface（两路无交集）。
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             let mut painted_here = 0usize;
             for surface_id in reg.find_all_surface_ids() {
@@ -805,11 +786,10 @@ impl WidgetFactory {
     pub fn video_load_and_play(path: &str) -> usize {
         use crate::component::widget::video::Video;
         use crate::component::widget::widget_trait::Widget;
-        let registry = VIEW_REGISTRY.read().unwrap();
+        let widget_registries = Self::snapshot_widget_registries();
         let mut count = 0usize;
         // 1. 主注册表路径
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             for vid in reg.find_all_video_ids() {
                 if let Some(widget_ptr) = reg.get(vid) {
@@ -825,8 +805,7 @@ impl WidgetFactory {
             }
         }
         // 2. 内部缓存路径（update_region 片段创建的 Video 位于插槽 ScrollView 内部）
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             count += reg.with_all_inner_videos_mut(&mut |video: &mut Video| {
                 video.set_attr("src", path);
@@ -840,10 +819,9 @@ impl WidgetFactory {
     pub fn video_command(cmd: &str) -> usize {
         use crate::component::widget::video::Video;
         use crate::component::widget::widget_trait::Widget;
-        let registry = VIEW_REGISTRY.read().unwrap();
+        let widget_registries = Self::snapshot_widget_registries();
         let mut count = 0usize;
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in &widget_registries {
             let mut reg = widget_registry.lock().unwrap();
             for vid in reg.find_all_video_ids() {
                 if let Some(widget_ptr) = reg.get(vid) {
@@ -866,10 +844,8 @@ impl WidgetFactory {
     /// 校验当前视图的表单（仿 Element Form.validate()）：对每个字段执行规则校验，
     /// 写入/清除错误提示并标脏重绘；返回整体是否全部通过。供提交按钮回调调用。
     pub fn validate_form_by_ui_name(_ui_name: &str) -> bool {
-        let registry = VIEW_REGISTRY.read().unwrap();
         let mut all_ok = true;
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.has_form() && !reg.validate_all_forms() {
                 all_ok = false;
@@ -880,9 +856,7 @@ impl WidgetFactory {
 
     /// 重置当前视图表单的所有字段到初始值并清除错误（仿 Element Form.resetFields()）。
     pub fn reset_form_fields_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             reg.reset_all_form_fields();
         }
@@ -890,9 +864,7 @@ impl WidgetFactory {
 
     /// 清除当前视图表单的所有校验提示但保留字段值（仿 Element Form.clearValidate()）。
     pub fn clear_form_validate_by_ui_name(_ui_name: &str) {
-        let registry = VIEW_REGISTRY.read().unwrap();
-        for (_view_id, view_info) in &registry.views {
-            let widget_registry = view_info.widget_registry.clone();
+        for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             reg.clear_all_form_validate();
         }

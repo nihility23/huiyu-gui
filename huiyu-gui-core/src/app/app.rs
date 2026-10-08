@@ -1108,17 +1108,19 @@ impl Application {
                         
                         if let Some(view_id) = view_id {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                // 统一锁序为 window → widget_registry：与主线程 win.draw()/render_dirty_window
+                                // 及 RenderRequest 路径一致。若先锁 widget 再锁 window，会与「焦点恢复/任务栏
+                                // 还原/鼠标移入/resize 触发的全量 draw()（持 window 等 widget）」形成 ABBA 死锁，
+                                // 表现为切走再回来或拖拽窗口大小时整个窗口无响应。
+                                let mut win = window.lock().unwrap();
                                 let mut registry = widget_registry.lock().unwrap();
-                                {
-                                    let mut win = window.lock().unwrap();
-                                    // 右键不进左键交互链（不展开下拉/不聚焦/不按压按钮），
-                                    // 仅对命中组件派发 @contextmenu（value="x,y" 窗口坐标）
-                                    widget_events = if mouse == Mouse::Right {
-                                        registry.handle_context_menu(pos.x, pos.y)
-                                    } else {
-                                        registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
-                                    };
-                                }
+                                // 右键不进左键交互链（不展开下拉/不聚焦/不按压按钮），
+                                // 仅对命中组件派发 @contextmenu（value="x,y" 窗口坐标）
+                                widget_events = if mouse == Mouse::Right {
+                                    registry.handle_context_menu(pos.x, pos.y)
+                                } else {
+                                    registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
+                                };
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
                             }
@@ -1165,11 +1167,10 @@ impl Application {
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
+                            let mut win = window.lock().unwrap();
                             let mut registry = widget_registry.lock().unwrap();
-                            {
-                                let mut win = window.lock().unwrap();
-                                widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
-                            }
+                            widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
                         }
                         
                         WidgetFactory::sync_bindings_to_view(view_id).await;
@@ -1199,14 +1200,13 @@ impl Application {
                     let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
+                            let mut win = window.lock().unwrap();
                             // 合并为单次锁：同时处理 drag 和 move，避免双重锁开销
                             let mut registry = widget_registry.lock().unwrap();
-                            let is_dragging = {
-                                let mut win = window.lock().unwrap();
-                                let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
-                                drag_events = evs;
-                                dragging
-                            };
+                            let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                            drag_events = evs;
+                            let is_dragging = dragging;
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
                                 registry.handle_mouse_move(pos.x, pos.y);
