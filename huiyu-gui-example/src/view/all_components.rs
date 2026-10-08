@@ -69,14 +69,22 @@ pub struct AcTreeData {
     #[key]
     pub id: u64,
     pub name: String,
+    /// 节点图标图片路径（如 `assets/image/yingwu.png`）；空串表示该节点无图标。
+    /// 由 Tree 默认/模板渲染读 `get_value("icon")` 取图并按行绘制，同一层各节点可用不同图。
+    pub icon: String,
     pub children: Vec<AcTreeData>,
 }
 impl AcTreeData {
     pub fn new(id: u64, name: &str) -> AcTreeData {
-        AcTreeData { id, name: name.to_string(), children: Vec::new() }
+        AcTreeData { id, name: name.to_string(), icon: String::new(), children: Vec::new() }
     }
     pub fn with_children(mut self, children: Vec<AcTreeData>) -> AcTreeData {
         self.children = children;
+        self
+    }
+    /// 链式设置节点图标（取 assets/image 下的图片路径）。
+    pub fn with_icon(mut self, icon: &str) -> AcTreeData {
+        self.icon = icon.to_string();
         self
     }
 }
@@ -227,6 +235,10 @@ pub struct AllComponents {
     pub file_status: String,
     /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{menu_toolbar_status}}` 绑定）
     pub menu_toolbar_status: String,
+    /// MenuBar 动态编辑演示计数（点「新建」次数）：作为代码注入子菜单项的编号
+    pub menu_dyn_count: i32,
+    /// ContextMenu 动态编辑演示计数（右键弹出次数）：作为代码注入菜单项的编号
+    pub ctx_dyn_count: i32,
     /// Label 页 @contextmenu 右键触发状态（`{{ctx_status}}` 绑定）
     pub ctx_status: String,
     /// 右键菜单页状态文本（`{{ctx_menu_status}}` 绑定）：弹菜单/选中项/多组件右键回显
@@ -317,15 +329,17 @@ impl AllComponents {
             self.list_data.push(AcListItem::new(n));
         }
 
-        // Tree 演示数据
+        // Tree 演示数据（节点图标：同一层各节点可用不同图片，均取自 assets/image 下的图）
         self.tree_data = AcTreeData::new(1, "根节点")
+            .with_icon("assets/image/yingwu.png")
             .with_children(vec![
                 AcTreeData::new(2, "子节点 A")
+                    .with_icon("assets/image/a.jpg")
                     .with_children(vec![
-                        AcTreeData::new(4, "叶子 A-1"),
-                        AcTreeData::new(5, "叶子 A-2"),
+                        AcTreeData::new(4, "叶子 A-1").with_icon("assets/image/b.png"),
+                        AcTreeData::new(5, "叶子 A-2").with_icon("assets/image/yingwu.png"),
                     ]),
-                AcTreeData::new(3, "子节点 B"),
+                AcTreeData::new(3, "子节点 B").with_icon("assets/image/b.png"),
             ]);
 
         // Cascader 演示数据：省 → 市 → 区 三级级联（北京/上海为两级分支，演示不同深度）
@@ -403,6 +417,8 @@ impl AllComponents {
         self.frame_count = 0;
         self.file_status = "尚未选择文件".to_string();
         self.menu_toolbar_status = "未触发".to_string();
+        self.menu_dyn_count = 0;
+        self.ctx_dyn_count = 0;
         self.ctx_status = "尚未触发右键（在「标签 Label」页右键蓝色标签体验 @contextmenu）".to_string();
         self.ctx_menu_status = "尚未触发（在上方蓝色区域右键弹出菜单）".to_string();
         self.key_status = "未在输入框中按键".to_string();
@@ -672,14 +688,38 @@ impl AllComponents {
     }
 
     // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
+    /// 「新建」：演示命令式动态编辑 MenuBar 子菜单——每次点击经 with_menu_bar_by_id 定位
+    /// DSL 中 `id="main_menu"` 的 MenuBar，向「文件」菜单末尾追加一个「动态项 #N」（带 @click）。
+    /// 重新展开「文件」菜单即可看到新项（位于分割线/「退出」之后）。
     #[callback]
-    async fn on_menu_new(&mut self) { self.menu_toolbar_status = "MenuBar: 文件 / 新建".to_string(); }
+    async fn on_menu_new(&mut self) {
+        use huiyu_gui_core::component::widget::menu_bar::MenuItem;
+        self.menu_dyn_count += 1;
+        let n = self.menu_dyn_count;
+        let added = WidgetFactory::with_menu_bar_by_id("main_menu", move |mb| {
+            if let Some(file) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
+                file.submenu.get_or_insert_with(Vec::new)
+                    .push(MenuItem::new(&format!("动态项 #{}", n)).with_click_handler("on_menu_dyn"));
+            }
+        });
+        self.menu_toolbar_status = if added {
+            format!("文件/新建 → 已动态追加「动态项 #{}」（重新展开「文件」可见）", n)
+        } else {
+            "文件/新建（未找到 id=main_menu 的 MenuBar，或该页尚未加载）".to_string()
+        };
+    }
     #[callback]
     async fn on_menu_open(&mut self) { self.menu_toolbar_status = "MenuBar: 文件 / 打开".to_string(); }
     #[callback]
     async fn on_menu_copy(&mut self) { self.menu_toolbar_status = "MenuBar: 编辑 / 复制".to_string(); }
     #[callback]
     async fn on_menu_paste(&mut self) { self.menu_toolbar_status = "MenuBar: 编辑 / 粘贴".to_string(); }
+    /// 「退出」：位于「文件」菜单分割线（MenuSeparator）下方的项，点击分割线/禁用项不收起面板。
+    #[callback]
+    async fn on_menu_exit(&mut self) { self.menu_toolbar_status = "MenuBar: 文件 / 退出（分割线下方项）".to_string(); }
+    /// 动态追加的菜单项被点击：证明代码注入的 MenuItem（带 @click handler）可正常派发回调。
+    #[callback]
+    async fn on_menu_dyn(&mut self) { self.menu_toolbar_status = "命中动态追加的菜单项（on_menu_dyn）".to_string(); }
     #[callback]
     async fn on_tool_save(&mut self) { self.menu_toolbar_status = "ToolBar: 保存".to_string(); }
     #[callback]
@@ -698,7 +738,7 @@ impl AllComponents {
             huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
     }
 
-    /// 右键菜单页：在光标处弹出真实上下文菜单（命名 Popup "ctx_menu"）。
+    /// 右键菜单页：在光标处弹出真实上下文菜单（命名 ContextMenu "ctx_menu"）。
     /// 从 @contextmenu 事件 value "x,y" 解析窗口坐标，交 WidgetFactory 定位弹出。
     #[callback]
     async fn on_ctx_show_menu(&mut self, event: &Event) {
@@ -710,11 +750,21 @@ impl AllComponents {
                 (px, py)
             })
             .unwrap_or((0.0, 0.0));
+        // 演示命令式动态编辑 ContextMenu 菜单树：每次弹出前，经 with_context_menu_by_name
+        // 定位 DSL 中 `name="ctx_menu"` 的 ContextMenu，先移除旧的动态项再追加一个「动态项 #N」，
+        // 使本次弹出的菜单末尾出现代码注入的条目（幂等，不随右键次数无限增长）。
+        self.ctx_dyn_count += 1;
+        let n = self.ctx_dyn_count;
+        WidgetFactory::with_context_menu_by_name("ctx_menu", move |cm| {
+            use huiyu_gui_core::component::widget::context_menu::ContextMenuItem;
+            cm.items.retain(|it| !it.label.starts_with("动态项 #"));
+            cm.items.push(ContextMenuItem::leaf(format!("动态项 #{}（代码注入）", n)).with_icon("◆"));
+        });
         let ok = WidgetFactory::show_context_menu("ctx_menu", x, y);
         self.ctx_menu_status = if ok {
-            format!("已在 ({:.0}, {:.0}) 弹出上下文菜单——请点菜单项", x, y)
+            format!("已在 ({:.0}, {:.0}) 弹出上下文菜单（含动态项 #{}）——请点菜单项", x, y, n)
         } else {
-            "弹出失败：未找到名为 ctx_menu 的 Popup".to_string()
+            "弹出失败：未找到名为 ctx_menu 的 ContextMenu".to_string()
         };
     }
 
@@ -1011,7 +1061,7 @@ pub struct AcCollapse;
 #[huiyu_gui_macros::view_impl]
 impl AcCollapse {}
 
-/// 片段：列表与树
+/// 片段：列表/树形（Tree 行模板由外部 tree_item.ui 通过 Include 引入）
 #[view("ac/list_tree.ui")]
 pub struct AcListTree;
 #[huiyu_gui_macros::view_impl]

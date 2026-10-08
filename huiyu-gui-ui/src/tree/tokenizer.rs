@@ -57,7 +57,8 @@ pub enum AttrValue {
     MatchParent,
     WrapContent,
     Weight(i32),                    // 权重值
-    Interpolation(String),         // 如 {{username}}
+    Interpolation(String),         // 如 {{username}}（整值即一个绑定，静态文本无法混排）
+    Template(String),              // 反引号 `...` 模板：内含 {{field}} 的文本模板，运行时就位替换（`""` 双引号则不替换，保持字面）
     Bool(bool),                    // 布尔值
     Values(Vec<AttrValue>),        // 一个属性的多个值（CSS 简写风格，如 margin: 10px 20px）
 }
@@ -75,7 +76,8 @@ pub enum Token {
     Color(String),          // 颜色值，如 #ff00ff
     MatchParent,            // match_parent
     WrapContent,            // wrap_content
-    StringLit(String),      // "字符串"
+    StringLit(String),      // "字符串"（双引号：字面量，内部 {{}} 不替换）
+    TemplateLit(String),    // `模板`（反引号：内部 {{field}} 运行时替换）
     InterpolationStart,     // {{
     InterpolationEnd,       // }}
     Url(String),            // url(...) 里的内容
@@ -133,6 +135,10 @@ enum RawToken {
     DoubleString,
     #[regex(r#"'[^']*'"#)]
     SingleString,
+    // 反引号模板：整体贪婪匹配 `...`，其间可含空格、中文、{{field}} 等，
+    // 由 logos 一次性吞掉，内部的花括号不会被拆成独立 token。
+    #[regex(r"`[^`]*`")]
+    BacktickString,
     #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*")]
     Ident,
     #[regex(r"px|hx|dp|pt|xh")]
@@ -183,6 +189,12 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
             let s = lex.slice();
             let content = s[1..s.len()-1].to_string();
             Some(Token::StringLit(content))
+        }
+        RawToken::BacktickString => {
+            // 去掉首尾反引号，保留内部原样文本（含 {{field}} 标记），交由运行时替换
+            let s = lex.slice();
+            let content = s[1..s.len()-1].to_string();
+            Some(Token::TemplateLit(content))
         }
         RawToken::Ident => {
             let s = lex.slice().to_string();
@@ -578,6 +590,11 @@ impl Parser {
                 self.consume();
                 Some(AttrValue::String(s))
             }
+            Some(Token::TemplateLit(s)) => {
+                let s = s.clone();
+                self.consume();
+                Some(AttrValue::Template(s))
+            }
             Some(Token::InterpolationStart) => {
                 self.consume(); // 吃掉 '{{'
                 let ident = self.expect_ident();
@@ -635,6 +652,11 @@ impl Parser {
                 let s = s.clone();
                 self.consume();
                 AttrValue::String(s)
+            }
+            Token::TemplateLit(s) => {
+                let s = s.clone();
+                self.consume();
+                AttrValue::Template(s)
             }
             Token::Ident(s) => {
                 let s = s.clone();
@@ -726,6 +748,20 @@ mod tests {
         let comps = parse_layout(r#"Window { title: "T"; Label { text: "hi" } }"#);
         assert_eq!(comps[0].children.len(), 1);
         assert_eq!(comps[0].children[0].tag, "Label");
+    }
+
+    #[test]
+    fn backtick_template_captures_raw_with_markers() {
+        // 反引号模板：内部静态文本与 {{field}} 一并保留为 Template，运行时替换
+        let a = attrs_of(r#"Label { text: `当前：{{ctx_status}}（共 {{n}} 项）` }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::Template(s)) if s == "当前：{{ctx_status}}（共 {{n}} 项）"));
+    }
+
+    #[test]
+    fn double_quote_stays_literal_no_marker_token() {
+        // 双引号：字面量，{{}} 不拆分为插值 token
+        let a = attrs_of(r#"Label { text: "count: {{n}}" }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "count: {{n}}"));
     }
 
     #[test]

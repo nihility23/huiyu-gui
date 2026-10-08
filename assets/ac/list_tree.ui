@@ -17,7 +17,19 @@ VLayout {
             }
         }
     }
-    Label { text: "Tree 树形（可搜索 / 可勾选）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 树形（自定义样式：行模板由外部 tree_item.ui 引入）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
     Input { id: "ac_tree_search" placeholder: "输入关键词实时过滤树节点" clearable: true width: match_parent height: 38px font-size: 15px @input: "on_tree_search" }
-    Tree { id: "ac_tree" width: match_parent height: 240px checkable: true searchable: true data: {{tree_data}} @click: "click_tree_item" }
+    Tree {
+        id: "ac_tree"
+        width: match_parent
+        height: 240px
+        checkable: true
+        searchable: true
+        data: {{tree_data}}
+        @click: "click_tree_item"
+        // 自定义 item 样式：通过 Include 引入外部 ui 文件作为行模板（解析前文本展开）
+        TreeItemLayout {
+            Include { src: "tree_item.ui" }
+        }
+    }
 }

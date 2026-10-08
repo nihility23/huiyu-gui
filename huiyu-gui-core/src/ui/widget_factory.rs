@@ -399,14 +399,14 @@ impl WidgetFactory {
         }
     }
 
-    /// 在指定窗口坐标弹出命名上下文菜单（名为 `name` 且已声明 MenuItem 子节点的 Popup）。
+    /// 在指定窗口坐标弹出命名上下文菜单（名为 `name` 的 ContextMenu 组件）。
     /// 供 `@contextmenu` 回调解析出右键坐标后调用，在光标处弹出一个可点击菜单。
     /// 返回是否命中并弹出。
     pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
-            if reg.find_popup_id_by_name(name).is_some() {
-                return reg.show_popup_menu_at(name, x, y);
+            if reg.find_context_menu_id_by_name(name).is_some() {
+                return reg.show_context_menu_at(name, x, y);
             }
         }
         false
@@ -728,6 +728,49 @@ impl WidgetFactory {
             }
         }
         false
+    }
+
+    /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（增删顶级菜单、改写其 submenu），
+    /// 命中后自动标脏重绘。供 View 在 `on_create` / 回调中动态编辑菜单。
+    /// ```ignore
+    /// WidgetFactory::with_menu_bar_by_id("main_menu", |mb| {
+    ///     use huiyu_gui_core::component::widget::menu_bar::MenuItem;
+    ///     if let Some(top) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
+    ///         let sub = top.submenu.get_or_insert_with(Vec::new);
+    ///         sub.push(MenuItem::new("另存为").with_click_handler("on_menu_save_as"));
+    ///     }
+    /// });
+    /// ```
+    pub fn with_menu_bar_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::menu_bar::MenuBar),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_menu_bar_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `name` 命中一个 ContextMenu 并执行回调（动态改写菜单树 items），命中后自动标脏。
+    pub fn with_context_menu_by_name<F>(name: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::context_menu::ContextMenu),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_context_menu_by_name(name, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 便捷：整体替换名为 `name` 的 ContextMenu 的菜单树（自动标脏；弹出中则重建 Overlay）。
+    pub fn set_context_menu_items(name: &str, items: Vec<crate::component::widget::context_menu::ContextMenuItem>) -> bool {
+        Self::with_context_menu_by_name(name, move |menu| menu.set_items(items.clone()))
     }
 
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
@@ -1797,11 +1840,38 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
 
             for (widget_id, attr_list) in &attr_bindings {
-                for (attr_name, field_name) in attr_list {
-                    if let Some(value) = v.get_field(field_name) {
-                        reg.set_widget_attr(*widget_id, attr_name, &value);
-                        tracing::debug!("Applied attr binding: widget={} attr={} field={} value={}", widget_id, attr_name, field_name, value);
-                    }
+                for (attr_name, expr) in attr_list {
+                    // expr 有两种形态：
+                    //   1) {{}} 绑定：裸字段名（无花括号），取字段值整体替换；
+                    //   2) `反引号` 模板：内含若干 {{field}} 标记，逐个就地替换为字段值，周围静态文本原样保留。
+                    let value: String = if expr.contains("{{") {
+                        let mut out = String::with_capacity(expr.len());
+                        let b = expr.as_bytes();
+                        let mut i = 0usize;
+                        while i < b.len() {
+                            if i + 1 < b.len() && b[i] == b'{' && b[i + 1] == b'{' {
+                                match expr[i + 2..].find("}}") {
+                                    Some(rel) => {
+                                        let field = expr[i + 2..i + 2 + rel].trim();
+                                        out.push_str(&v.get_field(field).unwrap_or_default());
+                                        i = i + 2 + rel + 2;
+                                    }
+                                    // 不成对的 {{：原样输出该字符，避免越界
+                                    None => { out.push('{'); i += 1; }
+                                }
+                            } else {
+                                // 按 UTF-8 字符边界推进（静态文本可能含中文）
+                                let c = expr[i..].chars().next().unwrap();
+                                out.push(c);
+                                i += c.len_utf8();
+                            }
+                        }
+                        out
+                    } else {
+                        match v.get_field(expr) { Some(x) => x, None => continue }
+                    };
+                    reg.set_widget_attr(*widget_id, attr_name, &value);
+                    tracing::debug!("Applied attr binding: widget={} attr={} expr={} value={}", widget_id, attr_name, expr, value);
                 }
             }
         }
@@ -2178,7 +2248,7 @@ impl WidgetFactory {
                             if should_register {
                                 if let Ok(mut w) = widget_ptr.lock() {
                                     if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
-                                        let overlay = popup.create_overlay_entry(layout.id);
+                                        let overlay = popup.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
                                         registry.register_overlay(overlay);
                                     } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                                         let overlay = dialog.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
@@ -2231,6 +2301,14 @@ impl WidgetFactory {
                         // 记录属性绑定：widget_id -> [(attr_name, field_name)]
                         attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), field_name.clone()));
                         tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
+                    }
+                }
+                // 反引号 `...` 模板：内含 {{field}} 时才登记为单向属性绑定；
+                // 纯静态文本（无 {{}}）无需绑定，初值已由 get_attr_string 直接写入。
+                if let AttrValue::Template(tmpl) = attr_value {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                        attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                        tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
                     }
                 }
             }
@@ -2348,6 +2426,12 @@ impl WidgetFactory {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
                     }
                 }
+                // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
+                if let AttrValue::Template(tmpl) = attr_value {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                    }
+                }
             }
 
             // Badge 子组件由 Badge 内部持有并经 id 转发 Click 事件，
@@ -2401,6 +2485,12 @@ impl WidgetFactory {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                    }
+                }
+                // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
+                if let AttrValue::Template(tmpl) = attr_value {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
                     }
                 }
             }

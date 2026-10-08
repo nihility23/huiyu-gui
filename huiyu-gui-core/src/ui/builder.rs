@@ -137,6 +137,9 @@ pub fn get_attr_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::Color(c)) => Some(c.clone()),
         Some(AttrValue::Url(u)) => Some(u.clone()),
         Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
+        // 模板：初值直接用反引号内的原始文本（含 {{field}} 标记），随后的
+        // apply_attr_bindings 会用模型字段就地替换；无标记时即为纯静态文本。
+        Some(AttrValue::Template(s)) => Some(s.clone()),
         _ => None,
     }
 }

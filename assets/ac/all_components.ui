@@ -129,19 +129,29 @@ VLayout {
         @close: "on_popup_close"
     }
 
-    # ===== 上下文菜单（命名 Popup，含菜单项；由「右键菜单」页 @contextmenu 在光标处弹出）=====
-    Popup {
+    # ===== 上下文菜单（命名 ContextMenu，含菜单项；由「右键菜单」页 @contextmenu 在光标处弹出）=====
+    ContextMenu {
         name: "ctx_menu"
         x: 0
         y: 0
-        width: 150
+        width: 210
         height: 32
-        shadow: true
-        visible: false
-        MenuItem { label: "复制" }
-        MenuItem { label: "粘贴" }
-        MenuItem { label: "剪切" }
-        MenuItem { label: "删除" }
+        ContextMenuItem { label: "新建文件" icon: "＋" shortcut: "Ctrl+N" bold: true }
+        ContextMenuItem { label: "复制" icon: "★" shortcut: "Ctrl+C" color: #409eff }
+        ContextMenuItem { label: "粘贴" icon: "✓" shortcut: "Ctrl+V" }
+        ContextMenuItem { label: "剪切" icon: "▶" shortcut: "Ctrl+X" font-size: 15px }
+        ContextMenuSeparator { }
+        ContextMenuItem { label: "另存为" icon: "＋"
+            ContextMenuItem { label: "保存为 TXT" shortcut: "Alt+T" }
+            ContextMenuItem { label: "保存为 PDF" shortcut: "Alt+P" color: #67c23a }
+            ContextMenuItem { label: "导出" icon: "●"
+                ContextMenuItem { label: "导出为图片" }
+                ContextMenuItem { label: "导出为视频" }
+            }
+        }
+        ContextMenuItem { label: "重命名" shortcut: "F2" enabled: false }
+        ContextMenuSeparator { }
+        ContextMenuItem { label: "删除" icon: "■" shortcut: "Del" color: #f56c6c background-color: #fef0f0 }
         @select: "on_ctx_menu_select"
     }
     Dialog {

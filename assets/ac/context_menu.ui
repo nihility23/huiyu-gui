@@ -21,5 +21,5 @@ VLayout {
 
     Label { text: {{ctx_menu_status}} font-size: 14px color: #409EFF width: match_parent height: 26px }
 
-    Label { text: "说明：真实菜单由框架 Overlay 层渲染（命名 Popup + MenuItem 子节点），@contextmenu 回调解析坐标后经 WidgetFactory::show_context_menu 在光标处弹出。" font-size: 13px color: #909399 width: match_parent height: 40px }
+    Label { text: "说明：真实菜单由框架 Overlay 层渲染（独立 ContextMenu 组件 + ContextMenuItem 子节点，支持图标/快捷键/禁用/级联），@contextmenu 回调解析坐标后经 WidgetFactory::show_context_menu 在光标处弹出。" font-size: 13px color: #909399 width: match_parent height: 40px }
 }

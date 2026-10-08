@@ -81,6 +81,12 @@ impl MenuItem {
             click_handler: None,
         }
     }
+
+    /// 链式设置可用状态（`false` 置灰、不可点击派发）。
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 /// MenuBar 点击处理结果（供 registry / ScrollView 决定 Overlay 注册/注销与事件派发）
@@ -100,6 +106,9 @@ pub enum MenuBarClickAction {
 /// 顶部菜单栏组件，包含多个下拉菜单，支持展开/收起和交互操作。
 /// 下拉面板以 Overlay 浮层渲染（悬浮于兄弟组件之上，避免被覆盖）。
 pub struct MenuBar {
+    /// DSL 中的字符串标识（`id: xxx`），供 WidgetFactory::with_menu_bar_by_id 命令式定位，
+    /// 以便在 on_create / 回调中动态编辑菜单与子菜单（增删顶级菜单、改写其 submenu）。
+    pub id: String,
     /// 菜单栏的x坐标位置
     pub x: f32,
     /// 菜单栏的y坐标位置
@@ -184,6 +193,7 @@ fn light_palette() -> MenuPalette {
 impl MenuBar {
     pub fn new(x: f32, y: f32, width: f32) -> Self {
         Self {
+            id: String::new(),
             x, y,
             width,
             height: 30.0,
@@ -200,6 +210,22 @@ impl MenuBar {
 
     pub fn add_menu(&mut self, menu: MenuItem) {
         self.menus.push(menu);
+    }
+
+    /// 整体替换顶级菜单列表（供命令式动态重建菜单结构）。
+    pub fn set_menus(&mut self, menus: Vec<MenuItem>) {
+        self.menus = menus;
+    }
+
+    /// 清空所有顶级菜单。
+    pub fn clear_menus(&mut self) {
+        self.menus.clear();
+        self.close_menu();
+    }
+
+    /// 可变借用顶级菜单列表，供外部就地增删改（含改写各项的 submenu）。
+    pub fn menus_mut(&mut self) -> &mut Vec<MenuItem> {
+        &mut self.menus
     }
 
     pub fn open_menu_at_index(&mut self, index: usize) {

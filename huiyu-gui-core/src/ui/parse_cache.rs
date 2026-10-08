@@ -162,6 +162,7 @@ fn attr_values_equal(a: &AttrValue, b: &AttrValue) -> bool {
         (AttrValue::WrapContent, AttrValue::WrapContent) => true,
         (AttrValue::Weight(wa), AttrValue::Weight(wb)) => wa == wb,
         (AttrValue::Interpolation(ia), AttrValue::Interpolation(ib)) => ia == ib,
+        (AttrValue::Template(ta), AttrValue::Template(tb)) => ta == tb,
         (AttrValue::Bool(ba), AttrValue::Bool(bb)) => ba == bb,
         (AttrValue::Border(ta, sa, ca), AttrValue::Border(tb, sb, cb)) => {
             attr_values_equal(ta, tb) && attr_values_equal(sa, sb) && attr_values_equal(ca, cb)

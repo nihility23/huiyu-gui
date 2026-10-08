@@ -1,0 +1,19 @@
+// Tree 节点的自定义行样式模板（HLayout）。
+// 由 list_tree.ui 中 Tree 的 TreeItemLayout 子块通过引入机制在解析前文本展开后得到，
+// 展开后即 TreeItemLayout 包裹本 HLayout，被 Tree 提取为行模板走自定义渲染路径。
+// 数据绑定：$index、$name 为内置变量，双花括号的 field 写法取自 AcTreeData 对应字段。
+HLayout {
+    width: match_parent
+    height: 36px
+    space: 8px
+    padding-left: 6px
+    v-align: center
+    // 序号徽标（自定义底色圆角标签风格）
+    Label { text: "#$index" width: 42px height: match_parent v-align: center h-align: center font-size: 12px color: #ffffff background-color: #409eff }
+    // 节点名称：加粗、占据剩余宽度
+    Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px font-weight: bold color: #1f2329 }
+    // 节点 id 作为标签展示（取自数据字段 id）
+    Label { text: "id={{id}}" width: 80px height: match_parent v-align: center h-align: right font-size: 12px color: #909399 }
+    // 行内操作按钮，点击回调 click_tree_item（由 Tree 的子组件命中逻辑分发）
+    Button { text: "查看" width: 60px height: 26px @click: "click_tree_item" }
+}

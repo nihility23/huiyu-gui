@@ -14,6 +14,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -62,6 +63,8 @@ pub trait TreeItemData: Send + Sync + 'static {
 // 改用全局类型转换注册表 + FieldAccessor 宏自动注册的方式
 
 use std::sync::RwLock;
+use std::sync::Arc;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// 类型转换函数类型：将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
@@ -711,6 +714,10 @@ pub struct Tree {
 
     /// 节点点击回调
     click_callback: Option<TreeClickCallback>,
+
+    /// 节点图标缓存：图片路径 → 已解码 RGBA（None 表示加载失败，负缓存避免每帧重试）。
+    /// render 为 `&self`，故用 RefCell 内部可变；单线程渲染路径下无并发借用。
+    icon_cache: RefCell<HashMap<String, Option<(Arc<Vec<u8>>, u32, u32)>>>,
 }
 
 impl Tree {
@@ -743,6 +750,7 @@ impl Tree {
             hover_bg_color: None,
             clicked_bg_color: None,
             click_callback: None,
+            icon_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -1402,6 +1410,71 @@ impl Tree {
         positions
     }
 
+    // ========== 节点图标（数据字段 icon 驱动，取图片文件） ==========
+
+    /// 从路径加载图片为 RGBA 像素（与 Image/Carousel 同策略：先按工作目录相对路径打开，
+    /// 失败再相对可执行文件目录重试）。返回 (像素数据, 宽, 高)。
+    fn load_icon_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+        let opened = image::open(path).or_else(|_| {
+            let abs = std::path::Path::new(path);
+            if abs.is_absolute() {
+                return Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound)));
+            }
+            match std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join(path))) {
+                Some(p) => image::open(p),
+                None => Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            }
+        });
+        match opened {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                Some((Arc::new(rgba.into_raw()), w, h))
+            }
+            Err(e) => {
+                tracing::warn!("Tree: 图标 '{}' 加载失败: {}", path, e);
+                None
+            }
+        }
+    }
+
+    /// 读取缓存的节点图标；未命中则加载并写入缓存（含失败负缓存，避免每帧重试磁盘）。
+    fn get_or_load_icon(&self, path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+        if let Some(cached) = self.icon_cache.borrow().get(path) {
+            return cached.clone();
+        }
+        let loaded = Self::load_icon_rgba(path);
+        self.icon_cache.borrow_mut().insert(path.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// 在行内绘制节点图标：等比缩放至 `box_size` 方框内、垂直居中于 `center_y`、左对齐于 `x`。
+    /// 返回图标列占用的水平宽度（含右侧间距）；加载失败返回 0（文本不右移）。
+    fn draw_node_icon(&self, render: &mut dyn Render, path: &str, x: f32, center_y: f32, box_size: f32) -> f32 {
+        let (data, iw, ih) = match self.get_or_load_icon(path) {
+            Some(v) => v,
+            None => return 0.0,
+        };
+        if iw == 0 || ih == 0 {
+            return 0.0;
+        }
+        let scale = (box_size / iw as f32).min(box_size / ih as f32);
+        let dw = iw as f32 * scale;
+        let dh = ih as f32 * scale;
+        let dy = center_y - dh / 2.0;
+        let img = ImageData::new(data, iw, ih, x, dy, dw, dh);
+        render.draw_shape(Shape::Image(img));
+        box_size + 6.0
+    }
+
+    /// 读取节点数据中的 `icon` 字段（图片路径）；空字符串视为无图标。
+    fn node_icon_path(node_data: &dyn TreeItemData) -> Option<String> {
+        node_data
+            .get_value("icon")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
 
     // ========== 模板渲染方法 ==========
 
@@ -1493,6 +1566,12 @@ impl Tree {
 
         // 内容区起始位置 = 缩进 + 箭头 + 复选框
         let content_start_x = indent_x + arrow_offset + checkbox_offset;
+        // 节点图标（若数据含 icon 字段）：绘制于内容起始处，模板内容整体右移
+        let mut icon_offset = 0.0_f32;
+        if let Some(p) = Tree::node_icon_path(node_data) {
+            icon_offset = self.draw_node_icon(render, &p, content_start_x, icon_cy, 16.0);
+        }
+        let content_start_x = content_start_x + icon_offset;
         let content_w = item_w - (content_start_x - item_x);
 
         if content_w <= 0.0 {
@@ -1583,6 +1662,23 @@ impl Tree {
         node_data: &dyn TreeItemData,
     ) {
         let theme = crate::theme::get_theme();
+
+        // 标签背景（自定义样式：Label 的 background-color/background 绘制整格底色）
+        if let Some(color) = component
+            .attributes
+            .get("background-color")
+            .or(component.attributes.get("background"))
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+        {
+            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
+        }
+
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -1721,6 +1817,7 @@ impl Tree {
         is_expanded: bool,
         checked: bool,
         indeterminate: bool,
+        icon: Option<&str>,
     ) {
         let theme = crate::theme::get_theme();
 
@@ -1787,8 +1884,16 @@ impl Tree {
             checkbox_offset = self.draw_checkbox(render, checkbox_x, item_y, self.row_height, checked, indeterminate);
         }
 
-        // 节点文本，偏移箭头+复选框宽度
-        let text_x = x_indent + arrow_offset + checkbox_offset;
+        // 内容起始位置（箭头列 + 复选框之后）
+        let content_x = x_indent + arrow_offset + checkbox_offset;
+        // 节点图标（若数据含 icon 字段）：占一列，文本再依次右移
+        let mut icon_offset = 0.0_f32;
+        if let Some(p) = icon {
+            icon_offset = self.draw_node_icon(render, p, content_x, icon_cy, 16.0);
+        }
+
+        // 节点文本，偏移箭头+复选框+图标宽度
+        let text_x = content_x + icon_offset;
         let font_size = 13.0;
         let text_y = item_y + (self.row_height - font_size) / 2.0;
         let text_color = if is_selected {
@@ -1887,10 +1992,11 @@ impl Tree {
 
         let (_, _, _display) = self.get_node_at_row_index(row_index)?;
 
-        // 计算当前行的深度以确定内容起始 X 坐标
+        // 计算当前行的深度以确定内容起始 X 坐标（与渲染一致：箭头列 20px，勾选模式下再加复选框列 20px）
         let (path, _key, _) = self.get_node_at_row_index(row_index)?;
         let depth = path.len();
-        let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0;
+        let checkbox_offset = if self.checkable { 20.0 } else { 0.0 };
+        let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0 + checkbox_offset;
         let content_w = self.width - (content_start_x - self.x);
 
         if content_w <= 0.0 {
@@ -2348,10 +2454,12 @@ impl Tree {
             let is_selected = self.selected_path.as_ref()
                 .map_or(false, |p| self.path_matches_current(p, node));
 
+            let icon_path = Tree::node_icon_path(&*node.data);
             self.render_item_default(
                 render, *y_offset, depth, is_hovered, is_selected,
                 &node.data.key(), &node.data.display_value(),
                 node.data.has_children(), expanded, node.checked, node.indeterminate,
+                icon_path.as_deref(),
             );
 
             *y_offset += self.row_height;

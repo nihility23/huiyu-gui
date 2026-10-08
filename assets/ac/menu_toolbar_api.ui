@@ -7,15 +7,19 @@ VLayout {
     Label { text: "MenuBar 菜单栏 / ToolBar 工具栏" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Label { text: "窗口结构组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: #67c23a width: match_parent height: 26px }
 
-    Label { text: "【MenuBar 菜单栏】 Menu 子节点 + 嵌套 MenuItem 子节点（MenuItem 支持 @click）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
-    MenuBar { width: match_parent height: 30px
+    Label { text: "【MenuBar 菜单栏】 MenuSeparator 分割线 + enabled 禁用 + id（供 on_create 动态编辑子菜单，点「新建」追加子项）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    MenuBar { id: "main_menu" width: match_parent height: 30px
         Menu { label: "文件"
             MenuItem { label: "新建" shortcut: "Ctrl+N" @click: "on_menu_new" }
             MenuItem { label: "打开" shortcut: "Ctrl+O" @click: "on_menu_open" }
+            MenuSeparator { }
+            MenuItem { label: "退出" shortcut: "Alt+F4" @click: "on_menu_exit" }
         }
         Menu { label: "编辑"
             MenuItem { label: "复制" @click: "on_menu_copy" }
             MenuItem { label: "粘贴" @click: "on_menu_paste" }
+            MenuSeparator { }
+            MenuItem { label: "高级查找" enabled: false }
         }
         Menu { label: "视图" }
     }
