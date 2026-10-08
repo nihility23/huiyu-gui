@@ -730,6 +730,49 @@ impl WidgetFactory {
         false
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（增删顶级菜单、改写其 submenu），
+    /// 命中后自动标脏重绘。供 View 在 `on_create` / 回调中动态编辑菜单。
+    /// ```ignore
+    /// WidgetFactory::with_menu_bar_by_id("main_menu", |mb| {
+    ///     use huiyu_gui_core::component::widget::menu_bar::MenuItem;
+    ///     if let Some(top) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
+    ///         let sub = top.submenu.get_or_insert_with(Vec::new);
+    ///         sub.push(MenuItem::new("另存为").with_click_handler("on_menu_save_as"));
+    ///     }
+    /// });
+    /// ```
+    pub fn with_menu_bar_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::menu_bar::MenuBar),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_menu_bar_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `name` 命中一个 ContextMenu 并执行回调（动态改写菜单树 items），命中后自动标脏。
+    pub fn with_context_menu_by_name<F>(name: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::context_menu::ContextMenu),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_context_menu_by_name(name, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 便捷：整体替换名为 `name` 的 ContextMenu 的菜单树（自动标脏；弹出中则重建 Overlay）。
+    pub fn set_context_menu_items(name: &str, items: Vec<crate::component::widget::context_menu::ContextMenuItem>) -> bool {
+        Self::with_context_menu_by_name(name, move |menu| menu.set_items(items.clone()))
+    }
+
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
     pub fn richtext_get_plain(name: &str) -> Option<String> {
         for widget_registry in Self::snapshot_widget_registries() {
