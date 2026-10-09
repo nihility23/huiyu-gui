@@ -2344,10 +2344,12 @@ fn load_image_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
     }
 }
 
+#[cfg(feature = "sys-clipboard")]
 thread_local! {
     static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = std::cell::RefCell::new(None);
 }
 
+#[cfg(feature = "sys-clipboard")]
 fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
     CLIPBOARD.with(|c| {
         let mut b = c.borrow_mut();
@@ -2356,12 +2358,20 @@ fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> 
     })
 }
 
+/// 读取剪贴板文本；未启用 `sys-clipboard` 时恒返回 `None`（复制粘贴降级）。
+#[cfg(feature = "sys-clipboard")]
 fn clipboard_get() -> Option<String> { with_clipboard(|cb| cb.get_text().ok()).flatten() }
+#[cfg(not(feature = "sys-clipboard"))]
+fn clipboard_get() -> Option<String> { None }
 
+/// 写入剪贴板文本；未启用 `sys-clipboard` 时为无操作。
+#[cfg(feature = "sys-clipboard")]
 fn clipboard_put(text: &str) {
     let t = text.to_string();
     let _ = with_clipboard(move |cb| { let _ = cb.set_text(t); });
 }
+#[cfg(not(feature = "sys-clipboard"))]
+fn clipboard_put(_text: &str) {}
 
 // =================== Widget 实现 ===================
 

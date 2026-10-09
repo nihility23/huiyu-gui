@@ -70,6 +70,9 @@ pub enum FileDialogResult {
 /// 采用 `rfd::AsyncFileDialog`：它在独立线程内运行原生对话框的事件循环并以 oneshot
 /// 回传结果，`.await` 期间会挂起当前异步任务而不阻塞 tokio 工作线程，也不占用 UI 线程，
 /// 因此可安全地在视图回调（`async fn`）中直接调用。
+///
+/// 受 `sys-filedialog` feature 门控：桌面默认启用；关闭时降级为直接返回 `None`（等同于用户取消）。
+#[cfg(feature = "sys-filedialog")]
 pub async fn open_native(
     mode: &FileDialogMode,
     title: &str,
@@ -90,6 +93,16 @@ pub async fn open_native(
         FileDialogMode::Save => dialog.save_file().await,
     };
     handle.map(|h| h.path().display().to_string())
+}
+
+/// 未启用 `sys-filedialog` 时的降级：不弹原生面板，恒返回 `None`。
+#[cfg(not(feature = "sys-filedialog"))]
+pub async fn open_native(
+    _mode: &FileDialogMode,
+    _title: &str,
+    _filters: &[(&str, &[&str])],
+) -> Option<String> {
+    None
 }
 
 

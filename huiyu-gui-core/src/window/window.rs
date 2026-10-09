@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Instant;
+use crate::common::time_compat::Instant;
 use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
@@ -131,6 +131,11 @@ pub struct Window{
     pub view_id: Option<ViewId>,
     /// 缩放因子（DPI 缩放）
     pub scale_factor: f32,
+    /// 最后一次有效的物理尺寸（宽、高）。
+    /// winit(web) 的 inner_size 由 ResizeObserver 异步回填，首帧前恒为 0×0；
+    /// resize_surface 据此保持建窗时按请求尺寸推算的缓冲区，避免 0 尺寸 panic。
+    /// 原生平台 inner_size 总是即时有效，此字段仅同步更新，不改变行为。
+    pub last_physical_size: (u32, u32),
     /// 是否需要全量重绘（首次创建、resize、DPI 变化等场景置位，
     /// 由 RedrawRequested 消费后清零，避免每帧走昂贵的全量重建路径）
     pub needs_full_redraw: bool,
@@ -253,14 +258,21 @@ impl Window {
 
     pub fn resize_surface(&mut self){
         let physical_size = self.winit_window.inner_size();
-        let width = physical_size.width;
-        let height = physical_size.height;
-        
+        let (mut width, mut height) = (physical_size.width, physical_size.height);
+        if width == 0 || height == 0 {
+            // wasm 首帧前 / 桌面极端时序下 inner_size 可能为 0×0：沿用上一次有效尺寸，
+            // 而非解包 0 导致 NonZeroU32 panic；尺寸恢复后由后续 resize 纠正。
+            (width, height) = self.last_physical_size;
+        } else {
+            self.last_physical_size = (width, height);
+        }
+        let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+            tracing::warn!("resize_surface: 无有效尺寸，跳过本次 resize");
+            return;
+        };
+
         self.surface
-            .resize(
-                NonZeroU32::new(width).unwrap(),
-                NonZeroU32::new(height).unwrap(),
-            )
+            .resize(w, h)
             .unwrap();
         self.render.resize(width, height);
         self.render.set_scale_factor(self.scale_factor);

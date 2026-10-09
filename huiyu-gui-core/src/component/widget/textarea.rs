@@ -865,6 +865,7 @@ impl TextArea {
     }
 }
 
+#[cfg(feature = "sys-clipboard")]
 thread_local! {
     /// 剪贴板句柄（arboard::Clipboard 非 Send，按线程惰性持有）
     static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
@@ -872,6 +873,7 @@ thread_local! {
 }
 
 /// 惰性初始化剪贴板并在其上执行闭包
+#[cfg(feature = "sys-clipboard")]
 fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
     CLIPBOARD.with(|c| {
         let mut borrow = c.borrow_mut();
@@ -882,16 +884,24 @@ fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> 
     })
 }
 
-/// 读取剪贴板文本
+/// 读取剪贴板文本。启用 `sys-clipboard` 时经 arboard 读取；未启用（如 Web）恒返回 `None`，复制粘贴降级为不可用。
+#[cfg(feature = "sys-clipboard")]
 fn clipboard_get() -> Option<String> {
     with_clipboard(|cb| cb.get_text().ok()).flatten()
 }
+#[cfg(not(feature = "sys-clipboard"))]
+fn clipboard_get() -> Option<String> {
+    None
+}
 
-/// 写入剪贴板文本
+/// 写入剪贴板文本。启用 `sys-clipboard` 时经 arboard 写入；未启用时为无操作。
+#[cfg(feature = "sys-clipboard")]
 fn clipboard_put(text: &str) {
     let text = text.to_string();
     let _ = with_clipboard(move |cb| { let _ = cb.set_text(text); });
 }
+#[cfg(not(feature = "sys-clipboard"))]
+fn clipboard_put(_text: &str) {}
 
 impl Widget for TextArea {
     fn render(&self, render: &mut dyn Render) {

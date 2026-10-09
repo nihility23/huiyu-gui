@@ -214,7 +214,7 @@ pub struct ScrollView {
     /// 转发；记录拖拽目标使随后移动转 @mousedrag、抬起转 @mouseup（与顶层 Canvas 交互语义一致）。
     dragging_canvas: RefCell<Option<(u64, WidgetPtr)>>,
     /// 内部 Canvas @mousedrag 上一次实际派发时刻，配合 event_throttle_ms 前缘节流。
-    canvas_drag_last_at: RefCell<Option<std::time::Instant>>,
+    canvas_drag_last_at: RefCell<Option<crate::common::time_compat::Instant>>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -2182,7 +2182,7 @@ impl ScrollView {
             };
             let lx = mx - ox;
             let ly = adjusted_y - oy;
-            let now = std::time::Instant::now();
+            let now = crate::common::time_compat::Instant::now();
             let dispatch = throttle == 0 || match self.canvas_drag_last_at.borrow().as_ref() {
                 Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
                 None => true,
@@ -3015,8 +3015,8 @@ impl ScrollView {
     /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
     /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
     pub fn tick_animations(&self) -> bool {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now_ms = crate::common::time_compat::SystemTime::now()
+            .duration_since(crate::common::time_compat::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
         let mut any = false;

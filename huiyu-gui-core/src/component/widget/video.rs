@@ -19,7 +19,7 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use std::sync::Arc;
 
-use crate::component::widget::audio_host::AudioHost;
+use crate::component::widget::audio_host::{AudioHost, AudioPlayer};
 use crate::component::widget::image::ImageFit;
 use crate::component::widget::video_player::{VideoCmd, VideoEngine};
 use crate::component::widget::widget_trait::Widget;
@@ -34,7 +34,7 @@ pub struct Video {
     /// 播放引擎（首次加载源时惰性创建）
     engine: Option<VideoEngine>,
     /// 共享音频输出句柄（来自全局音频宿主；无设备时为 None，仅播画面）
-    player: Option<Arc<rodio::Player>>,
+    player: Option<Arc<AudioPlayer>>,
 
     /// 源路径
     src: Option<String>,

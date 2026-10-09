@@ -159,6 +159,9 @@ impl TinySkiaRender {
     /// * `width` - 初始渲染宽度
     /// * `height` - 初始渲染高度
     pub fn new(width: u32, height: u32) -> Self {
+        // 零尺寸防御：tiny_skia::Pixmap::new 对 0×0 返回 None（wasm 首帧窗口尺寸尚未就绪、
+        // 极端 resize 等）；钳位到 1×1 并与 self.width/height 保持一致，后续 resize 会纠正。
+        let (width, height) = (width.max(1), height.max(1));
         let mut font_system = FontSystem::new();
 
         // 加载自定义字体

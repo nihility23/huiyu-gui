@@ -82,7 +82,7 @@ pub struct Tooltip {
     /// 显示延迟（毫秒）
     pub delay_ms: u64,
     /// 显示计时器
-    pub show_timer: Option<std::time::Instant>,
+    pub show_timer: Option<crate::common::time_compat::Instant>,
     /// 淡入进度（0.0~1.0）
     pub fade_in_progress: f32,
     /// 是否正在淡入
@@ -160,7 +160,7 @@ impl Tooltip {
         self.target_height = target_h;
         self.text = text.to_string();
         self.is_visible = true;
-        self.show_timer = Some(std::time::Instant::now());
+        self.show_timer = Some(crate::common::time_compat::Instant::now());
         self.fade_in_progress = 0.0;
         self.is_fading = true;
     }

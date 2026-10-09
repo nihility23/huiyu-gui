@@ -45,7 +45,7 @@ pub struct NotificationOverlay {
     /// 消息类型
     pub message_type: MessageType,
     /// 显示时间戳
-    pub show_time: std::time::Instant,
+    pub show_time: crate::common::time_compat::Instant,
     /// 自动关闭延迟（毫秒）
     pub duration_ms: u64,
     /// 淡出进度（0.0=完全可见，1.0=完全透明）
@@ -80,7 +80,7 @@ impl NotificationOverlay {
     pub fn update(&mut self) -> bool {
         // 到时间直接消失，不做淡出动画
         if self.duration_ms > 0 {
-            if std::time::Instant::now() >= self.show_time + std::time::Duration::from_millis(self.duration_ms) {
+            if crate::common::time_compat::Instant::now() >= self.show_time + std::time::Duration::from_millis(self.duration_ms) {
                 return true;
             }
         }
@@ -319,7 +319,7 @@ pub struct WidgetRegistry {
     /// Canvas 高频鼠标事件（`@mousedrag`/`@mousemove`）上一次实际派发的时刻，按画布 widget id 记录。
     /// 配合 [`crate::component::widget::canvas::Canvas::event_throttle_ms`] 实现前缘节流：距上次派发
     /// 不足节流间隔的采样点被丢弃。时间戳置于注册表而非 Canvas，保持 Canvas 组件无状态约定。
-    canvas_event_last_at: HashMap<u64, std::time::Instant>,
+    canvas_event_last_at: HashMap<u64, crate::common::time_compat::Instant>,
     /// 声明了 `@globalkeydown` 的组件 id（通常是 shell/根容器）：无论焦点在哪个组件，
     /// 只要窗口在前台收到按键，都会向这些 id 派发 `GlobalKeyDown`（value=组合编码），
     /// 由回调内部自行 match 关心的组合键。
@@ -978,8 +978,8 @@ impl WidgetRegistry {
     /// 返回 (has_anim, events)：has_anim 表示是否有动画组件，events 为动画触发的事件
     /// 优化：只遍历 anim_widget_ids 中的组件，避免遍历所有 widgets
     pub fn tick_loading_widgets(&mut self) -> (bool, Vec<crate::event::event::Event>) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now_ms = crate::common::time_compat::SystemTime::now()
+            .duration_since(crate::common::time_compat::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
 
@@ -3102,14 +3102,14 @@ impl WidgetRegistry {
                         let dispatch = if throttle == 0 {
                             true
                         } else {
-                            let now = std::time::Instant::now();
+                            let now = crate::common::time_compat::Instant::now();
                             match self.canvas_event_last_at.get(&drag_id) {
                                 Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
                                 None => true,
                             }
                         };
                         if dispatch {
-                            self.canvas_event_last_at.insert(drag_id, std::time::Instant::now());
+                            self.canvas_event_last_at.insert(drag_id, crate::common::time_compat::Instant::now());
                             events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
                         }
                     }
@@ -3302,14 +3302,14 @@ impl WidgetRegistry {
                     let dispatch = if throttle == 0 {
                         true
                     } else {
-                        let now = std::time::Instant::now();
+                        let now = crate::common::time_compat::Instant::now();
                         match self.canvas_event_last_at.get(id) {
                             Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
                             None => true,
                         }
                     };
                     if dispatch {
-                        self.canvas_event_last_at.insert(*id, std::time::Instant::now());
+                        self.canvas_event_last_at.insert(*id, crate::common::time_compat::Instant::now());
                         events.push(Event::new(EventType::MouseMove, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
                     break;
@@ -6458,7 +6458,7 @@ impl WidgetRegistry {
                     tooltip.window_width = self.window_width;
                     tooltip.window_height = self.window_height;
                     tooltip.is_visible = true;
-                    tooltip.show_timer = Some(std::time::Instant::now());
+                    tooltip.show_timer = Some(crate::common::time_compat::Instant::now());
                     tooltip.fade_in_progress = 0.0;
                     tooltip.is_fading = true;
                     overlay_entry = Some(tooltip.create_overlay_entry(id));
@@ -6505,7 +6505,7 @@ impl WidgetRegistry {
             title,
             message,
             message_type,
-            show_time: std::time::Instant::now(),
+            show_time: crate::common::time_compat::Instant::now(),
             duration_ms,
             fade_out_progress: 0.0,
             is_fading_out: false,

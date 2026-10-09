@@ -1,0 +1,128 @@
+//! # HuiYu GUI Android 平台 backend
+//!
+//! 从 `huiyu-gui-core` 拆出的**Android 事件循环接缝**，结构与桌面成员
+//! `huiyu-gui-platform-desktop` 一致（回调体逐行同步）：
+//! - [`run`]：接收 `android_main` 传入的 `AndroidApp`，经
+//!   `EventLoopBuilderExtAndroid::with_android_app` 构建事件循环后阻塞运行
+//!   `ApplicationHandler`（替代原 core 内的 `ANDROID_APP` static 与 `set_android_app`）；
+//! - [`executor`]：原生多线程 tokio Runtime 封装（与桌面成员一致）；
+//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `NativeApp` 转发到
+//!   core 的 `Application` 单例）；
+//! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）。
+//!
+//! 使用方式（应用侧，android-activity native-activity 模式）：
+//! ```ignore
+//! #[unsafe(no_mangle)]
+//! pub fn android_main(app: android_activity::AndroidApp) {
+//!     let application = huiyu_gui_core::app::app::Application::new();
+//!     application.set_start_view("ac/launcher");
+//!     huiyu_gui_platform_android::run(app);
+//! }
+//! ```
+//!
+//! ⚠ 与 `huiyu-gui-platform-desktop` 保持同步：两成员唯一差异 = 事件循环构建
+//! （本成员需 with_android_app）与 dpi_awareness（本成员 no-op）。
+//! 注：本成员仅在 android 目标上有实际意义；非 android 目标下 lib.rs 整体不编译
+//! （winit 的 platform::android 模块仅在 android 目标导出），故 workspace 根构建
+//! 对本成员按 target 短路为空壳——该 cfg 仅存在于 lib.rs 顶部两行。
+
+mod executor;
+#[cfg(target_os = "android")]
+mod handler;
+#[cfg(target_os = "android")]
+pub mod dpi_awareness;
+
+#[cfg(target_os = "android")]
+pub use run_pub::*;
+
+#[cfg(target_os = "android")]
+mod run_pub {
+    use super::executor::Executor;
+    use super::handler::NativeApp;
+    use huiyu_gui_core::app::app::{Application, UserEvent};
+    use huiyu_gui_core::event::UiMessage;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use tokio::sync::mpsc;
+    use winit::event_loop::{ControlFlow, EventLoop};
+    use winit::platform::android::activity::AndroidApp;
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+
+    /// 启动 Android 事件循环（阻塞调用，直到所有窗口关闭）。
+    ///
+    /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
+    /// `app` 为 `android_main` 入口收到的 `AndroidApp`（原 core `set_android_app` +
+    /// `ANDROID_APP` static 的职责：直接交给 winit 构建事件循环，不再全局暂存）。
+    pub fn run(app: AndroidApp) {
+        // DPI 声明：Android 由系统上报真实 scale_factor，此调用为 no-op（保持与
+        // 桌面成员调用点逐行同构）。
+        super::dpi_awareness::set_process_dpi_aware();
+
+        // 事件循环构建：Android 必须把 `android_main` 传入的 `AndroidApp` 交给 winit
+        // （`EventLoopBuilderExtAndroid::with_android_app`），否则后端拿不到 Activity 上下文。
+        let event_loop = EventLoop::<UserEvent>::with_user_event()
+            .with_android_app(app)
+            .build()
+            .unwrap();
+        let proxy = Arc::new(event_loop.create_proxy());
+
+        let application = Application::get_instance();
+        application.event_loop_proxy = Some(proxy.clone());
+
+        let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+        application.ui_sender = Some(ui_sender.clone());
+
+        let windows = application.windows.clone();
+        let notification_timer_active = application.notification_timer_active.clone();
+        // 引用上的 drop 实为 no-op（与桌面/Web 成员同源写法），改显式 let _ 消警。
+        let _ = application;
+
+        let executor = Executor::new();
+
+        executor.spawn(async move {
+            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+            loop {
+                let msg = match pending.pop_front() {
+                    Some(m) => m,
+                    None => match ui_receiver.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    },
+                };
+                // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
+                // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
+                // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
+                let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                Application::handle_ui_message(&windows, msg).await;
+            }
+        });
+
+        // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
+        // 只在有通知时激活，避免空转影响性能
+        let notification_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
+            loop {
+                interval.tick().await;
+                if notification_timer_active.load(Ordering::Relaxed) {
+                    let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+                }
+            }
+        });
+
+        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
+        let loading_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
+            loop {
+                interval.tick().await;
+                let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+            }
+        });
+
+        event_loop.set_control_flow(ControlFlow::Wait);
+        // 原生（桌面/Android）：阻塞式 run_app，回调内可 block_on（独立于 tokio worker 的线程）。
+        let mut native = NativeApp { executor };
+        event_loop.run_app(&mut native).unwrap();
+    }
+}

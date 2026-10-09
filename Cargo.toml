@@ -8,7 +8,10 @@ members = [
     "huiyu-gui-render-tiny-skia",
     "huiyu-gui-ui",
     "huiyu-gui-common",
-    "huiyu-gui"
+    "huiyu-gui",
+    "huiyu-gui-platform-desktop",
+    "huiyu-gui-platform-android",
+    "huiyu-gui-platform-web"
 ]
 
 [profile.release]
@@ -53,9 +56,14 @@ huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
 huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
 huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
 huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
+huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0.1.0" }
+huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.1.0" }
+huiyu-gui-platform-web = { path = "huiyu-gui-platform-web", version = "0.1.0" }
 
 #### external dependencies
-winit = "0.30.13"
+# android-native-activity：winit 0.30.13 的 default 不含它，缺省时 android 目标下
+# android-activity 0.6 无 feature 编译失败；对非 android 目标是纯 no-op，桌面零影响。
+winit = { version = "0.30.13", features = ["android-native-activity"] }
 tiny-skia = "0.12.0"
 bytemuck = "1.22.0"
 kurbo = "0.11.1"
@@ -68,10 +76,15 @@ serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.143"
 once_cell = "1.19.0"
 async-trait = "0.1.88"
-tokio = { version = "1.52.3", features = ["full"] }
+# 仅启用实际用到的子模块（sync/time/rt/macros），去除 full 携带的 net/io-signal/
+# process/fs 等 OS 耦合驱动。故意不含 rt-multi-thread（wasm 不允许）；需多线程 Runtime
+# 的原生成员在各自 [target.'cfg(not(wasm32))'.dependencies] 里叠加 rt-multi-thread。
+tokio = { version = "1.52.3", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ctor = "0.2"
+# 1.0+ 才支持 wasm32-unknown-unknown（0.2 在该目标直接 compile_error）；
+# 相应地 fn 形式的 ctor 必须显式写 `#[ctor(unsafe)]`（1.0 起强制）。
+ctor = "1.0"
 lazy_static = "1.5.0"
 rayon = "1.10.0"
 regex = "1.11.1"
@@ -90,3 +103,5 @@ rodio = "0.22"
 rust_h264 = "0.4"
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
+# Web(wasm32) 入口所需：wasm-bindgen 提供 #[wasm_bindgen] JS 互操作与 start 导出。
+wasm-bindgen = "0.2"

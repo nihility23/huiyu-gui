@@ -307,7 +307,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             }
         }
 
-        #[::huiyu_gui_core::ctor::ctor]
+        #[::huiyu_gui_core::ctor::ctor(unsafe, crate_path = ::huiyu_gui_core::ctor)]
         fn #converter_fn_name() {
             ::huiyu_gui_core::component::widget::tree::register_tree_item_converter::<#struct_name>(
                 |any: Box<dyn ::std::any::Any + Send + Sync>| {
@@ -1502,7 +1502,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     );
 
     let register_block = quote! {
-        #[::huiyu_gui_core::ctor::ctor]
+        #[::huiyu_gui_core::ctor::ctor(unsafe, crate_path = ::huiyu_gui_core::ctor)]
         fn #register_fn_name() {
             ::huiyu_gui_core::ui::widget_factory::WidgetFactory::register_view_factory(
                 &#ui_name_value,

@@ -18,7 +18,8 @@
 7. [布局系统](#7-布局系统)
 8. [组件详解](#8-组件详解)
 9. [典型模式小结](#9-典型模式小结)
-10. [相关资源](#10-相关资源)
+10. [打包发布](#10-打包发布)
+11. [相关资源](#11-相关资源)
 
 ---
 
@@ -1550,7 +1551,145 @@ PropertyAnimation {
 
 ---
 
-## 10. 相关资源
+## 10. 打包发布
+
+事件循环接缝按平台拆在三个 backend 成员（`huiyu-gui-platform-desktop / -android / -web`），
+对外统一由门面 crate `huiyu-gui` 的 **6 个平台 feature**（`windows / linux / mac / web / android / ios`）择一开启，
+打包命令也随之按平台分道。以下均以仓库根为工作目录。
+
+### 10.0 通用前置
+
+| 项 | 说明 |
+|------|------|
+| Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
+| release 体积档 | 工作区根已配好 `opt-level="z"` + `lto` + `codegen-units=1` + `panic="abort"` + `strip`，无需额外配置 |
+| dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
+| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；Web/Android 另将字体/图片经 `include_bytes!` 内嵌（`example/src/assets.rs`），**无文件系统也能跑** |
+| 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
+
+### 10.1 桌面（Windows / Linux / macOS）
+
+```bash
+# Windows（MSVC）
+cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
+# 产物：target\release\huiyu-gui-example.exe（单文件，可直接分发）
+
+# Linux / macOS：在目标平台上构建（GUI 依赖 X11/Cocoa 系统库，不建议跨系统交叉）
+cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
+# 产物：target/release/huiyu-gui-example
+```
+
+要点：
+
+- **Windows 无控制台黑窗**：`main.rs` 已声明 `#![cfg_attr(windows, windows_subsystem = "windows")]`；
+  日志写 stdout，重定向可捕获（`huiyu-gui-example.exe *> app.log`）。
+- **高分屏字体清晰度**：`build.rs` 自动将 `app.manifest`（Per-Monitor V2 DPI 感知）嵌入
+  windows-msvc 产物，无需手动携带 manifest。
+- **运行时外部资源**：若应用 `.ui` 引用了 `assets/` 下的图片/视频等运行期资源（非字体），
+  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。
+- Linux/macOS 产物为裸二进制；如需 `.deb`/`.rpm`/`.app` 等格式，建议引入
+  [`cargo-bundle`](https://github.com/burtonageo/cargo-bundle) 或 [`cargo-generate-tarball`](https://github.com/Aarond5/cargo-generate-tarball) 等外部工具包装（本仓库未内置）。
+
+### 10.2 Web（WASM）
+
+```bash
+# 前置（一次性）
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack
+
+# 构建（发布用默认 release；调试加 --dev）
+wasm-pack build huiyu-gui-example --target web --out-dir pkg
+# 产物：huiyu-gui-example/pkg/（.wasm + JS 绑定 + package.json）
+```
+
+部署与验证：
+
+1. 宿主页直接使用仓内 `huiyu-gui-example/web/index.html`（它引用 `../pkg/huiyu_gui_example.js`，
+   并内置了 panic/异常回显诊断）；页面无需手写 `<canvas>`，winit 以 `with_append(true)` 自动挂载。
+2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm），任意静态服务器即可：
+   ```bash
+   npx --yes http-server . -p 8080 -c-1   # 根 = 仓库根
+   # 访问 http://localhost:8080/huiyu-gui-example/web/index.html
+   ```
+3. 独立发布时把 `pkg/` 与宿主页打包，保持二者相对路径（`../pkg/…`）不变；全站为纯静态资源，
+   可直接丢任意 CDN / Nginx / GitHub Pages。
+4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
+   `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定。
+5. `example/Cargo.toml` 已配 `wasm-pack.profile.release.wasm-opt = false`（自带旧版 wasm-opt
+   不识别现代 rustc 的 bulk-memory 输出），勿删该配置否则 release 构建失败。
+
+### 10.3 Android
+
+入口为 `example/src/android.rs` 的 `android_main`（android-activity **native-activity** 模式），
+产物是 `.so` 动态库，需自己（或用模板）提供一个 Gradle 壳工程打 APK：
+
+```bash
+# 前置（一次性）
+rustup target add aarch64-linux-android
+# 安装 Android NDK 并设 ANDROID_NDK_HOME（或 config.toml 的 [target.aarch64-linux-android].linker）
+cargo install cargo-ndk
+
+# 一键把 .so 编好并直接输出到壳工程 jniLibs
+cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release -p huiyu-gui-example
+# 得到 app/src/main/jniLibs/arm64-v8a/libhuiyu_gui_example.so
+```
+
+壳工程关键配置（`app/src/main/AndroidManifest.xml` 的 activity）：
+
+```xml
+<activity android:name="android.app.NativeActivity"
+          android:exported="true"
+          android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density">
+    <meta-data android:name="android.app.lib_name" android:value="huiyu_gui_example"/>
+</activity>
+```
+
+（`lib_name` = crate 名的下划线形式，对应上面生成的 `libhuiyu_gui_example.so`。）随后 `gradlew assembleRelease` + apksigner 签名即可安装。
+
+要点：
+
+- 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `assets.rs` 的 `include_bytes!` 注入，
+  APK 无需附带 `assets/` 目录。
+- 多 ABI 时在 `cargo ndk` 后追加 `-t armeabi-v7a -t x86_64` 即可，jniLibs 子目录自动对齐。
+- 本仓库 CI 仅验证到 `--target aarch64-linux-android` 编译通过；`.so` 链接与真机运行需 NDK
+  环境配齐后自行验证（推荐先从 winit 官方 android 示例工程模板起步再替换 lib_name）。
+
+### 10.4 iOS
+
+门面已预留 `ios` feature（空实现，无 backend 成员），事件循环接缝尚未拆分出 iOS 实现，
+**当前不可打包发布**。后续接入时预计新增 `huiyu-gui-platform-ios` 成员并复用本节的
+“平台 feature 择一”接线方式。
+
+### 10.5 库发布（crates.io）
+
+对外发布以门面 crate `huiyu-gui` 为唯一入口，全部 11 个 members 版本同源
+（`[workspace.package] version = "0.1.0"`，升版只改这一处）：
+
+```bash
+# 预检（不真发）：验证各 member 打包内容、依赖版本与 README/LICENSE 齐备
+cargo publish --workspace --dry-run
+
+# 正式按依赖拓扑序发布（common → … → core → platform-* → huiyu-gui）
+cargo publish --workspace
+```
+
+使用方按平台择一 feature（与默认桌面行为对齐）：
+
+```toml
+# 桌面（默认即 windows+linux+mac 全开，可直接用默认 feature）
+huiyu-gui = "0.1"
+
+# Web / Android：关默认后只开对应平台
+default-features = false
+huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
+```
+
+> 注意：`web`/`android`/`ios` 不开 sys-filedialog/sys-clipboard/sys-audio/hot-reload
+> 等系统能力（受限平台无对应后端）；发布前建议跑一遍 §10.0 的三端发布前自检。
+
+---
+
+## 11. 相关资源
 
 - 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等

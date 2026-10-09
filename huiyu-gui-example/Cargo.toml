@@ -14,16 +14,49 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+# 库 + 二进制并存：
+# - rlib：桌面 bin（src/main.rs）链接本库复用装配逻辑；
+# - cdylib：Web(wasm-pack 产出 wasm) 与 Android(cargo-ndk 产出 .so) 的入口载体。
+[lib]
+name = "huiyu_gui_example"
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "huiyu-gui-example"
 path = "src/main.rs"
 
+# 三端共用的基础依赖（均已在 wasm32 目标验证可编译）。
 [dependencies]
 huiyu-gui-common = { workspace = true }
-huiyu-gui-core = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
-huiyu-gui = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 tracing = { workspace = true }
+
+# core 按目标分块声明（互斥 cfg，避免 Cargo 跨块并集 feature）：
+# - 桌面/原生：开默认特性（sys-audio/剪贴板/文件对话框/热重载），行为与改造前一致；
+# - Web(wasm32)：仅 tiny-skia，绕开 rodio/notify/rfd/arboard 等在浏览器不可编译的平台后端；
+# - Android：同 Web，最小特性集。
+# 事件循环接缝已拆出：各目标块同时引入对应的平台 backend 成员。
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+huiyu-gui-core = { workspace = true }
+huiyu-gui-platform-desktop = { workspace = true }
 tracing-subscriber = { workspace = true }
-tokio = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-platform-web = { workspace = true }
+wasm-bindgen = { workspace = true }
+# console_error_panic_hook 已随 panic 装配移入 platform-web 的 start()。
+
+[target.'cfg(target_os = "android")'.dependencies]
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-platform-android = { workspace = true }
+# 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
+# AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+# wasm-pack 自带的旧版 wasm-opt 不识别现代 rustc/LLVM 输出的 bulk-memory 等
+# 后段（validator 直接报错）；关掉体积优化，产物仍可直接运行。
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

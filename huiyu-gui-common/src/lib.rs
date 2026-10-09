@@ -11,6 +11,8 @@ pub mod error;
 pub mod util;
 /// 统一的动态值类型定义
 pub mod value;
+/// 资源提供者抽象（跨平台字体/图片/资源加载）
+pub mod asset;
 
 /// 导出 Value 类型供外部使用
 pub use value::Value;

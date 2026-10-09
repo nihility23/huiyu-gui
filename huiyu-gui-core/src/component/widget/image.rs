@@ -119,43 +119,20 @@ impl Image {
         self.load_image();
     }
 
-    /// 从文件加载图片
+    /// 从资源加载图片（统一经 AssetProvider 取字节 + image 解码为 RGBA）
     fn load_image(&mut self) {
         if let Some(ref path) = self.src {
-            // 尝试直接路径和相对于 assets 目录的路径
-            let result = image::open(path)
-                .or_else(|_| {
-                    let abs_path = std::path::Path::new(path);
-                    if !abs_path.is_absolute() {
-                        // 尝试从可执行文件所在目录查找
-                        if let Ok(exe_dir) = std::env::current_exe() {
-                            if let Some(parent) = exe_dir.parent() {
-                                let full_path = parent.join(path);
-                                image::open(&full_path)
-                            } else {
-                                Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no parent dir")))
-                            }
-                        } else {
-                            Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no exe dir")))
-                        }
-                    } else {
-                        Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")))
-                    }
-                });
-            match result {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = (rgba.width(), rgba.height());
-                    tracing::debug!("Loaded image '{}': {}x{} pixels", path, w, h);
+            match crate::common::asset_image::load_rgba(path) {
+                Some(d) => {
+                    tracing::debug!("Loaded image '{}': {}x{} pixels", path, d.width, d.height);
                     self.decoded = Some(DecodedImage {
-                        data: Arc::new(rgba.into_raw()),
-                        width: w,
-                        height: h,
+                        data: d.data,
+                        width: d.width,
+                        height: d.height,
                     });
                     self.load_error = false;
                 }
-                Err(e) => {
-                    tracing::warn!("Failed to load image '{}': {}", path, e);
+                None => {
                     self.load_error = true;
                     self.decoded = None;
                 }

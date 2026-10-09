@@ -1,8 +1,14 @@
 //! # 时间处理工具
 //!
 //! 提供获取当前系统时间和格式化时间的功能，支持毫秒/微秒/纳秒精度的时间戳获取。
+//!
+//! wasm32-unknown-unknown 下 `std::time::SystemTime` 调用即 panic，改用 `web-time` 同型替代；
+//! 原生目标维持 std，行为零变化。
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Local};
 
 /// 获取当前时间戳（毫秒精度），等同于 [`get_current_time_millis`]
@@ -52,6 +58,9 @@ pub fn get_current_time_nanos() -> u128 {
 /// # 参数
 /// - `time`: 本地时区的 DateTime 引用
 pub fn format_time_normal(time : &DateTime<Local>) -> String {
+    // 无意义的预热调用：wasm 下 chrono::Local::now() 未启用 wasm-bindgen 特性会直接 panic，
+    // 原生行为不受影响，仅在 wasm 排除。
+    #[cfg(not(target_arch = "wasm32"))]
     Local::now();
     time.format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -63,6 +72,7 @@ pub fn format_time_normal(time : &DateTime<Local>) -> String {
 /// # 参数
 /// - `time`: 本地时区的 DateTime 引用
 pub fn format_time_date(time : &DateTime<Local>) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
     Local::now();
     time.format("%Y-%m-%d").to_string()
 }
@@ -73,6 +83,7 @@ pub fn format_time_date(time : &DateTime<Local>) -> String {
 /// - `time`: 本地时区的 DateTime 引用
 /// - `format`: chrono 兼容的格式化模式字符串（如 `"%Y-%m-%d %H:%M:%S"`）
 pub fn format_time(time : &DateTime<Local>, format : &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
     Local::now();
     time.format(format).to_string()
 }

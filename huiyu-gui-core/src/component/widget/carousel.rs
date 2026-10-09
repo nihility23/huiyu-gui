@@ -2,7 +2,7 @@
 //! 提供轮播/走马灯组件，支持自动播放、手动切换、指示点等功能
 
 use std::sync::Arc;
-use std::time::Instant;
+use crate::common::time_compat::Instant;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -91,30 +91,10 @@ impl Carousel {
         }
     }
 
-    /// 从路径加载图片为 RGBA 像素。优先按原路径打开（相对工作目录，如
-    /// `assets/image/a.jpg`），失败则相对可执行文件目录再试一次。
+    /// 从路径加载图片为 RGBA 像素（统一经 AssetProvider + image 解码）。
     fn load_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
-        let opened = image::open(path).or_else(|_| {
-            let abs = std::path::Path::new(path);
-            if abs.is_absolute() {
-                return Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound)));
-            }
-            match std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join(path))) {
-                Some(p) => image::open(p),
-                None => Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound))),
-            }
-        });
-        match opened {
-            Ok(img) => {
-                let rgba = img.to_rgba8();
-                let (w, h) = (rgba.width(), rgba.height());
-                Some((Arc::new(rgba.into_raw()), w, h))
-            }
-            Err(e) => {
-                tracing::warn!("Carousel failed to load image '{}': {}", path, e);
-                None
-            }
-        }
+        let d = crate::common::asset_image::load_rgba(path)?;
+        Some((d.data, d.width, d.height))
     }
 
     pub fn set_autoplay(&mut self, enabled: bool) {

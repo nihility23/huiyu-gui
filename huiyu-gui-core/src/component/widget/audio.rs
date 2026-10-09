@@ -7,12 +7,10 @@
 //! `@time`/`@ended` 回调（由动画 tick 派发）暴露。
 
 use huiyu_gui_graphics::render::Render;
-use rodio::Source as _;
-use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::component::widget::audio_host::AudioHost;
+use crate::component::widget::audio_host::{AudioDecoder, AudioHost, AudioPlayer};
 use crate::component::widget::widget_trait::Widget;
 
 /// 音频组件
@@ -23,7 +21,7 @@ pub struct Audio {
     pub height: f32,
 
     /// 播放句柄（来自全局音频宿主）
-    player: Option<Arc<rodio::Player>>,
+    player: Option<Arc<AudioPlayer>>,
     /// 源路径
     src: Option<String>,
     /// 已加载的音频字节（用于播放/循环时重新解码）
@@ -84,8 +82,8 @@ impl Audio {
 
     /// 探测音频总时长（不解码全部内容，读取容器/元数据时间信息）
     fn probe_duration(data: &[u8]) -> f64 {
-        match rodio::Decoder::new(Cursor::new(data.to_vec())) {
-            Ok(dec) => dec.total_duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+        match AudioDecoder::new(data.to_vec()) {
+            Ok(dec) => dec.total_duration_secs().unwrap_or(0.0),
             Err(_) => 0.0,
         }
     }
@@ -96,7 +94,7 @@ impl Audio {
             return false;
         };
         player.clear();
-        match rodio::Decoder::new(Cursor::new((*data).clone())) {
+        match AudioDecoder::new((*data).clone()) {
             Ok(dec) => {
                 player.set_volume(self.volume);
                 player.append(dec);

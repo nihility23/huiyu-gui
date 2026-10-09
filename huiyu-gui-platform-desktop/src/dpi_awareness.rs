@@ -1,4 +1,7 @@
-//! 进程 DPI 感知声明模块
+//! 进程 DPI 感知声明模块（自 huiyu-gui-core `common/dpi_awareness.rs` 整体迁入）。
+//!
+//! ⚠ 与 huiyu-gui-platform-android 的同名文件同源：android 成员内该模块为 no-op
+//! （Windows API 与 Android 无关），本成员保留完整 Windows 实现。
 //!
 //! Windows 下若进程未显式声明 DPI 感知，系统会以「位图拉伸（DPI
 //! virtualization）」方式运行应用：应用按 96dpi 逻辑分辨率渲染，再由
@@ -18,7 +21,7 @@
 
 /// CRT 启动阶段自动声明 DPI 感知，确保先于 tokio 工作线程与 winit 事件循环线程创建。
 #[cfg(target_os = "windows")]
-#[ctor::ctor]
+#[ctor::ctor(unsafe)]
 fn init_dpi_aware_on_startup() {
     set_process_dpi_aware();
 }

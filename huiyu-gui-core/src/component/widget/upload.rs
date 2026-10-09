@@ -127,7 +127,11 @@ impl UploadComponent {
     /// 载入指定图片文件，等比缩放为不超过控件区域的缩略图并预乘 alpha 缓存。
     /// 解码失败时保持原状态不变。
     pub fn set_image_from_path(&mut self, path: &str) {
-        match image::open(path) {
+        // 经 AssetProvider 取字节后由 image 解码（桌面为绝对路径直读，行为与改造前一致）
+        let opened = huiyu_gui_common::asset::global_provider()
+            .load(path)
+            .and_then(|b| image::load_from_memory(&b).map_err(|e| e.to_string()));
+        match opened {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 let (iw, ih) = (rgba.width(), rgba.height());
@@ -175,12 +179,20 @@ impl UploadComponent {
     /// 采用 `rfd::FileDialog`（同步模态）：在点击回调线程内弹出原生面板，
     /// 返回后即把选中的图片设为缩略图，无需经视图层回调中转，使组件自包含。
     fn open_image_picker(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("选择图片")
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
-            .pick_file();
-        if let Some(p) = picked {
-            self.set_image_from_path(&p.display().to_string());
+        #[cfg(feature = "sys-filedialog")]
+        {
+            let picked = rfd::FileDialog::new()
+                .set_title("选择图片")
+                .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+                .pick_file();
+            if let Some(p) = picked {
+                self.set_image_from_path(&p.display().to_string());
+            }
+        }
+        // 未启用 `sys-filedialog`（如 Web）：无原生选择器，降级为提示。
+        #[cfg(not(feature = "sys-filedialog"))]
+        {
+            self.error_message = Some("当前平台不支持本地图片选择".to_string());
         }
     }
 }

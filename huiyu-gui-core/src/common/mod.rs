@@ -2,9 +2,14 @@
 //! 
 //! 提供跨模块使用的通用工具和类型定义，包括：
 //! - `dpi`：DPI 缩放与单位转换
-//! - `dpi_awareness`：进程 DPI 感知声明（Windows）
 //! - `global`：全局枚举类型（如鼠标按钮）
+//!
+//! 注：原 `dpi_awareness`（Windows 进程 DPI 感知声明，与事件循环启动强相关）
+//! 已随平台化拆分移入 `huiyu-gui-platform-desktop`（Android 成员内为 no-op）。
 
 pub mod global;
 pub mod dpi;
-pub mod dpi_awareness;
+/// 跨平台时间源（wasm 下 std::time::Instant/SystemTime 会 panic，换用 web-time）
+pub mod time_compat;
+/// 资源图片加载 helper（经 AssetProvider 取字节 + image 解码）
+pub mod asset_image;

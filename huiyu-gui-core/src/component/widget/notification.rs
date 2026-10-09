@@ -12,7 +12,9 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::common::time_compat::Instant;
 
 /// 通知位置枚举
 #[derive(Clone, Copy, PartialEq, Debug)]
