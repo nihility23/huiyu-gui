@@ -99,7 +99,6 @@ struct GlyphJob {
     x: i32,
     /// 字形整数放置原点 Y（物理像素，已含 baseline 行偏移）
     y: i32,
-    color: CosmicColor,
 }
 
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
@@ -873,7 +872,6 @@ impl TinySkiaRender {
                         cache_key: pg.cache_key,
                         x: pg.x,
                         y: line_y + pg.y,
-                        color: glyph.color_opt.unwrap_or(color),
                     });
                 }
             }

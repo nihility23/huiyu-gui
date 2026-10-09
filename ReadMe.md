@@ -1621,44 +1621,122 @@ wasm-pack build huiyu-gui-example --target web --out-dir pkg
 ### 10.3 Android
 
 入口为 `example/src/android.rs` 的 `android_main`（android-activity **native-activity** 模式），
-产物是 `.so` 动态库，需自己（或用模板）提供一个 Gradle 壳工程打 APK：
+产物是 `.so` 动态库；仓内自带 Gradle 壳工程 `huiyu-gui-example/android/`（settings/build.gradle +
+NativeActivity Manifest，已实测可出 APK）：
 
 ```bash
 # 前置（一次性）
 rustup target add aarch64-linux-android
-# 安装 Android NDK 并设 ANDROID_NDK_HOME（或 config.toml 的 [target.aarch64-linux-android].linker）
-cargo install cargo-ndk
+# 需要：Android NDK（r27c 实测可用）、JDK 17、Gradle 8.7、Android SDK
+#（build-tools;34.0.0 + platforms;android-34，sdkmanager --install 即可，license 全 y）
 
-# 一键把 .so 编好并直接输出到壳工程 jniLibs
-cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release -p huiyu-gui-example
-# 得到 app/src/main/jniLibs/arm64-v8a/libhuiyu_gui_example.so
+# 1) 交叉编译 .so（链接器配置见仓根 .cargo/config.toml：rust-lld + NDK sysroot -L 搜索路径）
+cargo build --target aarch64-linux-android --release -p huiyu-gui-example
+
+# 2) 拷入壳工程 jniLibs
+mkdir -p huiyu-gui-example/android/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/libhuiyu_gui_example.so \
+   huiyu-gui-example/android/app/src/main/jniLibs/arm64-v8a/
+
+# 3) 打 APK（debug 自动签名，可直接 adb install；JAVA_HOME 指 JDK17，
+#    local.properties 写 sdk.dir 指向 SDK 目录）
+cd huiyu-gui-example/android
+gradle assembleDebug --no-daemon
+# 产物：app/build/outputs/apk/debug/app-debug.apk（约 26MB，含 NDK strip）
 ```
 
-壳工程关键配置（`app/src/main/AndroidManifest.xml` 的 activity）：
+壳工程清单关键点：`app/src/main/AndroidManifest.xml` 的 activity 为
+`android.app.NativeActivity`（`android:hasCode="false"`，`meta-data` 的
+`android.app.lib_name` = crate 名下划线形式 `huiyu_gui_example`）；`app/build.gradle`
+声明 `ndkVersion`（供 AGP 对 jniLibs 的 Rust `.so` 做 strip）与 `abiFilters 'arm64-v8a'`。
 
-```xml
-<activity android:name="android.app.NativeActivity"
-          android:exported="true"
-          android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density">
-    <meta-data android:name="android.app.lib_name" android:value="huiyu_gui_example"/>
-</activity>
-```
-
-（`lib_name` = crate 名的下划线形式，对应上面生成的 `libhuiyu_gui_example.so`。）随后 `gradlew assembleRelease` + apksigner 签名即可安装。
+也可以不碰壳工程先验证链接：`cargo install cargo-ndk` 后
+`cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release -p huiyu-gui-example`，
+它会自动用 NDK clang 链接并直出 jniLibs（与上面 config.toml 的 rust-lld 方案二选一，
+同时生效时 config.toml 的 linker 优先）。
 
 要点：
 
 - 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `assets.rs` 的 `include_bytes!` 注入，
   APK 无需附带 `assets/` 目录。
-- 多 ABI 时在 `cargo ndk` 后追加 `-t armeabi-v7a -t x86_64` 即可，jniLibs 子目录自动对齐。
-- 本仓库 CI 仅验证到 `--target aarch64-linux-android` 编译通过；`.so` 链接与真机运行需 NDK
-  环境配齐后自行验证（推荐先从 winit 官方 android 示例工程模板起步再替换 lib_name）。
+- 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
+  把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
+- 正式发布版：`gradle assembleRelease` + 自建 keystore `apksigner sign`（debug 签名仅适用于
+  测试安装）。
+- 本仓库已在 Windows 上实测跑通「无 NDK PATH 环境下 rust-lld + sysroot 链接 → APK 构建签名」
+  全链路；真机运行表现未验证（无 arm64 设备），安装后如黑屏先查 `adb logcat` 中
+  `huiyu_gui_example` 的 panic 输出。
 
 ### 10.4 iOS
 
-门面已预留 `ios` feature（空实现，无 backend 成员），事件循环接缝尚未拆分出 iOS 实现，
-**当前不可打包发布**。后续接入时预计新增 `huiyu-gui-platform-ios` 成员并复用本节的
-“平台 feature 择一”接线方式。
+当前 `ios` feature 为空占位（门面 `Cargo.toml` 里 `ios = []`，无 backend 成员），
+**尚不可打包发布**。本节给出完整的接入方案与发布步骤；因 iOS 链接/签名必须依赖
+macOS + Xcode，A 部分的编译预检可在 Windows 完成，B 部分未在本仓库实测（如实标注）。
+
+**A. 代码集成（新增平台成员，与 -desktop/-android/-web 同构）**
+
+1. 新建 workspace 成员 `huiyu-gui-platform-ios`，目录结构对齐 `-android`：
+   `lib.rs`（事件循环入口）、`handler.rs`（窗口构建与事件转换）、`executor.rs`（tokio
+   current-thread 运行时，从 android/desktop 成员复制即可，iOS 非受限 async 环境）；
+   `[lib] crate-type = ["staticlib", "rlib"]`，内部按 `cfg(target_os = "ios")` 短路成空壳，
+   host 构建互不干扰。
+2. 门面接线：`huiyu-gui/Cargo.toml` 加 `huiyu-gui-platform-ios = { workspace = true, optional = true }`
+   并把 `ios = []` 改为 `ios = ["dep:huiyu-gui-platform-ios"]`（不开 sys-*，与 web/android 对齐）；
+   workspace `[dependencies]` 表与 `members` 同步登记。
+3. 事件循环：winit 0.30 自带 iOS（UIKit）后端，但 iOS 真正的进程入口是
+   `UIApplicationMain`，没有 `main()`：用 objc2 实现 AppDelegate，在
+   `didFinishLaunchingWithOptions` 里创建 `EventLoop` 并进入 `run_app`；触摸事件映射到
+   现有 Pointer* 事件链（参考 android 成员 handler.rs 的事件分发骨架）。
+4. 渲染 surface（**核心难点**）：softbuffer 0.4.8 不支持 iOS——其 cg 后端只匹配
+   `RawWindowHandle::MacOS`，iOS handle 落 `Unsupported`（已核实其源码
+   `backends/cg.rs`）。需把 `TinySkiaRender` 的像素提交层换为：
+   - 首选：`CAMetalLayer`（CamdenKit 或 objc2-metal），每帧把 tiny-skia 位图 memcpy 进
+     drawable texture 后 present（与 android 成员用 ANativeWindow 同位替代）；
+   - 起步备选：`CALayer.contents` 直接挂 CGImage（实现简单但每帧全量拷贝，仅验证用）。
+5. example 入口 `src/ios.rs`：复用 `crate::configure(app)` 装配；导出 `#[no_mangle]
+   pub extern "C" fn huiyu_ios_main()` 供 ObjC 侧 AppDelegate 调用（与 web/android 入口同模式）。
+6. Windows 上可做的验证（无需 Xcode）：
+   ```bash
+   rustup target add aarch64-apple-ios
+   cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-example
+   ```
+   check 不链接系统框架故可通过；真正的链接必须在 Mac 上进行。
+
+**B. 打包发布步骤（在 macOS / CI 上执行，未实测）**
+
+前置：macOS + Xcode 15+；`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`；
+Apple Developer 账号（免费个人账号可真机跑，上架发布需付费 $99/年）。
+
+```bash
+# 1) 编出静态库（含 A 部分集成完成后的 example）
+cargo build --release -p huiyu-gui-example --target aarch64-apple-ios
+# 产物：target/aarch64-apple-ios/release/libhuiyu_gui_example.a
+
+# 2) 生成 Xcode 壳工程（二选一）
+#    a. cargo install cargo-ios → cargo ios init com.huiyu.gui demo-ios
+#       （自动管理 rust/ios 集成依赖，cargo ios build 一步出包）
+#    b. xcodegen：手写 yml，声明壳工程：链接第 1 步的 .a + UIKit/Metal framework，
+#       并在 ObjC AppDelegate 中调 huiyu_ios_main()
+
+# 3) 真机/模拟器调试：Xcode GUI 打开壳工程选 Signing Team 直接 Run
+
+# 4) 归档上传（App Store / TestFlight）
+xcodebuild archive -scheme HuiyuExample -archivePath build/Huiyu.xcarchive
+xcodebuild -exportArchive -archivePath build/Huiyu.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/   # App Store Connect API Key 签名
+xcrun altool --upload-app -f build/Huiyu.ipa -t ios \
+  --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>                    # 或 Xcode Organizer 直传
+```
+
+要点：
+
+- `.ui`/字体/图片资源仍编译期内嵌（`assets.rs` 的 `include_bytes!`），壳工程无需附带资源目录；
+  但 iOS 不能动态加载 Rust 代码，务必走 staticlib（区别于 Android 的 `.so`）。
+- 模拟器目标为 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器目标产物。
+- Info.plist 声明 `UISupportedInterfaceOrientations`；Bundle Identifier 必须与开发者账号
+  App ID 一致，否则签名失败。
+- 剪贴板/文件选择等 sys-* 能力在 iOS 无一档接入（与 web/android 同口径），后续如需
+  再单独扩展 objc2 实现。
 
 ### 10.5 库发布（crates.io）
 

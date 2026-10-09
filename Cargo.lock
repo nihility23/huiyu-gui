@@ -1390,13 +1390,11 @@ name = "huiyu-gui-example"
 version = "0.1.0"
 dependencies = [
  "android-activity",
+ "huiyu-gui",
  "huiyu-gui-common",
  "huiyu-gui-core",
  "huiyu-gui-graphics",
  "huiyu-gui-macros",
- "huiyu-gui-platform-android",
- "huiyu-gui-platform-desktop",
- "huiyu-gui-platform-web",
  "tracing",
  "tracing-subscriber",
  "wasm-bindgen",

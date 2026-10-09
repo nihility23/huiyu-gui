@@ -1,8 +1,8 @@
 //! Huiyu GUI 示例——桌面可执行入口。
 //!
-//! 应用装配逻辑（视图注册 / 主题 / 起始视图 / 事件循环）已收敛到库 crate
-//! [`huiyu_gui_example`](huiyu_gui_example) 的 `run_desktop`，Web / Android 入口复用同一库。
-//! 本文件只保留桌面 bin 需要的可执行外壳。
+//! 应用装配与三端入口（桌面/Web/Android）已统一收敛到门面 `app_main!` 宏，在库 crate
+//! `src/lib.rs` 一次调用生成。本文件仅保留桌面 bin 无法进宏的 crate 级外壳：`main()` 转调
+//! 宏生成的 [`desktop_main`]，Windows 下隐藏控制台黑窗。
 
 // Windows GUI 子系统：双击 exe 时不弹控制台黑窗口。
 // 日志仍写 stdout——调试时在终端用重定向捕获（如 `exe *> app.log`），
@@ -11,9 +11,9 @@
 
 fn main() {
     // Web/Android 不走 bin 入口（wasm 用 cdylib 的 #[wasm_bindgen(start)]，
-    // Android 用 android_main），此时本 bin 仅为空壳，不参与实际构建产物。
+    // Android 用 android_main，均由 lib.rs 的 app_main! 生成）。本 bin 仅在桌面目标下有效。
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    huiyu_gui_example::run_desktop();
+    huiyu_gui_example::desktop_main();
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     {}
 }

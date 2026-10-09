@@ -1,0 +1,36 @@
+// 纯 Native（NativeActivity）应用壳：Rust 交叉编译产出 .so 放入
+// app/src/main/jniLibs/<abi>/，本壳仅负责打包 APK 与清单/图标等资源。
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.huiyu.gui.example'
+    compileSdk 34
+    // 供 AGP 对 jniLibs 内的 Rust .so 做 strip（sdk/ndk 下已安装该版本）
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.huiyu.gui.example'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    // jniLibs 内的 .so 由 Rust 构建产物拷入，禁止 AGP 的 strip 找不到 NDK 时报错
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}

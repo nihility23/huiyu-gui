@@ -39,19 +39,23 @@ tracing = { workspace = true }
 # 事件循环接缝已拆出：各目标块同时引入对应的平台 backend 成员。
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+# 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
+huiyu-gui = { workspace = true }
 huiyu-gui-core = { workspace = true }
-huiyu-gui-platform-desktop = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Web：门面关默认、仅开 web feature（$crate::platform_web）；core 供 view 侧直接使用。
+# 需 default-features=false 故走显式 path（workspace 继承不允许覆盖 default-features）。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["web"] }
 huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
-huiyu-gui-platform-web = { workspace = true }
 wasm-bindgen = { workspace = true }
 # console_error_panic_hook 已随 panic 装配移入 platform-web 的 start()。
 
 [target.'cfg(target_os = "android")'.dependencies]
+# Android：门面关默认、仅开 android feature（$crate::platform_android）；同 Web 走显式 path。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android"] }
 huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
-huiyu-gui-platform-android = { workspace = true }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }

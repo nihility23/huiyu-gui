@@ -1,0 +1,12 @@
+# 跨平台链接器配置（团队共享，入库）。
+#
+# aarch64-linux-android：用 rustup 自带 rust-lld + 本地 Android NDK r27c 的
+# bionic sysroot 完成链接（无需把 NDK clang 挂到 PATH）。NDK 路径为本机约定：
+# E:/code/android_tools/ndk/android-ndk-r27c（换机器时同步修改下面三行）。
+# API 21 桩库目录覆盖 minSdk 24 所需全部符号；-lunwind 由 NDK 的 LLVM libunwind 提供。
+[target.aarch64-linux-android]
+linker = "rust-lld"
+rustflags = [
+    "-L", "E:/code/android_tools/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/21",
+    "-L", "E:/code/android_tools/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/lib/clang/18/lib/linux/aarch64",
+]
