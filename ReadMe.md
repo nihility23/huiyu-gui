@@ -19,7 +19,8 @@
 8. [组件详解](#8-组件详解)
 9. [典型模式小结](#9-典型模式小结)
 10. [打包发布](#10-打包发布)
-11. [相关资源](#11-相关资源)
+11. [Roadmap](#11-roadmap)
+12. [相关资源](#12-相关资源)
 
 ---
 
@@ -117,18 +118,37 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 ## 3. 快速开始
 
-### 3.1 程序入口（`main.rs`）
+### 3.1 程序入口（`app_main!` 宏统一三端）
+
+应用入口由门面宏 `app_main!` 在 **lib.rs crate 根**一次性生成桌面 / Web(WASM) / Android 三端入口，
+启动页由宏参数指定（其余参数均可省略，每个参数行尾逗号必须保留）：
 
 ```rust
-use huiyu_gui_core::app::app::Application;
+// src/lib.rs
+pub mod view;   // #[view("zoo.ui")] 视图模块
 
-fn main() {
-    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
-    let app = Application::new();
-    app.set_start_view("zoo");   // 与 #[view("zoo.ui")] 的视图名对应
-    app.run();
+fn configure(_app: &mut huiyu_gui_core::app::app::Application) { /* 主题等装配 */ }
+
+huiyu_gui::app_main! {
+    start_view = "zoo",                        // 与 #[view("zoo.ui")] 的视图名对应（启动页）
+    configure = crate::configure,              // 可选：装配钩子 fn(&mut Application)
+    assets = crate::assets::install_embedded_assets,     // 可选：Web/Android 内嵌资源注入
+    desktop_setup = crate::init_logging,       // 可选：仅桌面前置（如日志）
 }
 ```
+
+桌面 bin 外壳仅两行（Web/Android 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
+入口，Android 由系统按 `android_main` 导出符号调入，两者已由宏生成）：
+
+```rust
+// src/main.rs
+#![cfg_attr(windows, windows_subsystem = "windows")]
+fn main() { my_app::desktop_main(); }   // desktop_main() 由 app_main! 生成
+```
+
+展开规则与约束（函数参数需 `crate::` 全路径、wasm/android 目标需直接依赖
+`wasm-bindgen` / `android-activity` 等）见宏定义处文档注释（`huiyu-gui/src/lib.rs`），
+完整落地步骤对照 [§10](#10-打包发布) 与活样板 `huiyu-gui-example/src/lib.rs`。
 
 ### 3.2 视图模型（`zoo.rs`）
 
@@ -1767,7 +1787,24 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 
 ---
 
-## 11. 相关资源
+## 11. Roadmap
+
+完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，里程碑概览：
+
+- **M1 · iOS 集成（P0）**：`platform-ios` 成员 + `CAMetalLayer` 渲染 surface，方案见 [§10.4](#104-ios)
+- **M1.5 · 触摸事件接通（P0，bug）**：平台事件桥只接鼠标，触屏 `Touch` 事件被丢弃 → Android/Web 补触摸→鼠标语义
+- **M2 · 平台能力补齐（P1）**：文件选择/Upload 组件跨平台（虚拟路径+字节抽象）、Web/Android 缺失 `sys-*`、AAB 发布形态、构建管线优化（二次打包不重复下载依赖）
+- **M2.5 · 组件体验与主题（P1）**：Tab 样式优化、日历统一点击弹出、日历首尾范围模式、内置三主题重写 + 全组件示例工程
+- **M3 · 渲染与文本（P1）**：逐字形颜色合成、字体子集化（包体 -80%）、wasm 体积优化
+- **M4 · 工程质量（P2）**：三端 CI 矩阵、组件回归测试、crates.io 发布
+- **M5 · 生态（P3）**：文档站点化、`.ui` 可视化设计器
+
+已完成基线：桌面 / Web / Android 三端实测跑通、50+ DSL 组件、平台后端成员拆分、
+三端统一入口宏 `app_main!`（§3.1）。
+
+---
+
+## 12. 相关资源
 
 - 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
