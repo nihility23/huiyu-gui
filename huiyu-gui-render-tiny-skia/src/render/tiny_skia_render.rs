@@ -46,8 +46,10 @@ pub struct TinySkiaRender {
     swash_cache: Mutex<SwashCache>,
     /// 图层栈
     layers: RwLock<Vec<Layer>>,
-    /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)
-    clip_stack: RwLock<Vec<(i32, i32, u32, u32)>>,
+    /// 裁剪区域栈，存储逻辑像素坐标的 (x, y, width, height)。
+    /// 用浮点而非整数：滚动条带需要「物理像素对齐」的裁剪边界（由物理整像素反除回
+    /// 逻辑浮点），整数截断会让边界落在像素中间、与旧像素混合成接缝条纹。
+    clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
     /// 裁剪 Mask 缓存（连同其对应的 clip 矩形签名 [x,y,w,h] 的 bits）。
@@ -203,6 +205,22 @@ impl TinySkiaRender {
 
     fn scale_transform(&self) -> Transform {
         Transform::from_scale(self.scale_factor, self.scale_factor)
+    }
+
+    /// 滚动 blit 的取整规则单点定义：区域 (x, y, w, h) 按**截断**映射到物理像素，
+    /// 纵向位移 dy 按**四舍五入**得到搬运行数，返回 `(px, py, pw, ph, pdy)`。
+    ///
+    /// `blit_scroll`（实际搬运）与 `scroll_blit_geometry`（告知调用方哪些行没被写入、
+    /// 必须补绘）共用此函数，两者永不漂移，调用方据此算出的条带与搬运严格互补。
+    fn scroll_geom(&self, x: i32, y: i32, w: u32, h: u32, dy: f32) -> (i32, i32, i32, i32, i32) {
+        let sf = self.scale_factor;
+        (
+            (x as f32 * sf) as i32,
+            (y as f32 * sf) as i32,
+            (w as f32 * sf) as i32,
+            (h as f32 * sf) as i32,
+            (dy * sf).round() as i32,
+        )
     }
 
     /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
@@ -1333,17 +1351,17 @@ impl Render for TinySkiaRender {
             for &(cx, cy, cw, ch) in s.iter().skip(1) {
                 let x1 = acc.0.max(cx);
                 let y1 = acc.1.max(cy);
-                let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
-                let y2 = (acc.1 + acc.3 as i32).min(cy + ch as i32);
-                let w = (x2 - x1).max(0) as u32;
-                let h = (y2 - y1).max(0) as u32;
+                let x2 = (acc.0 + acc.2).min(cx + cw);
+                let y2 = (acc.1 + acc.3).min(cy + ch);
+                let w = (x2 - x1).max(0.0);
+                let h = (y2 - y1).max(0.0);
                 acc = (x1, y1, w, h);
             }
             Some(acc)
         });
         if let Some((cx, cy, cw, ch)) = clip_rect {
             use huiyu_gui_graphics::rect::Rect;
-            let clip = Rect::new(cx as f32, cy as f32, cw as f32, ch as f32);
+            let clip = Rect::new(cx, cy, cw, ch);
             shape = shape.with_clip(clip);
         }
 
@@ -1427,18 +1445,18 @@ impl Render for TinySkiaRender {
                 for &(cx, cy, cw, ch) in stack.iter().skip(1) {
                     let x1 = acc.0.max(cx);
                     let y1 = acc.1.max(cy);
-                    let x2 = (acc.0 + acc.2 as i32).min(cx + cw as i32);
-                    let y2 = (acc.1 + acc.3 as i32).min(cy + ch as i32);
-                    let w = (x2 - x1).max(0);
-                    let h = (y2 - y1).max(0);
-                    acc = (x1, y1, w as u32, h as u32);
+                    let x2 = (acc.0 + acc.2).min(cx + cw);
+                    let y2 = (acc.1 + acc.3).min(cy + ch);
+                    let w = (x2 - x1).max(0.0);
+                    let h = (y2 - y1).max(0.0);
+                    acc = (x1, y1, w, h);
                 }
                 let (cx, cy, cw, ch) = acc;
                 let scale = self.scale_factor;
-                let csx = (cx as f32 * scale) as i32;
-                let csy = (cy as f32 * scale) as i32;
-                let csw = (cw as f32 * scale) as i32;
-                let csh = (ch as f32 * scale) as i32;
+                let csx = (cx * scale) as i32;
+                let csy = (cy * scale) as i32;
+                let csw = (cw * scale) as i32;
+                let csh = (ch * scale) as i32;
                 // 与 clip 交集
                 let ix1 = sx.max(csx);
                 let iy1 = sy.max(csy);
@@ -1504,14 +1522,9 @@ impl Render for TinySkiaRender {
             return false;
         }
         let sf = self.scale_factor;
-        let px = (x as f32 * sf) as i32;
-        let py = (y as f32 * sf) as i32;
-        let pw = (w as f32 * sf) as i32;
-        let ph = (h as f32 * sf) as i32;
-        // 位移为逻辑浮点，四舍五入到物理像素（调用方已将 scroll_offset 吸附到物理网格，
-        // 此处 round 与内容绘制位置严格一致，不产生接缝）。
+        // 区域与位移的取整规则集中在 scroll_geom（与 scroll_blit_geometry 共用）
+        let (px, py, pw, ph, pdy) = self.scroll_geom(x, y, w, h, dy);
         let pdx = (dx * sf).round() as i32;
-        let pdy = (dy * sf).round() as i32;
         if pdx == 0 && pdy == 0 {
             return true;
         }
@@ -1560,6 +1573,23 @@ impl Render for TinySkiaRender {
             copy_rows!(0..ph);
         }
         true
+    }
+
+    /// 报告本次滚动 blit 的物理几何，供调用方把「未被写入、必须补绘」的条带边界
+    /// 算在物理像素网格上（见 trait 文档）。`pdy == 0` 或区域无效时返回 None。
+    fn scroll_blit_geometry(
+        &self,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        dy: f32,
+    ) -> Option<(i32, i32, i32, i32, i32)> {
+        let (px, py, pw, ph, pdy) = self.scroll_geom(x, y, w, h, dy);
+        if pw <= 0 || ph <= 0 || pdy == 0 {
+            return None;
+        }
+        Some((px, py, pw, ph, pdy))
     }
 
     fn flush_shapes(&mut self) {
@@ -1714,7 +1744,14 @@ impl Render for TinySkiaRender {
 
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
         if let Ok(mut stack) = self.clip_stack.write() {
-            stack.push((x, y, width, height));
+            stack.push((x as f32, y as f32, width as f32, height as f32));
+        }
+    }
+
+    /// 浮点逻辑坐标裁剪：供滚动条带按物理像素网格设定边界（见 trait 文档）。
+    fn push_clip_f32(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        if let Ok(mut stack) = self.clip_stack.write() {
+            stack.push((x, y, width.max(0.0), height.max(0.0)));
         }
     }
 

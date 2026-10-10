@@ -8,7 +8,9 @@
 //! - [`executor`]：原生多线程 tokio Runtime 封装（与桌面成员一致）；
 //! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `NativeApp` 转发到
 //!   core 的 `Application` 单例）；
-//! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）。
+//! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）；
+//! - [`logging`]：tracing → logcat 桥，使 `[PERF]`/`[SV_SCROLL]` 等诊断日志在
+//!   `adb logcat -s HuiyuGui` 中可见（Android 无控制台，不装订阅者则全部丢弃）。
 //!
 //! 使用方式（应用侧，android-activity native-activity 模式）：
 //! ```ignore
@@ -31,6 +33,8 @@ mod executor;
 mod android_platform;
 #[cfg(target_os = "android")]
 mod handler;
+#[cfg(target_os = "android")]
+mod logging;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
 
@@ -56,6 +60,10 @@ mod run_pub {
     /// `app` 为 `android_main` 入口收到的 `AndroidApp`（原 core `set_android_app` +
     /// `ANDROID_APP` static 的职责：直接交给 winit 构建事件循环，不再全局暂存）。
     pub fn run(app: AndroidApp) {
+        // 日志桥：装 tracing → logcat 订阅者（幂等）。Android 无控制台，不装则所有
+        // `tracing` 诊断输出被丢弃，真机卡顿/渲染耗时无从定位。
+        super::logging::init();
+
         // DPI 声明：Android 由系统上报真实 scale_factor，此调用为 no-op（保持与
         // 桌面成员调用点逐行同构）。
         super::dpi_awareness::set_process_dpi_aware();

@@ -578,13 +578,28 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                 app.touch_id = Some(touch.id);
                                 app.touch_start = Some(pos.clone());
                                 app.touch_prev = Some(pos.clone());
+                                app.touch_move_count = 0;
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos)));
                             }
                         }
                         TouchPhase::Moved => {
                             if app.touch_id == Some(touch.id) {
-                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                                // 事件瘦身（拖动巨卡/无响应的直接成因）：触屏无 hover 语义，每个
+                                // 采样点同时投递 MouseMoveEvent + 合成 MouseWheelEvent 会把消息量与
+                                // 渲染次数双双翻倍；手指快速拖动时按采样率（90–240Hz）在无界通道
+                                // 积压，抬手后仍要逐条渲染并长时间独占 window/registry 互斥锁，
+                                // 事件循环线程等锁超时即被系统判定「无响应」。
+                                // 故仅在手势起始的几个采样点（拖拽态尚未及建立）或组件级拖拽
+                                // 进行中（Slider/Splitter/Canvas/滚动条滑块/文本选区需连续位置）
+                                // 才下发移动事件，其余只发滚动增量。（与 android 成员逐行同构）
+                                let drag_active =
+                                    app.pointer_drag_active.load(std::sync::atomic::Ordering::Relaxed);
+                                let want_move = app.touch_move_count <= 2 || drag_active;
+                                app.touch_move_count = app.touch_move_count.saturating_add(1);
+                                if want_move {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                                }
                                 // 拖动 dy → 滚轮 delta_y（winit 约定正值=向上）：手指向下拖，内容
                                 // 跟随手指下移 = 等效向上滚。阈值 2px 防抖；core coalesce_mouse_events 会合并逐帧增量。
                                 if let Some(prev) = app.touch_prev.clone() {
@@ -598,6 +613,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         }
                         TouchPhase::Ended | TouchPhase::Cancelled => {
                             if app.touch_id == Some(touch.id) {
+                                // 手势收尾：拖动期间被省略的移动事件在此补发一次，把 hover 落到
+                                // 抬起位置的组件上（否则起始位置命中的组件会长期停留在悬停高亮态）。
+                                if app.touch_move_count > 2 {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                                }
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos.clone())));
                                 // 轻点（tap）：起点到抬起总位移小于 12 逻辑像素才派发点击+双击判定，
                                 // 与桌面 MouseInput 的按下即点击等效，但拖动滚动不会误触按钮。
@@ -618,6 +638,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                 app.touch_id = None;
                                 app.touch_start = None;
                                 app.touch_prev = None;
+                                app.touch_move_count = 0;
                             }
                         }
                     }

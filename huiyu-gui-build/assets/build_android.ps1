@@ -72,32 +72,73 @@ if ([string]::IsNullOrWhiteSpace($NdkHome) -and $SdkDir) {
 }
 
 # --- 1a. Auto-discover JDK & Gradle (drop the manual JAVA_HOME / PATH prereq) ----------
-# Precedence: already-set env wins; else sibling folders of the SDK (sdk\..\jdk, sdk\..\gradle),
-# then Android Studio JBR, then PATH. Everything here only fills in what is missing.
+# Precedence: a USABLE env value wins; else sibling folders of the SDK (sdk\..\jdk, sdk\..\gradle),
+# then Android Studio JBR, then IDEA JBR, then whatever `java` resolves to on PATH.
+# "Usable" matters: AGP 8.x needs JDK 17+, and a globally exported JAVA_HOME pointing at an old
+# JDK (e.g. Java 8 for some other toolchain) otherwise makes gradle die deep inside dependency
+# resolution with an opaque "...compatible with Java 8" variant-mismatch error. So every candidate
+# is version-probed and the first one >= 17 wins; if none qualifies, JAVA_HOME is left as-is.
+function Get-JavaMajor {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }
+    $exe = Join-Path $Dir 'bin\java.exe'
+    if (-not (Test-Path $exe)) { $exe = Join-Path $Dir 'bin\java' }
+    if (-not (Test-Path $exe)) { return $null }
+    $ver = $null
+    $relFile = Join-Path $Dir 'release'
+    if (Test-Path $relFile) {
+        $m = Select-String -Path $relFile -Pattern 'JAVA_VERSION="?([^"\s]+)"?' | Select-Object -First 1
+        if ($m) { $ver = $m.Matches[0].Groups[1].Value }
+    }
+    if (-not $ver) {
+        $out = (& $exe -version 2>&1 | Out-String)
+        if ($out -match 'version "?([^"\s]+)') { $ver = $Matches[1] }
+    }
+    if (-not $ver) { return $null }
+    # Legacy scheme 1.8.0_452 -> 8, modern 17.0.10 / 21 -> leading number.
+    if ($ver -match '^1\.(\d+)') { return [int]$Matches[1] }
+    if ($ver -match '^(\d+)') { return [int]$Matches[1] }
+    return $null
+}
+$MIN_JAVA = 17
 $toolsRoot = if ($SdkDir) { Split-Path -Parent $SdkDir } else { $null }
-if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path $env:JAVA_HOME 'bin'))) {
-    $jdk = $null
-    if ($toolsRoot) {
-        $jdkBase = Join-Path $toolsRoot 'jdk'
-        if (Test-Path $jdkBase) {
-            $cand = Get-ChildItem $jdkBase -Directory |
-                Where-Object { Test-Path (Join-Path $_.FullName 'bin\java.exe') } |
-                Sort-Object Name -Descending | Select-Object -First 1
-            if ($cand) { $jdk = $cand.FullName }
-        }
+$jdkCandidates = @()
+if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) { $jdkCandidates += $env:JAVA_HOME }
+if ($toolsRoot) {
+    $jdkBase = Join-Path $toolsRoot 'jdk'
+    if (Test-Path $jdkBase) {
+        Get-ChildItem $jdkBase -Directory |
+            Where-Object { Test-Path (Join-Path $_.FullName 'bin\java.exe') } |
+            Sort-Object Name -Descending |
+            ForEach-Object { $jdkCandidates += $_.FullName }
     }
-    if (-not $jdk) {
-        foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-            if (-not $base) { continue }
-            foreach ($rel in @('Program Files\Android\Android Studio\jbr', 'JetBrains\IntelliJ IDEA\jbr')) {
-                $jbr = Join-Path $base $rel
-                if (Test-Path (Join-Path $jbr 'bin\java.exe')) { $jdk = $jbr; break }
-            }
-            if ($jdk) { break }
-        }
+}
+foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+    if (-not $base) { continue }
+    foreach ($rel in @('Program Files\Android\Android Studio\jbr', 'JetBrains\IntelliJ IDEA\jbr')) {
+        $jbr = Join-Path $base $rel
+        if (Test-Path (Join-Path $jbr 'bin\java.exe')) { $jdkCandidates += $jbr }
     }
-    if ($jdk) { $env:JAVA_HOME = $jdk; Write-Host "JAVA_HOME auto-discovered: $jdk" }
-    else { Write-Warning "JAVA_HOME unset and not auto-discovered; gradle needs java on PATH." }
+}
+$javaOnPath = (Get-Command java -ErrorAction SilentlyContinue)
+if ($javaOnPath) {
+    # javapath shims (Oracle) hold java.exe directly, not a JAVA_HOME layout; only accept <dir>\bin\java.
+    $pathHome = Split-Path -Parent (Split-Path -Parent $javaOnPath.Source)
+    if (Test-Path (Join-Path $pathHome 'bin\java.exe')) { $jdkCandidates += $pathHome }
+}
+$picked = $null
+foreach ($c in ($jdkCandidates | Select-Object -Unique)) {
+    if ((Get-JavaMajor $c) -ge $MIN_JAVA) { $picked = $c; break }
+}
+if ($picked) {
+    if ($picked -ne $env:JAVA_HOME) {
+        Write-Host "JAVA_HOME <- $picked (Java $((Get-JavaMajor $picked)); AGP needs $MIN_JAVA+)"
+        $env:JAVA_HOME = $picked
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
+    Write-Warning "JAVA_HOME '$($env:JAVA_HOME)' is Java $((Get-JavaMajor $env:JAVA_HOME)); gradle + AGP need JDK $MIN_JAVA+. No newer JDK discovered (checked sdk-sibling jdk, Android Studio/IDEA jbr, PATH) - the gradle step will likely fail."
+} else {
+    Write-Warning "JAVA_HOME unset and no JDK $MIN_JAVA+ discovered; gradle needs java on PATH."
 }
 if (-not (Get-Command gradle -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $androidDir 'gradlew.bat'))) {
     if ($toolsRoot) {

@@ -38,6 +38,9 @@ tracing = { workspace = true }
 
 # 平台能力槽后端（android_platform.rs）：JNI 调 ClipboardManager/SAF；
 # ndk-context 取 Activity 上下文。仅 android 目标（host 无意义且 ndk-context 不可用）。
+# tracing-subscriber：logging.rs 的 logcat 桥（Android 无控制台，不装订阅者则诊断日志全丢）；
+# liblog 无需额外配置，rustc 的 android target 默认后置链接参数已带 -llog。
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 ndk-context = "0.1"
+tracing-subscriber = { workspace = true }

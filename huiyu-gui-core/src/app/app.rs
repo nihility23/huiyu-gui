@@ -122,6 +122,9 @@ pub struct Application {
     pub touch_start: Option<Pos>,
     /// 触摸上一帧位置（逻辑像素），用于 Moved 阶段合成逐帧滚轮增量（拖动即滚动）。供平台 backend 使用
     pub touch_prev: Option<Pos>,
+    /// 本次触摸手势已投递的 Moved 采样点数，手势起始时清零。供平台 backend 使用
+    /// （Android 据此仅在手势头几个采样点必发 MouseMoveEvent，其后按需发送）
+    pub touch_move_count: u32,
     /// 起始视图名称，在应用启动时加载。供平台 backend 使用（backend 在启动时 take）
     pub start_view_name: Option<String>,
     /// 主视图 ID，对应起始窗口的视图标识。供平台 backend 使用
@@ -132,6 +135,11 @@ pub struct Application {
     pub pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 通知定时器是否激活。供平台 backend 使用（backend 创建驱动定时器）
     pub notification_timer_active: Arc<AtomicBool>,
+    /// 组件级拖拽是否进行中（Slider / Splitter / Canvas / 滚动条滑块 / 文本选区等
+    /// 需要连续位置采样的交互）。由 core 处理 MouseMoveEvent 时按拖拽结果写入、
+    /// MouseReleaseEvent 时清除；供触屏 backend 判定 Moved 是否仍需下发 MouseMoveEvent。
+    /// 跨线程读写，故用原子量（与 notification_timer_active 同源做法）。
+    pub pointer_drag_active: Arc<AtomicBool>,
     /// 最近一次成功读取到的窗口 DPI 缩放比缓存。
     /// winit 主线程处理高频鼠标事件时需读取窗口 scale_factor 做物理→逻辑像素换算，
     /// 但 `windows` 是 tokio 异步 RwLock，导航/重排期间会被异步任务写锁占用，
@@ -156,11 +164,13 @@ impl Application {
             touch_id: None,
             touch_start: None,
             touch_prev: None,
+            touch_move_count: 0,
             start_view_name: None,
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
+            pointer_drag_active: Arc::new(AtomicBool::new(false)),
             cached_scale_factor: 1.0,
             current_modifiers: KeyMods::default(),
         }
@@ -217,72 +227,93 @@ impl Application {
         }
     }
 
-    /// 鼠标移动/滚轮事件合并：排空队列中与首事件同类且同窗口的连续高频事件。
-    /// 移动事件只保留最新位置；滚轮事件累计增量、位置取最新。
-    /// 不可合并的事件（点击/键盘等）放入 pending，保持 FIFO 处理顺序。
+    /// 高频鼠标事件**整段**合并：一次性排空队列中连续的移动/滚轮事件段，跨类型也合并。
+    /// 移动只保留最新位置；滚轮累计增量、位置取最新。合并结果按「移动 → 滚轮」两段回灌，
+    /// 停止处遇到的不可合并事件（点击/键盘/定时 tick 等）保持原序落在其后，不丢弃、不乱序。
+    ///
+    /// 为什么必须跨类型合并：触屏拖动（Android 合成滚轮）每个采样点会同时投递一条
+    /// MouseMoveEvent 与一条 MouseWheelEvent，而鼠标滚轮/触控板同样是 move 与 wheel 交替。
+    /// 旧实现只合并「连续同类型」，类型一切换就 return，于是拖动期间**完全没有合并**，
+    /// 无界通道按采样率（90–240Hz）积压数百条，抬手后仍要逐条渲染，并与 winit 事件循环线程
+    /// 争抢 window/registry 互斥锁，最终触发 Android 输入分发超时（“无响应”）。
+    ///
+    /// `pending` 非空时不排空 receiver：说明更靠前的事件尚未处理，此刻合并后置消息会打乱顺序。
     ///
     /// 供平台 backend 使用（backend 的 UI 消息循环任务调用）。
     pub fn coalesce_mouse_events(
         receiver: &mut mpsc::UnboundedReceiver<UiMessage>,
         pending: &mut std::collections::VecDeque<UiMessage>,
-        mut msg: UiMessage,
+        msg: UiMessage,
     ) -> UiMessage {
-        let mergeable = |m: &UiMessage| {
-            matches!(
-                m,
-                UiMessage::InnerEvent(_, InnerEvent::MouseMoveEvent(_, _))
-                    | UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(_, _, _, _, _))
-            )
-        };
-        if !mergeable(&msg) {
+        let mergeable = |m: &UiMessage| matches!(
+            m,
+            UiMessage::InnerEvent(_, InnerEvent::MouseMoveEvent(_, _))
+                | UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(_, _, _, _, _))
+        );
+        if !mergeable(&msg) || !pending.is_empty() {
             return msg;
         }
-        loop {
-            let next = match receiver.try_recv() {
-                Ok(n) => n,
-                Err(_) => return msg,
-            };
-            if !mergeable(&next) {
-                // 不可合并事件不能丢弃，暂存后按序处理
-                pending.push_back(next);
-                return msg;
+
+        // 累积器：移动位置取最新，滚轮记 (x, y, 累计 dx, 累计 dy)
+        let mut move_pos: Option<Pos> = None;
+        let mut wheel: Option<(f32, f32, f32, f32)> = None;
+        let first_wid = match msg {
+            UiMessage::InnerEvent(w, InnerEvent::MouseMoveEvent(_, pos)) => {
+                move_pos = Some(pos);
+                w
             }
-            let (w1, e1, w2, e2) = match (msg, next) {
-                (UiMessage::InnerEvent(w1, e1), UiMessage::InnerEvent(w2, e2)) => (w1, e1, w2, e2),
+            UiMessage::InnerEvent(w, InnerEvent::MouseWheelEvent(_, x, y, dx, dy)) => {
+                wheel = Some((x, y, dx, dy));
+                w
+            }
+            other => return other,
+        };
+
+        // 遇到跨窗口/不可合并事件即停止，保住原有的相对顺序
+        let mut stopped: Option<UiMessage> = None;
+        while let Ok(next) = receiver.try_recv() {
+            match next {
+                UiMessage::InnerEvent(w, InnerEvent::MouseMoveEvent(_, pos)) if w == first_wid => {
+                    move_pos = Some(pos);
+                }
+                UiMessage::InnerEvent(w, InnerEvent::MouseWheelEvent(_, x, y, dx, dy))
+                    if w == first_wid =>
+                {
+                    wheel = match wheel {
+                        Some((_, _, ax, ay)) => Some((x, y, ax + dx, ay + dy)),
+                        None => Some((x, y, dx, dy)),
+                    };
+                }
                 other => {
-                    // 理论不可达：mergeable 已过滤 RenderRequest
-                    let (m, n) = other;
-                    pending.push_back(n);
-                    msg = m;
-                    return msg;
+                    stopped = Some(other);
+                    break;
                 }
-            };
-            if w1 != w2 {
-                // 不同窗口的事件不合并，稍后处理
-                pending.push_back(UiMessage::InnerEvent(w2, e2));
-                msg = UiMessage::InnerEvent(w1, e1);
-                return msg;
             }
-            msg = match (e1, e2) {
-                // 移动 + 移动：仅保留最新位置
-                (InnerEvent::MouseMoveEvent(_, _), InnerEvent::MouseMoveEvent(_, pos2)) => {
-                    UiMessage::InnerEvent(w1, InnerEvent::MouseMoveEvent(w1, pos2))
-                }
-                // 滚轮 + 滚轮：累计增量，位置取最新
-                (
-                    InnerEvent::MouseWheelEvent(_, _, _, dx1, dy1),
-                    InnerEvent::MouseWheelEvent(_, x2, y2, dx2, dy2),
-                ) => UiMessage::InnerEvent(
-                    w1,
-                    InnerEvent::MouseWheelEvent(w1, x2, y2, dx1 + dx2, dy1 + dy2),
-                ),
-                // 类型不同（移动 vs 滚轮）不合并，稍后处理后者
-                (e1, e2) => {
-                    pending.push_back(UiMessage::InnerEvent(w1, e2));
-                    UiMessage::InnerEvent(w1, e1)
-                }
-            };
         }
+
+        let mut batch: Vec<UiMessage> = Vec::with_capacity(3);
+        if let Some(pos) = move_pos {
+            batch.push(UiMessage::InnerEvent(
+                first_wid,
+                InnerEvent::MouseMoveEvent(first_wid, pos),
+            ));
+        }
+        if let Some((x, y, dx, dy)) = wheel {
+            batch.push(UiMessage::InnerEvent(
+                first_wid,
+                InnerEvent::MouseWheelEvent(first_wid, x, y, dx, dy),
+            ));
+        }
+        if let Some(m) = stopped {
+            batch.push(m);
+        }
+
+        // batch 必非空：首事件本身即可合并项，已计入 move_pos/wheel 之一
+        let head = batch.remove(0);
+        for m in batch.into_iter().rev() {
+            pending.push_front(m);
+        }
+        head
     }
 
     /// 异步处理 UI 消息，分发到对应的处理逻辑。
@@ -1153,6 +1184,10 @@ impl Application {
                 }
             }
             InnerEvent::MouseReleaseEvent(_, _mouse, pos) => {
+                // 一次按下-拖动-抬起序列结束，清除拖拽态广播标志
+                Self::get_instance()
+                    .pointer_drag_active
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
@@ -1206,6 +1241,11 @@ impl Application {
                             let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
                             drag_events = evs;
                             let is_dragging = dragging;
+                            // 广播拖拽态供触屏 backend 判定后续 Moved 是否仍需下发移动事件
+                            //（触屏无 hover 语义，非拖拽时移动事件只用于刷 hover，可省）。
+                            Self::get_instance()
+                                .pointer_drag_active
+                                .store(is_dragging, std::sync::atomic::Ordering::Relaxed);
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
                                 registry.handle_mouse_move(pos.x, pos.y);

@@ -42,6 +42,14 @@ android {
                 storePassword keystoreProps.getProperty('storePassword')
                 keyAlias keystoreProps.getProperty('keyAlias')
                 keyPassword keystoreProps.getProperty('keyPassword')
+                // Force BOTH signature schemes. AGP disables v1 (JAR) signing when minSdk >= 24
+                // because every N+ device understands v2 — but a v1-less APK is exactly what makes
+                // conservative installers report "packageInfo is null" / "解析软件包时出现问题": OEM
+                // package parsers and download-then-install flows (browser/file manager, some older
+                // ROMs) still fall back to JAR verification when reading the archive outside
+                // PackageInstaller. Keeping v1 costs a few KB in META-INF and restores that path.
+                enableV1Signing true
+                enableV2Signing true
             }
         }
     }
