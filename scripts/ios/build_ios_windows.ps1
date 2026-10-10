@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # HuiYu GUI — iOS 打包 · Windows 侧（交叉编译 + 生成 Mac 一键包）
 # ----------------------------------------------------------------------------
 # 职责：
@@ -27,16 +27,16 @@ param(
     # 被打包 crate 名与库名（默认 example）。
     [string]$Crate = "huiyu-gui-example",
     [string]$LibName = "huiyu_gui_example",
-    # release 档（默认 release；-Debug 走 dev 便于联调）。
-    [switch]$Debug
+    # release 档（默认 release；-Dev 走 dev 便于联调）。命名避开内置公共参数 -Debug。
+    [switch]$Dev
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..")
 $Target = "aarch64-apple-ios"
-$Profile = if ($Debug) { "debug" } else { "release" }
-$ProfileFlag = if ($Debug) { @() } else { @("--release") }
+$Profile = if ($Dev) { "debug" } else { "release" }
+$ProfileFlag = if ($Dev) { @() } else { @("--release") }
 $Bundle = Join-Path $RepoRoot "target\ios-bundle"
 
 Write-Host "==> 仓根: $RepoRoot"
