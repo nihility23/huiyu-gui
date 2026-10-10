@@ -7,9 +7,11 @@
 //! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）。
 //! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；仓根按运行期解析。
 //!
-//! 除产物外，工具还**托管两类「编译期输入」**，缺失即从内嵌模板补齐（已存在视为定制，不覆盖）：
+//! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
 //! crate 根的 `build.rs` + `app.manifest`（Windows exe 的 PerMonitorV2 DPI 声明，见
-//! `assets/rust-template/`）与缺 `android/` 时的 Gradle 壳工程（含 SAF 回投 Activity）+ Wrapper。
+//! `assets/rust-template/`）、缺 `android/` 时的 Gradle 壳工程（含 SAF 回投 Activity）+ Wrapper，
+//! 以及 release **签名身份**——密钥与口令持久化在仓库外的用户目录（默认 `~/.huiyu-android/`），
+//! `<crate>/android/keystore.properties` 只是构建前重写的**指针文件**，被 `git clean -xdf` 删掉也不换签名。
 //! 因此被打包 crate 只需保留 `Cargo.toml` + `src/`；`cargo hygui init` 可一次性补齐上述文件。
 //!
 //! 用法（经仓根 `.cargo/config.toml` 别名，任意工作目录均可）：
@@ -52,6 +54,10 @@ const ANDROID_TEMPLATE: &[(&str, &str)] = &[
 const BUILD_RS: &str = include_str!("../assets/rust-template/build.rs");
 const APP_MANIFEST: &str = include_str!("../assets/rust-template/app.manifest");
 
+/// 工具自动生成的**开发/测试用** release 签名身份参数（正式发布请换自有 keystore）。
+const KEY_ALIAS: &str = "huiyu-release";
+const KEY_DNAME: &str = "CN=huiyu-gui,OU=dev,O=huiyu,L=SH,ST=SH,C=CN";
+
 /// 内嵌的 Gradle Wrapper 文件（字节级保真，含二进制 jar）：打包前统一注入目标
 /// `android/`，使 gradle 走 `gradlew.bat`（钉定 8.7）而非依赖本机安装的 gradle。
 /// 首次运行由 wrapper 联网下载钉定的发行包到 `~/.gradle/wrapper/dists`。每项为 (相对 android/ 的路径, 字节)。
@@ -80,7 +86,7 @@ enum Platform {
     Web,
     Android,
     All,
-    /// 不打包，只把工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper）补齐。
+    /// 不打包，只把工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）补齐。
     Init,
 }
 
@@ -91,6 +97,8 @@ struct Opts {
     fast: bool,
     /// 仅 android：出 AAB 而非 APK。
     aab: bool,
+    /// 仅 android(release)：不自动生成签名配置（自带 keystore.properties、或故意出未签名包时用）。
+    no_sign: bool,
     /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取 workspace 根目录名（见 resolve_pkg）。
     pkg: String,
 }
@@ -239,6 +247,13 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     // 统一注入内嵌 Gradle Wrapper（钉定版本），使打包不依赖本机安装的 gradle。
     ensure_gradle_wrapper(root, &o.pkg)?;
+    // release 签名身份同为工具托管生成物（debug 走 SDK 的 debug keystore，无需生成）。
+    // 返回 true 表示本次由工具补齐了配置（人工配置已存在则原样尊重）。
+    let generated_signing = if o.debug || o.no_sign {
+        false
+    } else {
+        ensure_signing(&android_dir)?
+    };
     // 把内嵌脚本落到临时文件执行；仓根与 crate 以参数显式传入（临时文件使 $PSScriptRoot 失效）。
     let script_path = materialize_android_script()?;
     // Windows 主机用自带 powershell；Linux/macOS 需 pwsh（PowerShell 7+）
@@ -264,7 +279,28 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     run(&mut cmd, "build_android.ps1（NDK 交叉编译 → jniLibs → gradle）")?;
     if !o.debug {
-        println!("   提示: release 签名需在 {}/android/keystore.properties 配置（缺省出未签名包，测试安装请用 --debug）", o.pkg);
+        // 提示需与实际签名状态一致（AGP 只看 android/keystore.properties 是否存在）。
+        if generated_signing {
+            println!(
+                "   release 已签名（工具生成的开发用身份，密钥持久化于 {}）",
+                signing_home().display()
+            );
+            println!(
+                "   正式发布请换自有密钥：删掉该目录与 {}/android/keystore.properties 后自写该文件。",
+                o.pkg
+            );
+        } else if android_dir.join("keystore.properties").is_file() {
+            println!(
+                "   release 已按 {}/android/keystore.properties 签名（升级安装需沿用同一 keystore，换密钥就得先卸载）",
+                o.pkg
+            );
+        } else {
+            println!(
+                "   提示: release 未签名（--no-sign 或未能自动生成）；自备 {}/android/keystore.properties",
+                o.pkg
+            );
+            println!("         需含 storeFile/storePassword/keyAlias/keyPassword（PKCS12 的 key 口令需与 store 口令同值）。");
+        }
     }
     Ok(())
 }
@@ -375,10 +411,8 @@ fn collect(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
                 let p = e.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if let Some(ex) = p.extension().and_then(|s| s.to_str()) {
-                    if exts.iter().any(|x| *x == ex) {
-                        out.push(p);
-                    }
+                } else if p.extension().and_then(|s| s.to_str()).is_some_and(|e| exts.contains(&e)) {
+                    out.push(p);
                 }
             }
         }
@@ -470,7 +504,13 @@ fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
     }
     ensure_gradle_wrapper(root, pkg)?;
     println!("   已注入内嵌 Gradle Wrapper（钉定 gradle 8.7，首次运行联网拉取）");
-    println!("   提示: local.properties（sdk.dir）与 keystore.properties 属本地私密文件，需自行创建；");
+    // 签名配置顺手补齐；失败（如找不到 keytool）只作提示、不阻断 init（真正打包时会重试并显式报错）。
+    match ensure_signing(&android_dir) {
+        Ok(true) => {}
+        Ok(false) => println!("   已存在 android/keystore.properties，原样保留（不覆盖人工签名配置）"),
+        Err(msg) => println!("   提示: 未自动生成 release 签名配置——{msg}"),
+    }
+    println!("   提示: local.properties（sdk.dir）属机器本地文件，需自行创建；");
     println!("          SDK 位置也可由 ANDROID_HOME / ANDROID_SDK_ROOT 环境变量提供（脚本自动回退）");
     Ok(())
 }
@@ -491,10 +531,8 @@ fn android_package(root: &Path, pkg: &str) -> String {
         if !(rest.starts_with(' ') || rest.starts_with('=')) {
             continue;
         }
-        if let Some(v) = rest.split('"').nth(1) {
-            if !v.is_empty() {
-                return v.to_string();
-            }
+        if let Some(v) = rest.split('"').nth(1).filter(|s| !s.is_empty()) {
+            return v.to_string();
         }
     }
     fallback
@@ -534,6 +572,198 @@ fn ensure_gradle_wrapper(root: &Path, pkg: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- 签名身份 ----
+
+/// 工具生成的 release 签名身份存放目录（**仓库外**，跨 clean/clone 持久）：`HYGUI_KEYSTORE_DIR` 优先，
+/// 否则 `<用户目录>/.huiyu-android`（与系统 `~/.android/debug.keystore` 同思路）。
+fn signing_home() -> PathBuf {
+    if let Some(d) = env::var_os("HYGUI_KEYSTORE_DIR").filter(|v| !v.as_os_str().is_empty()) {
+        return PathBuf::from(d);
+    }
+    let base = env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    if base.as_os_str().is_empty() {
+        PathBuf::from(".huiyu-android")
+    } else {
+        base.join(".huiyu-android")
+    }
+}
+
+/// 解析 Android SDK 目录，供 keytool 发现复用（与 build_android.ps1 链路一致）：
+/// `<crate>/android/local.properties` 的 `sdk.dir` → `ANDROID_HOME` → `ANDROID_SDK_ROOT`。
+/// Java properties 里反斜杠是转义符（Android Studio 会写成 `E\\:\\\\path`），取值后需还原。
+fn android_sdk_dir(android_dir: &Path) -> Option<PathBuf> {
+    if let Ok(txt) = fs::read_to_string(android_dir.join("local.properties")) {
+        for line in txt.lines() {
+            let l = line.trim();
+            let Some(rest) = l.strip_prefix("sdk.dir").map(str::trim_start) else { continue };
+            let Some(v) = rest.strip_prefix('=') else { continue };
+            let v = v.trim().replace("\\:", ":").replace("\\\\", "\\");
+            if !v.is_empty() {
+                return Some(PathBuf::from(v));
+            }
+        }
+    }
+    for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(v) = env::var_os(key) {
+            let p = PathBuf::from(&v);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// 找一个可用的 keytool：`JAVA_HOME/bin` → SDK 同级 `jdk/<最新>/bin`（本仓习惯将 SDK 与 jdk 同父目录）→ `PATH`。
+fn find_keytool(android_dir: &Path) -> Option<PathBuf> {
+    let exe = if env::consts::OS == "windows" { "keytool.exe" } else { "keytool" };
+    if let Some(j) = env::var_os("JAVA_HOME") {
+        let p = PathBuf::from(&j).join("bin").join(exe);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // SDK 同级 `jdk/<最新>/bin`（本仓习惯将 SDK 与 jdk 同父目录）；名称升序取末尾 = 最新版本，
+    // 与脚本的 Sort-Object Name -Descending 保持一致。
+    let from_sdk = android_sdk_dir(android_dir)
+        .and_then(|sdk| sdk.parent().map(Path::to_path_buf))
+        .and_then(|tools| fs::read_dir(tools.join("jdk")).ok())
+        .and_then(|rd| {
+            let mut hits: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path().join("bin").join(exe))
+                .filter(|p| p.is_file())
+                .collect();
+            hits.sort();
+            hits.pop()
+        });
+    if from_sdk.is_some() {
+        return from_sdk;
+    }
+    env::var_os("PATH")
+        .and_then(|path| env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file()))
+}
+
+/// 生成随机口令（字母数字，避开 shell / properties 特殊字符）。熵源为当前时间（微妙级）+ 进程号 + 线程号
+/// 经 SipHash 扩散，**只用于本地开发/测试身份**；正式发布请用 keytool 自建并整体换掉该身份。
+fn random_secret() -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    const ALPHA: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let mut out = String::with_capacity(24);
+    let mut counter = 0u64;
+    while out.len() < 24 {
+        let mut h = DefaultHasher::new();
+        nanos.wrapping_add(counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)).hash(&mut h);
+        pid.hash(&mut h);
+        format!("{:?}", std::thread::current().id()).hash(&mut h);
+        counter += 1;
+        let mut v = h.finish();
+        for _ in 0..8 {
+            if out.len() >= 24 {
+                break;
+            }
+            out.push(ALPHA[((v & 0xff) as usize) % ALPHA.len()] as char);
+            v >>= 8;
+        }
+    }
+    out
+}
+
+/// 读回持久身份目录里存的口令。
+fn read_stored_secret(file: &Path) -> Option<String> {
+    let txt = fs::read_to_string(file).ok()?;
+    txt.lines()
+        .filter_map(|l| l.trim().strip_prefix("storePassword="))
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// 确保 release 签名可用（工具托管的生成物之一）。返回 `true` 表示本次补齐了配置。
+///
+/// - `<crate>/android/keystore.properties` 已存在 → 视为人工配置，原样尊重；
+/// - 缺失 → 复用（首次则 `keytool` 新建）用户目录下的持久身份，据此重写该文件。
+///
+/// 密钥与口令只存在仓库外：`keystore.properties` 被删只是丢指针，重建后签名身份不变（换口令/换密钥
+/// 会导致已有安装无法升级，必须先卸载）。PKCS12 不支持独立的 key 口令，故 `keyPassword` 与 `storePassword` 同值。
+/// 文件内容保持纯 ASCII（`java.util.Properties` 按 ISO-8859-1 解码字节流）。
+fn ensure_signing(android_dir: &Path) -> Result<bool, String> {
+    let props = android_dir.join("keystore.properties");
+    if props.is_file() {
+        return Ok(false);
+    }
+    let home = signing_home();
+    fs::create_dir_all(&home).map_err(|e| format!("创建签名身份目录 {} 失败: {e}", home.display()))?;
+    let jks = home.join("huiyu-release.jks");
+    let secret_file = home.join("huiyu-release.properties");
+    let pass = if jks.is_file() {
+        read_stored_secret(&secret_file).ok_or_else(|| format!(
+            "已有 keystore {} 但读不到口令文件 {}；要么把原口令写成该目录的 huiyu-release.properties（键 storePassword=），要么删除两者让工具重建（换密钥需先卸载旧应用）",
+            jks.display(), secret_file.display()
+        ))?
+    } else {
+        let p = random_secret();
+        let kt = find_keytool(android_dir).ok_or_else(|| format!(
+            "未找到 keytool（已查 JAVA_HOME/bin、SDK 同级 jdk、PATH）；可手动生成 {} 后自写 keystore.properties，或用 --no-sign 跳过",
+            jks.display()
+        ))?;
+        let mut cmd = Command::new(&kt);
+        cmd.args(["-genkeypair", "-v", "-keystore"])
+            .arg(&jks)
+            .args(["-storetype", "PKCS12", "-alias", KEY_ALIAS])
+            .args(["-keyalg", "RSA", "-keysize", "2048", "-validity", "10000"])
+            .arg("-storepass")
+            .arg(&p)
+            .arg("-keypass")
+            .arg(&p)
+            .arg("-dname")
+            .arg(KEY_DNAME);
+        run(&mut cmd, &format!("keytool 生成开发用 release 签名身份 {}", jks.display()))?;
+        fs::write(&secret_file, format!("storePassword={p}\nkeyAlias={KEY_ALIAS}\n"))
+            .map_err(|e| format!("写入口令文件 {} 失败: {e}", secret_file.display()))?;
+        // unix 下收紧到 600；Windows 依赖用户目录 ACL（共享机器上不应让工具代生）。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&secret_file, fs::Permissions::from_mode(0o600));
+        }
+        p
+    };
+    // gradle 侧 `file()` 对相对路径是按 app/ 工程目录解析的，因此写绝对路径并统一用正斜杠。
+    let store_file = jks.display().to_string().replace('\\', "/");
+    let body = format!(
+        "# Generated by huiyu-gui-build: local DEV/TEST release signing identity.\n\
+         # The key and its password live OUTSIDE the repo under {home}; this file is only a pointer,\n\
+         # so deleting it (e.g. `git clean -xdf`) regenerates it WITHOUT changing the signing identity.\n\
+         # Replace with your own keystore for real releases.\n\
+         storeFile={file}
+storePassword={pass}
+keyAlias={alias}
+keyPassword={pass}
+",
+        home = home.display(),
+        file = store_file,
+        pass = pass,
+        alias = KEY_ALIAS,
+    );
+    fs::write(&props, body.as_bytes()).map_err(|e| format!("写入 {} 失败: {e}", props.display()))?;
+    println!(
+        "   已生成 release 签名配置: {}（身份持久化于 {}，删本文件不换签名）",
+        props.display(),
+        home.display()
+    );
+    Ok(true)
+}
+
 /// 仓根（被打包 workspace 的目录）：采用**运行期**解析，使 `cargo install` 装到别处的二进制也能工作。
 /// 优先级：1. `HYGUI_ROOT` 环境变量；2. 从当前目录上溯按 crate 定位；3. 编译期清单目录父级兜底。
 fn repo_root(crate_hint: &str) -> PathBuf {
@@ -562,6 +792,7 @@ fn repo_root(crate_hint: &str) -> PathBuf {
 /// 从当前工作目录逐级上溯定位仓根：
 /// - 有 crate 线索时，命中首个「自身含 `Cargo.toml` 且 `<dir>/<crate>/Cargo.toml` 存在」的目录（真正持有该 crate 的 workspace 根）；
 /// - 无线索时，命中首个含 `Cargo.toml` 的祖先即可（普通工程：目录名即 crate 名）。
+///
 /// 若带线索却未匹配到成员，退回首个含 `Cargo.toml` 的祖先（让 cargo 自行报 crate 不存在）。
 fn find_workspace_root(crate_hint: Option<&str>) -> Option<PathBuf> {
     let mut first: Option<PathBuf> = None;
@@ -588,6 +819,7 @@ fn parse_args() -> Result<Opts, String> {
         debug: false,
         fast: false,
         aab: false,
+        no_sign: false,
         pkg: String::new(),
     };
     let mut got_platform = false;
@@ -640,6 +872,7 @@ fn parse_args() -> Result<Opts, String> {
                 opts.fast = true;
             }
             "--aab" => opts.aab = true,
+            "--no-sign" => opts.no_sign = true,
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
@@ -669,12 +902,13 @@ fn usage() {
     println!("用法: cargo hygui <platform> [crate] [选项]   # 仓内走别名 / 仓外全局（cargo install 后由 cargo-hygui 子命令命中）");
     println!();
     println!("平台:   init | windows | linux | mac | web | android | all");
-    println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper）");
+    println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）");
     println!("crate:  被打包的 Cargo package 名（缺省取 workspace 根目录名）");
     println!("选项:   --release   默认档（体积优先：opt-level=z + fat LTO）");
     println!("        --fast      提速档 release-fast（thin LTO，首编快 40-60%，体积 +10-20%；桌面/android）");
     println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
     println!("        --aab       仅 android：出 Play 上架格式 AAB");
+    println!("        --no-sign   仅 android(release)：不自动生成签名配置（改用自备 keystore.properties 或未签名）");
     println!();
     println!("示例:");
     println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
@@ -684,10 +918,12 @@ fn usage() {
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
-    println!("  注: 工具托管的生成物（build.rs / app.manifest / android/）只补缺失不覆盖，已存在即视为定制版");
+    println!("  注: 工具托管的生成物（build.rs / app.manifest / android/ / keystore.properties）只补缺失不覆盖");
+    println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/）");
     println!();
     println!("环境变量:");
     println!("  HYGUI_ROOT   显式指定被打包仓根；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
+    println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
     println!("  local.properties 缺失时 SDK 回退读 ANDROID_HOME / ANDROID_SDK_ROOT（NDK 版本经 -PndkVersion 传 gradle）");
 }

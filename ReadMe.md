@@ -1613,7 +1613,7 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 | `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows/linux/mac huiyu-gui-example` | 桌面档（需对应主机） |
 | `cargo hygui-web` | `… -- web huiyu-gui-example` | wasm 出包 |
 | `cargo hygui-android` | `… -- android huiyu-gui-example` | APK/AAB |
-| `cargo hygui-init` | `… -- init huiyu-gui-example` | 只补齐工具托管生成物（build.rs / app.manifest / android 壳工程），不打包 |
+| `cargo hygui-init` | `… -- init huiyu-gui-example` | 只补齐工具托管生成物（build.rs / app.manifest / android 壳工程 / 签名配置），不打包 |
 | `cargo hygui-all` | `… -- all huiyu-gui-example` | 本机桌面 + web + android，失败不中断、末尾汇总 |
 
 **各档实际执行的底层命令与产物**：
@@ -1631,7 +1631,7 @@ cargo hygui windows                # 本机 exe（Windows 主机）
 cargo hygui mac                    # 在 Windows 上执行会被拦截并提示改到对应主机/CI（退出码 1）
 cargo hygui web                    # wasm-pack → target/web/<crate>/（本仓默认 crate 取仓根名 huiyu-gui，故常需显式传 huiyu-gui-example 或用 hygui-web 别名）
 cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto 体积优化）
-cargo hygui android                # release APK（无 keystore.properties 时未签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
+cargo hygui android                # release APK（缺 keystore.properties 时自动生成开发用签名身份并签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
 cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
 cargo hygui android --aab          # release AAB（Play 上架格式）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
@@ -1659,6 +1659,9 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   `build.rs`/`app.manifest`，缺 `android/` 时生成壳工程并注入 wrapper；**已存在的副本一律视为定制、不覆盖**
   （改了就不再跟随模板升级）。只用 `cargo run`/IDE 开发时，跑一次 `cargo hygui init`（仓内亦可 `cargo hygui-init`）
   把这些文件生成出来；example 的 `.gitignore` 已忽略 `/build.rs`、`/app.manifest`、`/android/`（本仓壳工程不再入库）；
+  release 签名身份同样托管：`android/keystore.properties` 缺失时工具会用 keytool 生成一把**开发/测试用**密钥，
+  密钥与口令**持久化在仓库外**的 `~/.huiyu-android/`（`HYGUI_KEYSTORE_DIR` 可改址，`--no-sign` 可关），
+  那个 properties 只是指针对象——删掉它不会换签名身份（已实测证书指纹不变）；
   壳工程应用包名（namespace / applicationId）可由 crate `Cargo.toml` 的 `[package.metadata.hygui] android-package`
   指定（缺省 `com.huiyu.<crate 下划线名>`；example 借此保持既有的 `com.huiyu.gui.example`）；
   仅重工具链（NDK/JDK）与 gradle 发行包本身无法内嵌——前者靠自动发现、后者由 wrapper 钉定版本联网拉取；
@@ -1708,7 +1711,7 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 | --- | --- | --- |
 | 桌面 win/linux/mac | 仅 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
 | web | `rustup target add wasm32-unknown-unknown` + `cargo install wasm-pack`（或 `avif`/`binaryen` 依赖由 wasm-pack 自拉） | crate 为 `crate-type=["cdylib"]` + `#[wasm_bindgen(start)]` web 入口（与本仓 example 同构）；宿主页 `index.html` 每次从内嵌模板生成到 `target/web/<crate>/`（源码 crate 目录不留 web 产物） |
-| android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：`ANDROID_NDK_HOME`/`-NdkHome` 直接指定 NDK 优先；否则 SDK 目录取 `local.properties` 的 `sdk.dir`、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，再由 `<sdk>/ndk/<最新>` 定位 NDK（版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK 亦可由 `JAVA_HOME`/Android Studio JBR 兜底 | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；`<crate>/android/` 缺失则自动生成完整壳工程（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定 |
+| android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：`ANDROID_NDK_HOME`/`-NdkHome` 直接指定 NDK 优先；否则 SDK 目录取 `local.properties` 的 `sdk.dir`、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，再由 `<sdk>/ndk/<最新>` 定位 NDK（版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK 亦可由 `JAVA_HOME`/Android Studio JBR 兜底 | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；`<crate>/android/` 缺失则自动生成完整壳工程（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
 
 **Gradle / JDK 版本要点**（已实测）：
 
@@ -1833,8 +1836,24 @@ Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndk
   APK 无需附带 `assets/` 目录。
 - 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
   把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
-- 正式发布版：`gradle assembleRelease` + 自建 keystore `apksigner sign`（debug 签名仅适用于
-  测试安装）。
+- release 签名由工具**托管**：`cargo hygui android`（非 `--debug`）打包前检查 `<crate>/android/keystore.properties`，
+  缺失就用 keytool 生成一把**开发/测试用**身份，密钥与口令**持久化在仓库外**的用户目录（默认
+  `~/.huiyu-android/huiyu-release.jks` + `huiyu-release.properties` 存口令，`HYGUI_KEYSTORE_DIR` 可改址）；
+  `keystore.properties` 只是四键指针（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`），删掉后下次构建
+  原地重建且**签名身份不变**（实测两次证书 SHA-256 一致，且不会重复调 keytool）。已存在则视为人工配置、原样尊重；
+  `--no-sign` 跳过托管（出 `app-release-unsigned.apk`）；测试装机也可始终用 `--debug`（SDK debug keystore 自动签）。
+  校验：`build-tools\34.0.0\apksigner verify --print-certs <apk>`（minSdk 24 只要求 v2，v1=false 无碍）。
+- 手工写签名配置时两个坑（工具的生成器已按此实现）：`storeFile` 要写**绝对路径**——模板里
+  `file(keystoreProps.getProperty('storeFile'))` 对相对路径是按 `app/` 工程目录解析、不是 `android/`；
+  且 PKCS12 **不支持独立 key 口令**（keytool 会警告“正在忽略 -keypass”），`keyPassword` 必须与 `storePassword` 同值，
+  否则签名任务取不回密钥。
+- **正式发布前请换自有密钥**（工具生成的是开发用身份，口令由时间/进程号/线程号经哈希扩散得出）：删掉 `~/.huiyu-android/`
+  与 `<crate>/android/keystore.properties`，用自有 keystore 重写该文件（口令没有真正入库，但也不该共享）。换密钥后
+  旧包无法升级安装，需先 `adb uninstall <package>`。
+- `android/`（壳工程）与 `build.rs` / `app.manifest` 均为工具生成物、已被 example 的 `.gitignore` 忽略，因此
+  **`git clean -xdf` 会把它们连 `local.properties` / `keystore.properties` 一起删掉**：重跑 `cargo hygui init`（或直接打包）
+  可恢复壳工程与签名配置（身份不变），唯独 **`local.properties` 的 `sdk.dir` 需自补**（或设 `ANDROID_HOME` /
+  `ANDROID_SDK_ROOT` 让脚本自动发现）。
 - 本仓库已在 Windows 上实测跑通「无 NDK PATH 环境下 rust-lld + sysroot 链接 → APK 构建签名」
   全链路；真机运行表现未验证（无 arm64 设备），安装后如黑屏先查 `adb logcat` 中
   `huiyu_gui_example` 的 panic 输出。

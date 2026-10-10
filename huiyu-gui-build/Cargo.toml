@@ -23,5 +23,8 @@ path = "src/main.rs"
 # + rust-template/）；android 打包前统一注入 wrapper、web 则每次构建都用模板生成宿主页并把产物
 # （index.html + assets/js）落 target/web/<crate>/（不污染源码 crate 目录）；被打包 crate 缺
 # build.rs / app.manifest 时也在任一平台构建前自动补齐（或 `cargo hygui init` 一次补齐），
+# release 缺 android/keystore.properties 时还会用 keytool 生成一把**开发用**签名身份（密钥与口令持久化
+# 在仓库外的 ~/.huiyu-android/，该 properties 只是可重生的指针，删它不换签名；`--no-sign` 关闭、
+# HYGUI_KEYSTORE_DIR 改址），
 # 故 cargo install 后可独立运行且无需本机安装 gradle；
 # 仓根按运行期解析（HYGUI_ROOT → 按 crate 上溯 → CARGO_MANIFEST_DIR 兜底）。链路行为文档见 ReadMe §10。
