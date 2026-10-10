@@ -2818,6 +2818,44 @@ impl ScrollView {
         false
     }
 
+    /// 转发异步粘贴结果到内部处于 `paste_pending` 认领态的 TextArea（只查聚焦缓存）
+    pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && textarea.paste_pending {
+                        if textarea.apply_paste_result(text) {
+                            self.mark_child_dirty(wp);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发文件选择结果到内部 `pick_token` 匹配的 Upload 组件
+    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+        let uploads: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Upload").map(|c| c.widget.clone()).collect()
+        };
+        for wp in uploads {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
+                        // 缩略图出现会改变内容布局，与点击处同款：标脏子组件 + 全量重绘
+                        self.mark_child_dirty(&wp);
+                        self.needs_full_redraw.set(true);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 检查内容组件中是否有聚焦的输入控件
     pub fn has_focused_input(&self) -> bool {
         // 优化：只检查当前聚焦组件缓存（O(1)），避免对全部交互组件加锁遍历

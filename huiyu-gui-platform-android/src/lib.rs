@@ -28,6 +28,8 @@
 
 mod executor;
 #[cfg(target_os = "android")]
+mod android_platform;
+#[cfg(target_os = "android")]
 mod handler;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
@@ -71,6 +73,10 @@ mod run_pub {
 
         let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
         application.ui_sender = Some(ui_sender.clone());
+
+        // 注入 Android 平台能力（JNI 剪贴板 / SAF 文件选择）；需在 ui_sender 就绪后，
+        // 异步回投（FilePicked）经它回到主循环。
+        super::android_platform::install();
 
         let windows = application.windows.clone();
         let notification_timer_active = application.notification_timer_active.clone();

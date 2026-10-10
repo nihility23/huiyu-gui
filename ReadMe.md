@@ -1587,6 +1587,63 @@ PropertyAnimation {
 | UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；Web/Android 另将字体/图片经 `include_bytes!` 内嵌（`example/src/assets.rs`），**无文件系统也能跑** |
 | 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
 
+### 10.0.1 统一打包入口 huiyu-gui-build（推荐）
+
+workspace 成员 [`huiyu-gui-build/`](huiyu-gui-build/src/main.rs)（零外部依赖的编排 CLI）+ 仓根
+`.cargo/config.toml` 别名，把下述五平台流程收拢为一条命令（各平台链路的细节事实源仍在 §10.1–10.3
+与 `scripts/build_android.ps1`，工具只做编排、探测与拦截提示）：
+
+```text
+cargo hygui <platform> [选项]
+
+平台：windows|win · linux · mac|macos|darwin · web|wasm · android · all
+选项：--release（缺省档）· --debug · --aab（仅 android）· -h/--help
+```
+
+**快捷别名**（`.cargo/config.toml` 已入库，参数可继续追加，如 `cargo hygui-android --aab`）：
+
+| 别名 | 等价于 | 说明 |
+|------|--------|------|
+| `cargo hygui <platform>` | `cargo run -p huiyu-gui-build -- <platform>` | 通用入口 |
+| `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows / linux / mac` | 桌面档（需对应主机） |
+| `cargo hygui-web` | `… -- web` | wasm 出包 |
+| `cargo hygui-android` | `… -- android` | APK/AAB |
+| `cargo hygui-all` | `… -- all` | 本机桌面 + web + android，失败不中断、末尾汇总 |
+
+**各档实际执行的底层命令与产物**：
+
+| 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
+|--------|-------------|------|
+| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
+| web | 探测 `wasm-pack` → `wasm-pack build huiyu-gui-example --target web --out-dir pkg`（--debug 加 `--dev`） | `huiyu-gui-example/pkg/`，宿主页 `huiyu-gui-example/web/index.html` |
+| android | `powershell -ExecutionPolicy Bypass -File scripts/build_android.ps1 [-Release] [-Aab]`（NDK 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
+
+示例矩阵：
+
+```bash
+cargo hygui windows                # 本机 exe（Windows 主机）
+cargo hygui mac                    # 在 Windows 上执行会被拦截并提示改到对应主机/CI（退出码 1）
+cargo hygui web                    # wasm-pack → huiyu-gui-example/pkg/
+cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto 体积优化）
+cargo hygui android                # release APK（无 keystore.properties 时未签名）
+cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
+cargo hygui android --aab          # release AAB（Play 上架格式）
+cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
+```
+
+要点：
+
+- **前置依赖**：web 档需 `cargo install wasm-pack --locked`；android 档需 `ANDROID_NDK_HOME` 指向 NDK
+  （或 `scripts/build_android.ps1 -NdkHome <路径>`）；两者缺失时工具给出安装/配置指引而非透传晦涩错误；
+- **退出码**：`0` 成功 / `1` 打包失败（含平台步骤失败）/ `2` 参数错误（自动附 usage）；
+- `cargo hygui all` 在非 Windows 主机用 `pwsh`（PowerShell 7+）调脚本；
+- iOS 暂无打包档（门面 `ios` feature 仍为空占位，方案见 §10.4）；
+- 本工具为仓内开发/发布辅助（`publish = false`），不参与库发布与依赖树。
+- **仓根定位（运行期）**：工具不再烙死编译时绝对路径，按 `HYGUI_ROOT` 环境变量 → 从当前工作目录
+  逐级上溯（命中同时含 `scripts/build_android.ps1` 与 `Cargo.toml` 的目录）→ 编译期路径兜底 三级解析。
+  因此在仓内任意子目录执行 `cargo hygui` 均可；未来若 `cargo install` 本工具到别处，在其 workspace
+  目录内直接跑、或设 `HYGUI_ROOT=<仓根>` 即可定位被打包工程。
+
 ### 10.1 桌面（Windows / Linux / macOS）
 
 ```bash
@@ -1791,13 +1848,18 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 
 完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，里程碑概览：
 
-- **M1 · iOS 集成（P0）**：`platform-ios` 成员 + `CAMetalLayer` 渲染 surface，方案见 [§10.4](#104-ios)
-- **M1.5 · 触摸事件接通（P0，bug）**：平台事件桥只接鼠标，触屏 `Touch` 事件被丢弃 → Android/Web 补触摸→鼠标语义
-- **M2 · 平台能力补齐（P1）**：文件选择/Upload 组件跨平台（虚拟路径+字节抽象）、Web/Android 缺失 `sys-*`、AAB 发布形态、构建管线优化（二次打包不重复下载依赖）
-- **M2.5 · 组件体验与主题（P1）**：Tab 样式优化、日历统一点击弹出、日历首尾范围模式、内置三主题重写 + 全组件示例工程
-- **M3 · 渲染与文本（P1）**：逐字形颜色合成、字体子集化（包体 -80%）、wasm 体积优化
-- **M4 · 工程质量（P2）**：三端 CI 矩阵、组件回归测试、crates.io 发布
-- **M5 · 生态（P3）**：文档站点化、`.ui` 可视化设计器
+- **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
+  —— 已全部处理完毕，收拢进 Roadmap「已完成基线」表
+- **M5 · 生态（P3，远期）**：组件文档站点化、`.ui` 可视化设计器、图表等高级组件扩充
+
+**文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
+[`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
+
+```powershell
+cargo install mdbook --locked   # 一次性安装
+mdbook serve site               # 本地预览 http://localhost:3000，内置全文检索
+mdbook build site               # 静态产物 site/_build/，可托管任意静态服务器
+```
 
 已完成基线：桌面 / Web / Android 三端实测跑通、50+ DSL 组件、平台后端成员拆分、
 三端统一入口宏 `app_main!`（§3.1）。
@@ -1806,7 +1868,7 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 
 ## 12. 相关资源
 
-- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
+- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§11](#11-roadmap)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`
 - 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

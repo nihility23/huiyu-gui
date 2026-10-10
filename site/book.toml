@@ -1,0 +1,23 @@
+# mdBook 文档站点配置（M5 · 组件文档站点化）。
+# src 指向离线文档目录，documents/ 仍是唯一事实源，站点仅做渲染聚合。
+# 本地预览：cargo install mdbook --locked && mdbook serve site
+# 静态产物：mdbook build site → site/_build/（可托管任意静态服务器/GitHub Pages）
+[book]
+title = "Huiyu GUI 组件文档"
+description = "跨平台 Rust GUI 框架 huiyu-gui 的组件使用文档（50+ 组件，可检索站点）"
+authors = ["Nihility23"]
+language = "zh"
+src = "../huiyu-gui/documents"
+
+[build]
+build-dir = "_build"
+
+[output.html]
+# 关闭智能标点，避免 DSL 片段中的直引号在正文被弯引号化引起误读
+# （mdBook 0.5 选项名；0.4 及以前为 curly-quotes）
+smart-punctuation = false
+
+[output.html.fold]
+# 侧边栏分组默认折叠，60 篇文档下保持首屏可读
+enable = true
+level = 1

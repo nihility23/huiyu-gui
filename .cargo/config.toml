@@ -1,12 +1,22 @@
 # 跨平台链接器配置（团队共享，入库）。
 #
-# aarch64-linux-android：用 rustup 自带 rust-lld + 本地 Android NDK r27c 的
-# bionic sysroot 完成链接（无需把 NDK clang 挂到 PATH）。NDK 路径为本机约定：
-# E:/code/android_tools/ndk/android-ndk-r27c（换机器时同步修改下面三行）。
-# API 21 桩库目录覆盖 minSdk 24 所需全部符号；-lunwind 由 NDK 的 LLVM libunwind 提供。
+# aarch64-linux-android：用 rustup 自带 rust-lld 链接（无需把 NDK clang 挂到 PATH）。
+# NDK sysroot / libunwind 的 -L 路径与机器相关，**不在此硬编码**：由
+# `scripts/build_android.ps1` 按 $env:ANDROID_NDK_HOME（或脚本参数）拼出后
+# 经 CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS 环境变量注入。
+# 直接手敲 cargo build --target aarch64-linux-android 的开发者，可自行把
+# 那两行 -L 补进用户级 ~/.cargo/config.toml（机器专属、不入库）。
+# cargo check 三目标不受影响（check 不执行链接）。
 [target.aarch64-linux-android]
 linker = "rust-lld"
-rustflags = [
-    "-L", "E:/code/android_tools/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/21",
-    "-L", "E:/code/android_tools/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/lib/clang/18/lib/linux/aarch64",
-]
+
+# 五平台统一打包入口（huiyu-gui-build 编排工具，用法见 ReadMe §10.0.1）。
+# 例：cargo hygui android --debug ／ cargo hygui-web ／ cargo hygui-all
+[alias]
+hygui = "run -p huiyu-gui-build --"
+hygui-win = "run -p huiyu-gui-build -- windows"
+hygui-linux = "run -p huiyu-gui-build -- linux"
+hygui-mac = "run -p huiyu-gui-build -- mac"
+hygui-web = "run -p huiyu-gui-build -- web"
+hygui-android = "run -p huiyu-gui-build -- android"
+hygui-all = "run -p huiyu-gui-build -- all"

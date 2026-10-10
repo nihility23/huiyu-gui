@@ -1367,7 +1367,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let callback_handler_impl = if callback_methods.is_empty() {
         quote! {
-            #[::huiyu_gui_core::async_trait::async_trait]
+            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui_core::async_trait::async_trait(?Send))]
+            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui_core::async_trait::async_trait)]
             impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {}
         }
     } else {
@@ -1377,7 +1378,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
         quote! {
-            #[::huiyu_gui_core::async_trait::async_trait]
+            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui_core::async_trait::async_trait(?Send))]
+            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui_core::async_trait::async_trait)]
             impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {
                 async fn handle_callback(&mut self, handler_name: &str, __event: &::huiyu_gui_core::event::Event) {
                     match handler_name {

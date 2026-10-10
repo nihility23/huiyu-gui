@@ -1346,6 +1346,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "huiyu-gui-build"
+version = "0.1.0"
+
+[[package]]
 name = "huiyu-gui-common"
 version = "0.1.0"
 dependencies = [
@@ -1431,6 +1435,8 @@ dependencies = [
  "huiyu-gui-graphics",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
+ "jni",
+ "ndk-context",
  "softbuffer",
  "tokio",
  "tracing",
@@ -1463,9 +1469,13 @@ dependencies = [
  "huiyu-gui-graphics",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
+ "js-sys",
  "softbuffer",
  "tokio_with_wasm",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "winit",
 ]
 

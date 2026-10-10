@@ -27,6 +27,8 @@
 mod executor;
 #[cfg(target_arch = "wasm32")]
 mod handler;
+#[cfg(target_arch = "wasm32")]
+mod web_platform;
 
 #[cfg(target_arch = "wasm32")]
 pub use run_pub::*;
@@ -65,6 +67,10 @@ mod run_pub {
 
         let (ui_sender, mut ui_receiver) = tokio::sync::mpsc::unbounded_channel::<UiMessage>();
         app.ui_sender = Some(ui_sender.clone());
+
+        // 注入 Web 平台能力（剪贴板 navigator.clipboard / 文件选择 FSA+input 回退）；
+        // 需在 ui_sender 就绪后，异步回投（PasteResult/FilePicked）经它回到主循环。
+        super::web_platform::install();
 
         let windows = app.windows.clone();
         let notification_timer_active = app.notification_timer_active.clone();

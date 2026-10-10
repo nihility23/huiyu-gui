@@ -40,8 +40,11 @@ pub struct UploadComponent {
     image_w: u32,
     /// 缩略图高度（像素）
     image_h: u32,
-    /// 已选图片的绝对路径
+    /// 已选图片的绝对路径（桌面）或已注册字节的虚拟路径 `picked://...`（Web/Android）
     image_path: Option<String>,
+    /// Web/Android 已发起异步文件选择、等待 [`UiMessage::FilePicked`] 按此 token
+    /// 回投认领的标记（同步模态的桌面 rfd 路径恒为 None）
+    pub pick_token: Option<u64>,
 }
 
 impl UploadComponent {
@@ -62,6 +65,7 @@ impl UploadComponent {
             image_w: 0,
             image_h: 0,
             image_path: None,
+            pick_token: None,
         }
     }
 
@@ -175,9 +179,10 @@ impl UploadComponent {
         }
     }
 
-    /// 调起操作系统原生图片选择器；选中图片则载入缩略图。
-    /// 采用 `rfd::FileDialog`（同步模态）：在点击回调线程内弹出原生面板，
-    /// 返回后即把选中的图片设为缩略图，无需经视图层回调中转，使组件自包含。
+    /// 调起图片选择器；选中图片则载入缩略图。
+    /// - 桌面（`sys-filedialog`）：`rfd::FileDialog` 同步模态，返回后即设缩略图（行为不变）。
+    /// - Web/Android：无同步模态能力，经 [`crate::platform::request_file_pick`] 发起
+    ///   异步选择并记录 token，结果由主循环回投到 [`UploadComponent::apply_file_picked`]。
     fn open_image_picker(&mut self) {
         #[cfg(feature = "sys-filedialog")]
         {
@@ -189,10 +194,34 @@ impl UploadComponent {
                 self.set_image_from_path(&p.display().to_string());
             }
         }
-        // 未启用 `sys-filedialog`（如 Web）：无原生选择器，降级为提示。
         #[cfg(not(feature = "sys-filedialog"))]
         {
-            self.error_message = Some("当前平台不支持本地图片选择".to_string());
+            let filters: &[(&str, &[&str])] = &[("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])];
+            let token = crate::platform::next_pick_token();
+            if crate::platform::request_file_pick(token, "选择图片", filters) {
+                self.pick_token = Some(token);
+                tracing::debug!("[Upload] 已发起异步图片选择 token={}", token);
+            } else {
+                // 槽未注入（如未启用平台 backend 的异端构建）：保持原降级提示。
+                self.error_message = Some("当前平台不支持本地图片选择".to_string());
+            }
+        }
+    }
+
+    /// 应用异步文件选择回投结果（仅 token 匹配本组件的在途请求时生效）。
+    /// 选中则按路径（Web/Android 为已注册字节的虚拟路径）载入缩略图；
+    /// 取消则清除在途标记保持原状。返回是否发生变化（需重绘）。
+    pub fn apply_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+        if self.pick_token != Some(token) {
+            return false;
+        }
+        self.pick_token = None;
+        match path {
+            Some(p) => {
+                self.set_image_from_path(&p);
+                true
+            }
+            None => false,
         }
     }
 }

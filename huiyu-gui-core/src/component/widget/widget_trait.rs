@@ -4769,6 +4769,72 @@ impl WidgetRegistry {
         events
     }
 
+    /// 送达异步剪贴板读取结果（`UiMessage::PasteResult` 回投）：
+    /// 遍历顶层组件，把文本交给处于 `paste_pending` 认领态的 TextArea；
+    /// ScrollView/TabControl 转发到其内部组件。返回是否有组件认领成功（据此触发重绘）。
+    pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        let mut applied = false;
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && textarea.paste_pending {
+                        if textarea.apply_paste_result(text.clone()) {
+                            self.dirty_widgets.insert(*id);
+                            applied = true;
+                        }
+                    }
+                }
+                // TabControl: 转发粘贴结果到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_paste_result(text.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+                // ScrollView: 转发粘贴结果到内容组件
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_paste_result(text.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+            }
+        }
+        applied
+    }
+
+    /// 送达异步文件选择结果（`UiMessage::FilePicked` 回投）：
+    /// 按 token 匹配处于 `pick_token` 认领态的 Upload 组件（顶层 + ScrollView/TabControl 内部）。
+    /// 返回是否有组件认领成功（据此触发重绘）。
+    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+        let mut applied = false;
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+                // TabControl: 转发文件选择结果到内容组件
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.handle_file_picked(token, path.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+                // ScrollView: 转发文件选择结果到内容组件（Upload 常嵌于 ScrollView）
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.handle_file_picked(token, path.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+            }
+        }
+        applied
+    }
+
     pub fn get_input_bindings(&self) -> Vec<(String, String)> {
         let mut result = Vec::new();
         for (id, widget) in self.widgets.iter() {

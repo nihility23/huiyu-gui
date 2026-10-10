@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowId};
@@ -411,6 +411,43 @@ impl ApplicationHandler<UserEvent> for WebApp {
                             app.last_mouse_time = Some(now);
                         }
                         ElementState::Released => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
+                        }
+                    }
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                // 手机浏览器触屏：winit Web 后端经 Pointer Events 只派发 Touch（pointerType 非
+                // mouse 不产生 MouseInput/CursorMoved），此处与原生侧同步合成鼠标语义：
+                // Started → 移动+按下+点击，Moved → 移动，Ended/Cancelled → 释放。
+                // location 是物理像素，与 CursorMoved 同款按 scale_factor 转逻辑像素。
+                // 桌面浏览器无 Touch 事件，行为不变；index.html 已给 canvas 设
+                // touch-action:none，阻断浏览器手势与触控后的兼容鼠标事件重复派发。
+                let scale_factor = app.read_scale_factor(wid);
+                let pos = Pos::new(
+                    touch.location.x as f32 / scale_factor,
+                    touch.location.y as f32 / scale_factor,
+                );
+                app.last_mouse_pos = Some(pos.clone());
+                if let Some(sender) = &app.ui_sender {
+                    let mouse = Mouse::Left;
+                    match touch.phase {
+                        TouchPhase::Started => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                            let now = time_util::get_current_time_millis();
+                            if let Some(last) = app.last_mouse_time {
+                                if now - last < 300 {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                                }
+                            }
+                            app.last_mouse_time = Some(now);
+                        }
+                        TouchPhase::Moved => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
                         }
                     }

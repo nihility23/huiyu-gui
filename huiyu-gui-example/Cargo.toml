@@ -55,7 +55,9 @@ wasm-bindgen = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 # Android：门面关默认、仅开 android feature（$crate::platform_android）；同 Web 走显式 path。
 huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android"] }
-huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
+# sys-audio：验证 rodio/cpal（AAudio）在 android 目标的编译通路（M2）；
+# 剪贴板/文件选择已改经 platform-android 能力槽注入，无需 sys-clipboard/sys-filedialog。
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia", "sys-audio"] }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }

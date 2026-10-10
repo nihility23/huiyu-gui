@@ -26,7 +26,7 @@ use softbuffer::Surface;
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel};
@@ -555,6 +555,73 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                         }
                         ElementState::Released => {
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseReleaseEvent(window_id.into(), mouse, pos)));
+                        }
+                    }
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                // 触屏设备 winit 只派发 Touch（无 CursorMoved/MouseInput），此处合成鼠标语义：
+                // Started → 移动+按下，Moved → 移动 + 逐帧合成滚轮增量（拖动即滚动：触屏上
+                //   没有滚轮事件源，这是内容区唯一的滚动入口，ScrollView/List/Table 的滚轮链直接复用），
+                // Ended/Cancelled → 释放，且仅当总位移小于轻点阈值才派发点击（拖动滚动不误触按钮）。
+                // location 是物理像素，与 CursorMoved 同款按 scale_factor 转逻辑像素以匹配组件坐标。
+                let wid: u64 = window_id.into();
+                let scale_factor = app.read_scale_factor(wid);
+                let pos = Pos::new(
+                    touch.location.x as f32 / scale_factor,
+                    touch.location.y as f32 / scale_factor,
+                );
+                app.last_mouse_pos = Some(pos.clone());
+                if let Some(sender) = &app.ui_sender {
+                    let mouse = Mouse::Left;
+                    match touch.phase {
+                        TouchPhase::Started => {
+                            // 多指时只跟踪首个按下未抬起的主手指，其余手势忽略，避免互相踩 touch_prev
+                            if app.touch_id.is_none() {
+                                app.touch_id = Some(touch.id);
+                                app.touch_start = Some(pos.clone());
+                                app.touch_prev = Some(pos.clone());
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos)));
+                            }
+                        }
+                        TouchPhase::Moved => {
+                            if app.touch_id == Some(touch.id) {
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                                // 拖动 dy → 滚轮 delta_y（winit 约定正值=向上）：手指向下拖，内容
+                                // 跟随手指下移 = 等效向上滚。阈值 2px 防抖；core coalesce_mouse_events 会合并逐帧增量。
+                                if let Some(prev) = app.touch_prev.clone() {
+                                    let dy = pos.y - prev.y;
+                                    if dy.abs() >= 2.0 {
+                                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, 0.0, dy)));
+                                    }
+                                    app.touch_prev = Some(pos);
+                                }
+                            }
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            if app.touch_id == Some(touch.id) {
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos.clone())));
+                                // 轻点（tap）：起点到抬起总位移小于 12 逻辑像素才派发点击+双击判定，
+                                // 与桌面 MouseInput 的按下即点击等效，但拖动滚动不会误触按钮。
+                                let tapped = touch.phase == TouchPhase::Ended
+                                    && app.touch_start.as_ref().map_or(false, |s| {
+                                        (pos.x - s.x).abs() < 12.0 && (pos.y - s.y).abs() < 12.0
+                                    });
+                                if tapped {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                                    let now = time_util::get_current_time_millis();
+                                    if let Some(last) = app.last_mouse_time {
+                                        if now - last < 300 {
+                                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                                        }
+                                    }
+                                    app.last_mouse_time = Some(now);
+                                }
+                                app.touch_id = None;
+                                app.touch_start = None;
+                                app.touch_prev = None;
+                            }
                         }
                     }
                 }

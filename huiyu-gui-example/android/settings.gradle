@@ -1,5 +1,10 @@
 pluginManagement {
     repositories {
+        // 阿里云镜像前置：国内直连 google()/gradlePluginPortal() 常超时；
+        // 镜像未同步的构件自动回落到后面的官方仓库。
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
         google()
         mavenCentral()
         gradlePluginPortal()
@@ -7,6 +12,8 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositories {
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
         google()
         mavenCentral()
     }

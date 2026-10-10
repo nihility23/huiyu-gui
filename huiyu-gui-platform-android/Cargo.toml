@@ -35,3 +35,9 @@ softbuffer = { workspace = true }
 # 原生 Executor 需多线程 Runtime；workspace 基线故意不含 rt-multi-thread，此处叠加。
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = { workspace = true }
+
+# 平台能力槽后端（android_platform.rs）：JNI 调 ClipboardManager/SAF；
+# ndk-context 取 Activity 上下文。仅 android 目标（host 无意义且 ndk-context 不可用）。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

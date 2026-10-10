@@ -451,6 +451,12 @@ pub enum UiMessage {
     },
     /// 为视图创建窗口消息（视图 ID）
     CreateWindowForView { view_id: u64 },
+    /// 异步粘贴读取结果回投（Web 剪贴板读取只能经 Promise，发起方为 textarea 的
+    /// Ctrl+V；主循环收到后送达处于 `paste_pending` 状态的文本组件）。
+    PasteResult(Option<String>),
+    /// 异步文件选择结果回投（`token` 对应发起组件记录的 `pick_token`，`path` 为
+    /// 选中路径或已注册字节的虚拟路径；取消为 `None`）。
+    FilePicked { token: u64, path: Option<String> },
 }
 
 /// 窗口句柄结构体

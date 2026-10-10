@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 纯 Native 应用：无 classes.dex，入口为 NativeActivity -->
+    <!-- NativeActivity 子类壳：.so 入口机制不变（lib_name meta-data），
+         额外承载 dex 代码（HuiyuActivity）以提供 SAF 文件选择回投；
+         故不能再声明 hasCode="false"。 -->
     <application
         android:label="Huiyu GUI"
-        android:hasCode="false"
         android:allowBackup="false">
 
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="com.huiyu.gui.example.HuiyuActivity"
             android:exported="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density">
             <!-- 与 Rust crate 名 huiyu-gui-example 对应的下划线形式 -->

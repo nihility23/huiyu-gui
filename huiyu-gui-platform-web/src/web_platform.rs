@@ -1,0 +1,186 @@
+//! Web 平台能力实现（core::platform 槽的 web-sys 后端）
+//!
+//! `start()` 启动时注入到 [`huiyu_gui_core::platform`] 能力槽：
+//! - [`WebClipboard`]：`navigator.clipboard`（async API，读经 `paste_async`
+//!   回投；`write_text` 内部 spawn fire-and-forget）；
+//! - [`WebPicker`]：优先 File System Access API（`showOpenFilePicker`），
+//!   不支持时回退隐藏 `<input type="file">` + change 监听；
+//!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
+//!
+//! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
+//! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
+
+use std::sync::Arc;
+
+use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
+use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
+use wasm_bindgen::prelude::JsValue;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Event, HtmlInputElement, Window};
+
+// 与 core/lib 成员同款别名：oneshot 通道类型经 tokio_with_wasm 放宽 Send 约束。
+use tokio_with_wasm as tokio;
+
+/// 取 `navigator.clipboard`（非安全上下文/不支持时 None）。
+fn clipboard_api() -> Option<web_sys::Clipboard> {
+    Some(web_sys::window()?.navigator().clipboard())
+}
+
+/// Web 剪贴板（文本通道）。
+pub struct WebClipboard;
+
+impl ClipboardOps for WebClipboard {
+    /// 浏览器无法同步读剪贴板（readText 返回 Promise）——恒 `None`，
+    /// 粘贴由 core 侧经 `paste_async` + PasteResult 回投走异步路径。
+    fn get_text(&self) -> Option<String> {
+        None
+    }
+
+    /// 写入剪贴板：`write_text` 的 Promise 经 spawn_local 吞掉（fire-and-forget）。
+    fn put_text(&self, text: &str) {
+        let Some(cb) = clipboard_api() else { return };
+        let promise = cb.write_text(text);
+        spawn_local(async move {
+            if JsFuture::from(promise).await.is_err() {
+                tracing::warn!("web 剪贴板写入失败（权限或非安全上下文）");
+            }
+        });
+    }
+
+    /// 异步读取剪贴板文本（`navigator.clipboard.readText`）。
+    fn paste_async(&self) -> BoxFuture<Option<String>> {
+        Box::pin(async move {
+            let cb = clipboard_api()?;
+            let val = JsFuture::from(cb.read_text()).await.ok()?;
+            val.as_string()
+        })
+    }
+}
+
+/// Web 文件选择（打开模式）。
+pub struct WebPicker;
+
+impl FilePickerOps for WebPicker {
+    fn pick_open(&self, _title: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+        // filters 借用不能跨 await：拷 owned 移入 future
+        let owned: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| e.to_string()).collect()))
+            .collect();
+        Box::pin(async move {
+            let window = web_sys::window()?;
+            if has_fs_access(&window) {
+                pick_with_fs_access(&window, &owned).await
+            } else {
+                pick_with_input(&window, &owned).await
+            }
+        })
+    }
+}
+
+/// 是否支持 File System Access API（Chrome/Edge 支持；Firefox/Safari 回退 input）。
+fn has_fs_access(window: &Window) -> bool {
+    Reflect::has(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).unwrap_or(false)
+}
+
+/// File System Access 路径：showOpenFilePicker → [FileHandle] → getFile() → File。
+async fn pick_with_fs_access(window: &Window, filters: &[(String, Vec<String>)]) -> Option<String> {
+    let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).ok()?;
+    let func: &js_sys::Function = func_val.dyn_ref()?;
+    // 选项对象：{ multiple: false, types: [{ description, accept: [".png",...] }] }
+    let opts = Object::new();
+    let _ = Reflect::set(&opts, &"multiple".into(), &false.into());
+    if !filters.is_empty() {
+        let types = Array::new();
+        for (name, exts) in filters {
+            if exts.is_empty() {
+                continue;
+            }
+            let t = Object::new();
+            let _ = Reflect::set(&t, &"description".into(), &JsValue::from_str(name));
+            let accept = Array::new();
+            for e in exts {
+                accept.push(&JsValue::from_str(&format!(".{}", e)));
+            }
+            let _ = Reflect::set(&t, &"accept".into(), &accept);
+            types.push(&t);
+        }
+        let _ = Reflect::set(&opts, &"types".into(), &types);
+    }
+    let promise_val = func.call1(window.as_ref(), &opts).ok()?;
+    // 用户取消抛 AbortError → Err → None
+    let handles_val = JsFuture::from(promise_val.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
+    let handles: &Array = handles_val.dyn_ref()?;
+    let handle = handles.get(0);
+    let get_file_val = Reflect::get(&handle, &"getFile".into()).ok()?;
+    let get_file: &js_sys::Function = get_file_val.dyn_ref()?;
+    let file_promise = get_file.call0(&handle).ok()?;
+    let file_val = JsFuture::from(file_promise.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
+    let file: &web_sys::File = file_val.dyn_ref()?;
+    read_file_to_dynamic_asset(file).await
+}
+
+/// `<input type="file">` 回退：动态创建隐藏 input，change 事件经 oneshot 回传 File。
+async fn pick_with_input(window: &Window, filters: &[(String, Vec<String>)]) -> Option<String> {
+    let doc = window.document()?;
+    let input: HtmlInputElement = doc.create_element("input").ok()?.dyn_into().ok()?;
+    input.set_type("file");
+    let accept = filters
+        .iter()
+        .flat_map(|(_, exts)| exts.iter())
+        .map(|e| format!(".{}", e))
+        .collect::<Vec<_>>()
+        .join(",");
+    if !accept.is_empty() {
+        input.set_accept(&accept);
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<web_sys::File>();
+    let mut tx = Some(tx);
+    let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: Event| {
+        let Some(el) = ev.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+        let Some(files) = el.files() else { return };
+        if let Some(file) = files.get(0) {
+            if let Some(s) = tx.take() {
+                let _ = s.send(file);
+            }
+        }
+    }) as Box<dyn FnMut(Event)>);
+    input
+        .add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())
+        .ok()?;
+    // 挂到 body 保证 Firefox 等对游离元素 click() 的兼容性（视觉隐藏即可）
+    input.set_hidden(true);
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    input.click();
+
+    let file = rx.await.ok()?;
+    let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+    drop(closure);
+    let _ = input.remove();
+    read_file_to_dynamic_asset(&file).await
+}
+
+/// 读 File 字节并注册进动态资源表，返回虚拟路径键（`picked://<文件名>`）。
+async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
+    let name = file.name();
+    // File 经 web-sys 继承链 Deref 到 Blob：array_buffer() 返回 Promise<ArrayBuffer>
+    let ab_val = JsFuture::from(file.array_buffer()).await.ok()?;
+    let bytes = Uint8Array::new(ab_val.dyn_ref::<ArrayBuffer>()?).to_vec();
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(huiyu_gui_common::asset::register_dynamic_asset(
+        &format!("picked://{}", name),
+        bytes,
+    ))
+}
+
+/// 构造 Web 剪贴板/选择器并注入 core 能力槽（`start()` 调用一次）。
+pub fn install() {
+    huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
+    huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
+}

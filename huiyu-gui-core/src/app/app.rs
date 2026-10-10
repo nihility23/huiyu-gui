@@ -116,6 +116,12 @@ pub struct Application {
     pub last_mouse_pos: Option<Pos>,
     /// 上次鼠标事件时间戳（毫秒），用于双击检测。供平台 backend 使用
     pub last_mouse_time: Option<u128>,
+    /// 当前主手指的触点 id（多指时只跟踪首个按下未抬起的手指），无触摸时为 None。供平台 backend 使用
+    pub touch_id: Option<u64>,
+    /// 本次触摸起点（逻辑像素），用于抬起时判定轻点（tap）与拖动。供平台 backend 使用
+    pub touch_start: Option<Pos>,
+    /// 触摸上一帧位置（逻辑像素），用于 Moved 阶段合成逐帧滚轮增量（拖动即滚动）。供平台 backend 使用
+    pub touch_prev: Option<Pos>,
     /// 起始视图名称，在应用启动时加载。供平台 backend 使用（backend 在启动时 take）
     pub start_view_name: Option<String>,
     /// 主视图 ID，对应起始窗口的视图标识。供平台 backend 使用
@@ -147,6 +153,9 @@ impl Application {
             event_loop_proxy: None,
             last_mouse_pos: None,
             last_mouse_time: None,
+            touch_id: None,
+            touch_start: None,
+            touch_prev: None,
             start_view_name: None,
             main_view_id: None,
             window_definitions: Vec::new(),
@@ -434,6 +443,52 @@ impl Application {
             }
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
+            }
+            UiMessage::PasteResult(text) => {
+                // 异步剪贴板读取回投（Web 端 Ctrl+V）：送达处于认领态的 TextArea
+                let windows_read = windows.read().await;
+                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+                drop(windows_read);
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let applied = {
+                                let mut registry = widget_registry.lock().unwrap();
+                                registry.handle_paste_result(text.clone())
+                            };
+                            if applied {
+                                Self::render_dirty_window(windows, window_id).await;
+                            }
+                        }
+                    }
+                }
+            }
+            UiMessage::FilePicked { token, path } => {
+                // 异步文件选择回投（Web/Android 端 Upload/FileDialog）：按 token 送达认领组件
+                let windows_read = windows.read().await;
+                let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+                drop(windows_read);
+                for window_id in window_keys {
+                    let view_id = {
+                        let windows_read = windows.read().await;
+                        windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let applied = {
+                                let mut registry = widget_registry.lock().unwrap();
+                                registry.handle_file_picked(token, path.clone())
+                            };
+                            if applied {
+                                Self::render_dirty_window(windows, window_id).await;
+                            }
+                        }
+                    }
+                }
             }
             UiMessage::NavigateToView { window_id, ui_name, new_window } => {
                 let actual_window_id = if window_id == 0 {

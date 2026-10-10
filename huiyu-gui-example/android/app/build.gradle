@@ -1,7 +1,16 @@
-// 纯 Native（NativeActivity）应用壳：Rust 交叉编译产出 .so 放入
-// app/src/main/jniLibs/<abi>/，本壳仅负责打包 APK 与清单/图标等资源。
+// NativeActivity 子类应用壳：Rust 交叉编译产出 .so 放入
+// app/src/main/jniLibs/<abi>/，本壳负责打包 APK/AAB 与清单/dex（SAF 回投 Activity）。
 plugins {
     id 'com.android.application'
+}
+
+// release 签名模板：在 android/keystore.properties 提供同目录相对路径 storeFile
+// 与三个口令即启用；文件不存在时 release 保持未签名（debug 流程不受影响），
+// 便于 keystore 不入库。此文件已列入 .gitignore。
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 
 android {
@@ -21,10 +30,34 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile file(keystoreProps.getProperty('storeFile'))
+                storePassword keystoreProps.getProperty('storePassword')
+                keyAlias keystoreProps.getProperty('keyAlias')
+                keyPassword keystoreProps.getProperty('keyPassword')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
         }
+    }
+
+    // AAB 语言资源不拆分（单包支持全语言；Play 动态交付仍按设备过滤）
+    bundle {
+        language { enableSplit = false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
     }
 
     // jniLibs 内的 .so 由 Rust 构建产物拷入，禁止 AGP 的 strip 找不到 NDK 时报错

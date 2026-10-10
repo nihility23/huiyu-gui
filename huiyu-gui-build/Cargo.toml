@@ -1,0 +1,15 @@
+[package]
+name = "huiyu-gui-build"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+description = "五平台统一打包入口 CLI（cargo hygui <platform>，编排既有 cargo/wasm-pack/gradle 链路）"
+publish = false
+
+[[bin]]
+name = "huiyu-gui-build"
+path = "src/main.rs"
+
+[dependencies]
+# 刻意零依赖：仅用 std::env/std::process 编排外部工具链（cargo / wasm-pack / powershell+gradle），
+# 不重复实现任何打包细节，链路事实源保持在 scripts/build_android.ps1 与 ReadMe §10。

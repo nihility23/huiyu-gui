@@ -72,7 +72,11 @@ pub enum FileDialogResult {
 /// 因此可安全地在视图回调（`async fn`）中直接调用。
 ///
 /// 受 `sys-filedialog` feature 门控：桌面默认启用；关闭时降级为直接返回 `None`（等同于用户取消）。
-#[cfg(feature = "sys-filedialog")]
+#[cfg(all(
+    feature = "sys-filedialog",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 pub async fn open_native(
     mode: &FileDialogMode,
     title: &str,
@@ -95,14 +99,24 @@ pub async fn open_native(
     handle.map(|h| h.path().display().to_string())
 }
 
-/// 未启用 `sys-filedialog` 时的降级：不弹原生面板，恒返回 `None`。
-#[cfg(not(feature = "sys-filedialog"))]
+/// 未启用 `sys-filedialog`（或 Web/Android 目标）时的通路：转发到平台能力槽
+/// [`crate::platform::pick_open`]——Web/Android 启动时注入了各自的文件选择实现，
+/// 选中的文件字节已注册进动态资源表，返回虚拟路径（`picked://...`）。
+/// 槽未注入（能力不具备）或模式非 `Open`（Web/Android 无保存/选目录原生面板）时降级返回 `None`。
+#[cfg(not(all(
+    feature = "sys-filedialog",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+)))]
 pub async fn open_native(
-    _mode: &FileDialogMode,
-    _title: &str,
-    _filters: &[(&str, &[&str])],
+    mode: &FileDialogMode,
+    title: &str,
+    filters: &[(&str, &[&str])],
 ) -> Option<String> {
-    None
+    match mode {
+        FileDialogMode::Open => crate::platform::pick_open(title, filters).await,
+        FileDialogMode::Save | FileDialogMode::Directory => None,
+    }
 }
 
 

@@ -12,6 +12,7 @@
 //! - `theme`：全局主题配置与管理
 //! - `common`：通用工具（DPI、布局、全局状态等）
 //! - `operation`：操作指令定义
+//! - `platform`：平台能力槽（剪贴板/文件选择的 Web/Android 注入）
 
 // wasm（浏览器）事件循环的非阻塞适配：`app` 模块在其文件内以 `#[cfg(target_arch = "wasm32")]
 // use tokio_with_wasm as tokio;` 把该模块（持有定时器 / spawn / 通道 / WindowMap）的 `tokio::`
@@ -29,4 +30,5 @@ pub mod event;
 pub mod component;
 pub mod ui;
 pub mod theme;
+pub mod platform;
 
