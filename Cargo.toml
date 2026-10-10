@@ -22,6 +22,15 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# 日常联调/真机验证的提速 release 档：thin LTO + 多 codegen 单元，全量首编比 fat LTO 快 40-60%；
+# 代价是产物体积增大 ~10-20%。运行行为与 release 同级（opt-level=2 通常还快于 "z"，仅不代表体积上限）。
+# 正式发版仍用默认 release 档（cargo hygui 不带 --fast）。
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+lto = "thin"
+codegen-units = 16
+
 # dev 模式默认 opt-level=0 导致渲染热路径（像素拷贝、字体 shaping、矢量光栅化）
 # 完全未优化，大屏高分下极卡。启用 opt-level=2 并对依赖库加速优化，
 # 仅牺牲少量重编译时间换取显著渲染性能提升。

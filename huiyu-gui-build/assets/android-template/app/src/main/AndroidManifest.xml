@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- NativeActivity 子类壳：.so 入口机制不变（lib_name meta-data），
-         额外承载 dex 代码（HuiyuActivity）以提供 SAF 文件选择回投；
-         故不能再声明 hasCode="false"。 -->
+    <!-- Shell WITH dex code: the Rust cdylib entry is still loaded by lib_name meta-data (crate
+         name, hyphens become underscores), while HuiyuActivity (fixed FQN, see
+         app/src/main/java/...) carries the SAF file-picker callback, so hasCode must NOT be
+         declared false here. (XML comments must not contain a double hyphen.) -->
     <application
-        android:label="Huiyu GUI"
+        android:label="{{CRATE}}"
         android:allowBackup="false">
 
         <activity
             android:name="com.huiyu.gui.example.HuiyuActivity"
             android:exported="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density">
-            <!-- 与 Rust crate 名 huiyu-gui-example 对应的下划线形式 -->
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="huiyu_gui_example" />
+                android:value="{{CRATE_UNDER}}" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

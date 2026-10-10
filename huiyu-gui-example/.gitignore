@@ -1,0 +1,7 @@
+# 以下均为 huiyu-gui-build（cargo hygui）托管生成的文件，事实源在工具 crate 的 assets/，故不入库：
+#   rust-template/{build.rs,app.manifest}  android-template/**  android-wrapper/**
+# 缺失时任一平台打包（cargo hygui <platform>）会自动补齐；也可显式 `cargo hygui init` 一次生成全部。
+# 本地改过这些副本即视为定制（工具只补不覆盖），但需自行跟进模板升级。
+/build.rs
+/app.manifest
+/android/

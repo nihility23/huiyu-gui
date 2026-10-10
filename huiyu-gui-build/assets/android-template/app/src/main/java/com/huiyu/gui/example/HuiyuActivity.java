@@ -11,18 +11,22 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 /**
- * 壳 Activity：NativeActivity 子类，为 Rust 侧补两块 winit/纯 Native 壳没有的能力：
+ * 壳 Activity（由 huiyu-gui-build 内嵌模板生成，缺失才补，改此副本即视为自定义）：
+ * NativeActivity 子类，为 Rust 侧补两块 winit / 纯 Native 壳没有的能力：
  * <ul>
  *   <li>SAF 文件选择——winit 独占 ActivityCallbacks，{@code on_result} 到不了 Rust，
- *       故由本类发起 {@code ACTION_OPEN_DOCUMENT} 并在 {@code onActivityResult}
- *       读取字节后经 {@link #nDeliver} 回投
- *       （符号 {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
+ *       故由本类发起 {@code ACTION_OPEN_DOCUMENT}，在 {@code onActivityResult}
+ *       读字节后经 {@link #nDeliver} 回投（符号
+ *       {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
  *       由 huiyu-gui-platform-android 导出）；</li>
- *   <li>Manifest 由 {@code android.app.NativeActivity} 改指向本类
- *       （同时移除 {@code hasCode=false}，需要 dex 载本类）。</li>
+ *   <li>清单里的 activity 由 {@code android.app.NativeActivity} 改指向本类
+ *       （同时移除 {@code hasCode=false}，需要 dex 装载本类）。</li>
  * </ul>
+ * ⚠ 包名与类名是**固定字面量** {@code com.huiyu.gui.example.HuiyuActivity}：JNI 符号名由它
+ * 派生，而 platform-android 侧的导出符号已硬编码该名字，与 gradle 的 namespace/applicationId
+ * （{{PKG}}）无关，故第三方工程勿改此路径与类名，否则 SAF 回投断链。
  * lib_name meta-data 机制不变：{@code super.onCreate} 仍按清单加载
- * {@code libhuiyu_gui_example.so} 并进入 {@code android_main}。
+ * {@code lib{{CRATE_UNDER}}.so} 并进入 {@code android_main}。
  */
 public class HuiyuActivity extends NativeActivity {
 

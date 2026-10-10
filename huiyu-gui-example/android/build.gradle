@@ -1,4 +1,0 @@
-// 根工程：仅声明 Android Gradle Plugin 版本（AGP 8.5.x 需 Gradle 8.7 + JDK 17）。
-plugins {
-    id 'com.android.application' version '8.5.2' apply false
-}

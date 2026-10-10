@@ -3,7 +3,9 @@ name = "huiyu-gui-example"
 version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
-build = "build.rs"
+# 不声明 `build`：`build.rs` 与 `app.manifest`（Windows DPI 清单）已改由 huiyu-gui-build
+# 托管生成（任一平台打包前缺则补齐，或 `cargo hygui init`）；依赖 cargo 自动发现，
+# 未生成时仍能正常编译，仅产物缺 DPI 声明。
 autobins = false
 autoexamples = false
 autotests = false
@@ -61,6 +63,12 @@ huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, feature
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }
+
+# huiyu-gui-build 工具配置：`cargo hygui android` 用内嵌模板脚手架生成 android/ 壳工程时，
+# 以此作 namespace / applicationId（缺省 `com.huiyu.<crate 下划线名>`；此处显式固定以保持既有应用身份）。
+# 注：壳内 Java 类 FQN 恒为 `com.huiyu.gui.example.HuiyuActivity`（platform-android 硬编码其 JNI 符号），不受此值影响。
+[package.metadata.hygui]
+android-package = "com.huiyu.gui.example"
 
 # wasm-pack 自带的旧版 wasm-opt 不识别现代 rustc/LLVM 输出的 bulk-memory 等
 # 后段（validator 直接报错）；关掉体积优化，产物仍可直接运行。

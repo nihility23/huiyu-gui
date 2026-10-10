@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 由 huiyu-gui-build 托管生成（缺失才补齐；改此副本即视为自定义，工具不再覆盖）。
+     {{CRATE}} 在生成时被替换为被打包 crate 名。事实源：huiyu-gui-build/assets/rust-template/。 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" name="huiyu-gui-example.app"/>
+  <assemblyIdentity version="1.0.0.0" name="{{CRATE}}.app"/>
 
   <!-- 必须声明支持 Windows 10/11，否则 PerMonitorV2 会被系统忽略 -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

@@ -9,13 +9,13 @@
 |------|------|------|
 | 桌面（Windows / Linux / macOS） | ✅ 实测 | winit + softbuffer + tiny-skia 全软渲；exe 单文件分发 |
 | Web（WASM） | ✅ 实测 | wasm-pack 出包，canvas 全屏（CSS 100vw/100vh），浏览器渲染验证通过 |
-| Android（arm64-v8a） | ✅ debug APK 实测出包 | rust-lld + NDK sysroot 交叉链接，Gradle 壳工程（`huiyu-gui-example/android/`），26MB 可 adb install |
+| Android（arm64-v8a） | ✅ debug APK 实测出包 | rust-lld + NDK sysroot 交叉链接，Gradle 壳工程由 `huiyu-gui-build` 内嵌模板生成到 `huiyu-gui-example/android/`（含 SAF 回投 Activity），33MB 可 adb install |
 | 组件库 | ✅ 50+ DSL 组件 | 索引见 ReadMe §2；文档 `huiyu-gui/documents/` |
 | 主题 / 数据绑定 / 快捷键 / 脏矩形增量提交 | ✅ | ReadMe §5/§6.9/§6.10 |
 | 平台后端成员拆分 | ✅ | `huiyu-gui-platform-desktop / -web / -android` 三成员 + 门面六 feature（windows/linux/mac/web/android/ios） |
 | 三端统一入口宏 `app_main!` | ✅ | 门面 `huiyu-gui/src/lib.rs`；用法 ReadMe §3.1 |
 | 触摸事件接通（原 M1.5） | ✅ | 三平台 handler Touch→鼠标语义映射 + web `touch-action:none`；真机/浏览器联动验证经用户确认 |
-| 平台能力补齐（原 M2，P1） | ✅ | 三端剪贴板/文件选择统一抽象（能力槽+`picked://` 动态资源表）、Upload 接线、Android AAB+签名模板、`scripts/build_android.ps1` 构建管线、Android sys-audio 编译通路；能力矩阵无空洞（Web 音频明确「不支持」记录） |
+| 平台能力补齐（原 M2，P1） | ✅ | 三端剪贴板/文件选择统一抽象（能力槽+`picked://` 动态资源表）、Upload 接线、Android AAB+签名模板、`huiyu-gui-build` 内嵌构建管线（`assets/build_android.ps1`）、Android sys-audio 编译通路；能力矩阵无空洞（Web 音频明确「不支持」记录） |
 | 组件体验与主题（原 M2.5，P1） | ✅ | 经用户确认处理完毕 |
 | 渲染与文本（原 M3，P1） | ✅ | 经用户确认处理完毕 |
 | 工程质量（原 M4，P2） | ✅ | 经用户确认处理完毕 |
