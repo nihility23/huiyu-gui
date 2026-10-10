@@ -1,0 +1,531 @@
+//! Web(wasm32) 事件循环接缝：`impl ApplicationHandler<UserEvent>`（自 core `app.rs` wasm 段迁入）。
+//!
+//! 与原生 backend 的三处根本差异（core 拆分前 wasm 段即如此设计）：
+//! 1. **非阻塞**：浏览器单线程，回调内不可 `block_on`，凡异步处一律经
+//!    [`Executor::spawn`](crate::executor::Executor::spawn) 回投到 `LocalSet`；
+//! 2. **启动窗口两段式**：`resumed` 只有异步注册视图（无 `ActiveEventLoop` 不能建窗），
+//!    故经 [`startup_wasm`] 注册后把 `(view_id, WindowDefinition)` 暂存 thread_local，
+//!    再 `send_event(UserEvent::StartupWindowsReady)` 回投，由 `user_event` 在持有
+//!    `ActiveEventLoop` 时逐个 [`create_window_wasm`]；
+//! 3. **建窗属性**：经 `WindowAttributesExtWebSys::with_append(true)` 把 canvas 追加到 DOM，
+//!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性。
+//!
+//! orphan rule 说明：`ApplicationHandler`（winit foreign trait）无法再为 core 的 `Application`
+//! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `Application::get_instance()`
+//! 访问；`self.<应用字段>` 一律改为 `app.<字段>`，`Self::<关联函数>` 改为 `Application::<关联函数>`。
+
+use crate::executor::Executor;
+use huiyu_gui_common::util::time_util;
+use huiyu_gui_core::app::app::{Application, UserEvent};
+use huiyu_gui_core::common::global::Mouse;
+use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
+use huiyu_gui_core::ui::ViewId;
+use huiyu_gui_core::window::window::{Window, WindowAttr};
+use huiyu_gui_core::ui::WidgetFactory;
+// 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
+// 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_render_tiny_skia::TinySkiaRender;
+use huiyu_gui_ui::tree::locate::WindowDefinition;
+use softbuffer::Surface;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tracing::{debug, warn};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window as WinitWindow, WindowId};
+
+thread_local! {
+    /// `startup_wasm` 异步注册完成后的就绪窗口列表，等待 `StartupWindowsReady` 回投建窗。
+    static WEB_STARTUP_WINDOWS: RefCell<Vec<(ViewId, WindowDefinition)>> = const { RefCell::new(Vec::new()) };
+    /// 主视图 ID（load/startup 路径产出，暂存以备回投阶段读取，与原生 `app.main_view_id` 双写）。
+    static WEB_MAIN_VIEW_ID: RefCell<Option<ViewId>> = const { RefCell::new(None) };
+}
+
+/// 防重入：`resumed` 在 wasm 上可能被多次触发，仅首次启动异步注册。
+static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
+
+/// Web ApplicationHandler 壳：仅持有非阻塞执行器；应用状态全在 core 单例。
+pub(crate) struct WebApp {
+    pub(crate) executor: Executor,
+}
+
+/// 启动期异步注册（自 core `startup_wasm` 迁入）：解析起始视图 → 注册主视图 →
+/// 逐窗口定义另建共享模型的视图 → 暂存 thread_local → 回投 `StartupWindowsReady`。
+///
+/// 无 `ActiveEventLoop` 句柄，故此处**只注册不建窗**；建窗延迟到 `user_event` 回投。
+async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
+    debug!("Attempting to create view '{}' (wasm startup)", ui_name);
+    let view = WidgetFactory::create_view(&ui_name)
+        .unwrap_or_else(|| panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name));
+    let ui_content = view.get_ui_content();
+    let resolved_name = view.get_ui_name().to_string();
+    let (components, was_cached) =
+        huiyu_gui_core::ui::parse_cache::parse_layout_cached(&resolved_name, ui_content);
+    if was_cached {
+        debug!("startup_wasm: cache hit for '{}'", resolved_name);
+    }
+
+    if components.is_empty() || components[0].tag != "Window" {
+        panic!(
+            "start_view root must be Window tag, but found: {}",
+            if components.is_empty() { "empty".to_string() } else { components[0].tag.clone() }
+        );
+    }
+
+    let multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+
+    debug!("Registering view from box... (wasm)");
+    let main_view_id = WidgetFactory::register_view_from_box(view).await;
+    Application::get_instance().main_view_id = Some(main_view_id);
+    WEB_MAIN_VIEW_ID.with(|c| *c.borrow_mut() = Some(main_view_id));
+    debug!("Loading UI from View '{}' with {} windows, view_id: {}", resolved_name, multi_result.windows.len(), main_view_id);
+
+    let main_view_ref = WidgetFactory::get_view_ref(main_view_id);
+
+    // 清理启动路径产生的孤儿视图（与原生 resumed 同源说明）：register_view_from_box 建的完整
+    // 组件树并非任何窗口实际渲染的视图，下面为每个 window_def 另建共享同一模型的视图并绑窗。
+    WidgetFactory::remove_orphan_view(main_view_id);
+
+    let mut ready: Vec<(ViewId, WindowDefinition)> = Vec::new();
+    for window_def in multi_result.windows {
+        let view_id = if let Some(ref vr) = main_view_ref {
+            WidgetFactory::register_view_with_components_and_view_ref(
+                window_def.config.title.clone(),
+                window_def.config.title.clone(),
+                window_def.components.clone(),
+                window_def.layouts.clone(),
+                Some(vr.clone()),
+            )
+            .await
+        } else {
+            WidgetFactory::register_view_with_components(
+                window_def.config.title.clone(),
+                window_def.config.title.clone(),
+                window_def.components.clone(),
+                window_def.layouts.clone(),
+            )
+            .await
+        };
+        debug!("Prepared view {} for window '{}' (wasm)", view_id, window_def.config.title);
+        ready.push((view_id, window_def));
+    }
+
+    WEB_STARTUP_WINDOWS.with(|c| *c.borrow_mut() = ready);
+    huiyu_gui_core::ui::hot_reload::start_hot_reload();
+
+    // 回投：把控制权交回持有 ActiveEventLoop 的 user_event 回调去真正建窗。
+    let _ = proxy.send_event(UserEvent::StartupWindowsReady);
+}
+
+/// 非事件循环回调的辅助方法：建窗（被 `user_event` 回投与 `about_to_wait` 动态建窗共用）。
+impl WebApp {
+    /// 窗口创建（Web 版，自 core `create_window_wasm` 迁入）：`with_append` 追加 canvas、
+    /// **全屏布局**（不设 inner_size，尺寸交由 CSS 决定）、0×0 物理尺寸兜底、建
+    /// Surface/TinySkiaRender，注册与首帧渲染经 `spawn` 异步完成。
+    fn create_window_wasm(&mut self, event_loop: &ActiveEventLoop, view_id: ViewId, window_def: WindowDefinition) {
+        use winit::platform::web::WindowAttributesExtWebSys;
+
+        let logical_width = window_def.config.width as f64;
+        let logical_height = window_def.config.height as f64;
+
+        // Web 全屏：故意**不设** `with_inner_size`，也不设 min/max。这几个接口会向
+        // canvas 写入内联 `style.width/height`（px），优先级高于 index.html 中铺满视口的
+        // CSS 规则（width:100vw; height:100vh），会把 canvas 锁死在 config 初始尺寸而无法
+        // 铺满。不设它们，canvas 的布局尺寸就完全由 CSS 决定铺满视口，winit 的 ResizeObserver
+        // 随后以真实视口尺寸抛 Resized 事件，经 handle_window_resize 重建部件树与缓冲——即真正全屏。
+        let mut window_attrs = WinitWindow::default_attributes().with_append(true);
+
+        if !window_def.config.title.is_empty() {
+            window_attrs = window_attrs.with_title(&window_def.config.title);
+        }
+        // resizable / decorations / transparent 在 Web 后端均为 no-op（canvas 元素无窗口框架），
+        // 故此处不再设置；inner_size 兜底所需的 logical_width/height 仍取自 config（仅用于首帧）。
+
+        let win = event_loop.create_window(window_attrs).expect("wasm: create_window failed");
+        let arc_win = Arc::new(win);
+        arc_win.set_ime_allowed(true);
+        let ctx = softbuffer::Context::new(arc_win.clone()).expect("wasm: softbuffer Context 创建失败");
+
+        let window_attr = WindowAttr::from_window_config(&window_def.config);
+        let scale_factor = arc_win.scale_factor() as f32;
+        let physical_size = arc_win.inner_size();
+        let mut physical_width = physical_size.width;
+        let mut physical_height = physical_size.height;
+        // 0×0 兜底：浏览器首帧布局可能尚未完成，inner_size 返回 0；此时按逻辑尺寸×DPI 估算
+        // 至少 1px 的物理缓冲，避免 Surface/渲染 buffer 尺寸为 0 导致创建 panic 或空白。
+        if physical_width == 0 || physical_height == 0 {
+            physical_width = (logical_width as f32 * scale_factor).round().max(1.0) as u32;
+            physical_height = (logical_height as f32 * scale_factor).round().max(1.0) as u32;
+        }
+
+        let win = Window {
+            winit_window: arc_win.clone(),
+            surface: Surface::new(&ctx, arc_win.clone()).expect("wasm: softbuffer Surface 创建失败"),
+            window_attr,
+            scale_factor,
+            last_physical_size: (physical_width, physical_height),
+            render: {
+                let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                r.set_scale_factor(scale_factor);
+                r
+            },
+            view_id: Some(view_id),
+            needs_full_redraw: true,
+            needs_full_present: false,
+        };
+
+        let window_id: u64 = arc_win.id().into();
+        let win = Arc::new(std::sync::Mutex::new(win));
+
+        // 逻辑尺寸兜底：同样防 inner_size().to_logical() 得 0（首帧布局未完成）。
+        let logical = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+        let mut lw = logical.width;
+        let mut lh = logical.height;
+        if lw <= 0.0 || lh <= 0.0 {
+            lw = logical_width as f32;
+            lh = logical_height as f32;
+        }
+
+        WidgetFactory::set_view_window_size_and_dpi(view_id, lw as u32, lh as u32, scale_factor);
+        if let Some(components) = WidgetFactory::get_view_components(view_id) {
+            let locate_result =
+                huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw as u32, lh as u32);
+            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
+        }
+
+        // 同步首帧绘制（CPU 侧，无阻塞），随后异步插入窗口表 + 触发渲染。
+        {
+            let mut win_guard = win.lock().unwrap();
+            win_guard.draw();
+        }
+
+        let app = Application::get_instance();
+        let windows = app.windows.clone();
+        let ui_sender = app.ui_sender.clone();
+        let arc_win2 = arc_win.clone();
+        let visible = window_def.config.visible;
+
+        self.executor.spawn(async move {
+            {
+                let mut ws = windows.write().await;
+                ws.insert(window_id, win.clone());
+            }
+            if visible {
+                arc_win2.set_visible(true);
+                {
+                    let mut win_guard = win.lock().unwrap();
+                    win_guard.needs_full_redraw = true;
+                }
+                arc_win2.request_redraw();
+            }
+            if let Some(sender) = &ui_sender {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
+            if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                let mut v = vr.lock().await;
+                v.on_render().await;
+            }
+            WidgetFactory::set_first_render_done(view_id);
+        });
+    }
+}
+
+impl ApplicationHandler<UserEvent> for WebApp {
+    /// 事件循环恢复回调：首次触发时异步启动注册（不在此建窗）。
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        if WEB_RESUMED.swap(true, Ordering::SeqCst) {
+            // 已启动过：浏览器可见性切换可能重复触发 resumed，忽略。
+            return;
+        }
+
+        let app = Application::get_instance();
+        let Some(ui_name) = app.start_view_name.take() else {
+            warn!("start_view is required for wasm startup. Call app.set_start_view() before start().");
+            return;
+        };
+        let proxy = match &app.event_loop_proxy {
+            Some(p) => p.clone(),
+            None => {
+                warn!("event_loop_proxy not set; wasm startup cannot proceed");
+                return;
+            }
+        };
+        // 非阻塞：把耗时的视图注册放到 LocalSet 上跑，完成后回投事件。
+        self.executor.spawn(startup_wasm(ui_name, proxy));
+    }
+
+    /// 用户自定义事件回调：处理启动回投建窗，以及外部线程注入的输入/关闭事件。
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        // 启动窗口就绪回投：此时持有 ActiveEventLoop，逐个建窗。
+        if matches!(event, UserEvent::StartupWindowsReady) {
+            let ready = WEB_STARTUP_WINDOWS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+            for (view_id, window_def) in ready {
+                self.create_window_wasm(event_loop, view_id, window_def);
+            }
+            return;
+        }
+
+        let app = Application::get_instance();
+        match event {
+            UserEvent::UserInput(input) => {
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::UserInput(input));
+                }
+            }
+            UserEvent::CloseWindow(window_id) => {
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::CloseWindow(window_id));
+                }
+            }
+            UserEvent::StartupWindowsReady => {}
+        }
+    }
+
+
+    /// 窗口事件回调（Web 非阻塞版）：异步处经 spawn 回投，无 block_on / blocking_read。
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        let app = Application::get_instance();
+        let wid: u64 = window_id.into();
+        match event {
+            WindowEvent::CloseRequested => {
+                warn!("The close button was pressed (wasm); window id {}", wid);
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::CloseWindow(wid));
+                }
+                // 非阻塞空判定：Web 典型为单窗口，最后一个窗口关闭即退出事件循环。
+                let last = match app.windows.try_read() {
+                    Ok(ws) => ws.len() <= 1,
+                    Err(_) => false,
+                };
+                if last {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let windows = app.windows.clone();
+                self.executor.spawn(async move {
+                    let window = {
+                        let ws = windows.read().await;
+                        ws.get(&wid).cloned()
+                    };
+                    if let Some(window) = window {
+                        let mut win = window.lock().unwrap();
+                        if win.needs_full_redraw {
+                            win.draw();
+                        } else if win.needs_full_present {
+                            win.republish_existing();
+                        } else {
+                            drop(win);
+                            Application::render_dirty_window(&windows, wid).await;
+                        }
+                    }
+                });
+            }
+            // 浏览器无 OS 层屏幕面丢失（遮挡/焦点/光标进出/移动都不丢弃 canvas 后备面），
+            // 原生侧为修复最小化恢复黑屏而设的强制全量重绘在 Web 上无意义，故留空。
+            WindowEvent::Occluded(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::Moved(_) => {}
+            WindowEvent::Resized(physical_size) => {
+                if physical_size.width == 0 || physical_size.height == 0 {
+                    return;
+                }
+                let (logical_width, logical_height, scale_factor) = match app.windows.try_read() {
+                    Ok(ws) => match ws.get(&wid) {
+                        Some(window) => {
+                            let win = window.lock().unwrap();
+                            let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
+                            (logical.width, logical.height, win.scale_factor)
+                        }
+                        None => return,
+                    },
+                    // 写锁被占（导航/重排跨 await）：resize 会被随后事件补偿，这里非阻塞跳过。
+                    Err(_) => return,
+                };
+                let windows = app.windows.clone();
+                self.executor.spawn(async move {
+                    Application::handle_window_resize(&windows, wid, logical_width, logical_height, scale_factor).await;
+                });
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer: _ } => {
+                let new_scale = scale_factor as f32;
+                let windows = app.windows.clone();
+                self.executor.spawn(async move {
+                    let ws = windows.read().await;
+                    if let Some(window) = ws.get(&wid) {
+                        let view_id = {
+                            let mut win = window.lock().unwrap();
+                            win.scale_factor = new_scale;
+                            win.render.set_scale_factor(new_scale);
+                            win.needs_full_redraw = true;
+                            win.winit_window.request_redraw();
+                            win.view_id
+                        };
+                        if let Some(view_id) = view_id {
+                            WidgetFactory::set_view_dpi(view_id, new_scale);
+                        } else {
+                            warn!("No view_id for window {}", wid);
+                        }
+                    } else {
+                        warn!("Window {} not found (wasm ScaleFactorChanged)", wid);
+                    }
+                });
+            }
+            WindowEvent::CursorMoved { device_id: _, position } => {
+                let scale_factor = app.read_scale_factor(wid);
+                let logical_x = position.x as f32 / scale_factor;
+                let logical_y = position.y as f32 / scale_factor;
+                let pos = Pos::new(logical_x, logical_y);
+                app.last_mouse_pos = Some(pos.clone());
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));
+                }
+            }
+            WindowEvent::MouseInput { device_id: _, state, button } => {
+                let mut mouse = Mouse::Other;
+                match button {
+                    MouseButton::Left => { mouse = Mouse::Left; }
+                    MouseButton::Middle => { mouse = Mouse::Middle; }
+                    MouseButton::Right => { mouse = Mouse::Right; }
+                    MouseButton::Forward => { mouse = Mouse::Forward; }
+                    MouseButton::Back => { mouse = Mouse::Back; }
+                    _ => {}
+                }
+                let pos = app.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
+                if let Some(sender) = &app.ui_sender {
+                    match state {
+                        ElementState::Pressed => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                            let now = time_util::get_current_time_millis();
+                            if let Some(last) = app.last_mouse_time {
+                                if now - last < 300 {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                                }
+                            }
+                            app.last_mouse_time = Some(now);
+                        }
+                        ElementState::Released => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
+                        }
+                    }
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                // 手机浏览器触屏：winit Web 后端经 Pointer Events 只派发 Touch（pointerType 非
+                // mouse 不产生 MouseInput/CursorMoved），此处与原生侧同步合成鼠标语义：
+                // Started → 移动+按下+点击，Moved → 移动，Ended/Cancelled → 释放。
+                // location 是物理像素，与 CursorMoved 同款按 scale_factor 转逻辑像素。
+                // 桌面浏览器无 Touch 事件，行为不变；index.html 已给 canvas 设
+                // touch-action:none，阻断浏览器手势与触控后的兼容鼠标事件重复派发。
+                let scale_factor = app.read_scale_factor(wid);
+                let pos = Pos::new(
+                    touch.location.x as f32 / scale_factor,
+                    touch.location.y as f32 / scale_factor,
+                );
+                app.last_mouse_pos = Some(pos.clone());
+                if let Some(sender) = &app.ui_sender {
+                    let mouse = Mouse::Left;
+                    match touch.phase {
+                        TouchPhase::Started => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                            let now = time_util::get_current_time_millis();
+                            if let Some(last) = app.last_mouse_time {
+                                if now - last < 300 {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                                }
+                            }
+                            app.last_mouse_time = Some(now);
+                        }
+                        TouchPhase::Moved => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
+                        }
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { device_id: _, event, is_synthetic: _ } => {
+                let pressed = event.state == ElementState::Pressed;
+                match event.logical_key {
+                    Key::Named(NamedKey::Control) => { app.current_modifiers.ctrl = pressed; }
+                    Key::Named(NamedKey::Shift) => { app.current_modifiers.shift = pressed; }
+                    Key::Named(NamedKey::Alt) => { app.current_modifiers.alt = pressed; }
+                    // macOS Command(Meta) 视作 Ctrl
+                    Key::Named(NamedKey::Meta) => { app.current_modifiers.ctrl = pressed; }
+                    _ => {}
+                }
+                if let Some(sender) = &app.ui_sender {
+                    let mods = app.current_modifiers;
+                    if pressed {
+                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::KeyPressEvent(wid, event.logical_key, mods)));
+                    } else {
+                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::KeyReleaseEvent(wid, event.logical_key, mods)));
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, phase: _, device_id: _ } => {
+                let scale_factor = app.read_scale_factor(wid);
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 90.0, y * 90.0),
+                    MouseScrollDelta::PixelDelta(pos) => (pos.x as f32 / scale_factor, pos.y as f32 / scale_factor),
+                };
+                let pos = app.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, delta_x, delta_y)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 空闲等待回调：处理动态创建窗口的请求（Web 版，建窗走 create_window_wasm）。
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let pending_view_ids: Vec<u64> = {
+            let app = Application::get_instance();
+            let mut pending = app.pending_create_windows.lock().unwrap();
+            pending.drain(..).collect()
+        };
+
+        for view_id in pending_view_ids {
+            debug!("Creating window for view_id={} (wasm dynamic)", view_id);
+            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
+                if let Some(window_config) = locate_result.window_config {
+                    let window_def = WindowDefinition {
+                        config: window_config,
+                        components,
+                        layouts: locate_result.layouts,
+                    };
+                    self.create_window_wasm(event_loop, view_id, window_def);
+                }
+            }
+        }
+    }
+
+    /// 应用退出回调：清理所有视图和窗口资源（Web 版经 spawn 异步执行）。
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        warn!("Application exiting (wasm), calling on_destroy for all views");
+        let app = Application::get_instance();
+        let windows = app.windows.clone();
+        self.executor.spawn(async move {
+            let view_ids: Vec<ViewId> = {
+                let ws = windows.read().await;
+                ws.values().filter_map(|w| w.lock().unwrap().view_id).collect()
+            };
+            for view_id in view_ids {
+                WidgetFactory::unregister_view(view_id).await;
+            }
+            let mut ws = windows.write().await;
+            ws.clear();
+        });
+    }
+}

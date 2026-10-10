@@ -31,15 +31,38 @@ tokio = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
 ctor = { workspace = true }
-notify = { workspace = true }
+notify = { workspace = true, optional = true }
 image = { workspace = true }
 qrcode = { workspace = true }
-rodio = { workspace = true }
+rodio = { workspace = true, optional = true }
 rust_h264 = { workspace = true }
-arboard = { workspace = true }
-rfd = { workspace = true }
+arboard = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
+
+# 注：原 `[target.'cfg(not(target_arch = "wasm32"))'.dependencies] tokio + rt-multi-thread`
+# 叠加块已随 Executor 移入各平台 backend 成员（仅其内部创建多线程 Runtime）。
+
+# wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
+# `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
+# 其余 wasm 专属依赖（wasm-bindgen/web-sys/js-sys 等）已随事件循环接缝移入
+# huiyu-gui-platform-web（core 内 web_sys/wasm_bindgen 零使用）。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { version = "0.10", features = ["macros", "sync", "time", "rt"] }
+# std::time::Instant/SystemTime 在 wasm32-unknown-unknown 调用即 panic；common::time_compat 换用之。
+web-time = "1.1"
 
 [features]
-default = ["tiny-skia"]
+# 默认全开：桌面构建行为与改造前完全一致；
+# sys-*/hot-reload 为平台强相关能力，Web/Android 构建时按需关闭。
+# 注：本阶段仅建立 feature 骨架，源码层 `#[cfg(feature)]` 门控随阶段 1 事件循环重构一并落地。
+default = ["tiny-skia", "sys-filedialog", "sys-clipboard", "sys-audio", "hot-reload"]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
+# 原生文件对话框（rfd）
+sys-filedialog = ["dep:rfd"]
+# 系统剪贴板（arboard）
+sys-clipboard = ["dep:arboard"]
+# 音频播放（rodio）
+sys-audio = ["dep:rodio"]
+# 资源热重载文件监听（notify）
+hot-reload = ["dep:notify"]

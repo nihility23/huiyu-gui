@@ -1,0 +1,10 @@
+# 以下均为 huiyu-gui-build（cargo hygui）托管生成的文件，事实源在工具 crate 的 assets/，故不入库：
+#   rust-template/{build.rs,app.manifest}  android-template/**  android-wrapper/**
+# 缺失时任一平台打包（cargo hygui <platform>）会自动补齐；也可显式 `cargo hygui init` 一次生成全部。
+# 本地改过这些副本即视为定制（工具只补不覆盖），但需自行跟进模板升级。
+# 另有两个现场生成物（非 assets 模板）：android/keystore.properties 是 release 签名**指针**，密钥与
+# 口令持久化在仓库外的 ~/.huiyu-android/，删它只丢指针不会换签名；android/gradlew* 由 wrapper 注入。
+# 唯独 android/local.properties（sdk.dir）属机器本地配置，工具不生成、丢了需自补（或设 ANDROID_HOME）。
+/build.rs
+/app.manifest
+/android/

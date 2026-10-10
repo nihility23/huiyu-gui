@@ -1,16 +1,29 @@
 //! UI 热重载模块
 //! 提供文件监控和热重载功能，当 UI 布局文件被修改时自动重新加载视图
+//!
+//! 本模块能力依赖平台文件监听库 `notify`，因此整体受 `hot-reload` feature 门控：
+//! - 开启（桌面默认）：真实启动文件监控，修改 .ui 时自动重载视图。
+//! - 关闭（如 Web/Android 发布构建）：[`start_hot_reload`]/[`watch_ui_file`] 降级为空操作，
+//!   对上层调用点（load_ui / resumed 等）透明，无需任何改动。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
+
+#[cfg(feature = "hot-reload")]
+use std::collections::HashMap;
+#[cfg(feature = "hot-reload")]
 use std::sync::Arc;
+#[cfg(feature = "hot-reload")]
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(feature = "hot-reload")]
 use once_cell::sync::Lazy;
+#[cfg(feature = "hot-reload")]
 use tokio::sync::mpsc;
+#[cfg(feature = "hot-reload")]
 use tracing::{error, debug};
 
 use crate::ui::widget_factory::{ViewId, WidgetFactory};
 
+#[cfg(feature = "hot-reload")]
 /// UI 文件监控器结构体
 /// 负责监控 UI 文件的变化并在文件修改时触发视图重载
 pub struct UiFileWatcher {
@@ -20,6 +33,7 @@ pub struct UiFileWatcher {
     watcher: RecommendedWatcher,
 }
 
+#[cfg(feature = "hot-reload")]
 impl UiFileWatcher {
     /// 创建新的 UI 文件监控器实例
     /// 
@@ -82,17 +96,28 @@ impl UiFileWatcher {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 static UI_FILE_WATCHER: Lazy<Arc<std::sync::Mutex<UiFileWatcher>>> = Lazy::new(|| {
     Arc::new(std::sync::Mutex::new(UiFileWatcher::new()))
 });
 
+#[cfg(feature = "hot-reload")]
 pub fn start_hot_reload() {
     Lazy::force(&UI_FILE_WATCHER);
 }
 
+#[cfg(feature = "hot-reload")]
 pub fn watch_ui_file(path: PathBuf, view_id: ViewId) {
     UI_FILE_WATCHER.lock().unwrap().watch_file(path, view_id);
 }
+
+/// 未启用 `hot-reload` 时的降级：启动空操作。
+#[cfg(not(feature = "hot-reload"))]
+pub fn start_hot_reload() {}
+
+/// 未启用 `hot-reload` 时的降级：监控注册空操作（参数加前缀下划线避免未使用警告）。
+#[cfg(not(feature = "hot-reload"))]
+pub fn watch_ui_file(_path: PathBuf, _view_id: ViewId) {}
 
 /// 为指定视图注册热重载监控
 /// 自动从视图获取 UI 文件路径并开始监控

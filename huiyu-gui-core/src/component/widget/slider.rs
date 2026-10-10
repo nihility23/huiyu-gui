@@ -21,40 +21,15 @@ struct DecodedIcon {
     height: u32,
 }
 
-/// 从文件加载图标（先尝试直接路径，再尝试可执行文件所在目录，与 Image 组件一致）
+/// 从资源加载图标（统一经 AssetProvider + image 解码，与 Image 组件一致）
 fn load_icon(path: &str) -> Option<DecodedIcon> {
-    let result = image::open(path).or_else(|_| {
-        let abs_path = std::path::Path::new(path);
-        if !abs_path.is_absolute() {
-            if let Ok(exe_dir) = std::env::current_exe() {
-                if let Some(parent) = exe_dir.parent() {
-                    let full_path = parent.join(path);
-                    image::open(&full_path)
-                } else {
-                    Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no parent dir")))
-                }
-            } else {
-                Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "no exe dir")))
-            }
-        } else {
-            Err(image::ImageError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, "not found")))
-        }
-    });
-    match result {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            tracing::debug!("Loaded slider icon '{}': {}x{} pixels", path, rgba.width(), rgba.height());
-            Some(DecodedIcon {
-                data: Arc::new(rgba.as_raw().clone()),
-                width: rgba.width(),
-                height: rgba.height(),
-            })
-        }
-        Err(e) => {
-            tracing::warn!("Failed to load slider icon '{}': {}", path, e);
-            None
-        }
-    }
+    let d = crate::common::asset_image::load_rgba(path)?;
+    tracing::debug!("Loaded slider icon '{}': {}x{} pixels", path, d.width, d.height);
+    Some(DecodedIcon {
+        data: d.data,
+        width: d.width,
+        height: d.height,
+    })
 }
 
 /// 滑块控件结构体

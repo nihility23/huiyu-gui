@@ -375,6 +375,38 @@ impl TabControl {
         false
     }
 
+    /// 转发异步粘贴结果到内容组件中处于 `paste_pending` 认领态的 TextArea
+    pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && textarea.paste_pending {
+                        if textarea.apply_paste_result(text.clone()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发文件选择结果到内容组件中 `pick_token` 匹配的 Upload 组件
+    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 检查内容组件中是否有聚焦的输入控件
     pub fn has_focused_input(&self) -> bool {
         let interactive = self.find_interactive_widgets();

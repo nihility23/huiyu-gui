@@ -7,7 +7,12 @@ use crate::event::Event;
 /// UI 事件回调处理器 trait
 /// 用于处理来自 UI 事件系统的回调
 /// `#[view_impl]` 宏会基于 `#[callback]` 方法注解自动生成实现
-#[async_trait]
+///
+/// wasm 下用 `?Send`：Web 端回调可 await web-sys 的 !Send future（剪贴板/文件
+/// 选择 Promise），单线程世界无需 Send；调用链（tokio_with_wasm LocalSet）不要求。
+/// 原生目标保持 `Send` box（多线程 Runtime spawn 需要）。
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait CallbackHandler: Send {
     /// 处理回调事件
     /// 

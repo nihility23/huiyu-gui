@@ -1,0 +1,89 @@
+# 目录
+
+> 本文件是 mdBook 站点（`site/book.toml`）的章节索引；离线阅读请直接浏览本目录下的 Markdown 原文。
+> 新增文档时在对应分组补一行链接即可进入站点。
+
+- [应用入口 application](application.md)
+
+# 总览与通用
+
+- [组件工厂 widget_factory](widget_factory.md)
+- [include 引入](include.md)
+- [颜色表示 color](color.md)
+- [属性动画 propertyAnimation](property_animation.md)
+
+# 布局与容器
+
+- [容器 container](container.md)
+- [边框 border](border.md)
+- [分割线 divider](divider.md)
+- [弹出层 popup](popup.md)
+- [蒙层 mask](mask.md)
+- [滚动视图 scrollview](scrollview.md)
+- [分栏 splitter](splitter.md)
+- [渲染面板 surface](surface.md)
+
+# 按钮与选择
+
+- [按钮 button](button.md)
+- [复选框 checkbox](checkbox.md)
+- [单选框 radio](radio.md)
+- [开关 switch](switch.md)
+- [链接 link](link.md)
+- [徽标 badge](badge.md)
+
+# 输入与表单
+
+- [输入框 input](input.md)
+- [多行文本 textarea](textarea.md)
+- [下拉选择 select](select.md)
+- [级联选择 cascader](cascader.md)
+- [日期选择器 datePicker](date_picker.md)
+- [颜色选择器 colorPicker](color_picker.md)
+- [上传 upload](upload.md)
+- [表单 form](form.md)
+- [滑块 slider](slider.md)
+
+# 数据展示
+
+- [文本标签 label](label.md)
+- [图片 image](image.md)
+- [表格 table](table.md)
+- [列表 list](list.md)
+- [树 tree](tree.md)
+- [图表 chart](chart.md)
+- [富文本 richtext](richtext.md)
+- [日历 calendar](calendar.md)
+- [进度条 progress](progress.md)
+- [加载中 loading](loading.md)
+- [条形码 barcode](barcode.md)
+- [二维码 qrCode](qr_code.md)
+
+# 导航与组织
+
+- [面包屑 breadcrumb](breadcrumb.md)
+- [步骤条 steps](steps.md)
+- [分页 pagination](pagination.md)
+- [菜单栏 menuBar](menu_bar.md)
+- [工具栏 toolBar](tool_bar.md)
+- [标签页 tab](tab.md)
+- [折叠面板 collapse](collapse.md)
+
+# 弹窗与通知
+
+- [对话框 dialog](dialog.md)
+- [完整案例：动物对话框](animal_dialog.md)
+- [消息对话框 messageBox](message_dialog.md)
+- [进度对话框 progressDialog](progress_dialog.md)
+- [文件对话框 fileDialog](file_dialog.md)
+- [通知 notification](notification.md)
+- [工具提示 tooltip](tooltip.md)
+
+# 动画与多媒体
+
+- [画布 canvas](canvas.md)
+- [轮播图 carousel](carousel.md)
+- [精灵动画 spriteAnimation](sprite_animation.md)
+- [帧动画 frameAnimation](frame_animation.md)
+- [音频 audio](audio.md)
+- [视频 video](video.md)

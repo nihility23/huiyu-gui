@@ -71,6 +71,9 @@ pub struct TextArea {
     pub wrap: bool,
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
     pub text_on_focus: String,
+    /// Web 端已发起异步粘贴读取、等待 [`UiMessage::PasteResult`] 回投的标记
+    /// （浏览器剪贴板读取只能经 Promise，无法在同步按键处理内完成）
+    pub paste_pending: bool,
     cursor_visible: Cell<bool>,
     /// 光标闪烁帧计数器
     cursor_blink_counter: Cell<u32>,
@@ -122,6 +125,7 @@ impl Default for TextArea {
             rows: 0,
             wrap: true,
             text_on_focus: String::new(),
+            paste_pending: false,
             cursor_visible: Cell::new(true),
             cursor_blink_counter: Cell::new(0),
             cursor_blink_interval: 10,
@@ -837,13 +841,13 @@ impl TextArea {
             "Enter" => { if self.is_readonly { false } else { self.insert_newline(); true } }
             "Ctrl+a" => { self.select_all(); true }
             "Ctrl+c" => {
-                if let Some(t) = self.get_selected_text() { clipboard_put(&t); }
+                if let Some(t) = self.get_selected_text() { crate::platform::clipboard_put(&t); }
                 true
             }
             "Ctrl+x" => {
                 if self.is_readonly { return false; }
                 if let Some(t) = self.get_selected_text() {
-                    clipboard_put(&t);
+                    crate::platform::clipboard_put(&t);
                     self.delete_selection();
                     true
                 } else {
@@ -852,7 +856,17 @@ impl TextArea {
             }
             "Ctrl+v" => {
                 if self.is_readonly { return false; }
-                if let Some(t) = clipboard_get() {
+                // Web：浏览器剪贴板读取只能是 Promise，发起异步请求并标记 pending，
+                // 结果经主循环回投到 [`TextArea::apply_paste_result`]。
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if crate::platform::clipboard_needs_async_paste() {
+                        crate::platform::request_paste();
+                        self.paste_pending = true;
+                        return true;
+                    }
+                }
+                if let Some(t) = crate::platform::clipboard_get() {
                     let t = t.replace("\r\n", "\n").replace('\r', "\n");
                     self.insert_str(&t);
                     true
@@ -863,35 +877,30 @@ impl TextArea {
             _ => false,
         }
     }
-}
 
-thread_local! {
-    /// 剪贴板句柄（arboard::Clipboard 非 Send，按线程惰性持有）
-    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
-        std::cell::RefCell::new(None);
-}
-
-/// 惰性初始化剪贴板并在其上执行闭包
-fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
-    CLIPBOARD.with(|c| {
-        let mut borrow = c.borrow_mut();
-        if borrow.is_none() {
-            *borrow = arboard::Clipboard::new().ok();
+    /// 应用异步粘贴回投结果（仅 `paste_pending` 状态生效）：有选区先替换选区，
+    /// 无选区在光标处插入。返回是否发生插入（需重绘）。
+    pub fn apply_paste_result(&mut self, text: Option<String>) -> bool {
+        if !self.paste_pending {
+            return false;
         }
-        borrow.as_mut().map(|cb| f(cb))
-    })
+        self.paste_pending = false;
+        if self.is_readonly {
+            return false;
+        }
+        match text {
+            Some(t) => {
+                let t = t.replace("\r\n", "\n").replace('\r', "\n");
+                self.insert_str(&t);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
-/// 读取剪贴板文本
-fn clipboard_get() -> Option<String> {
-    with_clipboard(|cb| cb.get_text().ok()).flatten()
-}
-
-/// 写入剪贴板文本
-fn clipboard_put(text: &str) {
-    let text = text.to_string();
-    let _ = with_clipboard(move |cb| { let _ = cb.set_text(text); });
-}
+// 剪贴板读写已收敛到 [`crate::platform`]（桌面内建 arboard 默认实现，
+// Web/Android 由各自平台 backend 注入），组件不再直接依赖 arboard。
 
 impl Widget for TextArea {
     fn render(&self, render: &mut dyn Render) {

@@ -58,6 +58,10 @@ pub mod property_animation;
 pub mod badge;
 pub mod qr_code;
 pub mod barcode;
+// 媒体播放类控件（audio / video / video_player 及其宿主 audio_host）依赖 rodio/cpal，
+// 其类型以全路径 downcast 织入了 widget_trait 的通用 tick 分发链，无法在此阶段以单模块
+// `#[cfg]` 干净摘除。`sys-audio` feature 目前仅作 Cargo 层骨架，真正的源码级门控随
+// 阶段 2「媒体/tick 分发的平台化重构」一并落地（届时把分发点收敛为可 cfg 的门控辅助函数）。
 pub mod audio_host;
 pub mod mp4_demux;
 pub mod video_player;

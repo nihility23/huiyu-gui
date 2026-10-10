@@ -3,7 +3,9 @@ name = "huiyu-gui-example"
 version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
-build = "build.rs"
+# 不声明 `build`：`build.rs` 与 `app.manifest`（Windows DPI 清单）已改由 huiyu-gui-build
+# 托管生成（任一平台打包前缺则补齐，或 `cargo hygui init`）；依赖 cargo 自动发现，
+# 未生成时仍能正常编译，仅产物缺 DPI 声明。
 autobins = false
 autoexamples = false
 autotests = false
@@ -14,16 +16,61 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+# 库 + 二进制并存：
+# - rlib：桌面 bin（src/main.rs）链接本库复用装配逻辑；
+# - cdylib：Web(wasm-pack 产出 wasm) 与 Android(cargo-ndk 产出 .so) 的入口载体。
+[lib]
+name = "huiyu_gui_example"
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "huiyu-gui-example"
 path = "src/main.rs"
 
+# 三端共用的基础依赖（均已在 wasm32 目标验证可编译）。
 [dependencies]
 huiyu-gui-common = { workspace = true }
-huiyu-gui-core = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
-huiyu-gui = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 tracing = { workspace = true }
+
+# core 按目标分块声明（互斥 cfg，避免 Cargo 跨块并集 feature）：
+# - 桌面/原生：开默认特性（sys-audio/剪贴板/文件对话框/热重载），行为与改造前一致；
+# - Web(wasm32)：仅 tiny-skia，绕开 rodio/notify/rfd/arboard 等在浏览器不可编译的平台后端；
+# - Android：同 Web，最小特性集。
+# 事件循环接缝已拆出：各目标块同时引入对应的平台 backend 成员。
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+# 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
+huiyu-gui = { workspace = true }
+huiyu-gui-core = { workspace = true }
 tracing-subscriber = { workspace = true }
-tokio = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Web：门面关默认、仅开 web feature（$crate::platform_web）；core 供 view 侧直接使用。
+# 需 default-features=false 故走显式 path（workspace 继承不允许覆盖 default-features）。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["web"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
+wasm-bindgen = { workspace = true }
+# console_error_panic_hook 已随 panic 装配移入 platform-web 的 start()。
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android：门面关默认、仅开 android feature（$crate::platform_android）；同 Web 走显式 path。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android"] }
+# sys-audio：验证 rodio/cpal（AAudio）在 android 目标的编译通路（M2）；
+# 剪贴板/文件选择已改经 platform-android 能力槽注入，无需 sys-clipboard/sys-filedialog。
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia", "sys-audio"] }
+# 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
+# AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+# huiyu-gui-build 工具配置：`cargo hygui android` 用内嵌模板脚手架生成 android/ 壳工程时，
+# 以此作 namespace / applicationId（缺省 `com.huiyu.<crate 下划线名>`；此处显式固定以保持既有应用身份）。
+# 注：壳内 Java 类 FQN 恒为 `com.huiyu.gui.example.HuiyuActivity`（platform-android 硬编码其 JNI 符号），不受此值影响。
+[package.metadata.hygui]
+android-package = "com.huiyu.gui.example"
+
+# wasm-pack 自带的旧版 wasm-opt 不识别现代 rustc/LLVM 输出的 bulk-memory 等
+# 后段（validator 直接报错）；关掉体积优化，产物仍可直接运行。
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

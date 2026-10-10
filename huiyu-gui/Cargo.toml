@@ -15,9 +15,52 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-huiyu-gui-core = { workspace = true }
+# 最外层只按平台开闭：core 默认全开的能力包改由下方平台 feature 转接，
+# tiny-skia 软渲核是所有平台的公共底座（含 Web/移动端），常开。
+# （需 default-features=false，不能走 workspace 继承——继承时禁止覆盖 default-features。）
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 huiyu-gui-render-tiny-skia = { workspace = true }
 huiyu-gui-ui = { workspace = true }
+
+# 三平台 backend 成员（事件循环接缝）作为 optional 依赖，由下方平台 feature 择一开启。
+# 采用 feature 方案而非 target 块，避免 target 与 feature 双重门控；各成员内部已按
+# target 短路（android/web 在非匹配目标下为空壳），故 host 构建互不干扰。
+huiyu-gui-platform-desktop = { workspace = true, optional = true }
+huiyu-gui-platform-android = { workspace = true, optional = true }
+huiyu-gui-platform-web = { workspace = true, optional = true }
+
+[features]
+# 对外仅暴露六个平台开关（不再透出 sys-* 细粒度能力 feature）。
+# 桌面三平台映射同一组系统能力（文件对话框/剪贴板/音频/热重载），在任一
+# 桌面目标上同时开启无副作用：对应 crate 的后端按 target-cfg 只在当前平台编译。
+# default 含全部桌面平台 = 改造前 core default 行为，桌面零回归；
+# Web/Android/iOS 用户用 default-features = false + 对应平台 feature（无 sys-*）。
+default = ["windows", "linux", "mac"]
+windows = [
+    "huiyu-gui-core/sys-filedialog",
+    "huiyu-gui-core/sys-clipboard",
+    "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/hot-reload",
+    "dep:huiyu-gui-platform-desktop",
+]
+linux = [
+    "huiyu-gui-core/sys-filedialog",
+    "huiyu-gui-core/sys-clipboard",
+    "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/hot-reload",
+    "dep:huiyu-gui-platform-desktop",
+]
+mac = [
+    "huiyu-gui-core/sys-filedialog",
+    "huiyu-gui-core/sys-clipboard",
+    "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/hot-reload",
+    "dep:huiyu-gui-platform-desktop",
+]
+# 受限平台：无系统对话框/剪贴板/音频后端与文件监听，仅保留软渲底座 + 对应 backend 成员。
+web = ["dep:huiyu-gui-platform-web"]
+android = ["dep:huiyu-gui-platform-android"]
+ios = []

@@ -1,0 +1,108 @@
+//! # HuiYu GUI 桌面平台 backend
+//!
+//! 从 `huiyu-gui-core` 拆出的**桌面（Windows/Linux/macOS）事件循环接缝**：
+//! - [`run`]：构建 winit `EventLoop`、创建 UI 消息通道与三个后台任务
+//!   （UI 消息循环 / 通知定时器 / Loading 定时器），阻塞运行 `ApplicationHandler`；
+//! - [`executor`]：原生多线程 tokio Runtime 封装（回调内 `block_on` 合法）；
+//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（经 orphan rule 以本地壳
+//!   `DesktopApp` 转发到 core 的 `Application` 单例）；
+//! - [`dpi_awareness`]：Windows 进程 DPI 感知声明（CRT 启动期 `#[ctor]`）。
+//!
+//! 使用方式（应用侧）：
+//! ```ignore
+//! let app = huiyu_gui_core::app::app::Application::new();
+//! app.set_start_view("ac/launcher");
+//! huiyu_gui_platform_desktop::run();
+//! ```
+//!
+//! ⚠ 与 `huiyu-gui-platform-android` 保持同步：两成员唯一差异 = 事件循环构建
+//! （android 需 `EventLoopBuilderExtAndroid::with_android_app`）与 dpi_awareness
+//! （android 内为 no-op）。修改任一侧时请对照另一侧。
+
+mod executor;
+mod handler;
+pub mod dpi_awareness;
+
+use huiyu_gui_core::app::app::{Application, UserEvent};
+use huiyu_gui_core::event::UiMessage;
+use executor::Executor;
+use handler::DesktopApp;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use tokio::sync::mpsc;
+use winit::event_loop::{ControlFlow, EventLoop};
+
+/// 启动桌面事件循环（阻塞调用，直到所有窗口关闭）。
+///
+/// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
+/// 自 core 的 `Application::exec()` native 分支逐行迁入，逻辑不变。
+pub fn run() {
+    // DPI 感知的正式声明由 `dpi_awareness` 的 #[ctor] 在 CRT 启动阶段完成
+    // （早于任何线程/窗口）。这里再调一次作为兜底：既覆盖极少数 ctor 未生效的链接
+    // 形态，也强制引用该模块、避免其所在目标文件被链接器 dead-strip。重复声明会被
+    // 系统幂等拒绝，无副作用。
+    dpi_awareness::set_process_dpi_aware();
+
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
+    let proxy = Arc::new(event_loop.create_proxy());
+
+    let app = Application::get_instance();
+    app.event_loop_proxy = Some(proxy.clone());
+
+    let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+    app.ui_sender = Some(ui_sender.clone());
+
+    let windows = app.windows.clone();
+    let notification_timer_active = app.notification_timer_active.clone();
+    // app 为 &'static 引用，无需（也无法）提前释放借用；原逐行迁移的 drop(app)
+    // 实为 no-op，改显式 let _ 消警。
+    let _ = app;
+
+    let executor = Executor::new();
+
+    executor.spawn(async move {
+        let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+        loop {
+            let msg = match pending.pop_front() {
+                Some(m) => m,
+                None => match ui_receiver.recv().await {
+                    Some(m) => m,
+                    None => break,
+                },
+            };
+            // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
+            // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
+            // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
+            let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+            Application::handle_ui_message(&windows, msg).await;
+        }
+    });
+
+    // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
+    // 只在有通知时激活，避免空转影响性能
+    let notification_timer_sender = ui_sender.clone();
+    executor.spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
+        loop {
+            interval.tick().await;
+            if notification_timer_active.load(Ordering::Relaxed) {
+                let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+            }
+        }
+    });
+
+    // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
+    let loading_timer_sender = ui_sender.clone();
+    executor.spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
+        loop {
+            interval.tick().await;
+            let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+        }
+    });
+
+    event_loop.set_control_flow(ControlFlow::Wait);
+    // 原生（桌面/Android）：阻塞式 run_app，回调内可 block_on（独立于 tokio worker 的线程）。
+    let mut desktop = DesktopApp { executor };
+    event_loop.run_app(&mut desktop).unwrap();
+}

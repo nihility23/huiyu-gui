@@ -1,0 +1,46 @@
+[package]
+name = "huiyu-gui-platform-android"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "HuiYu GUI Android 平台 backend：winit 阻塞事件循环接缝（with_android_app）+ 原生 tokio Executor"
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+
+# Android backend 成员：
+# 与 huiyu-gui-platform-desktop 结构一致的原生事件循环接缝（回调体一致）。
+# 差异仅两处：
+#   1. run() 接收 `android_main` 传入的 AndroidApp，事件循环经
+#      `EventLoopBuilderExtAndroid::with_android_app` 构建；
+#   2. dpi_awareness 为 no-op（Windows API 与 Android 无关）。
+# ⚠ handler.rs/executor.rs 与桌面成员保持同步，修改任一侧请对照另一侧。
+# 注：workspace 的 winit 已开 android-native-activity feature（非 android 目标为 no-op）。
+[dependencies]
+# core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
+# 需 default-features=false，不能走 workspace 继承（继承时禁止覆盖 default-features）。
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-common = { workspace = true }
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+winit = { workspace = true }
+softbuffer = { workspace = true }
+# 原生 Executor 需多线程 Runtime；workspace 基线故意不含 rt-multi-thread，此处叠加。
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing = { workspace = true }
+
+# 平台能力槽后端（android_platform.rs）：JNI 调 ClipboardManager/SAF；
+# ndk-context 取 Activity 上下文。仅 android 目标（host 无意义且 ndk-context 不可用）。
+# tracing-subscriber：logging.rs 的 logcat 桥（Android 无控制台，不装订阅者则诊断日志全丢）；
+# liblog 无需额外配置，rustc 的 android target 默认后置链接参数已带 -llog。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+tracing-subscriber = { workspace = true }

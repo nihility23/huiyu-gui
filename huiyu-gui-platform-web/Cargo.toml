@@ -1,0 +1,61 @@
+[package]
+name = "huiyu-gui-platform-web"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "HuiYu GUI Web 平台 backend：winit 非阻塞事件循环接缝（spawn_app）+ tokio_with_wasm Executor + WebApp 启动窗口回投"
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+
+# Web(wasm32) backend 成员：
+# 从 huiyu-gui-core 拆出的「非阻塞事件循环接缝」。core 只保留平台无关的应用状态与
+# 异步处理逻辑；本成员负责 EventLoop 构建（spawn_app）、ApplicationHandler 回调、
+# 窗口创建（with_append）与 tokio_with_wasm 单线程 LocalSet 执行器。
+# ⚠ 与 huiyu-gui-platform-desktop 的 handler.rs 逻辑同源但形态不同：web 回调不可
+#   block_on，凡异步处经 executor.spawn 回投；启动窗口经 thread_local 暂存 +
+#   UserEvent::StartupWindowsReady 回投到持有 ActiveEventLoop 的回调再建窗。
+# 注：本成员仅在 wasm32 目标有实际意义；非 wasm 目标下 lib.rs 整体不编译（内容按
+#   target 门控为空壳），故 workspace 根 host 构建不受影响——该 cfg 仅存在于 lib.rs。
+[dependencies]
+# core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
+# 需 default-features=false，不能走 workspace 继承（继承时禁止覆盖 default-features）。
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-common = { workspace = true }
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+winit = { workspace = true }
+softbuffer = { workspace = true }
+tracing = { workspace = true }
+
+# wasm 专属依赖：LocalSet/Runtime/spawn 驱动 WindowMap RwLock 与 mpsc 通道（与 core
+# 的 `tokio_with_wasm as tokio` 别名同源，保证通道类型跨 crate 一致）；panic hook 从
+# example 入口移入 start()。非 wasm 目标不引入这些依赖，避免 host 构建拉不起依赖图。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { version = "0.10", features = ["macros", "sync", "time", "rt"] }
+console_error_panic_hook = "0.1"
+# 平台能力槽后端（web_platform.rs）：剪贴板/文件选择需 JS 互操作栈。
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Navigator",
+    "Clipboard",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "Blob",
+] }

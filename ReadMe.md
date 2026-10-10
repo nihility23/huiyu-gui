@@ -18,7 +18,9 @@
 7. [布局系统](#7-布局系统)
 8. [组件详解](#8-组件详解)
 9. [典型模式小结](#9-典型模式小结)
-10. [相关资源](#10-相关资源)
+10. [打包发布](#10-打包发布)
+11. [Roadmap](#11-roadmap)
+12. [相关资源](#12-相关资源)
 
 ---
 
@@ -116,18 +118,37 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 ## 3. 快速开始
 
-### 3.1 程序入口（`main.rs`）
+### 3.1 程序入口（`app_main!` 宏统一三端）
+
+应用入口由门面宏 `app_main!` 在 **lib.rs crate 根**一次性生成桌面 / Web(WASM) / Android 三端入口，
+启动页由宏参数指定（其余参数均可省略，每个参数行尾逗号必须保留）：
 
 ```rust
-use huiyu_gui_core::app::app::Application;
+// src/lib.rs
+pub mod view;   // #[view("zoo.ui")] 视图模块
 
-fn main() {
-    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
-    let app = Application::new();
-    app.set_start_view("zoo");   // 与 #[view("zoo.ui")] 的视图名对应
-    app.run();
+fn configure(_app: &mut huiyu_gui_core::app::app::Application) { /* 主题等装配 */ }
+
+huiyu_gui::app_main! {
+    start_view = "zoo",                        // 与 #[view("zoo.ui")] 的视图名对应（启动页）
+    configure = crate::configure,              // 可选：装配钩子 fn(&mut Application)
+    assets = crate::assets::install_embedded_assets,     // 可选：Web/Android 内嵌资源注入
+    desktop_setup = crate::init_logging,       // 可选：仅桌面前置（如日志）
 }
 ```
+
+桌面 bin 外壳仅两行（Web/Android 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
+入口，Android 由系统按 `android_main` 导出符号调入，两者已由宏生成）：
+
+```rust
+// src/main.rs
+#![cfg_attr(windows, windows_subsystem = "windows")]
+fn main() { my_app::desktop_main(); }   // desktop_main() 由 app_main! 生成
+```
+
+展开规则与约束（函数参数需 `crate::` 全路径、wasm/android 目标需直接依赖
+`wasm-bindgen` / `android-activity` 等）见宏定义处文档注释（`huiyu-gui/src/lib.rs`），
+完整落地步骤对照 [§10](#10-打包发布) 与活样板 `huiyu-gui-example/src/lib.rs`。
 
 ### 3.2 视图模型（`zoo.rs`）
 
@@ -1550,9 +1571,424 @@ PropertyAnimation {
 
 ---
 
-## 10. 相关资源
+## 10. 打包发布
 
-- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
+事件循环接缝按平台拆在三个 backend 成员（`huiyu-gui-platform-desktop / -android / -web`），
+对外统一由门面 crate `huiyu-gui` 的 **6 个平台 feature**（`windows / linux / mac / web / android / ios`）择一开启，
+打包命令也随之按平台分道。以下均以仓库根为工作目录。
+
+### 10.0 通用前置
+
+| 项 | 说明 |
+|------|------|
+| Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
+| release 体积档 | 工作区根已配好 `opt-level="z"` + `lto` + `codegen-units=1` + `panic="abort"` + `strip`，无需额外配置 |
+| dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
+| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；Web/Android 另将字体/图片经 `include_bytes!` 内嵌（`example/src/assets.rs`），**无文件系统也能跑** |
+| 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
+
+### 10.0.1 统一打包入口 huiyu-gui-build（推荐）
+
+workspace 成员 [`huiyu-gui-build/`](huiyu-gui-build/src/main.rs)（零外部依赖的编排 CLI）+ 仓根
+`.cargo/config.toml` 别名，把下述五平台流程收拢为一条命令。Android 的编排脚本与一份最小 Gradle 壳
+工程模板以 `include_str!` 内嵌、Gradle Wrapper（含二进制 `gradle-wrapper.jar`）以 `include_bytes!`
+**字节级内嵌进本二进制**（源文件在 `huiyu-gui-build/assets/`），故 `cargo install`
+到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不再需要本机安装 gradle）；各平台链路的细节事实源见 §10.1–10.3，工具只做编排、探测与拦截提示：
+
+```text
+cargo hygui <platform> [crate] [选项]
+
+平台：windows|win · linux · mac|macos|darwin · web|wasm · android · all
+crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录名，见下方要点）
+选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --aab（仅 android）· -h/--help
+```
+
+**快捷别名**（`.cargo/config.toml` 已入库，参数可继续追加，如 `cargo hygui-android --aab`）：
+因本仓根目录名为 `huiyu-gui`（门面 crate）、而真正的示例 crate 为 `huiyu-gui-example`，
+所以各快捷别名已显式附带 `huiyu-gui-example` 位置参数，保证仓内开箱即用：
+
+| 别名 | 等价于 | 说明 |
+|------|--------|------|
+| `cargo hygui <platform> [crate]` | 已安装的 `cargo-hygui` 外部子命令（仓内/仓外一致，需先 `cargo install` 一次；改源码即时生效则用下方 `hygui-*` 快捷别名） | 通用入口（crate 缺省取仓根目录名） |
+| `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows/linux/mac huiyu-gui-example` | 桌面档（需对应主机） |
+| `cargo hygui-web` | `… -- web huiyu-gui-example` | wasm 出包 |
+| `cargo hygui-android` | `… -- android huiyu-gui-example` | APK/AAB |
+| `cargo hygui-init` | `… -- init huiyu-gui-example` | 只补齐工具托管生成物（build.rs / app.manifest / android 壳工程 / 签名配置），不打包 |
+| `cargo hygui-all` | `… -- all huiyu-gui-example` | 本机桌面 + web + android，失败不中断、末尾汇总 |
+
+**各档实际执行的底层命令与产物**：
+
+| 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
+|--------|-------------|------|
+| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`），serve 根即此目录（不污染源码 crate） |
+| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
+
+示例矩阵：
+
+```bash
+cargo hygui windows                # 本机 exe（Windows 主机）
+cargo hygui mac                    # 在 Windows 上执行会被拦截并提示改到对应主机/CI（退出码 1）
+cargo hygui web                    # wasm-pack → target/web/<crate>/（本仓默认 crate 取仓根名 huiyu-gui，故常需显式传 huiyu-gui-example 或用 hygui-web 别名）
+cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto 体积优化）
+cargo hygui android                # release APK（缺 keystore.properties 时自动生成开发用签名身份并签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
+cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
+cargo hygui android --aab          # release AAB（Play 上架格式）
+cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
+```
+
+要点：
+
+- **前置依赖**：web 档需 `cargo install wasm-pack --locked`；android 档**无需再手动设环境变量、也无需本机安装 gradle**——
+  工具打包前会把内嵌的 Gradle Wrapper（钉定 8.7）注入目标 `android/`，脚本据此走 `gradlew.bat`/`./gradlew`
+  （首次运行联网拉取钉定的发行包到 `~/.gradle/wrapper/dists`，之后复用缓存；`distributionUrl` 已指向国内腾讯
+  镜像以适配大陆网络，海外主机可改回 `services.gradle.org`）；NDK / JDK 靠自动发现：「壳工程 `local.properties` 的
+  `sdk.dir` → 缺失时回退 `ANDROID_HOME` / `ANDROID_SDK_ROOT`」**总是先定位 SDK**（不再受 NDK 是否显式指定影响），
+  再由 `<sdk>/ndk/<最新版本>` 定位 NDK（`ANDROID_NDK_HOME` / `-NdkHome` 可显式覆盖）、SDK 同级目录找 `jdk`/`gradle`；
+  **JDK 是版本感知选取**——候选（`HYGUI_JAVA_HOME` 显式指定 → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio /
+  JetBrains 自带 JBR → `Program Files` 下厂商 JDK 目录 → PATH 上形如 `<JAVA_HOME>\bin` 的条目）逐个探测主版本，
+  取第一个 ≥17 者写入 `JAVA_HOME`，故**全局 `JAVA_HOME` 停在 JDK 8 也会被自动改用发现的 JDK 17**（AGP 8.5.2 要
+  JDK 17+，老值会让 gradle 在依赖解析阶段报晦涩的“变体与 Java 8 不兼容”），一个 ≥17 都没有时保留原值并在告警里
+  列出探测结果；发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成
+  `.so` strip（硬编码 `ndkVersion` 的定制壳如 example 会忽略该属性，行为不变）；
+- **编译提速档 `--fast`**：release 默认档为体积优先（`opt-level=z` + fat LTO），日常联调/真机验证可用
+  `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
+  对桌面与 android 生效（web 走 wasm-pack 自身档位），正式发版仍用不带 `--fast` 的默认 release；
+- **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
+- **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
+  （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
+  `huiyu-gui-build`（`assets/{build_android.ps1,android-template/,rust-template/,android-wrapper/,web-template/}`）。
+  因此**被打包 crate 只需保留 `Cargo.toml` + `src/`**：`cargo hygui <platform>` 开始前会自动补齐缺失的
+  `build.rs`/`app.manifest`，缺 `android/` 时生成壳工程并注入 wrapper；**已存在的副本一律视为定制、不覆盖**
+  （改了就不再跟随模板升级）。只用 `cargo run`/IDE 开发时，跑一次 `cargo hygui init`（仓内亦可 `cargo hygui-init`）
+  把这些文件生成出来；example 的 `.gitignore` 已忽略 `/build.rs`、`/app.manifest`、`/android/`（本仓壳工程不再入库）；
+  release 签名身份同样托管：`android/keystore.properties` 缺失时工具会用 keytool 生成一把**开发/测试用**密钥，
+  密钥与口令**持久化在仓库外**的 `~/.huiyu-android/`（`HYGUI_KEYSTORE_DIR` 可改址，`--no-sign` 可关），
+  那个 properties 只是指针对象——删掉它不会换签名身份（已实测证书指纹不变）；
+  壳工程应用包名（namespace / applicationId）可由 crate `Cargo.toml` 的 `[package.metadata.hygui] android-package`
+  指定（缺省 `com.huiyu.<crate 下划线名>`；example 借此保持既有的 `com.huiyu.gui.example`）；
+  仅重工具链（NDK/JDK）与 gradle 发行包本身无法内嵌——前者靠自动发现、后者由 wrapper 钉定版本联网拉取；
+- **退出码**：`0` 成功 / `1` 打包失败（含平台步骤失败）/ `2` 参数错误（自动附 usage）；
+- `cargo hygui all` 在非 Windows 主机用 `pwsh`（PowerShell 7+）调脚本；
+- iOS 暂无打包档（门面 `ios` feature 仍为空占位，方案见 §10.4）；
+- 本工具为仓内开发/发布辅助（`publish = false`），不参与库发布与依赖树。
+- **被打包 crate（位置参数）**：工具内无硬编码包名。位置参数 `[crate]` 指定被打包
+  的 Cargo package 名（驱动 `cargo build -p`/`--bin`、`wasm-pack build`、android 的 `-Crate`与 `.so` 名）；
+  缺省取 workspace 根目录名（普通工程「目录名即 crate 名」直接适用）。本仓仓根名为 `huiyu-gui`
+  而示例 crate 为 `huiyu-gui-example`，故走快捷别名（已附带该位置参数）或显式传入；
+- **仓根定位（运行期）**：工具不再烙死编译时绝对路径，按 `HYGUI_ROOT` 环境变量 → 从当前工作目录
+  逐级上溯（有 `[crate]` 时命中首个「含 `Cargo.toml` 且其下有 `<crate>/Cargo.toml`」的 workspace 根，
+  无则命中首个含 `Cargo.toml` 的祖先）→ 编译期 `CARGO_MANIFEST_DIR` 父级兜底 三级解析。
+  因此在仓内任意子目录执行 `cargo hygui` 均可；`cargo install` 到别处后，在其 workspace 目录内直接跑、
+  或设 `HYGUI_ROOT=<仓根>` 即可定位被打包工程（Android 脚本与壳工程模板已内嵌，无需随带仓内文件）。
+
+#### 10.0.2 复用到其他工作区 / 工程（独立二进制）
+
+huiyu-gui-build（bin 名 `cargo-hygui`）自包含（Android 脚本、壳工程模板、编译期输入模板（build.rs / app.manifest）、Gradle Wrapper、Web 宿主页均 `include_bytes!`/`include_str!` 编入），可单独安装后驱动**任意同构的 huiyu-gui 应用工程**。被打包 crate 只需 `Cargo.toml` + `src/`，其余由工具生成。
+
+**安装**（本 crate `publish = false`，未上 crates.io，故**不能** `cargo install huiyu-gui-build`，只能从路径或 git）：
+
+```bash
+cargo install --path <仓根>/huiyu-gui-build          # 本机已有源码
+cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build  # 从 git（可加 --branch）
+```
+
+安装产出唯一 bin **`cargo-hygui`**（按 cargo 外部子命令约定 `cargo-<name>` 命名，所以 `cargo hygui …` 在**任意目录**都能命中，无需别名；package 仍叫 `huiyu-gui-build`，`autobins=false` 不再生成额外同包名 bin）。默认装到 `~/.cargo/bin`（确保在 PATH）：
+
+| 方式 | 前提与行为 |
+| --- | --- |
+| `cargo hygui <platform> [crate]`（**任意目录，含本仓**） | 命中 PATH 上的 `cargo-hygui.exe` 外部子命令（需先 `cargo install` 一次；改源码后需重装才生效） |
+| `cargo hygui-win` / `-web` / `-android` / `-all` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <platform> huiyu-gui-example`，免安装、改源码即时生效 |
+
+> ⚠ 本仓**故意不再定义 `hygui` 别名**：若同时存在 `hygui` 别名与已安装的 `cargo-hygui`，cargo 会报「别名遮蔽外部子命令」（将来变硬错误，rust-lang/cargo#10049）。仓内统一靠子命令，仓外也一样。cargo 外部子命令会把子命令名 `hygui` 作为首参传入，工具内部已自动吞掉。
+
+**仓根定位**（三级解析，决定去哪找 `<crate>/Cargo.toml` 与写产物）：
+
+1. **`HYGUI_ROOT=<被打包 workspace 根>`**（最可靠，可在任意目录跑）；
+2. 从**当前工作目录逐级上溯**：命中首个「含 `Cargo.toml` 且其下有 `<crate>/Cargo.toml`」的目录（前提：你的工程是 workspace、目标 crate 是其成员子目录）；
+3. 编译期 `CARGO_MANIFEST_DIR` 父级兜底——仅当在源码仓内当场 `cargo run`/`cargo install --path` 时有意义；对「A 机安装、B 机使用」通常指向构建机路径、不可靠，故**外部使用请依赖 1 或 2**。
+
+**对各平台工具链的要求**（工具只负责编排、不改依赖；产物命名遵本项目约定，不满足会报错）：
+
+| 平台 | 需装什么（宿主机器） | 对目标 crate 的结构要求 |
+| --- | --- | --- |
+| 桌面 win/linux/mac | 仅 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
+| web | `rustup target add wasm32-unknown-unknown` + `cargo install wasm-pack`（或 `avif`/`binaryen` 依赖由 wasm-pack 自拉） | crate 为 `crate-type=["cdylib"]` + `#[wasm_bindgen(start)]` web 入口（与本仓 example 同构）；宿主页 `index.html` 每次从内嵌模板生成到 `target/web/<crate>/`（源码 crate 目录不留 web 产物） |
+| android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：SDK 目录一律先取 `local.properties` 的 `sdk.dir`、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，NDK 由 `<sdk>/ndk/<最新>` 定位（`ANDROID_NDK_HOME`/`-NdkHome` 显式指定优先；版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK **按版本感知挑选**：`HYGUI_JAVA_HOME` → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio / JetBrains JBR → 厂商 JDK 安装目录 → PATH 上 `<JAVA_HOME>\bin` 形状，取第一个 ≥17（仅有 JDK 8 的 `JAVA_HOME` 会被自动改用） | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；`<crate>/android/` 缺失则自动生成完整壳工程（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
+
+**Gradle / JDK 版本要点**（已实测）：
+
+- **Gradle 无需预装**：内嵌 Gradle Wrapper 已钉定 **8.7**，首次跑自动下载到 `~/.gradle/wrapper/dists`（`distributionUrl` 默认**国内腾讯镜像** `mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip`；海外可改回 `services.gradle.org`）。
+- **AGP 8.5.2 需 JDK 17+**（本仓按 17）：脚本会**逐个候选探测 Java 主版本**并取第一个 ≥17 覆盖 `JAVA_HOME`，因此
+  全局 `JAVA_HOME` 停在 JDK 8 也不再报“变体与 Java 8 不兼容”（实测：导出 `ANDROID_NDK_HOME` + `JAVA_HOME=D:\soft\java8`
+  仍自动改用发现的 JDK 17 并 `BUILD SUCCESSFUL`）；本机一个 ≥17 的 JDK 都没有时才会保留原值并告警列出探测到的候选，
+  此时用 `HYGUI_JAVA_HOME=<JDK 17+ 目录>` 显式指定即可。
+
+**最小复用示例**（假设你的 workspace：`~/code/myws/` 含成员 `my_app`，目录名=crate 名）：
+
+```bash
+cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build
+cd ~/code/myws
+cargo hygui init my_app                       # （可选）先生成 build.rs/app.manifest/android 壳，后续纯 cargo run 也带 DPI 声明
+cargo hygui web my_app                        # 出 target/web/my_app/（index.html + assets/js，不污染源码目录）
+cargo hygui android my_app --debug            # 出 debug APK（缺 android/ 自动生成壳 + 注入 wrapper）
+# 不在该 workspace 目录内时，显式指定仓根：
+HYGUI_ROOT=~/code/myws cargo hygui android my_app --debug
+```
+
+**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 名为 workspace 成员子目录、建 ASCII）；结构不同需改工具或手敲底层命令。仅支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 暂无档。
+
+### 10.1 桌面（Windows / Linux / macOS）
+
+```bash
+# Windows（MSVC）
+cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
+# 产物：target\release\huiyu-gui-example.exe（单文件，可直接分发）
+
+# Linux / macOS：在目标平台上构建（GUI 依赖 X11/Cocoa 系统库，不建议跨系统交叉）
+cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
+# 产物：target/release/huiyu-gui-example
+```
+
+要点：
+
+- **Windows 无控制台黑窗**：`main.rs` 已声明 `#![cfg_attr(windows, windows_subsystem = "windows")]`；
+  日志写 stdout，重定向可捕获（`huiyu-gui-example.exe *> app.log`）。
+- **高分屏字体清晰度**：`build.rs` 自动将 `app.manifest`（Per-Monitor V2 DPI 感知）嵌入
+  windows-msvc 产物，无需手动携带 manifest。两份文件**不入库**，由 `huiyu-gui-build` 托管生成（事实源
+  `huiyu-gui-build/assets/rust-template/`）：跑 `cargo hygui windows` 会自动补齐，纯 IDE/`cargo run` 开发则先跑一次
+  `cargo hygui init`（未生成时仅表现为产物无 DPI 声明，编译不报错）。
+- **运行时外部资源**：若应用 `.ui` 引用了 `assets/` 下的图片/视频等运行期资源（非字体），
+  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。
+- Linux/macOS 产物为裸二进制；如需 `.deb`/`.rpm`/`.app` 等格式，建议引入
+  [`cargo-bundle`](https://github.com/burtonageo/cargo-bundle) 或 [`cargo-generate-tarball`](https://github.com/Aarond5/cargo-generate-tarball) 等外部工具包装（本仓库未内置）。
+
+### 10.2 Web（WASM）
+
+```bash
+# 前置（一次性）
+rustup target add wasm32-unknown-unknown
+cargo install wasm-pack
+
+# 构建（发布用默认 release；调试加 --dev）—— 日常直接走 cargo hygui web
+wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js
+# 产物：target/web/huiyu-gui-example/assets/js/（.wasm + JS 绑定）；宿主页 target/web/huiyu-gui-example/index.html 由工具每次从内嵌模板生成
+```
+
+部署与验证：
+
+1. 宿主页 `target/web/huiyu-gui-example/index.html`（每次构建由工具从 `huiyu-gui-build` 内嵌的 `assets/web-template/` 生成；它引用 `./assets/js/huiyu_gui_example.js`，
+   并内置了 panic/异常回显诊断）；页面无需手写 `<canvas>`，winit 以 `with_append(true)` 自动挂载。
+2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm），任意静态服务器即可：
+   ```bash
+   npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1   # 根 = target/web/<crate>
+   # 访问 http://localhost:8080/
+   ```
+3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/js/`）打包即可，保持 index.html 与 assets/js 的相对位置；
+   字体/图片已编译进 `.wasm`（无需额外资源目录）；全站为纯静态资源，可直接丢任意 CDN / Nginx / GitHub Pages。
+4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
+   `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定。
+5. `example/Cargo.toml` 已配 `wasm-pack.profile.release.wasm-opt = false`（自带旧版 wasm-opt
+   不识别现代 rustc 的 bulk-memory 输出），勿删该配置否则 release 构建失败。
+
+### 10.3 Android
+
+入口为 `example/src/android.rs` 的 `android_main`（android-activity **native-activity** 模式），
+产物是 `.so` 动态库；Gradle 壳工程**不在仓内**——由 `huiyu-gui-build` 的内嵌模板（`assets/android-template/`）
+在 `cargo hygui android` / `cargo hygui init` 时生成到 `huiyu-gui-example/android/`（settings/build.gradle +
+带 SAF 回投 Activity 的 Manifest + Wrapper，已实测可出 APK）。下述为手敲底层路径的参考（先跑一次
+`cargo hygui init` 把壳工程生成出来）；日常统一走 `cargo hygui android`
+（见 §10.0.1），它会自动注入内嵌的 Gradle Wrapper（钉定 8.7）并走 `gradlew`，因此不依赖本机安装的 gradle：
+
+```bash
+# 前置（一次性）
+rustup target add aarch64-linux-android
+# 需要：Android NDK（r27c 实测可用）、JDK 17、Gradle 8.7、Android SDK
+#（build-tools;34.0.0 + platforms;android-34，sdkmanager --install 即可，license 全 y）
+
+# 1) 交叉编译 .so（链接器配置见仓根 .cargo/config.toml：rust-lld + NDK sysroot -L 搜索路径）
+cargo build --target aarch64-linux-android --release -p huiyu-gui-example
+
+# 2) 拷入壳工程 jniLibs
+mkdir -p huiyu-gui-example/android/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/libhuiyu_gui_example.so \
+   huiyu-gui-example/android/app/src/main/jniLibs/arm64-v8a/
+
+# 3) 打 APK（debug 自动签名，可直接 adb install；JAVA_HOME 指 JDK17，
+#    local.properties 写 sdk.dir 指向 SDK 目录，或设 ANDROID_HOME / ANDROID_SDK_ROOT）
+cd huiyu-gui-example/android
+# 若无 wrapper则需本机 gradle；cargo hygui android 会自动注入钉定版本的 gradlew.bat，优先用它：
+gradle assembleDebug --no-daemon
+# 产物：app/build/outputs/apk/debug/app-debug.apk（约 26MB，含 NDK strip）
+```
+
+壳工程清单关键点：`app/src/main/AndroidManifest.xml` 的 activity 为 **NativeActivity 子类**
+`com.huiyu.gui.example.HuiyuActivity`（不再声明 `hasCode="false"`：需 dex 装载该 Activity 以承载
+SAF 文件选择回投；`meta-data` 的 `android.app.lib_name` = crate 名下划线形式 `huiyu_gui_example`）。
+该类的包名与类名是**固定字面量**——`huiyu-gui-platform-android` 导出的 JNI 符号
+`Java_com_huiyu_gui_example_HuiyuActivity_nDeliver` 由它派生，与 gradle 的 namespace/applicationId 无关。
+`app/build.gradle` 声明 `abiFilters 'arm64-v8a'` 与 `compileOptions` 1.8；`ndkVersion`（供 AGP 对 jniLibs 的
+Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndkVersion')) ndkVersion = project.ndkVersion`，
+由 `cargo hygui android` 传入实测发现的 NDK 版本（`-PndkVersion`）；老壳若硬编码 `ndkVersion` 会忽略该属性。
+
+也可以不碰壳工程先验证链接：`cargo install cargo-ndk` 后
+`cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release -p huiyu-gui-example`，
+它会自动用 NDK clang 链接并直出 jniLibs（与上面 config.toml 的 rust-lld 方案二选一，
+同时生效时 config.toml 的 linker 优先）。
+
+要点：
+
+- 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `assets.rs` 的 `include_bytes!` 注入，
+  APK 无需附带 `assets/` 目录。
+- 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
+  把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
+- release 签名由工具**托管**：`cargo hygui android`（非 `--debug`）打包前检查 `<crate>/android/keystore.properties`，
+  缺失就用 keytool 生成一把**开发/测试用**身份，密钥与口令**持久化在仓库外**的用户目录（默认
+  `~/.huiyu-android/huiyu-release.jks` + `huiyu-release.properties` 存口令，`HYGUI_KEYSTORE_DIR` 可改址）；
+  `keystore.properties` 只是四键指针（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`），删掉后下次构建
+  原地重建且**签名身份不变**（实测两次证书 SHA-256 一致，且不会重复调 keytool）。已存在则视为人工配置、原样尊重；
+  `--no-sign` 跳过托管（出 `app-release-unsigned.apk`）；测试装机也可始终用 `--debug`（SDK debug keystore 自动签）。
+  校验：`build-tools\34.0.0\apksigner verify --print-certs <apk>`（minSdk 24 只要求 v2，v1=false 无碍）。
+- 手工写签名配置时两个坑（工具的生成器已按此实现）：`storeFile` 要写**绝对路径**——模板里
+  `file(keystoreProps.getProperty('storeFile'))` 对相对路径是按 `app/` 工程目录解析、不是 `android/`；
+  且 PKCS12 **不支持独立 key 口令**（keytool 会警告“正在忽略 -keypass”），`keyPassword` 必须与 `storePassword` 同值，
+  否则签名任务取不回密钥。
+- **正式发布前请换自有密钥**（工具生成的是开发用身份，口令由时间/进程号/线程号经哈希扩散得出）：删掉 `~/.huiyu-android/`
+  与 `<crate>/android/keystore.properties`，用自有 keystore 重写该文件（口令没有真正入库，但也不该共享）。换密钥后
+  旧包无法升级安装，需先 `adb uninstall <package>`。
+- `android/`（壳工程）与 `build.rs` / `app.manifest` 均为工具生成物、已被 example 的 `.gitignore` 忽略，因此
+  **`git clean -xdf` 会把它们连 `local.properties` / `keystore.properties` 一起删掉**：重跑 `cargo hygui init`（或直接打包）
+  可恢复壳工程与签名配置（身份不变），唯独 **`local.properties` 的 `sdk.dir` 需自补**（或设 `ANDROID_HOME` /
+  `ANDROID_SDK_ROOT` 让脚本自动发现）。
+- 本仓库已在 Windows 上实测跑通「无 NDK PATH 环境下 rust-lld + sysroot 链接 → APK 构建签名」
+  全链路；真机运行表现未验证（无 arm64 设备），安装后如黑屏先查 `adb logcat` 中
+  `huiyu_gui_example` 的 panic 输出。
+
+### 10.4 iOS
+
+当前 `ios` feature 为空占位（门面 `Cargo.toml` 里 `ios = []`，无 backend 成员），
+**尚不可打包发布**。本节给出完整的接入方案与发布步骤；因 iOS 链接/签名必须依赖
+macOS + Xcode，A 部分的编译预检可在 Windows 完成，B 部分未在本仓库实测（如实标注）。
+
+**A. 代码集成（新增平台成员，与 -desktop/-android/-web 同构）**
+
+1. 新建 workspace 成员 `huiyu-gui-platform-ios`，目录结构对齐 `-android`：
+   `lib.rs`（事件循环入口）、`handler.rs`（窗口构建与事件转换）、`executor.rs`（tokio
+   current-thread 运行时，从 android/desktop 成员复制即可，iOS 非受限 async 环境）；
+   `[lib] crate-type = ["staticlib", "rlib"]`，内部按 `cfg(target_os = "ios")` 短路成空壳，
+   host 构建互不干扰。
+2. 门面接线：`huiyu-gui/Cargo.toml` 加 `huiyu-gui-platform-ios = { workspace = true, optional = true }`
+   并把 `ios = []` 改为 `ios = ["dep:huiyu-gui-platform-ios"]`（不开 sys-*，与 web/android 对齐）；
+   workspace `[dependencies]` 表与 `members` 同步登记。
+3. 事件循环：winit 0.30 自带 iOS（UIKit）后端，但 iOS 真正的进程入口是
+   `UIApplicationMain`，没有 `main()`：用 objc2 实现 AppDelegate，在
+   `didFinishLaunchingWithOptions` 里创建 `EventLoop` 并进入 `run_app`；触摸事件映射到
+   现有 Pointer* 事件链（参考 android 成员 handler.rs 的事件分发骨架）。
+4. 渲染 surface（**核心难点**）：softbuffer 0.4.8 不支持 iOS——其 cg 后端只匹配
+   `RawWindowHandle::MacOS`，iOS handle 落 `Unsupported`（已核实其源码
+   `backends/cg.rs`）。需把 `TinySkiaRender` 的像素提交层换为：
+   - 首选：`CAMetalLayer`（CamdenKit 或 objc2-metal），每帧把 tiny-skia 位图 memcpy 进
+     drawable texture 后 present（与 android 成员用 ANativeWindow 同位替代）；
+   - 起步备选：`CALayer.contents` 直接挂 CGImage（实现简单但每帧全量拷贝，仅验证用）。
+5. example 入口 `src/ios.rs`：复用 `crate::configure(app)` 装配；导出 `#[no_mangle]
+   pub extern "C" fn huiyu_ios_main()` 供 ObjC 侧 AppDelegate 调用（与 web/android 入口同模式）。
+6. Windows 上可做的验证（无需 Xcode）：
+   ```bash
+   rustup target add aarch64-apple-ios
+   cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-example
+   ```
+   check 不链接系统框架故可通过；真正的链接必须在 Mac 上进行。
+
+**B. 打包发布步骤（在 macOS / CI 上执行，未实测）**
+
+前置：macOS + Xcode 15+；`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`；
+Apple Developer 账号（免费个人账号可真机跑，上架发布需付费 $99/年）。
+
+```bash
+# 1) 编出静态库（含 A 部分集成完成后的 example）
+cargo build --release -p huiyu-gui-example --target aarch64-apple-ios
+# 产物：target/aarch64-apple-ios/release/libhuiyu_gui_example.a
+
+# 2) 生成 Xcode 壳工程（二选一）
+#    a. cargo install cargo-ios → cargo ios init com.huiyu.gui demo-ios
+#       （自动管理 rust/ios 集成依赖，cargo ios build 一步出包）
+#    b. xcodegen：手写 yml，声明壳工程：链接第 1 步的 .a + UIKit/Metal framework，
+#       并在 ObjC AppDelegate 中调 huiyu_ios_main()
+
+# 3) 真机/模拟器调试：Xcode GUI 打开壳工程选 Signing Team 直接 Run
+
+# 4) 归档上传（App Store / TestFlight）
+xcodebuild archive -scheme HuiyuExample -archivePath build/Huiyu.xcarchive
+xcodebuild -exportArchive -archivePath build/Huiyu.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/   # App Store Connect API Key 签名
+xcrun altool --upload-app -f build/Huiyu.ipa -t ios \
+  --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>                    # 或 Xcode Organizer 直传
+```
+
+要点：
+
+- `.ui`/字体/图片资源仍编译期内嵌（`assets.rs` 的 `include_bytes!`），壳工程无需附带资源目录；
+  但 iOS 不能动态加载 Rust 代码，务必走 staticlib（区别于 Android 的 `.so`）。
+- 模拟器目标为 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器目标产物。
+- Info.plist 声明 `UISupportedInterfaceOrientations`；Bundle Identifier 必须与开发者账号
+  App ID 一致，否则签名失败。
+- 剪贴板/文件选择等 sys-* 能力在 iOS 无一档接入（与 web/android 同口径），后续如需
+  再单独扩展 objc2 实现。
+
+### 10.5 库发布（crates.io）
+
+对外发布以门面 crate `huiyu-gui` 为唯一入口，全部 11 个 members 版本同源
+（`[workspace.package] version = "0.1.0"`，升版只改这一处）：
+
+```bash
+# 预检（不真发）：验证各 member 打包内容、依赖版本与 README/LICENSE 齐备
+cargo publish --workspace --dry-run
+
+# 正式按依赖拓扑序发布（common → … → core → platform-* → huiyu-gui）
+cargo publish --workspace
+```
+
+使用方按平台择一 feature（与默认桌面行为对齐）：
+
+```toml
+# 桌面（默认即 windows+linux+mac 全开，可直接用默认 feature）
+huiyu-gui = "0.1"
+
+# Web / Android：关默认后只开对应平台
+default-features = false
+huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
+```
+
+> 注意：`web`/`android`/`ios` 不开 sys-filedialog/sys-clipboard/sys-audio/hot-reload
+> 等系统能力（受限平台无对应后端）；发布前建议跑一遍 §10.0 的三端发布前自检。
+
+---
+
+## 11. Roadmap
+
+完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，里程碑概览：
+
+- **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
+  —— 已全部处理完毕，收拢进 Roadmap「已完成基线」表
+- **M5 · 生态（P3，远期）**：组件文档站点化、`.ui` 可视化设计器、图表等高级组件扩充
+
+**文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
+[`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
+
+```powershell
+cargo install mdbook --locked   # 一次性安装
+mdbook serve site               # 本地预览 http://localhost:3000，内置全文检索
+mdbook build site               # 静态产物 site/_build/，可托管任意静态服务器
+```
+
+已完成基线：桌面 / Web / Android 三端实测跑通、50+ DSL 组件、平台后端成员拆分、
+三端统一入口宏 `app_main!`（§3.1）。
+
+---
+
+## 12. 相关资源
+
+- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§11](#11-roadmap)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`
 - 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

@@ -60,6 +60,27 @@ pub trait Render: Send + Sync {
         false
     }
 
+    /// 报告 [`blit_scroll`](Self::blit_scroll) 在本帧位移下涉及的**物理像素**几何，返回
+    /// `(px, py, pw, ph, pdy)`：区域左上/宽高的物理值（与 blit 同一套截断规则）与纵向位移
+    /// 的物理行数。
+    ///
+    /// 调用方据此把「blit 未写入、必须补绘」的条带边界算在物理像素网格上：旧做法用逻辑整数
+    /// 条带，分数 DPI（手机 density 常见 2.625/2.75/3.5）下边界行只被部分覆盖，与平移后的旧
+    /// 像素混合成条纹，因此条带复用当年只在整数 DPI 启用——手机于是每帧走整页重新光栅化
+    /// （1080×2400 CPU 下一帧 100–300ms），拖动巨卡。
+    ///
+    /// 默认 `None`：渲染器不提供该几何，调用方应退回整数 DPI 门控。
+    fn scroll_blit_geometry(
+        &self,
+        _x: i32,
+        _y: i32,
+        _w: u32,
+        _h: u32,
+        _dy: f32,
+    ) -> Option<(i32, i32, i32, i32, i32)> {
+        None
+    }
+
     /// 将缓冲的图层形状渲染到像素缓冲区（不清除图层，不输出到屏幕）
     /// 用于在 save_background 前确保脏组件已渲染到 pixmap
     fn flush_shapes(&mut self);
@@ -92,6 +113,20 @@ pub trait Render: Send + Sync {
 
     /// 设置裁剪区域，后续绘制只在该矩形范围内可见
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32);
+
+    /// 以**逻辑浮点**坐标设置裁剪区域（语义同 [`push_clip`](Self::push_clip)，仅不截断为整数）。
+    ///
+    /// 供滚动条带这类「边界必须严格落在物理像素网格」的场景使用：坐标由物理整像素反除回
+    /// 逻辑浮点，乘回 scale_factor 后仍是整数，裁剪遮罩按 AA 覆盖时逐像素全覆盖或全不覆盖，
+    /// 不会出现半覆盖行。默认退化为整数截断（不支持浮点裁剪的渲染器保持既有行为）。
+    fn push_clip_f32(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        self.push_clip(
+            x as i32,
+            y as i32,
+            width.max(0.0) as u32,
+            height.max(0.0) as u32,
+        );
+    }
 
     /// 弹出裁剪区域，恢复之前的裁剪状态
     fn pop_clip(&mut self);

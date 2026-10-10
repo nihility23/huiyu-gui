@@ -214,7 +214,7 @@ pub struct ScrollView {
     /// 转发；记录拖拽目标使随后移动转 @mousedrag、抬起转 @mouseup（与顶层 Canvas 交互语义一致）。
     dragging_canvas: RefCell<Option<(u64, WidgetPtr)>>,
     /// 内部 Canvas @mousedrag 上一次实际派发时刻，配合 event_throttle_ms 前缘节流。
-    canvas_drag_last_at: RefCell<Option<std::time::Instant>>,
+    canvas_drag_last_at: RefCell<Option<crate::common::time_compat::Instant>>,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -2182,7 +2182,7 @@ impl ScrollView {
             };
             let lx = mx - ox;
             let ly = adjusted_y - oy;
-            let now = std::time::Instant::now();
+            let now = crate::common::time_compat::Instant::now();
             let dispatch = throttle == 0 || match self.canvas_drag_last_at.borrow().as_ref() {
                 Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
                 None => true,
@@ -2818,6 +2818,44 @@ impl ScrollView {
         false
     }
 
+    /// 转发异步粘贴结果到内部处于 `paste_pending` 认领态的 TextArea（只查聚焦缓存）
+    pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused && textarea.paste_pending {
+                        if textarea.apply_paste_result(text) {
+                            self.mark_child_dirty(wp);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发文件选择结果到内部 `pick_token` 匹配的 Upload 组件
+    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+        let uploads: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Upload").map(|c| c.widget.clone()).collect()
+        };
+        for wp in uploads {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
+                        // 缩略图出现会改变内容布局，与点击处同款：标脏子组件 + 全量重绘
+                        self.mark_child_dirty(&wp);
+                        self.needs_full_redraw.set(true);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 检查内容组件中是否有聚焦的输入控件
     pub fn has_focused_input(&self) -> bool {
         // 优化：只检查当前聚焦组件缓存（O(1)），避免对全部交互组件加锁遍历
@@ -3015,8 +3053,8 @@ impl ScrollView {
     /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
     /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
     pub fn tick_animations(&self) -> bool {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now_ms = crate::common::time_compat::SystemTime::now()
+            .duration_since(crate::common::time_compat::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
         let mut any = false;
@@ -3587,13 +3625,14 @@ impl ScrollView {
                     if in_band && widget.is_scroll_view() {
                         let (d_top, d_bottom) = dirty.unwrap();
                         render.pop_clip();
-                        render.push_clip(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
+                        render.push_clip_f32(self.x, self.y, inner_w, self.height);
                         widget.set_position(sx, y - self.scroll_offset);
                         widget.render(render);
                         widget.set_position(x, y);
                         render.pop_clip();
-                        // 恢复父条带裁剪，供后续同级子组件继续条带重绘
-                        render.push_clip(self.x as i32, d_top as i32, inner_w as u32, (d_bottom - d_top) as u32);
+                        // 恢复父条带裁剪，供后续同级子组件继续条带重绘。必须沿用浮点边界：
+                        // 条带上下沿是物理整像素反除回逻辑的值，截断成整数会重新引入半覆盖行。
+                        render.push_clip_f32(self.x, d_top, inner_w, d_bottom - d_top);
                         continue;
                     }
                     // 应用滚动偏移渲染到 (x - scroll_offset_x, y - scroll_offset)，渲染完成后恢复到布局位置
@@ -3730,16 +3769,31 @@ impl Widget for ScrollView {
         // 强制走全量重绘。scroll_offset_x=0（纯垂直）时 pdx 恒为 0，零影响。
         let dx = self.last_render_offset_x.get() - self.scroll_offset_x;
         let pdx = (dx * self.render_scale.get()).round() as i32;
-        // 仅当 scale_factor 为整数（含常见 1.0/2.0）时，blit 的整数物理平移与条带裁剪
-        // 边界（clip/clear_rect 用 as i32 截断）才能严格对齐；分数 DPI（1.25/1.5/1.75）下
-        // 两者在视口/条带内边界差 1 物理像素，逐帧叠加成边框附近的条纹。故分数 DPI 下
-        // 禁用条带复用、滚动走像素精确的全量重绘。
+        // 整数 DPI 回退门控：早期条带复用只在 scale_factor 为整数（含 1.0/2.0）时启用——分数
+        // DPI（1.25/1.5/2.625/2.75/3.5）下 blit 按整物理行搬运，而补绘条带用逻辑整数边界，
+        // 边界行只被裁剪遮罩部分覆盖，与平移后的旧像素混合成逐帧移动的行级条纹。现在条带
+        // 边界改由渲染器上报的物理几何算出（见下方 geom），任意 DPI 都能精确对齐物理网格；
+        // 仅当渲染器不提供该几何（返回 None）时才退回此门控，非整数 DPI 走全量重绘（同旧版）。
         let int_scale = (self.render_scale.get() - self.render_scale.get().round()).abs() < 0.01;
+        // 底部叠加式横向滚动条画在内容带之上：若 blit 源区含该带，滚动条像素会被逐帧垂直
+        // 搬进内容中部且永不被覆盖（源/目标均裁在区域内），表现为带横向滚动条时纵向滚动残留
+        // 一根根幽灵条。故可见时把 blit 区收缩到其上方，该条带每帧全量补绘（见下方 hb 重绘）。
+        let hbar_h = if self.is_hscrollbar_visible() { SCROLLBAR_H } else { 0.0 };
+        let blit_h = (self.height - hbar_h).max(0.0);
+        // 询问渲染器本次滚动 blit 的物理几何 (px, py, pw, ph, pdy)：与 blit_scroll 共用同一套
+        // 取整规则，调用方据此把「blit 未写入、必须补绘」的条带边界算在物理像素网格上。
+        let geom = render.scroll_blit_geometry(self.x as i32, self.y as i32, inner_w as u32, blit_h as u32, dy);
+        // 横向滚动条带的物理行区间 = 完整视口区域与内容区域所占物理行之差
+        let geom_full = if hbar_h > 0.0 {
+            render.scroll_blit_geometry(self.x as i32, self.y as i32, inner_w as u32, self.height as u32, dy)
+        } else {
+            None
+        };
         // 诊断日志：确认实际 DPI 与滚动几何，判断条纹是否来自 blit 路径（项目约定用 debug!）。
         if pdy != 0 {
             tracing::debug!(
-                "[SV_SCROLL] sf={:.3} int_scale={} dy={:.2} pdy={} scroll={:.2} last={:.2} inner_w={:.1} h={:.1} blit={}",
-                self.render_scale.get(), int_scale, dy, pdy, self.scroll_offset, last_off,
+                "[SV_SCROLL] sf={:.3} int_scale={} geom={} dy={:.2} pdy={} scroll={:.2} last={:.2} inner_w={:.1} h={:.1} blit={}",
+                self.render_scale.get(), int_scale, geom.is_some(), dy, pdy, self.scroll_offset, last_off,
                 inner_w, self.height, ENABLE_SCROLL_BLIT);
         }
 
@@ -3758,73 +3812,96 @@ impl Widget for ScrollView {
 
         // ============ 条带复用：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
         // 判定条件：视口尺寸未变、滚动偏移发生（物理位移非 0）、且位移量小于视口高
-        // （位移过大时平移复用收益低于全量重绘，直接走全量路径）
-        if !nested && ENABLE_SCROLL_BLIT && int_scale && size_ok && pdy != 0 && pdx == 0 && dy.abs() < self.height {
+        // （位移过大时平移复用收益低于全量重绘，直接走全量路径）。
+        // 条带边界落在物理像素网格上（geom 提供），故分数 DPI（手机）同样可用——这是 Android
+        // 拖动不再每帧整页重新光栅化的关键；渲染器未上报几何时退回整数 DPI 门控。
+        if !nested && ENABLE_SCROLL_BLIT && size_ok && pdy != 0 && pdx == 0 && dy.abs() < self.height
+            && (geom.is_some() || int_scale) {
             // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
             // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
             // 传入逻辑浮点 dy，由渲染层按 scale_factor 转物理像素。
-            // 底部叠加式横向滚动条画在内容带之上：若 blit 源区含该带，滚动条像素会
-            // 被逐帧垂直搬进内容中部且永不被覆盖（源/目标均裁在区域内），表现为带横向
-            // 滚动条时纵向滚动残留一根根“幽灵条”。故可见时把 blit 区收缩到其上方，
-            // 该条带内容每帧全量补绘（见下方 hb 条带重绘）。
-            let hbar_h = if self.is_hscrollbar_visible() { SCROLLBAR_H } else { 0.0 };
-            let blit_h = (self.height - hbar_h).max(0.0);
-            let reused = render.blit_scroll(
-                self.x as i32,
-                self.y as i32,
-                inner_w as u32,
-                blit_h as u32,
-                0.0,
-                dy,
-            );
+            let reused = render.blit_scroll(self.x as i32, self.y as i32, inner_w as u32, blit_h as u32, 0.0, dy);
             if reused {
-                // 新露出的条带：dy<0 表示内容上移（底部露出），dy>0 表示内容下移（顶部露出）
-                let band_h = dy.abs().ceil();
-                let band_top = if dy < 0.0 {
-                    self.y + self.height - band_h
-                } else {
-                    self.y
-                };
-
-                // 条带内补绘容器背景（平移不会覆盖该区域，避免残留上一帧背景色）
+                // 物理行 → 逻辑浮点：边界乘回 scale_factor 后仍是整数，裁剪遮罩按 AA 覆盖时
+                // 逐像素全覆盖或全不覆盖，不会留下半覆盖的边界行（条纹根源）。
+                let sf = self.render_scale.get().max(0.01);
+                let to_logical = |v: i32| v as f32 / sf;
                 let bg = if let Some(ref bg) = self.background_color {
                     *bg
                 } else {
                     theme.surface_color
                 };
+
+                // 新露出的条带 = blit 未写入的物理行区间：blit 只改写「源行仍落在区域内」的目标行，
+                // 源行移出区域的行仍是上一帧画面，必须补绘。
+                //   pdy<0 内容上移（底部露出）→ [py+ph+pdy, py+ph)；
+                //   pdy>0 内容下移（顶部露出）→ [py, py+pdy)。
+                // 两端夹紧到 blit 区内：|dy| 接近视口高时位移行数可能超出区域，越界补绘会盖到
+                // 容器外的邻居像素（无祖先裁剪时尤其明显）。
+                let (band_left, band_top, band_w, band_bottom) = match geom {
+                    Some((px, py, pw, ph, p_dy)) => {
+                        let (t, b) = if p_dy < 0 {
+                            (py + ph + p_dy, py + ph)
+                        } else {
+                            (py, py + p_dy)
+                        };
+                        let t = t.max(py);
+                        let b = b.min(py + ph);
+                        (to_logical(px), to_logical(t), to_logical(pw), to_logical(b - t))
+                    }
+                    // 渲染器未提供物理几何：仅在整数 DPI 下走到这里，整数边界本就对齐网格
+                    None => {
+                        let bh = dy.abs().ceil();
+                        let bt = if dy < 0.0 { self.y + self.height - bh } else { self.y };
+                        (self.x, bt, inner_w, bt + bh)
+                    }
+                };
+                let band_h = (band_bottom - band_top).max(0.0);
+
+                // 先设条带裁剪，再补绘容器背景（平移不会覆盖该区域，避免残留上一帧背景色）：
+                // 铺底矩形自身若取整到逻辑整数，其边界行同样会欠覆盖，故外扩 1 逻辑像素后用
+                // 精确裁剪切齐——条带内每个物理像素都被背景覆盖。
+                render.push_clip_f32(band_left, band_top, band_w, band_h);
                 let band_bg = Rectangle::new(
-                    self.x as i32,
-                    band_top as i32,
-                    inner_w as i32,
-                    band_h as i32,
+                    (band_left - 1.0).floor() as i32,
+                    (band_top - 1.0).floor() as i32,
+                    (band_w + 2.0).ceil() as i32,
+                    (band_h + 2.0).ceil() as i32,
                 );
                 render.draw_shape(Shape::Rectangle(ShapeAttr(band_bg,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
 
-                // 只重绘与新露出条带相交的内容子组件
+                // 只重绘与新露出条带相交的内容子组件（cull 区间外扩 1 逻辑像素，避免边界处与
+                // 条带相交却未落入取整区间的子组件被漏绘，多余部分由裁剪切掉）
                 if self.content_template.borrow().is_some() {
-                    render.push_clip(self.x as i32, band_top as i32, inner_w as u32, band_h as u32);
-                    self.render_template_content(render, Some((band_top, band_top + band_h)));
-                    render.pop_clip();
+                    self.render_template_content(render, Some((band_top - 1.0, band_bottom + 1.0)));
                 }
+                render.pop_clip();
 
                 // 横向滚动条带被排除在 blit 之外，其内容像素是上一帧的旧画面（可能还含
                 // 条带自身），必须随本帧滚动全量补绘；滚动条本体随后由 render_decoration 盖回。
                 if hbar_h > 0.0 {
-                    let hb_top = self.y + self.height - hbar_h;
+                    // 该带的物理行区间 = 完整视口 blit 区与内容 blit 区所占行之差
+                    let (hb_top, hb_bottom) = match (geom, geom_full) {
+                        (Some((_, py, _, ph, _)), Some((_, _, _, ph_full, _))) if ph_full > ph => {
+                            (to_logical(py + ph), to_logical(py + ph_full))
+                        }
+                        _ => (self.y + self.height - hbar_h, self.y + self.height),
+                    };
+                    let hb_h = (hb_bottom - hb_top).max(0.0);
+                    render.push_clip_f32(band_left, hb_top, band_w, hb_h);
                     let hb_bg = Rectangle::new(
-                        self.x as i32,
-                        hb_top as i32,
-                        inner_w as i32,
-                        hbar_h as i32,
+                        (band_left - 1.0).floor() as i32,
+                        (hb_top - 1.0).floor() as i32,
+                        (band_w + 2.0).ceil() as i32,
+                        (hb_h + 2.0).ceil() as i32,
                     );
                     render.draw_shape(Shape::Rectangle(ShapeAttr(hb_bg,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
                     if self.content_template.borrow().is_some() {
-                        render.push_clip(self.x as i32, hb_top as i32, inner_w as u32, hbar_h as u32);
-                        self.render_template_content(render, Some((hb_top, self.y + self.height)));
-                        render.pop_clip();
+                        self.render_template_content(render, Some((hb_top - 1.0, hb_bottom + 1.0)));
                     }
+                    render.pop_clip();
                 }
 
                 // 条带平移后需补画容器装饰（边框+滚动条），此处强制重绘

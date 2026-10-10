@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>huiyu-gui · {{CRATE}} · Web(WASM)</title>
+    <style>
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #14141a; overflow: hidden; }
+        /* Web 全屏：canvas 铺满整个视口。winit 会自动创建并 append 一个 canvas 到 body，
+           只要 Rust 侧不设 with_inner_size（否则会写入内联 px 尺寸覆盖下面的 100vw/100vh），
+           这里用 position:fixed + 100vw/100vh 即可让画布填满浏览器窗口。 */
+        canvas { display: block; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+                 /* 触屏交给框架 Touch 事件链路：禁用浏览器默认手势（滚动/缩放），
+                    并阻断触控后补发的兼容鼠标事件，避免一次点击派发两次 click。 */
+                 touch-action: none; }
+    </style>
+</head>
+<body>
+<!--
+    由 huiyu-gui-build 的内嵌 web 宿主页模板生成（每次构建写入 target/web/<crate>/index.html）。
+    占位符 {{CRATE}}（crate 名）/ {{CRATE_UNDER}}（crate 名，- 转 _，即 wasm-pack 产出的 JS 名）。
+
+    可部署布局（服务根 = target/web/<crate>/，wasm-pack --out-dir target/web/<crate>/assets/js）：
+      target/web/<crate>/index.html                        本文件
+      target/web/<crate>/assets/js/{{CRATE_UNDER}}.js + {{CRATE_UNDER}}_bg.wasm   wasm-pack glue + 二进制
+    字体/图片由 include_bytes! 编译进 .wasm，运行时无需外部资源文件。
+
+    构建与运行：
+      1. cargo hygui web             （或 wasm-pack build <crate> --target web --out-dir target/web/<crate>/assets/js）
+      2. npx --yes http-server target/web/<crate> -p 8080 -c-1   （任意静态服务器，根 = target/web/<crate>/）
+      3. 浏览器访问 http://localhost:8080/
+    页面本身无需手写 canvas：winit 以 with_append(true) 自动创建并挂载；
+    #[wasm_bindgen(start)] 在 init() 实例化模块时自动执行 Web 入口（内嵌资源 + spawn_app）。
+-->
+<script type="module">
+    // 诊断：把 Rust panic 原文（wasm-bindgen 经 console.error 输出）与未捕获异常写进 DOM；
+    // 正常信息只进 console，不打断页面布局。
+    function report(text) {
+        const pre = document.createElement('pre');
+        pre.className = 'diag-error';
+        pre.style.cssText = 'color:#f56c6c;margin:0;padding:12px 16px;font:13px monospace;white-space:pre-wrap;background:#1c1c22;';
+        pre.textContent = text;
+        document.body.appendChild(pre);
+    }
+    const origError = console.error.bind(console);
+    console.error = (...args) => { report('console.error: ' + args.map(String).join(' ')); origError(...args); };
+    window.addEventListener('error', (e) => report('window.onerror: ' + (e.message || String(e.error))));
+
+    import init from './assets/js/{{CRATE_UNDER}}.js';
+    try {
+        await init();
+        console.log('huiyu-gui wasm 初始化完成');
+    } catch (err) {
+        report('huiyu-gui wasm 初始化失败: ' + String(err) + '\n' + (err && err.stack || ''));
+    }
+</script>
+</body>
+</html>

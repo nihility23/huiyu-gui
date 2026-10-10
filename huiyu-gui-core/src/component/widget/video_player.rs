@@ -9,16 +9,18 @@
 //! - 裸 H.264(Annex-B，`.h264`/`.264`/`.avc`)：无容器无音轨，按固定帧率播放。
 
 use std::collections::VecDeque;
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::common::time_compat::Instant;
 
 use rust_h264::decoder::{Decoder, Frame};
 use rust_h264::nal::{self, NalUnitType};
 
+use crate::component::widget::audio_host::{AudioDecoder, AudioPlayer};
 use crate::component::widget::mp4_demux::{self, Mp4Sample};
 
 /// 供 UI 读取的一帧
@@ -66,7 +68,7 @@ pub enum VideoCmd {
         auto_play: bool,
         fps: f64,
         /// 音频输出句柄；无音频设备时为 None（此时仅播放画面、按墙钟同步）
-        player: Option<Arc<rodio::Player>>,
+        player: Option<Arc<AudioPlayer>>,
     },
     Play,
     Pause,
@@ -150,7 +152,7 @@ struct Playback {
     seek_offset_secs: f64,
     last_present_secs: f64,
     volume: f32,
-    player: Option<Arc<rodio::Player>>,
+    player: Option<Arc<AudioPlayer>>,
     audio_attached: bool,
     keyframes: Vec<usize>,
     /// 最近一次 Load 的字节，供播放/循环重挂音频
@@ -431,8 +433,7 @@ fn attach_audio(pb: &mut Playback) {
         return;
     }
     let Some(data) = pb.load_data.clone() else { return };
-    let cursor = Cursor::new((*data).clone());
-    match rodio::Decoder::new(cursor) {
+    match AudioDecoder::new((*data).clone()) {
         Ok(dec) => {
             player.append(dec);
             player.play();

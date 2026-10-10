@@ -1,0 +1,28 @@
+# 跨平台链接器配置（团队共享，入库）。
+#
+# aarch64-linux-android：用 rustup 自带 rust-lld 链接（无需把 NDK clang 挂到 PATH）。
+# NDK sysroot / libunwind 的 -L 路径与机器相关，**不在此硬编码**：由 huiyu-gui-build
+# 内嵌的 `build_android.ps1`（assets/，运行时落临时文件执行）自动发现 NDK 后拼出，经
+# CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS 环境变量注入。
+# 直接手敲 cargo build --target aarch64-linux-android 的开发者，可自行把
+# 那两行 -L 补进用户级 ~/.cargo/config.toml（机器专属、不入库）。
+# cargo check 三目标不受影响（check 不执行链接）。
+[target.aarch64-linux-android]
+linker = "rust-lld"
+
+# 五平台统一打包入口（huiyu-gui-build 编排工具，用法见 ReadMe §10.0.1）。
+# 被打包 crate 默认取 workspace 根目录名（= huiyu-gui）；本仓库目标实为子目录 crate
+# huiyu-gui-example，故各快捷别名显式附带该位置参数。通用 `cargo hygui <platform>` 则按
+# 默认目录名（适合外部「目录名即 crate 名」的工程），也可显式传 crate：`cargo hygui android my_app`。
+# 例：cargo hygui-android --debug ／ cargo hygui android huiyu-gui-example
+# 注：本包唯一 bin 名为 cargo-hygui（供 `cargo hygui` 外部子命令在仓内/仓外统一命中）。
+# 故意**不定义** `hygui` 别名：否则会与已安装的 cargo-hygui 外部子命令遮蔽冲突
+#（cargo 会警告、将来变硬错误 rust-lang/cargo#10049）。下面的 hygui-* 快捷别名不冲突，保留。
+[alias]
+hygui-win = "run -p huiyu-gui-build --bin cargo-hygui -- windows huiyu-gui-example"
+hygui-linux = "run -p huiyu-gui-build --bin cargo-hygui -- linux huiyu-gui-example"
+hygui-mac = "run -p huiyu-gui-build --bin cargo-hygui -- mac huiyu-gui-example"
+hygui-web = "run -p huiyu-gui-build --bin cargo-hygui -- web huiyu-gui-example"
+hygui-android = "run -p huiyu-gui-build --bin cargo-hygui -- android huiyu-gui-example"
+hygui-init = "run -p huiyu-gui-build --bin cargo-hygui -- init huiyu-gui-example"
+hygui-all = "run -p huiyu-gui-build --bin cargo-hygui -- all huiyu-gui-example"

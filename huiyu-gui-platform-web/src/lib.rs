@@ -1,0 +1,123 @@
+//! # HuiYu GUI Web 平台 backend
+//!
+//! 从 `huiyu-gui-core` 拆出的**Web(wasm32) 非阻塞事件循环接缝**：
+//! - [`start`]：构建 winit `EventLoop`、UI 消息通道与三个后台任务（UI 消息循环 /
+//!   通知定时器 / Loading 定时器），经 `EventLoopExtWebSys::spawn_app` 把控制权交回
+//!   浏览器事件循环；异步原语由 tokio_with_wasm 直接适配 JS 事件循环（不可 `block_on`）；
+//! - [`executor`]：`tokio_with_wasm` 执行器封装（spawn 经 JS 微任务队列永久存活）；
+//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `WebApp` 转发到 core 的
+//!   `Application` 单例），含启动窗口两段式回投与 `create_window_wasm`。
+//!
+//! 使用方式（应用侧，`wasm-pack build --target web`）：
+//! ```ignore
+//! #[wasm_bindgen(start)]
+//! pub fn main() {
+//!     let app = huiyu_gui_core::app::app::Application::new();
+//!     app.set_start_view("ac/launcher");
+//!     huiyu_gui_platform_web::start();
+//! }
+//! ```
+//!
+//! 注：本成员仅在 wasm32 目标有实际意义。非 wasm 目标下 `lib.rs` 内容整体被
+//! `#[cfg(target_arch = "wasm32")]` 门控为空壳（依赖 winit 的 platform::web 与
+//! tokio_with_wasm，均仅存在于 wasm32），故 workspace 根 host 构建不受影响——
+//! 该 cfg 是本成员唯一的 target cfg。
+
+#[cfg(target_arch = "wasm32")]
+mod executor;
+#[cfg(target_arch = "wasm32")]
+mod handler;
+#[cfg(target_arch = "wasm32")]
+mod web_platform;
+
+#[cfg(target_arch = "wasm32")]
+pub use run_pub::*;
+
+#[cfg(target_arch = "wasm32")]
+mod run_pub {
+    use super::executor::Executor;
+    use super::handler::WebApp;
+    use huiyu_gui_core::app::app::{Application, UserEvent};
+    use huiyu_gui_core::event::UiMessage;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    // 与 core 的 `tokio_with_wasm as tokio` 别名同源：unbounded_channel 产出的
+    // Sender/Receiver 类型才能与 core 的 UiSender/UiReceiver 跨 crate 一致。
+    use tokio_with_wasm as tokio;
+    use winit::event_loop::EventLoop;
+    use winit::platform::web::EventLoopExtWebSys;
+
+    /// 启动 Web 事件循环（**非阻塞**：立即返回，控制权交回浏览器事件循环）。
+    ///
+    /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
+    /// 自 core 的 `Application::exec()` wasm32 分支迁入，逻辑不变。tokio_with_wasm
+    /// 自带 JS 事件循环适配（无自有 Runtime/LocalSet）：`spawn` 出的任务经
+    /// `wasm_bindgen_futures::spawn_local` 在微任务队列上永久存活，定时器由 JS 唤醒。
+    pub fn start() {
+        // panic 原文输出到浏览器 console（自 example web.rs 入口移入此处统一装配）。
+        console_error_panic_hook::set_once();
+
+        let event_loop = EventLoop::<UserEvent>::with_user_event()
+            .build()
+            .expect("wasm: EventLoop 构建失败");
+        let proxy = Arc::new(event_loop.create_proxy());
+
+        let app = Application::get_instance();
+        app.event_loop_proxy = Some(proxy.clone());
+
+        let (ui_sender, mut ui_receiver) = tokio::sync::mpsc::unbounded_channel::<UiMessage>();
+        app.ui_sender = Some(ui_sender.clone());
+
+        // 注入 Web 平台能力（剪贴板 navigator.clipboard / 文件选择 FSA+input 回退）；
+        // 需在 ui_sender 就绪后，异步回投（PasteResult/FilePicked）经它回到主循环。
+        super::web_platform::install();
+
+        let windows = app.windows.clone();
+        let notification_timer_active = app.notification_timer_active.clone();
+        // app 为 &'static 引用，drop 实为 no-op（与桌面成员同源写法），改显式 let _ 消警。
+        let _ = app;
+
+        let executor = Executor::new();
+
+        executor.spawn(async move {
+            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+            loop {
+                let msg = match pending.pop_front() {
+                    Some(m) => m,
+                    None => match ui_receiver.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    },
+                };
+                // 鼠标移动/滚轮事件合并：与桌面成员逐行一致（详见 core coalesce_mouse_events）。
+                let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                Application::handle_ui_message(&windows, msg).await;
+            }
+        });
+
+        // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
+        let notification_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
+            loop {
+                interval.tick().await;
+                if notification_timer_active.load(Ordering::Relaxed) {
+                    let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+                }
+            }
+        });
+
+        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
+        let loading_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
+            loop {
+                interval.tick().await;
+                let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+            }
+        });
+
+        // Web：spawn_app 非阻塞地把事件循环交给浏览器（立即返回）。
+        event_loop.spawn_app(WebApp { executor });
+    }
+}

@@ -6,8 +6,108 @@
 pub use huiyu_gui_common;
 /// 通用基础库，提供值类型、错误处理、工具函数等公共基础设施
 pub use huiyu_gui_core;
+/// core 的稳定别名（`app_main!` 宏体以 `$crate::core::…` 全路径引用，应用侧也可用
+/// `huiyu_gui::core::…` 代替直接依赖 huiyu-gui-core）。
+pub use huiyu_gui_core as core;
 /// GUI 核心库
 pub use huiyu_gui_graphics;
 pub use huiyu_gui_macros;
 pub use huiyu_gui_render_tiny_skia;
 pub use huiyu_gui_ui;
+
+// 平台 backend 成员（事件循环接缝）按对应 feature 转接：应用侧经门面即可拿到
+// `run()`/`start()` 入口。各成员内部已按 target 短路，非匹配目标下为空壳。
+#[cfg(any(feature = "windows", feature = "linux", feature = "mac"))]
+pub use huiyu_gui_platform_desktop as platform_desktop;
+#[cfg(feature = "android")]
+pub use huiyu_gui_platform_android as platform_android;
+#[cfg(feature = "web")]
+pub use huiyu_gui_platform_web as platform_web;
+
+/// 三端统一入口宏：一次调用生成桌面 / Web(WASM) / Android 全部启动接线。
+///
+/// 把原先每个平台入口重复的样板收敛为一条流水线：编译期内嵌资源注入（仅 Web/Android）
+/// → `Application::new()` → 用户 `configure` → `set_start_view(start_view)` →
+/// 对应平台 backend 成员的 `run()` / `start()`（事件循环接缝，见各 platform 成员）。
+///
+/// **调用位置：应用 crate 的 `src/lib.rs` crate 根**（`[lib] crate-type = ["cdylib", "rlib"]`：
+/// cdylib 承载 wasm / Android 入口，桌面 bin 调用生成的 [`desktop_main`]）：
+///
+/// ```ignore
+/// // src/lib.rs
+/// huiyu_gui::app_main! {
+///     start_view = "ac/launcher",                       // 启动页（必填，原 set_start_view 的参数）
+///     configure = crate::configure,                     // 可选：fn(&mut Application)，主题/自定义装配
+///     assets = crate::assets::install_embedded_assets,  // 可选：fn()，仅 Web/Android 入口调用
+///     desktop_setup = crate::init_logging,              // 可选：fn()，仅桌面入口前置（日志初始化等）
+/// }
+///
+/// // src/main.rs（桌面 bin 壳——crate 级属性 windows_subsystem 无法进宏，保留两行）
+/// #![cfg_attr(windows, windows_subsystem = "windows")]
+/// fn main() { my_app::desktop_main(); }
+/// ```
+///
+/// 生成规则（按 target cfg 互斥编译，未命中目标下零开销）：
+/// - [`desktop_main`]：非 wasm32 / android / ios 的原生桌面，阻塞运行 `platform_desktop::run()`；
+/// - `__huiyu_web_entry::__huiyu_start`：带 `#[wasm_bindgen(start)]`，模块实例化自动执行，
+///   `platform_web::start()` 非阻塞立即返回（JS 事件循环接管）；
+/// - `android_main(AndroidApp)`：android-activity native-activity 导出符号，
+///   `platform_android::run(app)` 阻塞运行。
+///
+/// 使用约束（Rust 机制硬性要求，无法由门面代受）：
+/// 1. 属性宏/导出符号引用 extern crate 名，故 **wasm32 目标需直接依赖 `wasm-bindgen`、
+///    android 目标需直接依赖 `android-activity`**（与各自 cdylib 入口天然伴生，非新增负担）；
+/// 2. 参数顺序固定，除 `start_view` 外均可省略；`configure`/`assets`/`desktop_setup`
+///    必须写 `crate::` 全路径（web/android 入口展开在嵌套 mod 内，裸名不可见）；
+/// 3. `assets`/`desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如
+///    `tracing_subscriber` 仅桌面存在）。
+#[macro_export]
+macro_rules! app_main {
+    (
+        start_view = $start_view:expr,
+        $( configure = $configure:path, )?
+        $( assets = $assets:path, )?
+        $( desktop_setup = $desktop_setup:path, )?
+    ) => {
+        /// 桌面入口装配（由 `app_main!` 生成）：日志前置 → 装配应用 → 启动页 → 阻塞事件循环。
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        pub fn desktop_main() {
+            $($desktop_setup();)?
+            let application = $crate::core::app::app::Application::new();
+            $($configure(&mut *application);)?
+            application.set_start_view($start_view);
+            // 事件循环接缝在平台 backend 成员（原 core Application::run）。
+            $crate::platform_desktop::run();
+        }
+
+        /// Web(WASM) 入口（由 `app_main!` 生成）：页面实例化 wasm 模块时自动执行。
+        /// `start()` 同步非阻塞：后台任务经 spawn_local 在 JS 微任务队列永久存活。
+        #[cfg(target_arch = "wasm32")]
+        #[doc(hidden)]
+        pub mod __huiyu_web_entry {
+            #[::wasm_bindgen::prelude::wasm_bindgen(start)]
+            pub fn __huiyu_start() {
+                $($assets();)?
+                let application = $crate::core::app::app::Application::new();
+                $($configure(&mut *application);)?
+                application.set_start_view($start_view);
+                $crate::platform_web::start();
+            }
+        }
+
+        /// Android 入口（由 `app_main!` 生成）：native-activity 模式下系统加载 `.so` 后
+        /// 查找并调用导出符号 `android_main`；`AndroidApp` 交给平台成员构建事件循环。
+        #[cfg(target_os = "android")]
+        #[doc(hidden)]
+        pub mod __huiyu_android_entry {
+            #[unsafe(no_mangle)]
+            pub fn android_main(app: ::android_activity::AndroidApp) {
+                $($assets();)?
+                let application = $crate::core::app::app::Application::new();
+                $($configure(&mut *application);)?
+                application.set_start_view($start_view);
+                $crate::platform_android::run(app);
+            }
+        }
+    };
+}

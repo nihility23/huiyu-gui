@@ -1412,30 +1412,10 @@ impl Tree {
 
     // ========== 节点图标（数据字段 icon 驱动，取图片文件） ==========
 
-    /// 从路径加载图片为 RGBA 像素（与 Image/Carousel 同策略：先按工作目录相对路径打开，
-    /// 失败再相对可执行文件目录重试）。返回 (像素数据, 宽, 高)。
+    /// 从路径加载图片为 RGBA 像素（统一经 AssetProvider + image 解码）。返回 (像素数据, 宽, 高)。
     fn load_icon_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
-        let opened = image::open(path).or_else(|_| {
-            let abs = std::path::Path::new(path);
-            if abs.is_absolute() {
-                return Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound)));
-            }
-            match std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join(path))) {
-                Some(p) => image::open(p),
-                None => Err(image::ImageError::IoError(std::io::Error::from(std::io::ErrorKind::NotFound))),
-            }
-        });
-        match opened {
-            Ok(img) => {
-                let rgba = img.to_rgba8();
-                let (w, h) = (rgba.width(), rgba.height());
-                Some((Arc::new(rgba.into_raw()), w, h))
-            }
-            Err(e) => {
-                tracing::warn!("Tree: 图标 '{}' 加载失败: {}", path, e);
-                None
-            }
-        }
+        let d = crate::common::asset_image::load_rgba(path)?;
+        Some((d.data, d.width, d.height))
     }
 
     /// 读取缓存的节点图标；未命中则加载并写入缓存（含失败负缓存，避免每帧重试磁盘）。

@@ -127,8 +127,8 @@ impl Calendar {
     /// 获取今天的日期
     fn today() -> (i32, u32, u32) {
         // 使用简单方式获取当前日期
-        let now = std::time::SystemTime::now();
-        let duration = now.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now = crate::common::time_compat::SystemTime::now();
+        let duration = now.duration_since(crate::common::time_compat::UNIX_EPOCH).unwrap_or_default();
         let secs = duration.as_secs();
         // 简单计算：从1970-01-01开始
         let days = secs / 86400;
