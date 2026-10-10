@@ -1,10 +1,8 @@
 //! 窗口实现模块
 //! 定义了窗口属性和窗口结构体，提供窗口的创建、渲染和交互功能
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use crate::common::time_compat::Instant;
-use softbuffer::Surface;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::ui::{WidgetFactory, ViewId};
@@ -12,6 +10,87 @@ use huiyu_gui_ui::tree::locate::WindowConfig;
 
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
+
+/// 呈现表面抽象：把「CPU pixmap → 屏幕」的提交从 core 的软缓冲实现中解耦。
+///
+/// 桌面 / Android / Web 沿用 [`SoftbufferSurface`]（softbuffer 直接写窗口后备缓冲）；
+/// iOS 无 softbuffer 后端，由 platform-ios 提供基于 Metal `CAMetalLayer` 的实现，
+/// 每帧把渲染好的 `&[u32]` 上传到 drawable 纹理再 present。core 的 [`Window`] 只依赖
+/// 本 trait，呈现层与平台解耦。
+pub trait PresentSurface: Send {
+    /// 调整呈现表面到新的物理尺寸（`width`/`height` 均为 > 0 的物理像素）。
+    fn resize(&mut self, width: u32, height: u32);
+    /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
+    /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
+    fn present(&mut self, render: &mut dyn Render);
+}
+
+/// softbuffer 呈现表面（桌面 / Android / Web）。iOS 目标下不编译（无 softbuffer 后端）。
+#[cfg(not(target_os = "ios"))]
+pub struct SoftbufferSurface {
+    surface: softbuffer::Surface<WindowItem, WindowItem>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl SoftbufferSurface {
+    /// 由 winit 窗口构建（内部创建并即时丢弃 `softbuffer::Context`，与旧内联建法一致）。
+    /// 错误类型擦除为 `String`（softbuffer 的 `InitError` 为私有泛型，不便外露）；调用方 unwrap 即可。
+    pub fn new(window: WindowItem) -> Result<Self, String> {
+        let ctx = softbuffer::Context::new(window.clone()).map_err(|e| format!("{e:?}"))?;
+        let surface = softbuffer::Surface::new(&ctx, window).map_err(|e| format!("{e:?}"))?;
+        Ok(Self { surface })
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl PresentSurface for SoftbufferSurface {
+    fn resize(&mut self, width: u32, height: u32) {
+        use std::num::NonZeroU32;
+        if let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) {
+            let _ = self.surface.resize(w, h);
+        }
+    }
+
+    fn present(&mut self, render: &mut dyn Render) {
+        use std::num::NonZeroU32;
+        let mut buffer = self.surface.buffer_mut().unwrap();
+        // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，
+        // 告知渲染层本帧整幅拷贝并全量提交。
+        if buffer.age() != 1 {
+            render.force_full_damage();
+        }
+        render.render_to_buffer(buffer.as_mut());
+        let bw = buffer.width().get();
+        let bh = buffer.height().get();
+        match render.take_present_damage() {
+            // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
+            Some(rects) => {
+                let srs: Vec<softbuffer::Rect> = rects
+                    .iter()
+                    .filter_map(|r| {
+                        let x = r.x.min(bw);
+                        let y = r.y.min(bh);
+                        let w = r.width.min(bw - x);
+                        let h = r.height.min(bh - y);
+                        Some(softbuffer::Rect {
+                            x,
+                            y,
+                            width: NonZeroU32::new(w)?,
+                            height: NonZeroU32::new(h)?,
+                        })
+                    })
+                    .collect();
+                if !srs.is_empty() {
+                    buffer.present_with_damage(&srs).unwrap();
+                }
+            }
+            // 全量提交（整幅变化 / 脏区过多 / 画面不可复用）。
+            None => {
+                buffer.present().unwrap();
+            }
+        }
+    }
+}
 
 /// 窗口属性结构体
 /// 定义了窗口的各种配置属性
@@ -121,8 +200,8 @@ impl WindowAttr{
 pub struct Window{
     /// winit 窗口实例
     pub winit_window: WindowItem,
-    /// 软件渲染缓冲区
-    pub surface: Surface<WindowItem,WindowItem>,
+    /// 呈现表面（软缓冲 / Metal 等平台实现，见 [`PresentSurface`]）
+    pub surface: Box<dyn PresentSurface>,
     /// 渲染器实例
     pub render: Box<dyn Render>,
     /// 窗口属性配置
@@ -144,6 +223,13 @@ pub struct Window{
     /// （含屏幕外部分），只需把它整幅重新提交给 OS 补齐因移动新暴露的屏幕区域，
     /// 无需走昂贵的 draw()（clear + 整树重建）。由 RedrawRequested 消费后清零。
     pub needs_full_present: bool,
+    /// 待处理的 resize 请求（逻辑宽、逻辑高、scale_factor）。
+    ///
+    /// 桌面平台 resize 去抖用：`WindowEvent::Resized` 只把**最新尺寸**写入此槽并请求重绘，
+    /// 真正的整树重排 + draw 延后到 `RedrawRequested` 消费本槽时做一次——最大化/拖拽动画期间
+    /// 连续多次 Resized 因此被合并，避免每帧全树重建 + 反复清空重烘焙画布（治性能成因1）。
+    /// 非桌面平台不读写此槽（保持直接处理 Resized 的既有行为）。
+    pub pending_resize: Option<(f32, f32, f32)>,
 }
 
 impl Window {
@@ -215,65 +301,29 @@ impl Window {
     /// 呈现渲染缓冲区到屏幕
     pub fn present(&mut self){
         let start_time = Instant::now();
-        let mut buffer = self.surface.buffer_mut().unwrap();
-        // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，
-        // 告知渲染器本帧整幅拷贝并全量提交。
-        if buffer.age() != 1 {
-            self.render.force_full_damage();
-        }
-        self.render.render_to_buffer(buffer.as_mut());
-        let bw = buffer.width().get();
-        let bh = buffer.height().get();
-        match self.render.take_present_damage() {
-            // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
-            Some(rects) => {
-                let srs: Vec<softbuffer::Rect> = rects
-                    .iter()
-                    .filter_map(|r| {
-                        let x = r.x.min(bw);
-                        let y = r.y.min(bh);
-                        let w = r.width.min(bw - x);
-                        let h = r.height.min(bh - y);
-                        Some(softbuffer::Rect {
-                            x,
-                            y,
-                            width: NonZeroU32::new(w)?,
-                            height: NonZeroU32::new(h)?,
-                        })
-                    })
-                    .collect();
-                if srs.is_empty() {
-                    // 本帧无变化（渲染层已标记 Some(空)）或脏区全部越界：无需提交，
-                    // 屏幕保持上一帧内容。跳过 present 避免对不变画面做全屏 BitBlt。
-                } else {
-                    buffer.present_with_damage(&srs).unwrap();
-                }
-            }
-            // 全量提交（整幅变化 / 脏区过多 / 画面不可复用）。
-            None => buffer.present().unwrap(),
-        }
+        // 提交逻辑（取回缓冲、脏矩形局部/全量提交）内聚于具体呈现表面实现，
+        // 使 core 与 softbuffer/Metal 解耦（见 [`PresentSurface`]）。
+        self.surface.present(self.render.as_mut());
         let end_time = start_time.elapsed();
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
     }
-
+    
     pub fn resize_surface(&mut self){
         let physical_size = self.winit_window.inner_size();
         let (mut width, mut height) = (physical_size.width, physical_size.height);
         if width == 0 || height == 0 {
             // wasm 首帧前 / 桌面极端时序下 inner_size 可能为 0×0：沿用上一次有效尺寸，
-            // 而非解包 0 导致 NonZeroU32 panic；尺寸恢复后由后续 resize 纠正。
+            // 而非解包 0 导致 panic；尺寸恢复后由后续 resize 纠正。
             (width, height) = self.last_physical_size;
         } else {
             self.last_physical_size = (width, height);
         }
-        let (Some(w), Some(h)) = (NonZeroU32::new(width), NonZeroU32::new(height)) else {
+        if width == 0 || height == 0 {
             tracing::warn!("resize_surface: 无有效尺寸，跳过本次 resize");
             return;
-        };
-
-        self.surface
-            .resize(w, h)
-            .unwrap();
+        }
+    
+        self.surface.resize(width, height);
         self.render.resize(width, height);
         self.render.set_scale_factor(self.scale_factor);
         self.render.clear();

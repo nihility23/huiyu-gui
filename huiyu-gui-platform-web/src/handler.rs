@@ -27,7 +27,6 @@ use huiyu_gui_core::ui::WidgetFactory;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
-use softbuffer::Surface;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -148,7 +147,7 @@ impl WebApp {
         let win = event_loop.create_window(window_attrs).expect("wasm: create_window failed");
         let arc_win = Arc::new(win);
         arc_win.set_ime_allowed(true);
-        let ctx = softbuffer::Context::new(arc_win.clone()).expect("wasm: softbuffer Context 创建失败");
+        let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).expect("wasm: SoftbufferSurface 创建失败");
 
         let window_attr = WindowAttr::from_window_config(&window_def.config);
         let scale_factor = arc_win.scale_factor() as f32;
@@ -164,7 +163,7 @@ impl WebApp {
 
         let win = Window {
             winit_window: arc_win.clone(),
-            surface: Surface::new(&ctx, arc_win.clone()).expect("wasm: softbuffer Surface 创建失败"),
+            surface: Box::new(surface),
             window_attr,
             scale_factor,
             last_physical_size: (physical_width, physical_height),
@@ -176,6 +175,7 @@ impl WebApp {
             view_id: Some(view_id),
             needs_full_redraw: true,
             needs_full_present: false,
+            pending_resize: None,
         };
 
         let window_id: u64 = arc_win.id().into();

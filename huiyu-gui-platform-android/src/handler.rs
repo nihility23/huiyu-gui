@@ -22,7 +22,6 @@ use huiyu_gui_core::ui::WidgetFactory;
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use softbuffer::Surface;
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -217,7 +216,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+            let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
             
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
@@ -228,7 +227,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
 
             let win = Window {
                 winit_window: arc_win.clone(),
-                surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                surface: Box::new(surface),
                 window_attr,
                 scale_factor,
                 last_physical_size: (physical_width, physical_height),
@@ -240,6 +239,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
+                pending_resize: None,
             };
             
             let window_id: u64 = arc_win.id().into();
@@ -400,8 +400,13 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                 // 报 age()==1，增量 present 只做局部上传 → 恢复后大面积黑屏（仅少数脏组件被重绘）。
                 // 恢复显示必然伴随重新获得焦点（WM_SETFOCUS），故在获得焦点时强制一次全量 draw()，
                 // 与 Occluded(false) 同源，补齐 Windows 缺失的通知。焦点变化为用户级低频动作，全量重绘开销可接受。
+                // 另：维护焦点窗口原子 id（获焦写自身 id、失焦写 0），供 Application::get_current_window_id 零锁读取。
+                let wid: u64 = window_id.into();
+                app.focused_window.store(
+                    if focused { wid } else { 0 },
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 if focused {
-                    let wid: u64 = window_id.into();
                     let windows = app.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {
                         let mut win = window.lock().unwrap();
@@ -822,7 +827,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+                    let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
                     
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
@@ -833,7 +838,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                     
                     let win = Window {
                         winit_window: arc_win.clone(),
-                        surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                        surface: Box::new(surface),
                         window_attr,
                         scale_factor,
                         last_physical_size: (physical_width, physical_height),
@@ -845,6 +850,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                         needs_full_present: false,
+                        pending_resize: None,
                     };
                     
                     let window_id: u64 = arc_win.id().into();

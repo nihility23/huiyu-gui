@@ -31,6 +31,7 @@ huiyu-gui-ui = { workspace = true }
 huiyu-gui-platform-desktop = { workspace = true, optional = true }
 huiyu-gui-platform-android = { workspace = true, optional = true }
 huiyu-gui-platform-web = { workspace = true, optional = true }
+huiyu-gui-platform-ios = { workspace = true, optional = true }
 
 [features]
 # 对外仅暴露六个平台开关（不再透出 sys-* 细粒度能力 feature）。
@@ -63,4 +64,4 @@ mac = [
 # 受限平台：无系统对话框/剪贴板/音频后端与文件监听，仅保留软渲底座 + 对应 backend 成员。
 web = ["dep:huiyu-gui-platform-web"]
 android = ["dep:huiyu-gui-platform-android"]
-ios = []
+ios = ["dep:huiyu-gui-platform-ios"]

@@ -1,0 +1,115 @@
+//! # HuiYu GUI iOS 平台 backend
+//!
+//! 从 `huiyu-gui-core` 拆出的 **iOS 事件循环接缝**，结构与 android/desktop 成员一致：
+//! - [`run`]：构建 winit `EventLoop`、UI 消息通道与后台任务，阻塞运行 `ApplicationHandler`；
+//! - `executor`：原生多线程 tokio Runtime 封装（与桌面/android 成员逐行一致）；
+//! - `handler`：`impl ApplicationHandler<UserEvent>`（本地壳 `IosApp` 转发到 core 单例）；
+//! - `metal_surface`：core [`PresentSurface`](huiyu_gui_core::window::window::PresentSurface)
+//!   的 Metal 实现（softbuffer 无 iOS 后端）；
+//! - `ios_platform`：UIPasteboard 剪贴板 / UIDocumentPicker 文件选择；
+//! - `logging`：tracing → os_log/NSLog 桥。
+//!
+//! ⚠ 与 `huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` 的 handler.rs/executor.rs
+//!   保持同步，差异仅限：事件循环构建、建窗（iOS 全屏、无 OS 屏幕面丢失修复所需分支）、
+//!   以及呈现表面（此处 Metal 而非 softbuffer）。
+//!
+//! 注：本成员仅在 `target_os = "ios"` 下有实际内容；其余目标 lib.rs 整体被 cfg 门控为
+//! 空壳（objc2 全家桶依赖仅存在于 ios 目标），故 workspace 根 host 构建不受影响。
+
+#[cfg(target_os = "ios")]
+mod executor;
+#[cfg(target_os = "ios")]
+mod handler;
+#[cfg(target_os = "ios")]
+mod metal_surface;
+#[cfg(target_os = "ios")]
+mod ios_platform;
+#[cfg(target_os = "ios")]
+mod logging;
+
+#[cfg(target_os = "ios")]
+pub use run_pub::*;
+
+#[cfg(target_os = "ios")]
+mod run_pub {
+    use super::executor::Executor;
+    use super::handler::IosApp;
+    use huiyu_gui_core::app::app::{Application, UserEvent};
+    use huiyu_gui_core::event::UiMessage;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use tokio::sync::mpsc;
+    use winit::event_loop::{ControlFlow, EventLoop};
+
+    /// 启动 iOS 事件循环（阻塞调用）。由 `app_main!` 生成的 iOS 入口
+    /// （`UIApplicationMain` 的 delegate 回调）调用。
+    ///
+    /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
+    pub fn run() {
+        // 日志桥：os_log/NSLog（iOS 无控制台，不装订阅者则诊断日志全丢）。
+        super::logging::init();
+
+        let event_loop = EventLoop::<UserEvent>::with_user_event()
+            .build()
+            .expect("ios: EventLoop 构建失败");
+        let proxy = Arc::new(event_loop.create_proxy());
+
+        let application = Application::get_instance();
+        application.event_loop_proxy = Some(proxy.clone());
+
+        let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
+        application.ui_sender = Some(ui_sender.clone());
+
+        // 注入 iOS 平台能力（UIPasteboard 剪贴板 / UIDocumentPicker 文件选择）；
+        // 需在 ui_sender 就绪后，异步回投（PasteResult/FilePicked）经它回到主循环。
+        super::ios_platform::install();
+
+        let windows = application.windows.clone();
+        let notification_timer_active = application.notification_timer_active.clone();
+        let _ = application;
+
+        let executor = Executor::new();
+
+        executor.spawn(async move {
+            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+            loop {
+                let msg = match pending.pop_front() {
+                    Some(m) => m,
+                    None => match ui_receiver.recv().await {
+                        Some(m) => m,
+                        None => break,
+                    },
+                };
+                let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                Application::handle_ui_message(&windows, msg).await;
+            }
+        });
+
+        // 通知更新定时器（100ms）
+        let notification_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
+            loop {
+                interval.tick().await;
+                if notification_timer_active.load(Ordering::Relaxed) {
+                    let _ = notification_timer_sender.send(UiMessage::NotificationTick);
+                }
+            }
+        });
+
+        // Loading 动画定时器（33ms ≈ 30fps）
+        let loading_timer_sender = ui_sender.clone();
+        executor.spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
+            loop {
+                interval.tick().await;
+                let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+            }
+        });
+
+        event_loop.set_control_flow(ControlFlow::Wait);
+        // 原生（桌面/Android/iOS）：阻塞式 run_app，回调内可 block_on。
+        let mut ios = IosApp { executor };
+        event_loop.run_app(&mut ios).unwrap();
+    }
+}

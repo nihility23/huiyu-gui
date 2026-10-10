@@ -23,12 +23,19 @@ pub use huiyu_gui_platform_desktop as platform_desktop;
 pub use huiyu_gui_platform_android as platform_android;
 #[cfg(feature = "web")]
 pub use huiyu_gui_platform_web as platform_web;
+#[cfg(feature = "ios")]
+pub use huiyu_gui_platform_ios as platform_ios;
 
 /// 三端统一入口宏：一次调用生成桌面 / Web(WASM) / Android 全部启动接线。
 ///
-/// 把原先每个平台入口重复的样板收敛为一条流水线：编译期内嵌资源注入（仅 Web/Android）
+/// 把原先每个平台入口重复的样板收敛为一条流水线：编译期内嵌资源注入（仅 Web/Android，自动）
 /// → `Application::new()` → 用户 `configure` → `set_start_view(start_view)` →
 /// 对应平台 backend 成员的 `run()` / `start()`（事件循环接缝，见各 platform 成员）。
+///
+/// **资源内嵌无需在应用侧声明**：字体/图片等二进制资源由打包时 `build.rs`（huiyu-gui-build 托管
+/// 生成）扫描 `assets/` 自动生成为 `$OUT_DIR/hygui_assets.rs` 并置 `cfg(hygui_embedded_assets)`；
+/// 本宏据此在 Web/Android 入口自动调用安装函数。应用侧不再手写 `assets.rs`，宏也不再收 `assets` 参数。
+/// 桌面不置该 cfg，走运行期 `FsAssetProvider`（文件系统），零内嵌开销。
 ///
 /// **调用位置：应用 crate 的 `src/lib.rs` crate 根**（`[lib] crate-type = ["cdylib", "rlib"]`：
 /// cdylib 承载 wasm / Android 入口，桌面 bin 调用生成的 [`desktop_main`]）：
@@ -38,7 +45,6 @@ pub use huiyu_gui_platform_web as platform_web;
 /// huiyu_gui::app_main! {
 ///     start_view = "ac/launcher",                       // 启动页（必填，原 set_start_view 的参数）
 ///     configure = crate::configure,                     // 可选：fn(&mut Application)，主题/自定义装配
-///     assets = crate::assets::install_embedded_assets,  // 可选：fn()，仅 Web/Android 入口调用
 ///     desktop_setup = crate::init_logging,              // 可选：fn()，仅桌面入口前置（日志初始化等）
 /// }
 ///
@@ -57,18 +63,23 @@ pub use huiyu_gui_platform_web as platform_web;
 /// 使用约束（Rust 机制硬性要求，无法由门面代受）：
 /// 1. 属性宏/导出符号引用 extern crate 名，故 **wasm32 目标需直接依赖 `wasm-bindgen`、
 ///    android 目标需直接依赖 `android-activity`**（与各自 cdylib 入口天然伴生，非新增负担）；
-/// 2. 参数顺序固定，除 `start_view` 外均可省略；`configure`/`assets`/`desktop_setup`
+/// 2. 参数顺序固定，除 `start_view` 外均可省略；`configure`/`desktop_setup`
 ///    必须写 `crate::` 全路径（web/android 入口展开在嵌套 mod 内，裸名不可见）；
-/// 3. `assets`/`desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如
-///    `tracing_subscriber` 仅桌面存在）。
+/// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；
+/// 4. 资源内嵌依赖 crate 存在 `build.rs`（由 `cargo hygui` 打包或 `init` 托管生成）；缺失时
+///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）。
 #[macro_export]
 macro_rules! app_main {
     (
         start_view = $start_view:expr,
         $( configure = $configure:path, )?
-        $( assets = $assets:path, )?
         $( desktop_setup = $desktop_setup:path, )?
     ) => {
+        // 编译期内嵌资源安装函数：由 build.rs 在 Web/Android 目标生成并置 cfg；桌面 cfg 不命中，
+        // include! 被 cfg 剥离、env!("OUT_DIR") 不参与展开，故无 build.rs 也不报错。
+        #[cfg(hygui_embedded_assets)]
+        include!(concat!(env!("OUT_DIR"), "/hygui_assets.rs"));
+
         /// 桌面入口装配（由 `app_main!` 生成）：日志前置 → 装配应用 → 启动页 → 阻塞事件循环。
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         pub fn desktop_main() {
@@ -87,7 +98,9 @@ macro_rules! app_main {
         pub mod __huiyu_web_entry {
             #[::wasm_bindgen::prelude::wasm_bindgen(start)]
             pub fn __huiyu_start() {
-                $($assets();)?
+                // 编译期内嵌资源注入（build.rs 生成表时才有；否则桌面式回退不生效）。
+                #[cfg(hygui_embedded_assets)]
+                crate::__hygui_install_embedded_assets();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
@@ -102,11 +115,32 @@ macro_rules! app_main {
         pub mod __huiyu_android_entry {
             #[unsafe(no_mangle)]
             pub fn android_main(app: ::android_activity::AndroidApp) {
-                $($assets();)?
+                // 编译期内嵌资源注入（build.rs 生成表时才有）。
+                #[cfg(hygui_embedded_assets)]
+                crate::__hygui_install_embedded_assets();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
                 $crate::platform_android::run(app);
+            }
+        }
+
+        /// iOS 入口（由 `app_main!` 生成）：iOS 无 `main`，生命周期由 Xcode 壳工程的
+        /// Objective-C `AppDelegate` 驱动。壳在 `application:didFinishLaunchingWithOptions:`
+        /// 内调用本导出符号（`extern "C"`），装配应用并阻塞运行 winit 事件循环。
+        /// 符号名固定为 `huiyu_ios_main`（由 huiyu-gui-build 生成的 iOS 壳工程按此声明 `extern`）。
+        #[cfg(target_os = "ios")]
+        #[doc(hidden)]
+        pub mod __huiyu_ios_entry {
+            #[unsafe(no_mangle)]
+            pub extern "C" fn huiyu_ios_main() {
+                // 编译期内嵌资源注入（build.rs 生成表时才有）。
+                #[cfg(hygui_embedded_assets)]
+                crate::__hygui_install_embedded_assets();
+                let application = $crate::core::app::app::Application::new();
+                $($configure(&mut *application);)?
+                application.set_start_view($start_view);
+                $crate::platform_ios::run();
             }
         }
     };

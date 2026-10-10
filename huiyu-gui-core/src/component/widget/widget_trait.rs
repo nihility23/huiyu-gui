@@ -5770,7 +5770,19 @@ impl WidgetRegistry {
                     count += 1;
                 }
             }
+            // 标脏宿主 ScrollView：使 registry 增量渲染进入该 ScrollView.render。
             self.mark_dirty(scroll_id);
+            // 仅 mark_dirty 不足以击穿 ScrollView.render 的「无变化早退」：偏移未变、dirty_children
+            // 空、画面可复用、未置 needs_full_redraw 时，ScrollView.render 只复绘边框/滚动条（装饰）
+            // 而**跳过内容重绘** → 刚烘焙进内层 Canvas 的新图元被漏画（增量/复用路径成因）。
+            // 故把该 Canvas 登记为宿主 ScrollView 的脏子组件，令其走「局部重绘」分支真正重画该画布。
+            if let Some(sp) = self.widgets.get(&scroll_id) {
+                if let Ok(sw) = sp.lock() {
+                    if let Some(scroll) = sw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.mark_child_dirty(&canvas_ptr);
+                    }
+                }
+            }
         }
         count
     }
@@ -5850,10 +5862,19 @@ impl WidgetRegistry {
             if let Ok(mut w) = canvas_ptr.lock() {
                 if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
                     f(canvas);
-                    self.mark_dirty(scroll_id);
-                    return true;
                 }
             }
+            // 标脏宿主 ScrollView + 登记该 Canvas 为脏子组件（击穿 ScrollView 无变化早退，
+            // 详见 with_all_inner_canvases_mut 同名注释）；canvas 锁已释放后再取 ScrollView 锁。
+            self.mark_dirty(scroll_id);
+            if let Some(sp) = self.widgets.get(&scroll_id) {
+                if let Ok(sw) = sp.lock() {
+                    if let Some(scroll) = sw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.mark_child_dirty(&canvas_ptr);
+                    }
+                }
+            }
+            return true;
         }
         false
     }
