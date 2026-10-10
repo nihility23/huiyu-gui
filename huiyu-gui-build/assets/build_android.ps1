@@ -17,9 +17,12 @@
 #
 # Prereqs: rustup target aarch64-linux-android installed. A pinned Gradle wrapper is injected into the
 #   shell project by huiyu-gui-build, so a machine-installed gradle is NOT required (gradlew.bat / ./gradlew
-#   downloads the pinned distribution on first run). JDK is AUTO-DISCOVERED (JAVA_HOME / PATH win if already
-#   set; else found next to the android SDK dir -- from local.properties or ANDROID_HOME/ANDROID_SDK_ROOT --,
-#   then Android Studio JBR).
+#   downloads the pinned distribution on first run).
+#   JDK and NDK are AUTO-DISCOVERED and version-checked: gradle + AGP 8.x need JDK 17+, so a JAVA_HOME
+#   pointing at an older JDK is overridden by the first discovered JDK >= 17 (search order: HYGUI_JAVA_HOME
+#   override, JAVA_HOME, <sdk-sibling>\jdk\*, IDE runtimes -- Android Studio / JetBrains jbr -- vendor JDK
+#   install dirs, then any PATH entry shaped like <JAVA_HOME>\bin). This runs whether the NDK came from
+#   ANDROID_NDK_HOME/-NdkHome or was resolved under the SDK, so no manual JAVA_HOME is ever required.
 #   The discovered NDK version is handed to gradle as -PndkVersion so scaffolded shell projects get AGP strip
 #   without hardcoding a version (template reads project.ndkVersion when the property is present).
 # NOTE: keep this file ASCII-only. Windows PowerShell 5.1 reads BOM-less files as ANSI (GBK on zh-CN
@@ -43,24 +46,26 @@ $soName = "lib$($Crate -replace '-', '_').so"
 $target = 'aarch64-linux-android'
 $abi = 'arm64-v8a'
 
-# --- 1. Locate NDK and inject linker -L search paths -----------------------
+# --- 1. Resolve the Android SDK dir, then the NDK -----------------------------------------
+# The SDK dir is resolved UNCONDITIONALLY, ahead of the NDK gate, because it roots the JDK and
+# gradle searches in section 1a too. Gating it on an empty $NdkHome used to disable JDK discovery
+# whenever ANDROID_NDK_HOME was exported (the usual Android dev-machine setup), which forced a
+# manual JAVA_HOME.
 $SdkDir = $null
-if ([string]::IsNullOrWhiteSpace($NdkHome)) {
-    # Auto-discover SDK dir from shell-project local.properties (single source for NDK/JDK/Gradle).
-    $lp = Join-Path $androidDir 'local.properties'
-    if (Test-Path $lp) {
-        $sdkLine = Get-Content $lp | Where-Object { $_ -match '^\s*sdk\.dir\s*=' } | Select-Object -First 1
-        if ($sdkLine) {
-            # .properties escaping: doubled backslashes and \: -> single backslash / colon
-            $SdkDir = ($sdkLine -replace '^\s*sdk\.dir\s*=', '').Trim() -replace '\\\\', '\' -replace '\\:', ':'
-        }
+# Auto-discover SDK dir from shell-project local.properties (single source for NDK/JDK/Gradle).
+$lp = Join-Path $androidDir 'local.properties'
+if (Test-Path $lp) {
+    $sdkLine = Get-Content $lp | Where-Object { $_ -match '^\s*sdk\.dir\s*=' } | Select-Object -First 1
+    if ($sdkLine) {
+        # .properties escaping: doubled backslashes and \: -> single backslash / colon
+        $SdkDir = ($sdkLine -replace '^\s*sdk\.dir\s*=', '').Trim() -replace '\\\\', '\' -replace '\\:', ':'
     }
-    # Fallback when local.properties is absent (e.g. a freshly scaffolded shell project):
-    # standard Android SDK env vars, ANDROID_HOME preferred (ANDROID_SDK_ROOT is the legacy alias).
-    if ([string]::IsNullOrWhiteSpace($SdkDir)) {
-        if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $SdkDir = $env:ANDROID_HOME }
-        elseif (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) { $SdkDir = $env:ANDROID_SDK_ROOT }
-    }
+}
+# Fallback when local.properties is absent (e.g. a freshly scaffolded shell project):
+# standard Android SDK env vars, ANDROID_HOME preferred (ANDROID_SDK_ROOT is the legacy alias).
+if ([string]::IsNullOrWhiteSpace($SdkDir)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $SdkDir = $env:ANDROID_HOME }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) { $SdkDir = $env:ANDROID_SDK_ROOT }
 }
 if ([string]::IsNullOrWhiteSpace($NdkHome) -and $SdkDir) {
     # sdkmanager installs NDK under <sdk>\ndk\<version>; pick the newest so a fresh shell still builds.
@@ -72,12 +77,13 @@ if ([string]::IsNullOrWhiteSpace($NdkHome) -and $SdkDir) {
 }
 
 # --- 1a. Auto-discover JDK & Gradle (drop the manual JAVA_HOME / PATH prereq) ----------
-# Precedence: a USABLE env value wins; else sibling folders of the SDK (sdk\..\jdk, sdk\..\gradle),
-# then Android Studio JBR, then IDEA JBR, then whatever `java` resolves to on PATH.
-# "Usable" matters: AGP 8.x needs JDK 17+, and a globally exported JAVA_HOME pointing at an old
-# JDK (e.g. Java 8 for some other toolchain) otherwise makes gradle die deep inside dependency
-# resolution with an opaque "...compatible with Java 8" variant-mismatch error. So every candidate
-# is version-probed and the first one >= 17 wins; if none qualifies, JAVA_HOME is left as-is.
+# Precedence: an explicit HYGUI_JAVA_HOME, then a USABLE JAVA_HOME, then the SDK-sibling jdk folder,
+# then IDE runtimes (Android Studio / JetBrains jbr), then vendor JDK dirs, then <JAVA_HOME>\bin shapes
+# found on PATH. "Usable" matters: AGP 8.x needs JDK 17+, and a globally exported JAVA_HOME pointing at
+# an old JDK (e.g. Java 8 for some other toolchain) otherwise makes gradle die deep inside dependency
+# resolution with an opaque "...compatible with Java 8" variant-mismatch error. So every candidate is
+# version-probed and the first one >= 17 wins; if none qualifies, JAVA_HOME is left as-is and the
+# warning names what was probed.
 function Get-JavaMajor {
     param([string]$Dir)
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $null }
@@ -101,44 +107,87 @@ function Get-JavaMajor {
     return $null
 }
 $MIN_JAVA = 17
-$toolsRoot = if ($SdkDir) { Split-Path -Parent $SdkDir } else { $null }
+
+# A "tools root" is the SDK's sibling folder that keeps jdk\ / gradle\ (this repo's layout:
+# <tools>\{sdk,jdk,gradle}). Fall back to the NDK's location (<tools>\ndk\<ver> -> <tools>) so an
+# explicit ANDROID_NDK_HOME still yields a JDK; only return the SDK's parent if no jdk\ exists.
+function Find-ToolsRoot {
+    param([string]$SdkDir, [string]$NdkHome)
+    $seeds = @()
+    if ($SdkDir) { $seeds += (Split-Path -Parent $SdkDir) }
+    if ($NdkHome) { $seeds += (Split-Path -Parent (Split-Path -Parent $NdkHome)) }
+    foreach ($s in ($seeds | Where-Object { $_ } | Select-Object -Unique)) {
+        if (Test-Path (Join-Path $s 'jdk')) { return $s }
+    }
+    if ($SdkDir) { return (Split-Path -Parent $SdkDir) }
+    return $null
+}
+
+# JAVA_HOME-shaped dirs at $Root: itself (...\Android Studio\jbr) and, with -Children, its immediate
+# subfolders (...\Java\jdk-17). Missing roots yield nothing, so callers may pass every plausible spot.
+function Add-JdkHomes {
+    param([string]$Root, [switch]$Children)
+    $out = @()
+    if (-not $Root -or -not (Test-Path $Root)) { return $out }
+    if (Test-Path (Join-Path $Root 'bin\java.exe')) { $out += $Root }
+    if ($Children) {
+        Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            if (Test-Path (Join-Path $_.FullName 'bin\java.exe')) { $out += $_.FullName }
+        }
+    }
+    return $out
+}
+
+$toolsRoot = Find-ToolsRoot -SdkDir $SdkDir -NdkHome $NdkHome
 $jdkCandidates = @()
+# Group order encodes precedence: an explicit override, then the exported JAVA_HOME (kept if it
+# qualifies), then auto-discovered JDKs. First candidate >= $MIN_JAVA wins.
+if (-not [string]::IsNullOrWhiteSpace($env:HYGUI_JAVA_HOME)) { $jdkCandidates += $env:HYGUI_JAVA_HOME }
 if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) { $jdkCandidates += $env:JAVA_HOME }
 if ($toolsRoot) {
     $jdkBase = Join-Path $toolsRoot 'jdk'
-    if (Test-Path $jdkBase) {
-        Get-ChildItem $jdkBase -Directory |
-            Where-Object { Test-Path (Join-Path $_.FullName 'bin\java.exe') } |
-            Sort-Object Name -Descending |
-            ForEach-Object { $jdkCandidates += $_.FullName }
-    }
+    Get-ChildItem $jdkBase -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'bin\java.exe') } |
+        Sort-Object Name -Descending |
+        ForEach-Object { $jdkCandidates += $_.FullName }
 }
 foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
     if (-not $base) { continue }
-    foreach ($rel in @('Program Files\Android\Android Studio\jbr', 'JetBrains\IntelliJ IDEA\jbr')) {
-        $jbr = Join-Path $base $rel
-        if (Test-Path (Join-Path $jbr 'bin\java.exe')) { $jdkCandidates += $jbr }
+    # IDE runtimes that bundle a usable JDK: Android Studio's jbr, and every JetBrains product's jbr.
+    $jdkCandidates += (Add-JdkHomes (Join-Path $base 'Android\Android Studio\jbr'))
+    Get-ChildItem (Join-Path $base 'JetBrains') -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { $jdkCandidates += (Add-JdkHomes (Join-Path $_.FullName 'jbr')) }
+    # Vendor install dirs: Program Files\Java\jdk-17, Eclipse Adoptium\..., Microsoft\...
+    foreach ($vendor in @('Java', 'Eclipse Adoptium', 'Microsoft')) {
+        $jdkCandidates += (Add-JdkHomes (Join-Path $base $vendor) -Children)
     }
 }
-$javaOnPath = (Get-Command java -ErrorAction SilentlyContinue)
-if ($javaOnPath) {
-    # javapath shims (Oracle) hold java.exe directly, not a JAVA_HOME layout; only accept <dir>\bin\java.
-    $pathHome = Split-Path -Parent (Split-Path -Parent $javaOnPath.Source)
-    if (Test-Path (Join-Path $pathHome 'bin\java.exe')) { $jdkCandidates += $pathHome }
+# PATH entries shaped like <JAVA_HOME>\bin contribute their parent, which covers a JDK exported to
+# PATH while JAVA_HOME still points elsewhere. Shims holding java.exe directly (Oracle javapath) are
+# rejected because they are not a JAVA_HOME layout.
+foreach ($seg in (($env:Path -split ';') | Where-Object { $_ -match '(?i)[\\/]bin$' })) {
+    $pathHome = Split-Path -Parent $seg
+    $jdkCandidates += (Add-JdkHomes $pathHome)
 }
 $picked = $null
+$probed = @()
 foreach ($c in ($jdkCandidates | Select-Object -Unique)) {
-    if ((Get-JavaMajor $c) -ge $MIN_JAVA) { $picked = $c; break }
+    $major = Get-JavaMajor $c
+    if ($null -eq $major) { continue }
+    $probed += "$c (Java $major)"
+    if ($major -ge $MIN_JAVA) { $picked = $c; break }
 }
 if ($picked) {
     if ($picked -ne $env:JAVA_HOME) {
-        Write-Host "JAVA_HOME <- $picked (Java $((Get-JavaMajor $picked)); AGP needs $MIN_JAVA+)"
+        Write-Host "JAVA_HOME <- $picked (Java $((Get-JavaMajor $picked)); gradle + AGP need $MIN_JAVA+)"
         $env:JAVA_HOME = $picked
+    } else {
+        Write-Host "JAVA_HOME ok: $picked (Java $((Get-JavaMajor $picked)))"
     }
 } elseif (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-    Write-Warning "JAVA_HOME '$($env:JAVA_HOME)' is Java $((Get-JavaMajor $env:JAVA_HOME)); gradle + AGP need JDK $MIN_JAVA+. No newer JDK discovered (checked sdk-sibling jdk, Android Studio/IDEA jbr, PATH) - the gradle step will likely fail."
+    Write-Warning ("JAVA_HOME '$($env:JAVA_HOME)' is Java $((Get-JavaMajor $env:JAVA_HOME)) and no JDK $MIN_JAVA+ was discovered. Probed: $(if ($probed) { $probed -join '; ' } else { 'nothing usable' }). Point HYGUI_JAVA_HOME (or JAVA_HOME) at a JDK $MIN_JAVA+, or install one under $(if ($toolsRoot) { Join-Path $toolsRoot 'jdk' } else { '<tools-root>\jdk' }) - the gradle step will likely fail.")
 } else {
-    Write-Warning "JAVA_HOME unset and no JDK $MIN_JAVA+ discovered; gradle needs java on PATH."
+    Write-Warning "JAVA_HOME unset and no JDK $MIN_JAVA+ discovered (probed: $(if ($probed) { $probed -join '; ' } else { 'nothing usable' })); gradle needs java on PATH."
 }
 if (-not (Get-Command gradle -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $androidDir 'gradlew.bat'))) {
     if ($toolsRoot) {
@@ -156,8 +205,9 @@ if (-not (Get-Command gradle -ErrorAction SilentlyContinue) -and -not (Test-Path
 }
 # Derive the sdkmanager-style NDK version (folder name under <sdk>\ndk) for AGP's ndkVersion (strip).
 # Layouts: <sdk>\ndk\27.2.12897773 (versioned, what sdkmanager installs) or android-ndk-r27c (legacy).
+# Requires NdkHome to actually live under SdkDir (Substring would throw on an unrelated explicit NDK).
 $ndkVersion = $null
-if ($NdkHome -and $SdkDir) {
+if ($NdkHome -and $SdkDir -and $NdkHome.StartsWith($SdkDir, [StringComparison]::OrdinalIgnoreCase)) {
     $ndkRel = $NdkHome.Substring($SdkDir.Length).TrimStart('\', '/')
     if ($ndkRel -match '^ndk[\\/](.+)$') { $ndkVersion = $Matches[1] }
 }

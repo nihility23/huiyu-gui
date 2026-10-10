@@ -1642,12 +1642,15 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
 - **前置依赖**：web 档需 `cargo install wasm-pack --locked`；android 档**无需再手动设环境变量、也无需本机安装 gradle**——
   工具打包前会把内嵌的 Gradle Wrapper（钉定 8.7）注入目标 `android/`，脚本据此走 `gradlew.bat`/`./gradlew`
   （首次运行联网拉取钉定的发行包到 `~/.gradle/wrapper/dists`，之后复用缓存；`distributionUrl` 已指向国内腾讯
-  镜像以适配大陆网络，海外主机可改回 `services.gradle.org`）；NDK / JDK 靠三级自动发现：「已设 env 优先 →
-  壳工程 `local.properties` 的 `sdk.dir` → 缺失时回退 `ANDROID_HOME` / `ANDROID_SDK_ROOT`」定位 SDK，再由
-  `<sdk>/ndk/<最新版本>` 定位 NDK、SDK 同级目录找 `jdk`/`gradle`（`ANDROID_NDK_HOME` / `-NdkHome` 可显式覆盖）；
-  发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成 `.so` strip
-  （硬编码 `ndkVersion` 的定制壳如 example 会忽略该属性，行为不变）；注意全局 `JAVA_HOME` 需为 JDK 17+（AGP 8.5.2 要求），
-  若本机仅有 JDK 8 请置空以触发自动发现；
+  镜像以适配大陆网络，海外主机可改回 `services.gradle.org`）；NDK / JDK 靠自动发现：「壳工程 `local.properties` 的
+  `sdk.dir` → 缺失时回退 `ANDROID_HOME` / `ANDROID_SDK_ROOT`」**总是先定位 SDK**（不再受 NDK 是否显式指定影响），
+  再由 `<sdk>/ndk/<最新版本>` 定位 NDK（`ANDROID_NDK_HOME` / `-NdkHome` 可显式覆盖）、SDK 同级目录找 `jdk`/`gradle`；
+  **JDK 是版本感知选取**——候选（`HYGUI_JAVA_HOME` 显式指定 → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio /
+  JetBrains 自带 JBR → `Program Files` 下厂商 JDK 目录 → PATH 上形如 `<JAVA_HOME>\bin` 的条目）逐个探测主版本，
+  取第一个 ≥17 者写入 `JAVA_HOME`，故**全局 `JAVA_HOME` 停在 JDK 8 也会被自动改用发现的 JDK 17**（AGP 8.5.2 要
+  JDK 17+，老值会让 gradle 在依赖解析阶段报晦涩的“变体与 Java 8 不兼容”），一个 ≥17 都没有时保留原值并在告警里
+  列出探测结果；发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成
+  `.so` strip（硬编码 `ndkVersion` 的定制壳如 example 会忽略该属性，行为不变）；
 - **编译提速档 `--fast`**：release 默认档为体积优先（`opt-level=z` + fat LTO），日常联调/真机验证可用
   `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
   对桌面与 android 生效（web 走 wasm-pack 自身档位），正式发版仍用不带 `--fast` 的默认 release；
@@ -1711,12 +1714,15 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 | --- | --- | --- |
 | 桌面 win/linux/mac | 仅 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
 | web | `rustup target add wasm32-unknown-unknown` + `cargo install wasm-pack`（或 `avif`/`binaryen` 依赖由 wasm-pack 自拉） | crate 为 `crate-type=["cdylib"]` + `#[wasm_bindgen(start)]` web 入口（与本仓 example 同构）；宿主页 `index.html` 每次从内嵌模板生成到 `target/web/<crate>/`（源码 crate 目录不留 web 产物） |
-| android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：`ANDROID_NDK_HOME`/`-NdkHome` 直接指定 NDK 优先；否则 SDK 目录取 `local.properties` 的 `sdk.dir`、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，再由 `<sdk>/ndk/<最新>` 定位 NDK（版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK 亦可由 `JAVA_HOME`/Android Studio JBR 兜底 | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；`<crate>/android/` 缺失则自动生成完整壳工程（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
+| android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：SDK 目录一律先取 `local.properties` 的 `sdk.dir`、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，NDK 由 `<sdk>/ndk/<最新>` 定位（`ANDROID_NDK_HOME`/`-NdkHome` 显式指定优先；版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK **按版本感知挑选**：`HYGUI_JAVA_HOME` → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio / JetBrains JBR → 厂商 JDK 安装目录 → PATH 上 `<JAVA_HOME>\bin` 形状，取第一个 ≥17（仅有 JDK 8 的 `JAVA_HOME` 会被自动改用） | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；`<crate>/android/` 缺失则自动生成完整壳工程（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
 
 **Gradle / JDK 版本要点**（已实测）：
 
 - **Gradle 无需预装**：内嵌 Gradle Wrapper 已钉定 **8.7**，首次跑自动下载到 `~/.gradle/wrapper/dists`（`distributionUrl` 默认**国内腾讯镜像** `mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip`；海外可改回 `services.gradle.org`）。
-- **AGP 8.5.2 需 JDK 11+**（本仓按 17）：脚本「已设 env 优先」——若全局 `JAVA_HOME` 是 JDK 8，会报“变体与 Java 8 不兼容”。解法：置空 `JAVA_HOME` 触发自动发现，或让它指向 JDK 17。
+- **AGP 8.5.2 需 JDK 17+**（本仓按 17）：脚本会**逐个候选探测 Java 主版本**并取第一个 ≥17 覆盖 `JAVA_HOME`，因此
+  全局 `JAVA_HOME` 停在 JDK 8 也不再报“变体与 Java 8 不兼容”（实测：导出 `ANDROID_NDK_HOME` + `JAVA_HOME=D:\soft\java8`
+  仍自动改用发现的 JDK 17 并 `BUILD SUCCESSFUL`）；本机一个 ≥17 的 JDK 都没有时才会保留原值并告警列出探测到的候选，
+  此时用 `HYGUI_JAVA_HOME=<JDK 17+ 目录>` 显式指定即可。
 
 **最小复用示例**（假设你的 workspace：`~/code/myws/` 含成员 `my_app`，目录名=crate 名）：
 
