@@ -44,10 +44,19 @@ pub struct DatePicker {
     pub month: u32,
     /// 选中的日期
     pub selected_day: Option<u32>,
+    /// 是否为范围（开始/结束）选择模式（DSL `range: true` 开启）
+    pub range: bool,
+    /// 范围选择的开始日期 (年, 月, 日)
+    pub range_start: Option<(i32, u32, u32)>,
+    /// 范围选择的结束日期 (年, 月, 日)
+    pub range_end: Option<(i32, u32, u32)>,
     /// 日历面板当前浏览的年份（切月只改浏览位置，不清除已选日期）
     pub view_year: i32,
-    /// 日历面板当前浏览的月份 (1-12)
+    /// 日历面板当前浏览的月份 (1-12)（左日历 / 单选月）
     pub view_month: u32,
+    /// 范围模式右侧日历浏览的年/月
+    pub view2_year: i32,
+    pub view2_month: u32,
     /// 今天的年月日
     pub today_year: i32,
     pub today_month: u32,
@@ -60,11 +69,11 @@ pub struct DatePicker {
     pub placeholder: String,
     /// 鼠标悬停状态
     pub is_hovered: bool,
-    /// 日历面板中悬停的日期索引（-1 表示无）
+    /// 日历面板中悬停的日期单元格（面板编码：`panel*CELLS_PER_PANEL + cell`，-1 表示无）
     hovered_cell: i32,
-    /// 日历面板中悬停的月份切换按钮
-    hover_prev_month: bool,
-    hover_next_month: bool,
+    /// 悬停的月份切换按钮（0=无，1=左/单面板，2=右面板）
+    hover_prev_month: i32,
+    hover_next_month: i32,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击时写入）。Overlay 以屏幕坐标
     /// 渲染/命中，面板 y 需减去该偏移；顶层 DatePicker 该值为 0。
     pub scroll_offset: f32,
@@ -85,6 +94,8 @@ impl DatePicker {
     const WEEKDAY_H: f32 = 22.0;
     /// 输入框与面板的间距
     const GAP: f32 = 4.0;
+    /// 范围双日历：每面板 6 行 × 7 列 = 42 个单元格，用于编码 hover 所属面板
+    const CELLS_PER_PANEL: i32 = 42;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         let (ty, tm, td) = Self::today();
@@ -93,8 +104,13 @@ impl DatePicker {
             year: ty,
             month: tm,
             selected_day: None,
+            range: false,
+            range_start: None,
+            range_end: None,
             view_year: ty,
             view_month: tm,
+            view2_year: if tm == 12 { ty + 1 } else { ty },
+            view2_month: if tm == 12 { 1 } else { tm + 1 },
             today_year: ty,
             today_month: tm,
             today_day: td,
@@ -103,8 +119,8 @@ impl DatePicker {
             placeholder: String::new(),
             is_hovered: false,
             hovered_cell: -1,
-            hover_prev_month: false,
-            hover_next_month: false,
+            hover_prev_month: 0,
+            hover_next_month: 0,
             scroll_offset: 0.0,
             hovered_cell_shared: Arc::new(AtomicI32::new(-1)),
             hover_prev_shared: Arc::new(AtomicI32::new(0)),
@@ -163,31 +179,65 @@ impl DatePicker {
         ((day + 6) % 7) as u32
     }
 
-    /// 获取选中的日期字符串
-    pub fn get_selected_date(&self) -> Option<String> {
-        self.selected_day.map(|d| format!("{}-{:02}-{:02}", self.year, self.month, d))
+    /// 把 (年,月,日) 映射为可比较的整数键（年正数、月/日零填充，字典序即时间序）
+    fn date_key(y: i32, m: u32, d: u32) -> i64 {
+        (y as i64) * 10000 + (m as i64) * 100 + d as i64
     }
 
-    /// 面板宽度（与输入框等宽，最小 240）
-    fn panel_width(&self) -> f32 {
+    /// 给定面板单元格索引，返回其若属于当前浏览月的日（否则 None）
+    fn cell_day_of_view(view_year: i32, view_month: u32, cell_index: usize) -> Option<u32> {
+        let first_day = Self::first_day_of_month(view_year, view_month) as usize;
+        let dim = Self::days_in_month(view_year, view_month) as usize;
+        if cell_index < first_day || cell_index >= first_day + dim {
+            None
+        } else {
+            Some((cell_index - first_day + 1) as u32)
+        }
+    }
+
+    /// 获取选中的日期字符串（范围模式下为 `开始 ~ 结束`）
+    pub fn get_selected_date(&self) -> Option<String> {
+        if self.range {
+            match (self.range_start, self.range_end) {
+                (Some(s), Some(e)) => Some(format!(
+                    "{}-{:02}-{:02} ~ {}-{:02}-{:02}", s.0, s.1, s.2, e.0, e.1, e.2)),
+                _ => None,
+            }
+        } else {
+            self.selected_day.map(|d| format!("{}-{:02}-{:02}", self.year, self.month, d))
+        }
+    }
+
+    /// 单个月历列宽（与输入框等宽，最小 240）
+    fn month_col_w(&self) -> f32 {
         self.width.max(240.0)
+    }
+
+    /// 面板总宽：范围模式为两列并排，单选取一列
+    fn total_panel_w(&self) -> f32 {
+        if self.range { self.month_col_w() * 2.0 } else { self.month_col_w() }
+    }
+
+    /// 下一个月 (年,月)
+    fn next_month(y: i32, m: u32) -> (i32, u32) {
+        if m == 12 { (y + 1, 1) } else { (y, m + 1) }
+    }
+
+    /// 上一个月 (年,月)
+    fn prev_month(y: i32, m: u32) -> (i32, u32) {
+        if m == 1 { (y - 1, 12) } else { (y, m - 1) }
     }
 
     /// 把面板日期单元格索引换算为当月日期（非当月单元格返回 None）
     fn cell_to_day(&self, cell_index: usize) -> Option<u32> {
-        let first_day = Self::first_day_of_month(self.view_year, self.view_month) as usize;
-        let days_in_month = Self::days_in_month(self.view_year, self.view_month) as usize;
-        if cell_index < first_day || cell_index >= first_day + days_in_month {
-            return None;
-        }
-        Some((cell_index - first_day + 1) as u32)
+        Self::cell_day_of_view(self.view_year, self.view_month, cell_index)
     }
 
     /// 同步共享 hover 原子（供 overlay render_fn 读取）
     fn sync_hover_shared(&self) {
         self.hovered_cell_shared.store(self.hovered_cell, Ordering::Relaxed);
-        self.hover_prev_shared.store(self.hover_prev_month as i32, Ordering::Relaxed);
-        self.hover_next_shared.store(self.hover_next_month as i32, Ordering::Relaxed);
+        self.hover_prev_shared.store(self.hover_prev_month, Ordering::Relaxed);
+        self.hover_next_shared.store(self.hover_next_month, Ordering::Relaxed);
     }
 
     /// 处理点击，返回 Overlay 动作与状态变化。
@@ -203,11 +253,24 @@ impl DatePicker {
                 return DatePickerClickAction::Close(None);
             }
             self.is_expanded = true;
-            // 展开时把浏览月份定位到已选日期（未选中则保持当前浏览位置）
-            if self.selected_day.is_some() {
+            if self.range {
+                // 左日历定位到开始月，右日历为开始的下月
+                if let Some((sy, sm, _)) = self.range_start {
+                    self.view_year = sy;
+                    self.view_month = sm;
+                    let (y2, m2) = Self::next_month(sy, sm);
+                    self.view2_year = y2;
+                    self.view2_month = m2;
+                } else {
+                    let (y2, m2) = Self::next_month(self.view_year, self.view_month);
+                    self.view2_year = y2;
+                    self.view2_month = m2;
+                }
+            } else if self.selected_day.is_some() {
                 self.view_year = self.year;
                 self.view_month = self.month;
             }
+            self.hovered_cell = -1;
             self.sync_hover_shared();
             return DatePickerClickAction::Open(Some(self.create_overlay_entry(source_id)));
         }
@@ -216,51 +279,114 @@ impl DatePicker {
             return DatePickerClickAction::Ignored;
         }
 
-        let panel_w = self.panel_width();
+        let mw = self.month_col_w();
+        let total_w = self.total_panel_w();
         let panel_x = self.x;
         let panel_y = self.y + self.height + Self::GAP;
 
         // 点击面板外：收起
-        if mx < panel_x || mx > panel_x + panel_w || my < panel_y || my > panel_y + Self::PANEL_H {
+        if mx < panel_x || mx > panel_x + total_w || my < panel_y || my > panel_y + Self::PANEL_H {
             self.is_expanded = false;
             return DatePickerClickAction::Close(None);
         }
 
-        // 月份切换按钮
         let btn_size = 20.0;
         let btn_y = panel_y + (Self::HEADER_H - btn_size) / 2.0;
+        let cell_start_y = panel_y + Self::HEADER_H + Self::WEEKDAY_H;
+        let cell_h = (Self::PANEL_H - Self::HEADER_H - Self::WEEKDAY_H) / 6.0;
+
+        if self.range {
+            // 判定点击位于左列还是右列
+            let (col_base, is_right) = if mx < panel_x + mw {
+                (panel_x, false)
+            } else {
+                (panel_x + mw, true)
+            };
+            let (vy, vm) = if is_right { (self.view2_year, self.view2_month) } else { (self.view_year, self.view_month) };
+
+            // 本列翻月按钮
+            if my >= btn_y && my <= btn_y + btn_size {
+                let prev_x = col_base + 8.0;
+                let next_x = col_base + mw - btn_size - 8.0;
+                if mx >= prev_x && mx <= prev_x + btn_size {
+                    let (y, m) = Self::prev_month(vy, vm);
+                    if is_right { self.view2_year = y; self.view2_month = m; }
+                    else { self.view_year = y; self.view_month = m; }
+                    self.sync_hover_shared();
+                    return DatePickerClickAction::KeepExpanded(Some(self.create_overlay_entry(source_id)));
+                }
+                if mx >= next_x && mx <= next_x + btn_size {
+                    let (y, m) = Self::next_month(vy, vm);
+                    if is_right { self.view2_year = y; self.view2_month = m; }
+                    else { self.view_year = y; self.view_month = m; }
+                    self.sync_hover_shared();
+                    return DatePickerClickAction::KeepExpanded(Some(self.create_overlay_entry(source_id)));
+                }
+            }
+
+            // 单元格点击 → 起止选择
+            let cell_w = mw / 7.0;
+            if my >= cell_start_y && my <= panel_y + Self::PANEL_H {
+                let row = ((my - cell_start_y) / cell_h) as usize;
+                let col = ((mx - col_base) / cell_w).max(0.0) as usize;
+                if row < 6 && col < 7 {
+                    if let Some(d) = Self::cell_day_of_view(vy, vm, row * 7 + col) {
+                        let clicked = (vy, vm, d);
+                        let clicked_key = Self::date_key(vy, vm, d);
+                        match (self.range_start, self.range_end) {
+                            (Some(s), None) if clicked_key >= Self::date_key(s.0, s.1, s.2) => {
+                                // 第二次点击且不早于开始 → 确定结束，收起面板并派发 @change
+                                self.range_end = Some(clicked);
+                                self.display_text = format!(
+                                    "{}-{:02}-{:02} ~ {}-{:02}-{:02}",
+                                    s.0, s.1, s.2, clicked.0, clicked.1, clicked.2);
+                                self.is_expanded = false;
+                                return DatePickerClickAction::Close(None);
+                            }
+                            _ => {
+                                // 首次点击（或点了更早日期）→ 定为新开始，左列复位到开始月、右列为其下月
+                                self.range_start = Some(clicked);
+                                self.range_end = None;
+                                self.year = vy;
+                                self.month = vm;
+                                self.selected_day = Some(d);
+                                self.display_text = String::new();
+                                self.view_year = vy;
+                                self.view_month = vm;
+                                let (y2, m2) = Self::next_month(vy, vm);
+                                self.view2_year = y2;
+                                self.view2_month = m2;
+                                self.hovered_cell = -1;
+                                self.sync_hover_shared();
+                                return DatePickerClickAction::KeepExpanded(Some(self.create_overlay_entry(source_id)));
+                            }
+                        }
+                    }
+                }
+            }
+            return DatePickerClickAction::KeepExpanded(None);
+        }
+
+        // ===== 单选模式 =====
         if my >= btn_y && my <= btn_y + btn_size {
             if mx >= panel_x + 8.0 && mx <= panel_x + 8.0 + btn_size {
-                // 上一月
-                if self.view_month == 1 {
-                    self.view_month = 12;
-                    self.view_year -= 1;
-                } else {
-                    self.view_month -= 1;
-                }
+                let (y, m) = Self::prev_month(self.view_year, self.view_month);
+                self.view_year = y;
+                self.view_month = m;
                 self.sync_hover_shared();
-                // 浏览月份变化需重注册 Overlay（render_fn 以快照方式读取 view_year/view_month）
                 return DatePickerClickAction::KeepExpanded(Some(self.create_overlay_entry(source_id)));
             }
-            if mx >= panel_x + panel_w - btn_size - 8.0 && mx <= panel_x + panel_w - 8.0 {
-                // 下一月
-                if self.view_month == 12 {
-                    self.view_month = 1;
-                    self.view_year += 1;
-                } else {
-                    self.view_month += 1;
-                }
+            if mx >= panel_x + total_w - btn_size - 8.0 && mx <= panel_x + total_w - 8.0 {
+                let (y, m) = Self::next_month(self.view_year, self.view_month);
+                self.view_year = y;
+                self.view_month = m;
                 self.sync_hover_shared();
-                // 浏览月份变化需重注册 Overlay（render_fn 以快照方式读取 view_year/view_month）
                 return DatePickerClickAction::KeepExpanded(Some(self.create_overlay_entry(source_id)));
             }
         }
 
-        // 日期单元格点击
-        let cell_start_y = panel_y + Self::HEADER_H + Self::WEEKDAY_H;
-        let cell_h = (Self::PANEL_H - Self::HEADER_H - Self::WEEKDAY_H) / 6.0;
-        let cell_w = panel_w / 7.0;
-        if my >= cell_start_y && mx >= panel_x && mx <= panel_x + panel_w {
+        let cell_w = total_w / 7.0;
+        if my >= cell_start_y && mx >= panel_x && mx <= panel_x + total_w {
             let row = ((my - cell_start_y) / cell_h) as usize;
             let col = ((mx - panel_x) / cell_w) as usize;
             if row < 6 && col < 7 {
@@ -288,8 +414,8 @@ impl DatePicker {
 
         let old_prev = self.hover_prev_month;
         let old_next = self.hover_next_month;
-        self.hover_prev_month = false;
-        self.hover_next_month = false;
+        self.hover_prev_month = 0;
+        self.hover_next_month = 0;
         if !self.is_expanded {
             let cell_changed = self.hovered_cell != -1;
             if cell_changed {
@@ -299,29 +425,44 @@ impl DatePicker {
             return (was_hovered != self.is_hovered || cell_changed, false);
         }
 
-        let panel_w = self.panel_width();
+        let mw = self.month_col_w();
         let panel_x = self.x;
         let panel_y = screen_y + self.height + Self::GAP;
+        // 范围模式为左右两列，单选模式仅左列
+        let cols = if self.range { 2usize } else { 1usize };
 
-        // 月份按钮 hover
         let btn_size = 20.0;
         let btn_y = panel_y + (Self::HEADER_H - btn_size) / 2.0;
-        self.hover_prev_month = my >= btn_y && my <= btn_y + btn_size
-            && mx >= panel_x + 8.0 && mx <= panel_x + 8.0 + btn_size;
-        self.hover_next_month = my >= btn_y && my <= btn_y + btn_size
-            && mx >= panel_x + panel_w - btn_size - 8.0 && mx <= panel_x + panel_w - 8.0;
-
-        // 日期单元格 hover
-        let old_hovered = self.hovered_cell;
-        self.hovered_cell = -1;
         let cell_start_y = panel_y + Self::HEADER_H + Self::WEEKDAY_H;
         let cell_h = (Self::PANEL_H - Self::HEADER_H - Self::WEEKDAY_H) / 6.0;
-        let cell_w = panel_w / 7.0;
-        if my >= cell_start_y && mx >= panel_x && mx <= panel_x + panel_w && my <= panel_y + Self::PANEL_H {
-            let row = ((my - cell_start_y) / cell_h) as usize;
-            let col = ((mx - panel_x) / cell_w) as usize;
-            if row < 6 && col < 7 {
-                self.hovered_cell = (row * 7 + col) as i32;
+        let cell_w = mw / 7.0;
+
+        let old_hovered = self.hovered_cell;
+        self.hovered_cell = -1;
+
+        for panel in 0..cols {
+            let col_base = panel_x + (panel as f32) * mw;
+            if mx < col_base || mx > col_base + mw {
+                continue;
+            }
+            // 本列翻月按钮 hover
+            if my >= btn_y && my <= btn_y + btn_size {
+                let prev_x = col_base + 8.0;
+                let next_x = col_base + mw - btn_size - 8.0;
+                if mx >= prev_x && mx <= prev_x + btn_size {
+                    self.hover_prev_month = panel as i32 + 1;
+                }
+                if mx >= next_x && mx <= next_x + btn_size {
+                    self.hover_next_month = panel as i32 + 1;
+                }
+            }
+            // 日期单元格 hover（面板编码）
+            if my >= cell_start_y && my <= panel_y + Self::PANEL_H {
+                let row = ((my - cell_start_y) / cell_h) as usize;
+                let col = ((mx - col_base) / cell_w).max(0.0) as usize;
+                if row < 6 && col < 7 {
+                    self.hovered_cell = panel as i32 * Self::CELLS_PER_PANEL + (row * 7 + col) as i32;
+                }
             }
         }
 
@@ -335,7 +476,7 @@ impl DatePicker {
     /// 创建日历面板 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id
     pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
         let screen_y = self.y - self.scroll_offset;
-        let panel_w = self.panel_width();
+        let panel_w = self.total_panel_w();
         let panel_x = self.x;
         let panel_y = screen_y + self.height + Self::GAP;
 
@@ -345,12 +486,18 @@ impl DatePicker {
         // 渲染所需状态快照（hover 通过共享原子动态读取，无需重注册）
         let view_year = self.view_year;
         let view_month = self.view_month;
+        let view2_year = self.view2_year;
+        let view2_month = self.view2_month;
         let selected = if self.view_year == self.year && self.view_month == self.month {
             self.selected_day
         } else {
             None
         };
         let (ty, tm, td) = (self.today_year, self.today_month, self.today_day);
+        // 范围模式快照：开始/结束的绝对日期键（跨月比较）；range_mode 决定是否绘双日历与高亮
+        let range_mode = self.range;
+        let anchor_key = self.range_start.map(|s| Self::date_key(s.0, s.1, s.2));
+        let end_key = self.range_end.map(|e| Self::date_key(e.0, e.1, e.2));
         let hovered_cell_shared = Arc::clone(&self.hovered_cell_shared);
         let hover_prev_shared = Arc::clone(&self.hover_prev_shared);
         let hover_next_shared = Arc::clone(&self.hover_next_shared);
@@ -361,12 +508,14 @@ impl DatePicker {
                     let v = hovered_cell_shared.load(Ordering::Relaxed);
                     if v >= 0 { Some(v as usize) } else { None }
                 };
-                let hover_prev = hover_prev_shared.load(Ordering::Relaxed) != 0;
-                let hover_next = hover_next_shared.load(Ordering::Relaxed) != 0;
+                let hover_prev = hover_prev_shared.load(Ordering::Relaxed);
+                let hover_next = hover_next_shared.load(Ordering::Relaxed);
                 DatePicker::render_panel(
                     render, panel_x, panel_y, panel_w,
-                    view_year, view_month, selected, (ty, tm, td),
+                    view_year, view_month, view2_year, view2_month,
+                    selected, (ty, tm, td),
                     hovered_cell, hover_prev, hover_next,
+                    range_mode, anchor_key, end_key,
                 );
             });
 
@@ -383,7 +532,7 @@ impl DatePicker {
         OverlayEntry { source_id, render_fn, click_fn, bounds }
     }
 
-    /// 渲染日历面板（Overlay 层，坐标为屏幕坐标）
+    /// 渲染日历面板（Overlay 层，坐标为屏幕坐标）。范围模式为左右两月历并排。
     fn render_panel(
         render: &mut dyn Render,
         panel_x: f32,
@@ -391,15 +540,20 @@ impl DatePicker {
         panel_w: f32,
         view_year: i32,
         view_month: u32,
+        view2_year: i32,
+        view2_month: u32,
         selected_day: Option<u32>,
         today: (i32, u32, u32),
         hovered_cell: Option<usize>,
-        hover_prev: bool,
-        hover_next: bool,
+        hover_prev: i32,
+        hover_next: i32,
+        range_mode: bool,
+        anchor_key: Option<i64>,
+        end_key: Option<i64>,
     ) {
         let theme = crate::theme::get_theme();
 
-        // 面板背景
+        // 面板背景（范围模式为两列总宽）
         let panel_rect = Rectangle::new_with_radius(
             panel_x as i32, panel_y as i32, panel_w as i32, Self::PANEL_H as i32,
             Radius::new_with_same(Unit::Px(6)),
@@ -409,11 +563,83 @@ impl DatePicker {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)))
                 .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.border_color))))));
 
-        // 头部：年月 + 切换按钮
+        let col_w = if range_mode { panel_w / 2.0 } else { panel_w };
+
+        // 解码面板编码 hover 到所属列/列内单元格
+        let decoded = hovered_cell.map(|c| (c / Self::CELLS_PER_PANEL as usize, c % Self::CELLS_PER_PANEL as usize));
+        let h_panel = decoded.map(|d| d.0);
+        let h_cell = decoded.map(|d| d.1);
+
+        // 范围预览区间：已定 [start,end] 用之；仅选开始未结束时按 hover 预览
+        let hovered_key = if range_mode && end_key.is_none() {
+            match (h_panel, h_cell) {
+                (Some(p), Some(cell)) => {
+                    let (vy, vm) = if p == 1 { (view2_year, view2_month) } else { (view_year, view_month) };
+                    Self::cell_day_of_view(vy, vm, cell).map(|d| Self::date_key(vy, vm, d))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let band: Option<(i64, i64)> = if range_mode {
+            match (anchor_key, end_key.or(hovered_key)) {
+                (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        // 左列（单选面板 / 范围模式的开始列）
+        let left_local_hover = if h_panel == Some(0) { h_cell } else { None };
+        Self::render_month_column(
+            render, panel_x, panel_y, col_w,
+            view_year, view_month,
+            if range_mode { None } else { selected_day },
+            today, left_local_hover,
+            hover_prev == 1, hover_next == 1,
+            range_mode, anchor_key, end_key, band,
+        );
+
+        // 右列（仅范围模式）
+        if range_mode {
+            let right_local_hover = if h_panel == Some(1) { h_cell } else { None };
+            Self::render_month_column(
+                render, panel_x + col_w, panel_y, col_w,
+                view2_year, view2_month,
+                None, today, right_local_hover,
+                hover_prev == 2, hover_next == 2,
+                range_mode, anchor_key, end_key, band,
+            );
+        }
+    }
+
+    /// 渲染单个月历列（头部 + 星期 + 日期单元格，含范围高亮）
+    fn render_month_column(
+        render: &mut dyn Render,
+        col_x: f32,
+        panel_y: f32,
+        col_w: f32,
+        view_year: i32,
+        view_month: u32,
+        selected_day: Option<u32>,
+        today: (i32, u32, u32),
+        hovered_cell: Option<usize>,
+        hover_prev: bool,
+        hover_next: bool,
+        range_mode: bool,
+        anchor_key: Option<i64>,
+        end_key: Option<i64>,
+        band: Option<(i64, i64)>,
+    ) {
+        let theme = crate::theme::get_theme();
+
+        // 头部：年月
         let header_text = format!("{}年{}", view_year, MONTH_NAMES[view_month as usize - 1]);
         let header_font_size = 13.0;
         let header_text_width = render.get_text_width(&header_text, header_font_size);
-        let header_text_x = panel_x + (panel_w - header_text_width) / 2.0;
+        let header_text_x = col_x + (col_w - header_text_width) / 2.0;
         let header_text_y = panel_y + (Self::HEADER_H - header_font_size) / 2.0;
         let header_shape = Text::new(header_text_x as i32, header_text_y as i32, header_text)
             .with_font(Font::new(theme.font_family.clone(), header_font_size));
@@ -425,34 +651,34 @@ impl DatePicker {
         let btn_y = panel_y + (Self::HEADER_H - btn_size) / 2.0;
         let btn_bg = if hover_prev { theme.select_option_bg_hover } else { theme.surface_color };
         let prev_rect = Rectangle::new_with_radius(
-            (panel_x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32,
+            (col_x + 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32,
             Radius::new_with_same(Unit::Px(3)),
         );
         render.draw_shape(Shape::Rectangle(ShapeAttr(prev_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_bg))))));
-        let prev_text = Text::new((panel_x + 14.0) as i32, (btn_y + (btn_size - 12.0) / 2.0) as i32, "<".to_string())
+        let prev_text = Text::new((col_x + 14.0) as i32, (btn_y + (btn_size - 12.0) / 2.0) as i32, "<".to_string())
             .with_font(Font::new(theme.font_family.clone(), 12.0));
         render.draw_shape(Shape::Text(ShapeAttr(prev_text,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_arrow_color))))));
 
         let btn_bg = if hover_next { theme.select_option_bg_hover } else { theme.surface_color };
         let next_rect = Rectangle::new_with_radius(
-            (panel_x + panel_w - btn_size - 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32,
+            (col_x + col_w - btn_size - 8.0) as i32, btn_y as i32, btn_size as i32, btn_size as i32,
             Radius::new_with_same(Unit::Px(3)),
         );
         render.draw_shape(Shape::Rectangle(ShapeAttr(next_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(btn_bg))))));
-        let next_text = Text::new((panel_x + panel_w - btn_size - 2.0) as i32, (btn_y + (btn_size - 12.0) / 2.0) as i32, ">".to_string())
+        let next_text = Text::new((col_x + col_w - btn_size - 2.0) as i32, (btn_y + (btn_size - 12.0) / 2.0) as i32, ">".to_string())
             .with_font(Font::new(theme.font_family.clone(), 12.0));
         render.draw_shape(Shape::Text(ShapeAttr(next_text,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_arrow_color))))));
 
         // 星期标题
-        let cell_w = panel_w / 7.0;
+        let cell_w = col_w / 7.0;
         let weekday_font_size = 10.0;
         let weekday_y = panel_y + Self::HEADER_H + (Self::WEEKDAY_H - weekday_font_size) / 2.0;
         for (i, &day_name) in WEEKDAYS.iter().enumerate() {
-            let day_x = panel_x + (i as f32) * cell_w + (cell_w - weekday_font_size * 0.6) / 2.0;
+            let day_x = col_x + (i as f32) * cell_w + (cell_w - weekday_font_size * 0.6) / 2.0;
             let day_text = Text::new(day_x as i32, weekday_y as i32, day_name.to_string())
                 .with_font(Font::new(theme.font_family.clone(), weekday_font_size));
             render.draw_shape(Shape::Text(ShapeAttr(day_text,
@@ -473,7 +699,7 @@ impl DatePicker {
         for row in 0..6 {
             for col in 0..7 {
                 let cell_index = row * 7 + col;
-                let cell_x = panel_x + (col as f32) * cell_w;
+                let cell_x = col_x + (col as f32) * cell_w;
                 let cell_y_pos = cell_start_y + (row as f32) * cell_h;
 
                 // 计算日期（是否属于当月）
@@ -487,14 +713,28 @@ impl DatePicker {
 
                 let is_today = is_current_month
                     && day == today.2 && view_month == today.1 && view_year == today.0;
-                let is_selected = is_current_month && Some(day) == selected_day;
+                let is_selected = !range_mode && is_current_month && Some(day) == selected_day;
                 let is_hovered = hovered_cell == Some(cell_index);
 
+                // 范围模式：当前月单元格的日期键与区间/端点判定
+                let cell_key = Self::date_key(view_year, view_month, day);
+                let is_range_endpoint = range_mode && is_current_month
+                    && (Some(cell_key) == anchor_key || Some(cell_key) == end_key);
+                let in_band = range_mode && is_current_month && !is_range_endpoint
+                    && band.map_or(false, |(lo, hi)| cell_key >= lo && cell_key <= hi);
+
                 // 单元格背景
-                if is_selected {
+                if is_selected || is_range_endpoint {
+                    // 实心主色（单选选中 / 范围的起止端点）
                     let sel_rect = Rectangle::new(cell_x as i32, cell_y_pos as i32, cell_w as i32, cell_h as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(sel_rect,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
+                } else if in_band {
+                    // 区间内浅主色带
+                    let band_rect = Rectangle::new(cell_x as i32, cell_y_pos as i32, cell_w as i32, cell_h as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(band_rect,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(
+                            theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, 45)))))));
                 } else if is_today {
                     let today_rect = Rectangle::new(cell_x as i32, cell_y_pos as i32, cell_w as i32, cell_h as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(today_rect,
@@ -507,7 +747,7 @@ impl DatePicker {
                 }
 
                 // 日期文字
-                let text_color = if is_selected || is_today {
+                let text_color = if is_selected || is_range_endpoint || is_today {
                     theme.on_primary_color
                 } else if is_current_month {
                     theme.select_option_text_color
@@ -572,7 +812,7 @@ impl Widget for DatePicker {
         } else if !self.placeholder.is_empty() {
             self.placeholder.clone()
         } else {
-            "请选择日期".to_string()
+            if self.range { "选择日期范围".to_string() } else { "请选择日期".to_string() }
         };
         let font_size = 12.0;
         let text_color = if self.display_text.is_empty() { theme.input_placeholder_color } else { theme.input_fg_color };
@@ -607,6 +847,7 @@ impl Widget for DatePicker {
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
             "placeholder" => self.placeholder = value.to_string(),
+            "range" => self.range = value == "true" || value == "1",
             _ => {}
         }
     }

@@ -22,7 +22,7 @@ use huiyu_gui_ui::style::unit::Unit;
 ///
 /// 镂空矩形内部**不填充蒙层颜色**（透出下方内容）；受渲染层仅支持矩形裁剪的限制，
 /// 镂空本身为直角矩形，`radius` 仅用于在其四周绘制圆角高亮描边（视觉装饰）。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct MaskCutout {
     /// 相对遮罩左边缘的偏移
     pub x: f32,
@@ -33,7 +33,7 @@ pub struct MaskCutout {
     /// 高亮描边圆角
     pub radius: f32,
     /// 高亮描边颜色（None 不描边）
-    pub border_color: Option<Color>,
+    pub border_color: Option<ColorStyle>,
     /// 高亮描边宽度
     pub border_width: f32,
 }
@@ -143,12 +143,12 @@ impl Widget for Mask {
                 self.fill_rect(render, right, cy, (mask_right - right).max(0.0), ch);
 
                 // 镂空高亮描边（可选，圆角仅装饰）
-                if let Some(bc) = c.border_color {
+                if let Some(bc_style) = c.border_color.clone() {
                     if c.border_width > 0.0 && cw > 0.0 && ch > 0.0 {
                         let draw_attr = DrawAttr::new()
                             .stroke_attr(StrokeAttr::new()
                                 .line_width(c.border_width as u32)
-                                .color_style(ColorStyle::Color(bc)));
+                                .color_style(bc_style));
                         let hole = if c.radius > 0.0 {
                             Rectangle::new_with_radius(
                                 cx as i32, cy as i32, cw as i32, ch as i32,

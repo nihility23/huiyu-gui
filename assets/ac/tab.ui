@@ -13,4 +13,30 @@ VLayout {
         TabPage { title: "表单" Input { placeholder: "标签页里的输入框" width: 240px height: 36px } }
         TabPage { title: "关于" Label { text: "版本 1.0 · Huiyu GUI" font-size: 15px color: #606266 } }
     }
+
+    Label { text: "卡片式·可关闭/可添加（closable: true 显示 ×，addable: true 显示 +）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Tab {
+        width: match_parent
+        height: 200px
+        tab-height: 40
+        closable: true
+        addable: true
+        @close: "on_tab_close"
+        @add: "on_tab_add"
+        TabPage { title: "Tab 1" Label { text: "点击标签右侧 × 可删除该页" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab 2" Label { text: "点击末尾 + 可追加新页" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab 3" Label { text: "选中项为白底蓝字圆角卡片" font-size: 15px color: #606266 } }
+    }
+
+    Label { text: "无边框下划线风格（tab-style: line，纯文字标签 + 选中项底部主色下划线）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Tab {
+        width: match_parent
+        height: 200px
+        tab-height: 40
+        tab-style: "line"
+        TabPage { title: "Tab-0" Label { text: "这是 Tab-0 的内容" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab-1" Label { text: "选中标签为蓝字 + 底部下划线，无卡片边框" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab-2" Label { text: "标签条底部有一条分隔线" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab-3" Label { text: "Tab-3 的内容" font-size: 15px color: #606266 } }
+    }
 }

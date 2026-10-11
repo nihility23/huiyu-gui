@@ -2,15 +2,12 @@
 //!
 //! [`view`] 模块内含各 `#[view]` 视图——宏在编译期把对应 `.ui` 内容内嵌并经注册表登记，
 //! 因此三端产物都不依赖运行期的 `.ui` 文件系统。三端入口由门面 `huiyu_gui::app_main!`
-//! 一次性生成（见文件末尾）：启动页、装配函数 [`configure`]、内嵌资源注入与桌面日志
-//! 均作为宏参数串接，展开后分平台入口仅为：桌面 bin 调 [`desktop_main`]（宏生成）、
-//! wasm 模块实例化自动执行 `#[wasm_bindgen(start)]` 入口、Android 导出 `android_main`。
+//! 一次性生成（见文件末尾）：启动页、装配函数 [`configure`] 与桌面日志均作为宏参数串接；
+//! 字体/图片等二进制资源由打包时 `build.rs` 扫描 `assets/` 自动内嵌，应用侧无需再声明。
+//! 展开后分平台入口仅为：桌面 bin 调 [`desktop_main`]（宏生成）、wasm 模块实例化自动执行
+//! `#[wasm_bindgen(start)]` 入口、Android 导出 `android_main`。
 
 pub mod view;
-
-/// 编译期内嵌资源装配（Web / Android 共用；桌面走文件系统 provider 不需要）。
-#[cfg(any(target_arch = "wasm32", target_os = "android"))]
-mod assets;
 
 use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::theme::{light_theme, register_theme, set_theme_by_type, Color, ThemeType};
@@ -35,7 +32,7 @@ fn configure(_app: &mut Application) {
 }
 
 /// 桌面日志初始化（仅桌面；宏参数 `desktop_setup` 引用，项目约定诊断需 DEBUG 级别）。
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 fn init_logging() {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
@@ -45,9 +42,9 @@ fn init_logging() {
 
 // 三端统一入口：一次调用生成桌面 `desktop_main()`、Web `#[wasm_bindgen(start)]` 入口
 // 与 Android `android_main`（展开规则与约束见 `huiyu_gui::app_main!` 文档）。
+// 字体/图片资源由 build.rs 在 Web/Android 打包时扫描 assets/ 自动内嵌，无需在此声明。
 huiyu_gui::app_main! {
     start_view = "ac/launcher",
     configure = crate::configure,
-    assets = crate::assets::install_embedded_assets,
     desktop_setup = crate::init_logging,
 }

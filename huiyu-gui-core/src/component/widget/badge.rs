@@ -50,7 +50,7 @@ pub struct Badge {
     /// 徽标文字字号
     pub font_size: f32,
     /// 背景色（用于增量重绘时清除自身区域残影，可选）
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 包裹的子组件（id 为子组件的 component.id，事件转发时作为事件 widget_id）
     content_widgets: RefCell<Vec<(u64, WidgetPtr)>>,
     /// 点击回调（满足 Clickable trait 接口，徽标本身不直接响应点击）
@@ -206,14 +206,14 @@ impl Badge {
 
     pub fn render(&self, render: &mut dyn Render) {
         // 1. 可选背景填充整个"内容区 ∪ 标记区"，清除增量重绘残影
-        if let Some(bg) = self.background_color {
+        if let Some(bg) = self.background_color.clone() {
             let (mx, my, mw, mh) = self.mark_rect(render);
             let fx = self.x.min(mx);
             let fy = self.y.min(my);
             let fw = (self.x + self.width).max(mx + mw) - fx;
             let fh = (self.y + self.height).max(my + mh) - fy;
             let bg_rect = Rectangle::new(fx as i32, fy as i32, fw as i32, fh as i32);
-            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
         }
 

@@ -24,11 +24,20 @@ const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
 
-/// 条带 blit 滚动复用总开关。开启后滚动只搬运已渲染像素、仅重绘新露出的窄条，
-/// 避免每格滚轮都把整页内容（文本 shaping / 表格 / 图片）重新光栅化——那是滚轮卡顿主因。
-/// 亚像素接缝已由三重防护消除：`set_scroll_offset` 把偏移吸附到物理像素网格、
-/// `blit_scroll` 位移按网格取整、且仅在整数 DPI（`int_scale`）启用 blit（分数 DPI 仍走全量重绘）。
+/// 条带 blit 滚动复用总开关（平台相关）。
+///
+/// 开启后滚动只搬运已渲染像素、仅重绘新露出的窄条，避免每格滚轮都把整页内容（文本
+/// shaping / 表格 / 图片）重新光栅化。但条带复用的正确前提（平移区与补绘条带严格互补且都
+/// 落在物理像素网格、且父/子裁剪边界完全一致）在实践中难以保证，会残留未擦除的旧帧像素，
+/// 表现为滚动时内容「虚影/重影」（同一文本在旧位置与新位置各留一份、甚至叠字）。整数 DPI
+/// （100%/200%）与分数 DPI（125%/150%）均可复现，只是分数 DPI 下更严重。
+///
+/// 因此仅在移动端（Android/iOS）启用——那里拖动整页重新光栅化极卡，必须复用像素（见提交
+/// 「修改android滚动条巨卡」）。桌面/Web 关闭：整页重绘开销可接受，从根上消除滚动虚影。
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const ENABLE_SCROLL_BLIT: bool = true;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const ENABLE_SCROLL_BLIT: bool = false;
 
 /// 缓存的布局位置信息
 struct CachedLayout {
@@ -110,7 +119,7 @@ pub struct ScrollView {
     pub thumb_drag_grab_offset_x: f32,
 
     /// 背景颜色
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 边框颜色
     pub border_color: Option<String>,
     /// 边框宽度
@@ -325,7 +334,11 @@ impl ScrollView {
         // 导致点击落在错误组件上（点击事件传播错乱）。统一使用 inner_width()。
         // 以本 ScrollView 自身底色为种子沿内容模板计算继承底色，供内部无显式底色 Label 注入
         {
-            let seed = self.background_color.map(crate::component::widget::label::BgSource::Explicit);
+            let seed = self.background_color.as_ref().and_then(|cs| match cs {
+                // 渐变视为「非纯色」，不作为子件继承底色种子。
+                ColorStyle::Color(c) => Some(crate::component::widget::label::BgSource::Explicit(*c)),
+                _ => None,
+            });
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(&template), seed, &mut bg_map);
             *self.inner_bg_map.borrow_mut() = bg_map;
@@ -1412,22 +1425,50 @@ impl ScrollView {
                 // 内部 Tab：命中表头切换标签页（切换后内容/高度可能变化，失效布局缓存并强制
                 // 整页重绘），命中内容区则把点击转发给页面内的交互组件——与顶层 Tab 派发一致。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    use crate::component::widget::tab::TabStripAction;
                     let old_index = tab.selected_index;
-                    if tab.handle_mouse_pressed(mx, adjusted_y).is_some() {
-                        if tab.selected_index != old_index {
-                            let tid = self.template_id_of(&widget_ptr);
+                    let tid = self.template_id_of(&widget_ptr);
+                    match tab.handle_mouse_pressed(mx, adjusted_y) {
+                        TabStripAction::Selected(_) => {
+                            if tab.selected_index != old_index {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_item(tab.selected_index, tab.get_selected_title().unwrap_or_default()),
+                                );
+                                self.cached_layout.take();
+                                self.needs_full_redraw.set(true);
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
+                        // 内部 Tab 点击 × 删除：冒泡 @close，失效布局缓存并整页重绘
+                        TabStripAction::Closed(idx, title) => {
                             self.pending_events.borrow_mut().push(
-                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
-                                    .with_item(tab.selected_index, tab.get_selected_title().unwrap_or_default()),
+                                crate::event::event::Event::new(crate::event::event::EventType::Close, tid)
+                                    .with_item(idx, title),
                             );
                             self.cached_layout.take();
                             self.needs_full_redraw.set(true);
                             self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
                         }
-                        return Some(String::new());
-                    } else if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
-                        self.mark_child_dirty(&widget_ptr);
-                        return Some(handler_name);
+                        // 内部 Tab 点击 + 新增：冒泡 @add
+                        TabStripAction::Added(idx, title) => {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Add, tid)
+                                    .with_item(idx, title),
+                            );
+                            self.cached_layout.take();
+                            self.needs_full_redraw.set(true);
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
+                        TabStripAction::Ignored => {
+                            if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
+                                self.mark_child_dirty(&widget_ptr);
+                                return Some(handler_name);
+                            }
+                        }
                     }
                 }
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
@@ -3515,7 +3556,6 @@ impl ScrollView {
 
     /// 绘制边框
     fn draw_border(&self, render: &mut dyn Render) {
-        use crate::component::widget::widget_trait::parse_color;
         let theme = crate::theme::get_theme();
 
         // 未显式配置边框（既无 border-width 也无 border-color）时不绘制任何边框。
@@ -3528,12 +3568,12 @@ impl ScrollView {
         }
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
-        let border_color = if let Some(ref color) = self.border_color {
-            parse_color(color).unwrap_or(theme.border_color)
+        let border_style = if let Some(ref color) = self.border_color {
+            crate::ui::gradient_util::resolve_paint(Some(color), theme.border_color)
         } else if self.is_focused {
-            theme.border_focused_color
+            ColorStyle::Color(theme.border_focused_color)
         } else {
-            theme.border_color
+            ColorStyle::Color(theme.border_color)
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -3542,21 +3582,34 @@ impl ScrollView {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
             let border_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
         } else {
-            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+            match border_style {
+                // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
+                ColorStyle::Color(border_color) => {
+                    let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+                    let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+                    let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+                    let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                }
+                // 渐变：改走一次描边（四矩形各自渐变会割裂）。
+                ColorStyle::Gradient(_) => {
+                    let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new()
+                        .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+                }
+                ColorStyle::None => {}
+            }
         }
     }
 
@@ -3650,8 +3703,17 @@ impl ScrollView {
         let sb_col_w = SCROLLBAR_W as u32;
 
         if let Some((sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
-            // 有滚动条：局部清除滚动条列，避免滚动时整块重绘或污染邻居内容
-            render.clear_rect(sb_col_x, self.y as i32, sb_col_w, self.height as u32);
+            // 有滚动条：用容器实际底色【不透明】铺满滚动条独占列，再画轨道/滑块。
+            // 关键修复：旧实现用 clear_rect 擦除该列，而 clear_rect 填充的是渲染器内建的
+            // 近黑底色 rgb(30,30,35)——在浅色主题下会在滚动条位置留下一条与内容脱节的深色
+            // "虚影"竖带，滚动时尤为明显。改用容器自身底色（与下方无滚动条分支一致）不透明
+            // 覆盖整列：既能完整擦除上一帧旧滑块像素（防拖尾/残影像素累积），又让该列在任何
+            // 主题下都与内容区融为一体。
+            let theme = crate::theme::get_theme();
+            let bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
+            let col_fill = Rectangle::new(sb_col_x, self.y as i32, sb_col_w as i32, self.height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(col_fill,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
             let track_y = (self.y + 2.0) as i32;
             let track_h = (self.height - 4.0) as i32;
             let sb_w = (SCROLLBAR_W - SCROLLBAR_PAD * 2.0) as i32;
@@ -3666,7 +3728,7 @@ impl ScrollView {
             // 若沿用 clear_rect 会把它清成透明，露出与容器不同的底色带。改为用容器同色铺满，
             // 视觉上与内容区融为一体，不再出现独立的“滚动条区域背景”。
             let theme = crate::theme::get_theme();
-            let bg = self.background_color.unwrap_or(theme.surface_color);
+            let bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
             let fill = Rectangle::new(sb_col_x, self.y as i32, sb_col_w as i32, self.height as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(fill,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
@@ -3826,11 +3888,7 @@ impl Widget for ScrollView {
                 // 逐像素全覆盖或全不覆盖，不会留下半覆盖的边界行（条纹根源）。
                 let sf = self.render_scale.get().max(0.01);
                 let to_logical = |v: i32| v as f32 / sf;
-                let bg = if let Some(ref bg) = self.background_color {
-                    *bg
-                } else {
-                    theme.surface_color
-                };
+                let bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
 
                 // 新露出的条带 = blit 未写入的物理行区间：blit 只改写「源行仍落在区域内」的目标行，
                 // 源行移出区域的行仍是上一帧画面，必须补绘。
@@ -3924,11 +3982,7 @@ impl Widget for ScrollView {
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
             let reused = render.can_reuse_frame();
             if reused {
-                let _bg = if let Some(ref bg) = self.background_color {
-                    *bg
-                } else {
-                    theme.surface_color
-                };
+                let _bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
                 let mut touches_decoration = false;
                 for child in dirty_children.iter() {
                     if let Ok(mut w) = child.lock() {
@@ -4034,14 +4088,10 @@ impl Widget for ScrollView {
         render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
 
         // 容器背景（限定内容区）
-        let bg = if let Some(ref bg) = self.background_color {
-            *bg
-        } else {
-            theme.surface_color
-        };
+        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(theme.surface_color));
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, inner_w as i32, self.height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
 
         self.draw_border(render);
         *self.border_sig.borrow_mut() = self.border_signature();

@@ -21,7 +21,7 @@ use crate::window::window::Window;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 // Web(wasm32)：把本模块（mpsc 通道 / WindowMap RwLock）的 `tokio::` 路径
 // 重定向到 `tokio_with_wasm`，其 sync 原语在单线程 LocalSet 上工作。
 // 原生目标下该行不编译，`tokio::` 仍指向真实 tokio，桌面行为零变化。
@@ -140,6 +140,14 @@ pub struct Application {
     /// MouseReleaseEvent 时清除；供触屏 backend 判定 Moved 是否仍需下发 MouseMoveEvent。
     /// 跨线程读写，故用原子量（与 notification_timer_active 同源做法）。
     pub pointer_drag_active: Arc<AtomicBool>,
+    /// 当前拥有键盘焦点的窗口 ID（0 表示无焦点窗口）。由平台 backend 在
+    /// `WindowEvent::Focused(f)` 回调中写入（获焦写自身 id、失焦写 0）。
+    /// 用原子量而非「读 windows 表 + 逐个 lock 窗口查 has_focus」，是为了让
+    /// [`Application::get_current_window_id`] 在**任意锁上下文**下都能零锁取值——
+    /// 后者若在已持某窗口 Mutex 时被调用（如 draw/回调链里 request_redraw），
+    /// 持 windows 读锁再 `window.lock().unwrap()` 会与「持窗口锁等 windows 写锁」形成 ABBA 死锁。
+    /// 跨线程读写，故用原子量（与 pointer_drag_active / notification_timer_active 同源做法）。
+    pub focused_window: Arc<AtomicU64>,
     /// 最近一次成功读取到的窗口 DPI 缩放比缓存。
     /// winit 主线程处理高频鼠标事件时需读取窗口 scale_factor 做物理→逻辑像素换算，
     /// 但 `windows` 是 tokio 异步 RwLock，导航/重排期间会被异步任务写锁占用，
@@ -171,6 +179,7 @@ impl Application {
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
             pointer_drag_active: Arc::new(AtomicBool::new(false)),
+            focused_window: Arc::new(AtomicU64::new(0)),
             cached_scale_factor: 1.0,
             current_modifiers: KeyMods::default(),
         }
@@ -682,6 +691,13 @@ impl Application {
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
+                        // 全量重绘同样要先同步聚焦输入组件的滚动偏移，否则该帧沿用上一帧的 scroll_y：
+                        // TextArea 末尾回车新增行后光标行号已越出可视区，但未随光标下滚 → 光标被顶到
+                        // 文本视口下方（贴到/越过下边框）。增量分支已在 render 前调用本函数，此处对齐。
+                        {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.update_scroll_offsets(win.render.as_mut());
+                        }
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         let t1 = crate::common::time_compat::Instant::now();
                         if has_overlay {
@@ -729,6 +745,10 @@ impl Application {
                             win.present();
                         } else {
                             win.render.clear();
+                            {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.update_scroll_offsets(win.render.as_mut());
+                            }
                             WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                             if has_notifications {
                                 let registry = widget_registry.lock().unwrap();
@@ -883,8 +903,34 @@ impl Application {
     /// （或经 `WidgetFactory::clear_canvas_damage_rects`）复位为整画布绘制。
     pub fn request_redraw(&self) {
         if let Some(sender) = Self::get_ui_sender() {
+            // 投递到「当前活跃（拥有焦点，无则首个）窗口」，而非固定 windows.keys().next()，
+            // 避免多窗口场景把重绘打到错误窗口。已知自身 view_id 的调用方应改用
+            // [`Application::request_redraw_for_view`] 精确命中所属窗口。
             if let Some(window_id) = Self::get_current_window_id() {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
+        }
+    }
+
+    /// 精确请求**指定视图所属窗口**执行一次全量重绘。
+    ///
+    /// 经 `view_id → window_id`（[`Application::get_window_id_by_view_id`]）定位，只向该视图当前
+    /// 挂载的窗口投递 `RenderRequest`。多窗口 / 原地导航后残留视图并存时，用它替代无上下文的
+    /// [`Application::request_redraw`]，根治「重绘打到别的窗口、目标窗口没刷新」的错位。
+    pub fn request_redraw_for_view(view_id: ViewId) {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
+                let _ = sender.send(UiMessage::RenderRequest(window_id));
+            }
+        }
+    }
+
+    /// 精确请求**指定视图所属窗口**执行一次增量（脏区）重绘（[`Application::request_redraw_for_view`]
+    /// 的增量版，投递 `RenderDirtyRequest`）。
+    pub fn request_redraw_dirty_for_view(view_id: ViewId) {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
+                let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
             }
         }
     }
@@ -910,6 +956,8 @@ impl Application {
     ///   复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
+            // 同 request_redraw：投递到当前活跃窗口；已知 view_id 请改用
+            // [`Application::request_redraw_dirty_for_view`] 精确命中所属窗口。
             if let Some(window_id) = Self::get_current_window_id() {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
             }
@@ -941,10 +989,35 @@ impl Application {
         }
     }
 
-    /// 获取当前第一个窗口的 ID（通常用于单窗口场景）
+    /// 获取「当前活跃窗口」ID：优先返回拥有键盘焦点的窗口，无焦点窗口时回退首个窗口。
+    ///
+    /// 旧实现固定取 `windows.keys().next()`，多窗口并存（尤其原地导航后残留视图仍挂在别的窗口）
+    /// 时，无上下文的手动重绘会被投递到非活跃窗口、目标窗口不刷新。改为优先焦点窗口后，
+    /// [`Application::request_redraw`] / [`Application::request_redraw_dirty`] 打在用户正在交互的窗口上。
     pub fn get_current_window_id() -> Option<u64> {
-        let windows = Self::get_instance().windows.try_read().ok()?;
-        windows.keys().next().copied()
+        Self::get_focused_window_id().or_else(|| {
+            let windows = Self::get_instance().windows.try_read().ok()?;
+            windows.keys().next().copied()
+        })
+    }
+
+    /// 获取「当前活跃窗口所绑定的视图 ID」。
+    ///
+    /// 经 `get_current_window_id`（优先焦点窗口）解析出窗口后取其 `view_id`。用于把「按 id 手动
+    /// 操作画布/组件」限定到**当前视图的注册表**，根治跨全部视图命中第一个同名 id 的错乱
+    /// （多窗口 / 原地导航后残留视图并存时尤甚）。
+    ///
+    /// 遵循本仓锁序规范：**先持 `windows` 读锁 `cloned()` 出窗口句柄并立即 drop 读锁，再 `lock()`**，
+    /// 避免持读锁期间锁窗口 Mutex 与 draw/resize 路径构成 ABBA 死锁。窗口表被写锁占用（导航中）
+    /// 或窗口无绑定视图时返回 `None`，调用方据此回退到全局作用域即可。
+    pub fn get_current_view_id() -> Option<ViewId> {
+        let window_id = Self::get_current_window_id()?;
+        let window = {
+            let windows = Self::get_instance().windows.try_read().ok()?;
+            windows.get(&window_id).cloned()
+        }?;
+        let win = window.lock().ok()?;
+        win.view_id
     }
 
     /// 获取当前窗口所绑定视图的**逻辑尺寸** `(宽, 高)`。
@@ -963,11 +1036,21 @@ impl Application {
     }
 
     /// 根据视图 ID 查找对应的窗口 ID
+    ///
+    /// 遵循本仓锁序规范（见 [Application::focused_window] 注释与 handle_inner_event）：
+    /// **先在持 `windows` 读锁时把 `Arc<Mutex<Window>>` 句柄克隆出来并立即 drop 读锁，
+    /// 再逐个 `lock()` 读取 view_id**。若在持有读锁期间对窗口 Mutex 加锁，会与「持窗口锁、
+    /// 等 windows 写锁」的线程（draw / resize 路径）构成 ABBA 死锁。
     pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
-        let windows = Self::get_instance().windows.try_read().ok()?;
-        for (window_id, window) in windows.iter() {
-            if window.lock().unwrap().view_id == Some(view_id) {
-                return Some(*window_id);
+        let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
+            let windows = Self::get_instance().windows.try_read().ok()?;
+            windows.iter().map(|(id, w)| (*id, w.clone())).collect()
+        };
+        for (window_id, window) in handles {
+            if let Ok(win) = window.lock() {
+                if win.view_id == Some(view_id) {
+                    return Some(window_id);
+                }
             }
         }
         None
@@ -981,16 +1064,15 @@ impl Application {
         }
     }
 
-    /// 获取当前拥有键盘焦点的窗口 ID
+    /// 获取当前拥有键盘焦点的窗口 ID（0 → None）。
+    ///
+    /// 零锁读取 [`Application::focused_window`] 原子量，由平台 backend 在 `Focused` 事件里维护。
+    /// 旧实现遍历 windows 并 `window.lock().unwrap()` 查 `has_focus()`，会在「已持该窗口 Mutex 的
+    /// 同线程调用（如 draw/回调链触发 request_redraw）」时自死锁，或与他线程构成 ABBA 死锁；
+    /// 改为原子量后彻底消除该锁面，任意上下文皆可直接调用。
     pub fn get_focused_window_id() -> Option<u64> {
-        let windows = Self::get_instance().windows.try_read().ok()?;
-        for (window_id, window) in windows.iter() {
-            let win = window.lock().unwrap();
-            if win.winit_window.has_focus() {
-                return Some(*window_id);
-            }
-        }
-        None
+        let id = Self::get_instance().focused_window.load(std::sync::atomic::Ordering::Relaxed);
+        if id == 0 { None } else { Some(id) }
     }
 
     /// 显示全局通知（在当前窗口的 overlay 层弹出自动消失的提示框）
@@ -1061,6 +1143,16 @@ impl Application {
             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
         }
 
+        // 关键顺序：先让视图按新尺寸重绘自渲染画布（Canvas/Chart/Surface），再整幅 draw()/present。
+        // build_widgets_for_view_sync 已清空画布 shapes；on_dirty_update → View::on_update →
+        // paint_all 依据新的窗口逻辑尺寸（get_current_view_size 比对 painted_w/h 命中 canvas_resize）
+        // 重新登记画布 shapes，但它只「标脏 + 登记需全量渲染」，真正的光栅化与提交仍由后续渲染完成。
+        // 故必须在 win.draw() 之前调用：draw() 内的 render_tree_for_view_sync 才能把画布内容连同其余
+        // 组件一并光栅化，在同一次 present 里整幅提交。若像旧写法那样放在 draw() 之后，draw() 会先
+        // present 一帧「无画布内容」的白屏，画布须等下一次无关重绘（OS 事件 / 100ms 定时器）才补上，
+        // 表现为最大化/还原时约 1s 的白屏闪现。
+        WidgetFactory::on_dirty_update(view_id).await;
+
         {
             let windows_read = windows.read().await;
             if let Some(window) = windows_read.get(&window_id) {
@@ -1070,14 +1162,6 @@ impl Application {
                 win.draw();
             }
         }
-
-        // resize 走的是全量重建 + win.draw()，绕过了 render_dirty_window，因而不会触发
-        // on_dirty_update → View::on_update。依赖「on_update 里检测画布尺寸变化再重绘」契约的
-        // 自渲染组件（Canvas/Chart/Surface 等，如 ECG 画布）会因 build_widgets_for_view_sync 清空
-        // 重建后 shapes 一直空白，直到下次交互把某组件标脏才被动复原。这里在全量 draw 后主动补一次
-        // on_dirty_update，让视图按新尺寸走 on_update → repaint；on_update 内部比对 painted_w/h，
-        // 仅在尺寸真正变化时重绘，无额外开销、无重绘循环。
-        WidgetFactory::on_dirty_update(view_id).await;
     }
 
     /// 组装 @keydown/@keyup 携带的按键名：统一「修饰键前缀 + 基础键」组合编码，

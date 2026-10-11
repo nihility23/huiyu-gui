@@ -12,6 +12,7 @@ members = [
     "huiyu-gui-platform-desktop",
     "huiyu-gui-platform-android",
     "huiyu-gui-platform-web",
+    "huiyu-gui-platform-ios",
     "huiyu-gui-build"
 ]
 
@@ -69,6 +70,7 @@ huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
 huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0.1.0" }
 huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.1.0" }
 huiyu-gui-platform-web = { path = "huiyu-gui-platform-web", version = "0.1.0" }
+huiyu-gui-platform-ios = { path = "huiyu-gui-platform-ios", version = "0.1.0" }
 
 #### external dependencies
 # android-native-activity：winit 0.30.13 的 default 不含它，缺省时 android 目标下

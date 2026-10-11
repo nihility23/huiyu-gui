@@ -217,7 +217,8 @@ pub fn diff_component(old: &Component, new: &Component) -> DiffResult {
 
     let attrs_changed = !attrs_equal(&old.attributes, &new.attributes)
         || !attrs_equal(&old.hover_attributes, &new.hover_attributes)
-        || !attrs_equal(&old.clicked_attributes, &new.clicked_attributes);
+        || !attrs_equal(&old.clicked_attributes, &new.clicked_attributes)
+        || !attrs_equal(&old.pressed_attributes, &new.pressed_attributes);
 
     let children_diff = diff_components(&old.children, &new.children);
     let children_changed = children_diff.iter().any(|d| d.has_changes());

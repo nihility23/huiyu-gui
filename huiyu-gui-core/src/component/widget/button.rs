@@ -1,5 +1,16 @@
 //! 按钮控件模块
-//! 提供可交互的按钮UI组件，支持多种状态（正常、悬停、按下、禁用）和自定义样式
+//! 提供可交互的按钮UI组件，支持多种状态（正常、悬停、按下、禁用）和自定义样式。
+//!
+//! 增强能力：
+//! - **仅图标无文本**：`icon` 属性指向图标资源；当 `text` 为空时按钮居中绘制图标，
+//!   `text` 非空时图标与文字作为整体居中并排。图标在构建期解码缓存，避免逐帧解码。
+//! - **渐变背景 / 边框**：`background-color`、`border-color` 接受 CSS 风格的
+//!   `linear-gradient(...)` 字符串（在 `.ui` 中必须整体加双引号，因词法器把 `,`/`;`
+//!   视为分隔符且不识别括号）。字符串统一经共享的 `crate::ui::gradient_util::resolve_paint`
+//!   解析为 `ColorStyle`，渐变由 tiny-skia 后端按图形包围盒**原生绘制**（填充与描边均支持，
+//!   圆角与方角皆无需逐像素位图）。hover / clicked 态同样支持渐变。
+
+use std::sync::Arc;
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -21,7 +32,7 @@ pub struct Button {
     pub width: f32,
     /// 按钮的高度
     pub height: f32,
-    /// 按钮上显示的文本标签
+    /// 按钮上显示的文本标签（为空时进入"仅图标"模式）
     pub label: String,
     /// 文本字体大小
     pub font_size: f32,
@@ -51,10 +62,28 @@ pub struct Button {
     pub clicked_border_color: Option<String>,
     /// 点击锁定态（:clicked）的文本颜色（可选）
     pub clicked_text_color: Option<String>,
+    /// 按下态（:pressed）的背景颜色（可选）
+    pub pressed_bg_color: Option<String>,
+    /// 按下态（:pressed）的边框颜色（可选）
+    pub pressed_border_color: Option<String>,
+    /// 按下态（:pressed）的文本颜色（可选）
+    pub pressed_text_color: Option<String>,
     /// 文本颜色（可选，支持颜色字符串解析）
     pub text_color: Option<String>,
-    /// 背景颜色（可选，支持颜色字符串解析）
+    /// 背景颜色（可选，纯色或 `linear-gradient(...)` 渐变字符串）
     pub bg_color: Option<String>,
+    /// 图标资源路径（可选，支持"仅有图标、无文本"的按钮）
+    pub icon: Option<String>,
+    /// 图标绘制宽度（逻辑像素，目标尺寸，与源图缩放无关）
+    pub icon_width: f32,
+    /// 图标绘制高度（逻辑像素）
+    pub icon_height: f32,
+    /// 已解码的图标 RGBA 位图（构建期加载缓存，避免逐帧解码）
+    icon_data: Option<Arc<Vec<u8>>>,
+    /// 图标源图宽（像素）
+    icon_img_w: u32,
+    /// 图标源图高（像素）
+    icon_img_h: u32,
     /// 点击事件回调函数（私有）
     click_callback: Option<ClickCallback>,
 }
@@ -80,14 +109,41 @@ impl Button {
             clicked_bg_color: None,
             clicked_border_color: None,
             clicked_text_color: None,
+            pressed_bg_color: None,
+            pressed_border_color: None,
+            pressed_text_color: None,
             text_color: None,
             bg_color: None,
+            icon: None,
+            icon_width: 18.0,
+            icon_height: 18.0,
+            icon_data: None,
+            icon_img_w: 0,
+            icon_img_h: 0,
             click_callback: None,
         }
     }
-    
+
     pub fn set_font_size(&mut self, size: f32) {
         self.font_size = size;
+    }
+
+    /// 设置图标源路径并解码缓存到位图字段。加载失败时清空位图（不绘制图标）。
+    pub fn set_icon(&mut self, path: &str) {
+        self.icon = Some(path.to_string());
+        match crate::common::asset_image::load_rgba(path) {
+            Some(d) => {
+                self.icon_img_w = d.width;
+                self.icon_img_h = d.height;
+                self.icon_data = Some(d.data);
+            }
+            None => {
+                tracing::warn!("Button 图标加载失败: {}", path);
+                self.icon_data = None;
+                self.icon_img_w = 0;
+                self.icon_img_h = 0;
+            }
+        }
     }
 
     pub fn handle_click(&mut self, mx: f32, my: f32) -> bool {
@@ -136,134 +192,125 @@ impl Button {
         use huiyu_gui_graphics::attr::StrokeAttr;
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
-        
-        tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}'", 
-                       self.x, self.y, self.width, self.height, self.label);
-        
+
+        tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}', icon={:?}",
+                       self.x, self.y, self.width, self.height, self.label, self.icon);
+
         let theme = crate::theme::get_theme();
 
-        // 点击锁定态（:clicked）背景：仅当配置了 clicked_bg_color 时生效，
-        // 位于 pressed 之后、hover 之前——选中态优先级高于悬停，但按下瞬时反馈仍最高。
-        let clicked_bg = if self.is_clicked && !self.is_disabled {
-            self.clicked_bg_color.as_ref().and_then(|c| parse_color(c))
-        } else {
-            None
-        };
-
-        let bg_color = if self.is_disabled {
-            theme.button_bg_disabled
+        // 背景 ColorStyle：按状态优先级选择「自定义字符串或主题兜底」，字符串可为纯色或渐变；
+        // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
+        let bg_style: ColorStyle = if self.is_disabled {
+            ColorStyle::Color(theme.button_bg_disabled)
         } else if self.is_pressed {
-            theme.button_bg_pressed
-        } else if let Some(c) = clicked_bg {
-            c
+            crate::ui::gradient_util::resolve_paint(self.pressed_bg_color.as_ref(), theme.button_bg_pressed)
+        } else if self.is_clicked && self.clicked_bg_color.is_some() {
+            crate::ui::gradient_util::resolve_paint(self.clicked_bg_color.as_ref(), theme.button_bg_normal)
         } else if self.is_hovered {
-            if let Some(ref color) = self.hover_bg_color {
-                parse_color(color).unwrap_or(theme.button_bg_hover)
-            } else {
-                theme.button_bg_hover
-            }
-        } else if let Some(ref color) = self.bg_color {
-            parse_color(color).unwrap_or(theme.button_bg_normal)
+            crate::ui::gradient_util::resolve_paint(self.hover_bg_color.as_ref(), theme.button_bg_hover)
         } else {
-            theme.button_bg_normal
+            crate::ui::gradient_util::resolve_paint(self.bg_color.as_ref(), theme.button_bg_normal)
         };
 
         let actual_border_width = self.border_width.unwrap_or(2.0);
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
+        // 边框 ColorStyle：与状态关联，同样支持纯色/渐变。
+        let border_style: ColorStyle = if self.border_color.is_some() {
+            crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), theme.button_border_normal)
+        } else if self.is_disabled {
+            ColorStyle::Color(theme.button_border_disabled)
+        } else if self.is_pressed {
+            crate::ui::gradient_util::resolve_paint(self.pressed_border_color.as_ref(), theme.button_border_pressed)
+        } else if self.is_clicked && self.clicked_border_color.is_some() {
+            crate::ui::gradient_util::resolve_paint(self.clicked_border_color.as_ref(), theme.button_border_normal)
+        } else if self.is_hovered {
+            crate::ui::gradient_util::resolve_paint(self.hover_border_color.as_ref(), theme.button_border_hover)
+        } else {
+            ColorStyle::Color(theme.button_border_normal)
+        };
+
         if radius > 0.0 {
+            // 圆角：合并 fill+stroke 到一次绘制，避免分开绘制产生间隙和角落"十"字；
+            // 背景/边框若为渐变，后端按同一圆角矩形包围盒分别计算端点。
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let button_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-
-            // 合并 fill 和 stroke 到一次绘制，避免分开绘制产生间隙和角落"十"字
-            let mut draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-
+            let mut draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
             if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(theme.button_border_normal)
-                } else if self.is_disabled {
-                    theme.button_border_disabled
-                } else if self.is_pressed {
-                    theme.button_border_pressed
-                } else if self.is_clicked && self.clicked_border_color.is_some() {
-                    if let Some(ref color) = self.clicked_border_color {
-                        parse_color(color).unwrap_or(theme.button_border_normal)
-                    } else {
-                        theme.button_border_normal
-                    }
-                } else if self.is_hovered {
-                    if let Some(ref color) = self.hover_border_color {
-                        parse_color(color).unwrap_or(theme.button_border_hover)
-                    } else {
-                        theme.button_border_hover
-                    }
-                } else {
-                    theme.button_border_normal
-                };
                 draw_attr = draw_attr
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
             }
-
             render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
         } else {
+            // 方角：背景用单矩形填充；边框纯色时走四矩形（保持既有像素观感、规避 stroke 截断毛边），
+            // 渐变时改走一次描边（四矩形各自渐变会割裂）。
             let button_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, draw_attr)));
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(button_rect, bg_attr)));
 
             if actual_border_width > 0.0 {
-                let border_color = if let Some(ref color) = self.border_color {
-                    parse_color(color).unwrap_or(theme.button_border_normal)
-                } else if self.is_disabled {
-                    theme.button_border_disabled
-                } else if self.is_pressed {
-                    theme.button_border_pressed
-                } else if self.is_hovered {
-                    theme.button_border_hover
-                } else {
-                    theme.button_border_normal
-                };
-                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-
-                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
-
-                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
-
-                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
-
-                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+                match border_style {
+                    ColorStyle::Color(c) => {
+                        draw_square_border(render, self.x, self.y, self.width, self.height, actual_border_width, c);
+                    }
+                    ColorStyle::Gradient(_) => {
+                        let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                        let stroke_attr = DrawAttr::new().stroke_attr(
+                            StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, stroke_attr)));
+                    }
+                    ColorStyle::None => {}
+                }
             }
         }
 
+        // 文字颜色：状态优先级 pressed > clicked > hover > normal（禁用固定灰）。
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
+        } else if self.is_pressed && self.pressed_text_color.is_some() {
+            self.pressed_text_color.as_ref().and_then(|c| parse_color(c))
+                .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_clicked && self.clicked_text_color.is_some() {
-            if let Some(ref color) = self.clicked_text_color {
-                parse_color(color).unwrap_or(self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255)))
-            } else {
-                self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255))
-            }
+            self.clicked_text_color.as_ref().and_then(|c| parse_color(c))
+                .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_hovered {
-            if let Some(ref color) = self.hover_text_color {
-                parse_color(color).unwrap_or(self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255)))
-            } else {
-                self.text_color.as_ref().and_then(|c| parse_color(c)).unwrap_or(Color::rgb(255, 255, 255))
-            }
+            self.hover_text_color.as_ref().and_then(|c| parse_color(c))
+                .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .unwrap_or(Color::rgb(255, 255, 255))
         } else if let Some(ref color) = self.text_color {
             parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
         } else {
             Color::rgb(255, 255, 255)
         };
-        let text_x = self.x + (self.width - render.get_text_width(&self.label, self.font_size)) / 2.0;
-        let text_y = self.y + (self.height - self.font_size) / 2.0;
-        let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
-            .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+        // ===== 内容排布：图标 + 文本（任一或两者），整体水平垂直居中 =====
+        let has_icon = self.icon_data.is_some();
+        let label_empty = self.label.is_empty();
+        let text_w = if label_empty { 0.0 } else { render.get_text_width(&self.label, self.font_size) };
+        let gap = if has_icon && !label_empty { 6.0 } else { 0.0 };
+        let icon_w = self.icon_width;
+        let icon_h = self.icon_height;
+        let group_w = if has_icon { icon_w + gap } else { 0.0 } + text_w;
+        let start_x = self.x + (self.width - group_w) / 2.0;
+
+        // 图标（无文本时独占居中；有文本时置于文字左侧）
+        if let Some(ref data) = self.icon_data {
+            let ix = start_x;
+            let iy = self.y + (self.height - icon_h) / 2.0;
+            render.draw_image(data, self.icon_img_w, self.icon_img_h, ix, iy, icon_w, icon_h);
+        }
+
+        // 文本
+        if !label_empty {
+            let text_x = start_x + if has_icon { icon_w + gap } else { 0.0 };
+            let text_y = self.y + (self.height - self.font_size) / 2.0;
+            let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
+                .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
     }
 }
 
@@ -313,6 +360,17 @@ impl Widget for Button {
             }
             "background-color" => self.bg_color = Some(value.to_string()),
             "border-color" => self.border_color = Some(value.to_string()),
+            "icon" => self.set_icon(value),
+            "icon-width" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.icon_width = v;
+                }
+            }
+            "icon-height" => {
+                if let Ok(v) = value.parse::<f32>() {
+                    self.icon_height = v;
+                }
+            }
             _ => {}
         }
     }
@@ -329,4 +387,29 @@ impl Clickable for Button {
     fn set_click_callback(&mut self, callback: ClickCallback) {
         self.click_callback = Some(callback);
     }
+}
+
+// ============================ 边框辅助绘制 ============================
+//
+// 渐变字符串的解析（is_gradient_str / parse_linear_gradient / resolve_paint）已上移到
+// 共享模块 `crate::ui::gradient_util`，供全组件复用；渐变背景/边框的渲染改由
+// tiny-skia 后端按包围盒原生支持，不再逐像素生成位图。
+
+/// 无圆角时用四条矩形绘制边框（与既有单色路径一致），避免 stroke 整数截断毛边。
+fn draw_square_border(render: &mut dyn Render, x: f32, y: f32, width: f32, height: f32, border_width: f32, color: Color) {
+    use huiyu_gui_graphics::attr::FillAttr;
+    let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    let bw = border_width as i32;
+
+    let top_rect = Rectangle::new(x as i32, y as i32, width as i32, bw);
+    render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_draw_attr.clone())));
+
+    let bottom_rect = Rectangle::new(x as i32, (y + height - border_width) as i32, width as i32, bw);
+    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_draw_attr.clone())));
+
+    let left_rect = Rectangle::new(x as i32, y as i32, bw, height as i32);
+    render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_draw_attr.clone())));
+
+    let right_rect = Rectangle::new((x + width - border_width) as i32, y as i32, bw, height as i32);
+    render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
 }

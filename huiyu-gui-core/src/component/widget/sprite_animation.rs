@@ -70,7 +70,7 @@ pub struct SpriteAnimation {
     /// 每帧间隔（毫秒），由 fps 计算
     frame_interval_ms: u64,
     /// 背景颜色
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
 }
 
 impl SpriteAnimation {
@@ -187,11 +187,16 @@ impl SpriteAnimation {
 impl SpriteAnimation {
     pub fn render(&self, render: &mut dyn Render) {
         // 背景
-        let bg_color = self.background_color.unwrap_or(Color::rgba(30, 30, 35, 0));
-        if bg_color.alpha > 0 {
+        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgba(30, 30, 35, 0)));
+        let draw_bg = match &bg_style {
+            ColorStyle::Color(c) => c.alpha > 0,
+            ColorStyle::Gradient(_) => true,
+            ColorStyle::None => false,
+        };
+        if draw_bg {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let bg_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
         }
 

@@ -6,5 +6,7 @@ VLayout {
     padding: 28px
     Label { text: "DatePicker 日期选择 / Calendar 日历" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 29 }
+    Label { text: "范围选择（range: true，弹出左右两个日历，分别选开始/结束）：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    DatePicker { width: 260px height: 36px range: true placeholder: "选择日期范围" }
     Calendar { width: 320px height: 300px year: 2026 month: 9 selected-day: 29 }
 }

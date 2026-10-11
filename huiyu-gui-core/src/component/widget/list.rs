@@ -3,7 +3,6 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
-use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
@@ -165,7 +164,7 @@ pub struct List {
     scrollbar_drag_start_offset: f32,
 
     /// 背景颜色（可选）
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 边框宽度（可选）
     pub border_width: Option<f32>,
     /// 边框颜色（可选，支持颜色字符串解析）
@@ -557,50 +556,47 @@ impl List {
     fn draw_item_background(&self, render: &mut dyn Render, y: f32, item_h: f32, is_hovered: bool, is_selected: bool) {
         let theme = crate::theme::get_theme();
 
-        let bg_color = if is_selected {
+        let bg_style = if is_selected {
             if let Some(ref clicked_bg) = self.clicked_bg_color {
-                crate::component::widget::widget_trait::parse_color(clicked_bg)
-                    .unwrap_or(theme.list_item_bg_selected)
+                crate::ui::gradient_util::resolve_paint(Some(clicked_bg), theme.list_item_bg_selected)
             } else {
-                theme.list_item_bg_selected
+                ColorStyle::Color(theme.list_item_bg_selected)
             }
         } else if is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                crate::component::widget::widget_trait::parse_color(hover_bg)
-                    .unwrap_or(theme.list_item_bg_hover)
+                crate::ui::gradient_util::resolve_paint(Some(hover_bg), theme.list_item_bg_hover)
             } else {
-                theme.list_item_bg_hover
+                ColorStyle::Color(theme.list_item_bg_hover)
             }
         } else if let Some(ref bg) = self.background_color {
-            *bg
+            bg.clone()
         } else {
-            theme.list_item_bg_normal
+            ColorStyle::Color(theme.list_item_bg_normal)
         };
 
         let radius = self.border_radius.min(self.width.min(item_h) / 2.0);
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let rect = Rectangle::new_with_radius(self.x as i32, y as i32, self.width as i32, item_h as i32, rounded_radius);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         } else {
             let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, item_h as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
     }
 
     fn draw_border(&self, render: &mut dyn Render) {
-        use crate::component::widget::widget_trait::parse_color;
         let theme = crate::theme::get_theme();
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
-        let border_color = if let Some(ref color) = self.border_color {
-            parse_color(color).unwrap_or(theme.border_color)
+        let border_style = if let Some(ref color) = self.border_color {
+            crate::ui::gradient_util::resolve_paint(Some(color), theme.border_color)
         } else if self.is_focused {
-            theme.border_focused_color
+            ColorStyle::Color(theme.border_focused_color)
         } else {
-            theme.border_color
+            ColorStyle::Color(theme.border_color)
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -609,21 +605,34 @@ impl List {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
             let border_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
         } else {
-            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+            match border_style {
+                // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
+                ColorStyle::Color(border_color) => {
+                    let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+                    let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+                    let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+                    let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                }
+                // 渐变：改走一次描边（四矩形各自渐变会割裂）。
+                ColorStyle::Gradient(_) => {
+                    let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new()
+                        .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+                }
+                ColorStyle::None => {}
+            }
         }
     }
 
@@ -801,11 +810,12 @@ impl Widget for List {
         // 半透明色（rgba alpha=40），若直接叠在增量渲染保留的上一帧像素上盖不住旧字形，
         // 滚动时透出旧文字形成重影。铺底后所有行背景都叠在干净底色上（与 Tree 一致）。
         {
-            let base_bg = self
+            let base_style = self
                 .background_color
-                .unwrap_or_else(|| crate::theme::get_theme().list_item_bg_normal);
+                .clone()
+                .unwrap_or_else(|| ColorStyle::Color(crate::theme::get_theme().list_item_bg_normal));
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(base_bg)));
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(base_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
         }
 

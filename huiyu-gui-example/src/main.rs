@@ -10,10 +10,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() {
-    // Web/Android 不走 bin 入口（wasm 用 cdylib 的 #[wasm_bindgen(start)]，
-    // Android 用 android_main，均由 lib.rs 的 app_main! 生成）。本 bin 仅在桌面目标下有效。
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    // Web/Android/iOS 不走 bin 入口（wasm 用 cdylib 的 #[wasm_bindgen(start)]，Android 用
+    // android_main，iOS 由 Xcode 壳调 huiyu_ios_main，均由 lib.rs 的 app_main! 生成）。
+    // 本 bin 仅在桌面目标下有效。
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     huiyu_gui_example::desktop_main();
-    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {}
 }

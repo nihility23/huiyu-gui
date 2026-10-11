@@ -1,0 +1,48 @@
+[package]
+name = "huiyu-gui-platform-ios"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "HuiYu GUI iOS 平台 backend：winit 事件循环接缝 + Metal(CAMetalLayer) 呈现表面 + 原生 tokio Executor"
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+
+# iOS backend 成员（路线对齐 platform-android / platform-desktop）：
+# - run() 构建 winit 事件循环、UI 通道与后台任务，阻塞运行 ApplicationHandler；
+# - 呈现表面：iOS 无 softbuffer 后端，改由本成员实现 core 的 PresentSurface（Metal CAMetalLayer）。
+# ⚠ handler.rs/executor.rs 与桌面/android 成员保持同步（差异仅限表面与建窗/生命周期）。
+# 注：本成员仅在 target_os="ios" 下有实际内容；其余目标 lib.rs 整体 cfg 短路为空壳，
+#   host/wasm/android 构建不受影响（与 platform-web 同构）。
+[dependencies]
+# core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-common = { workspace = true }
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+winit = { workspace = true }
+# 原生 Executor 需多线程 Runtime；workspace 基线故意不含 rt-multi-thread，此处叠加。
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing = { workspace = true }
+
+# iOS 专属依赖（非 iOS 目标不引入，保证 host 构建不拉这些依赖）：
+# objc2 全家桶为纯 Rust FFI 绑定，可在 Windows 上 `cargo check --target aarch64-apple-ios`
+# 通过类型校验；实际链接/运行需 macOS + Xcode/iOS SDK。
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSThread", "NSString", "NSData", "NSArray", "NSURL"] }
+objc2-ui-kit = "0.3"
+# 构建 dispatch_async 主队列跳转用的 Objective-C block（文件选择呈现须跳主线程）。
+block2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+# 取 winit iOS 窗口的底层 UIView（raw handle），在其 layer 上挂 CAMetalLayer 做呈现。
+raw-window-handle = "0.6"

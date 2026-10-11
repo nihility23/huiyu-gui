@@ -20,7 +20,6 @@ use huiyu_gui_core::ui::WidgetFactory;
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_render_tiny_skia::TinySkiaRender;
-use softbuffer::Surface;
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -214,7 +213,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+            let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
             
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
@@ -225,7 +224,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 
             let win = Window {
                 winit_window: arc_win.clone(),
-                surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                surface: Box::new(surface),
                 window_attr,
                 scale_factor,
                 last_physical_size: (physical_width, physical_height),
@@ -237,6 +236,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
+                pending_resize: None,
             };
             
             let window_id: u64 = arc_win.id().into();
@@ -355,6 +355,35 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::RedrawRequested => {
                 let window_id: u64 = window_id.into();
                 self.executor.block_on(async {
+                    // resize 去抖消费点（配合 Resized 注释）：取出挂起的最新尺寸并释放读锁，
+                    // 再做一次整树重建。handle_window_resize 内部含 draw()；若它因 view 缺失等
+                    // 早退未绘制，则 Resized 置位的 needs_full_redraw 仍为真，继续向下走常规分支
+                    // 兜底 draw()，保证窗口至少被绘制一次。
+                    let pending = {
+                        let windows = app.windows.read().await;
+                        match windows.get(&window_id) {
+                            Some(window) => window.lock().unwrap().pending_resize.take(),
+                            None => None,
+                        }
+                    };
+                    if let Some((lw, lh, sf)) = pending {
+                        Application::handle_window_resize(&app.windows, window_id, lw, lh, sf).await;
+                        // handle_window_resize 内部已 draw() + on_dirty_update；若它因 view 缺失等
+                        // 早退未绘制，needs_full_redraw（Resized 置位）仍为真，这里兜底补一次全量
+                        // draw 后**直接返回**，不再落入下方增量 render_dirty_window —— 避免 resize
+                        // 帧在整树重建之外再多跑一趟重绘（on_dirty_update 刚烘焙完，无需重复）。
+                        {
+                            let windows = app.windows.read().await;
+                            if let Some(window) = windows.get(&window_id) {
+                                let mut win = window.lock().unwrap();
+                                if win.needs_full_redraw {
+                                    win.draw();
+                                }
+                            }
+                        }
+                        return;
+                    }
+
                     let windows = app.windows.read().await;
                     if let Some(window) = windows.get(&window_id) {
                         let mut win = window.lock().unwrap();
@@ -397,8 +426,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // 报 age()==1，增量 present 只做局部上传 → 恢复后大面积黑屏（仅少数脏组件被重绘）。
                 // 恢复显示必然伴随重新获得焦点（WM_SETFOCUS），故在获得焦点时强制一次全量 draw()，
                 // 与 Occluded(false) 同源，补齐 Windows 缺失的通知。焦点变化为用户级低频动作，全量重绘开销可接受。
+                // 另：维护焦点窗口原子 id（获焦写自身 id、失焦写 0），供 Application::get_current_window_id
+                // 零锁读取，避免其遍历 windows 逐个 lock 窗口与 draw/resize 路径形成 ABBA 死锁。
+                let wid: u64 = window_id.into();
+                app.focused_window.store(
+                    if focused { wid } else { 0 },
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 if focused {
-                    let wid: u64 = window_id.into();
                     let windows = app.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {
                         let mut win = window.lock().unwrap();
@@ -467,7 +502,24 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 tracing::debug!("Physical size: {}x{}, Logical size: {}x{}, Scale factor: {}", 
                     physical_size.width, physical_size.height, logical_width, logical_height, scale_factor);
                 
-                self.executor.block_on(Application::handle_window_resize(&app.windows, wid, logical_width, logical_height, scale_factor));
+                // resize 去抖（治成因1·性能）：原先在此 block_on 同步调用 handle_window_resize，
+                // 于是一次最大化/拖拽动画期间每个 Resized 都当场做「整树重建 + 全量重烘焙」，N 帧
+                // 尺寸变化 = N 次昂贵重建。现改为：Resized 只把「最新逻辑尺寸 + DPI」暂存到
+                // pending_resize（O(1)，覆盖式，不做任何重建），并置 needs_full_redraw + 主动请求
+                // 一次重绘；真正的重建延后到 RedrawRequested 消费 pending_resize 时进行。事件循环
+                // 会先排空一段窗口消息（合并动画期间连续的 Resized）再派发一次 RedrawRequested，
+                // 于是重建按「最新尺寸」只跑一次，把 N 次降到约 1 次。
+                {
+                    let windows = app.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        win.pending_resize = Some((logical_width, logical_height, scale_factor));
+                        // 兜底：万一随后的 handle_window_resize 因 view 缺失等早退未绘制，
+                        // 此标志令 RedrawRequested 的常规分支仍会 draw()，保证至少绘制一次。
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer: _ } => {
                 let wid: u64 = window_id.into();
@@ -819,7 +871,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    let ctx = softbuffer::Context::new(arc_win.clone()).unwrap();
+                    let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
                     
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
@@ -830,7 +882,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     
                     let win = Window {
                         winit_window: arc_win.clone(),
-                        surface: Surface::new(&ctx, arc_win.clone()).unwrap(),
+                        surface: Box::new(surface),
                         window_attr,
                         scale_factor,
                         last_physical_size: (physical_width, physical_height),
@@ -842,6 +894,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                         needs_full_present: false,
+                        pending_resize: None,
                     };
                     
                     let window_id: u64 = arc_win.id().into();

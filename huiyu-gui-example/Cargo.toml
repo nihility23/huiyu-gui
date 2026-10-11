@@ -18,10 +18,11 @@ repository = {workspace = true}
 
 # 库 + 二进制并存：
 # - rlib：桌面 bin（src/main.rs）链接本库复用装配逻辑；
-# - cdylib：Web(wasm-pack 产出 wasm) 与 Android(cargo-ndk 产出 .so) 的入口载体。
+# - cdylib：Web(wasm-pack 产出 wasm) 与 Android(cargo-ndk 产出 .so) 的入口载体；
+# - staticlib：iOS（交叉编译产出 .a，由 Xcode 壳工程的 ObjC main 静态链接，调用 huiyu_ios_main）。
 [lib]
 name = "huiyu_gui_example"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "rlib", "staticlib"]
 
 [[bin]]
 name = "huiyu-gui-example"
@@ -40,7 +41,7 @@ tracing = { workspace = true }
 # - Android：同 Web，最小特性集。
 # 事件循环接缝已拆出：各目标块同时引入对应的平台 backend 成员。
 
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
 huiyu-gui = { workspace = true }
 huiyu-gui-core = { workspace = true }
@@ -63,6 +64,12 @@ huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, feature
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# iOS：门面关默认、仅开 ios feature（$crate::platform_ios）；core 仅 tiny-skia 软渲底座。
+# 剪贴板经 platform-ios 能力槽注入（UIPasteboard），无需 sys-clipboard/sys-filedialog。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["ios"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
 
 # huiyu-gui-build 工具配置：`cargo hygui android` 用内嵌模板脚手架生成 android/ 壳工程时，
 # 以此作 namespace / applicationId（缺省 `com.huiyu.<crate 下划线名>`；此处显式固定以保持既有应用身份）。

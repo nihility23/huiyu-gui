@@ -184,8 +184,15 @@ impl EvenOddMask {
     /// 用只读的 `read_canvas_by_id` 而非 `update_all_canvases`：后者会为遍历到的画布 `mark_dirty`，
     /// 而本方法在每次重绘后的 `on_update` 都会被调用，标脏副作用会导致「鼠标一动就全量重画整块画布」的连锁卡顿。
     fn canvas_wh(&self) -> (f32, f32) {
-        WidgetFactory::read_canvas_by_id("mask_canvas", |canvas| (canvas.width, canvas.height))
-            .unwrap_or((0.0, 0.0))
+        // 限定到当前视图的注册表按 id 命中，避免跨全部视图取第一个同名 "mask_canvas"
+        // 而读到其它（原地导航后残留）视图里的同名画布尺寸。取不到当前 view 时回退全局作用域。
+        let size = match Application::get_current_view_id() {
+            Some(view_id) => WidgetFactory::read_canvas_by_id_in_view(
+                view_id, "mask_canvas", |canvas| (canvas.width, canvas.height)),
+            None => WidgetFactory::read_canvas_by_id(
+                "mask_canvas", |canvas| (canvas.width, canvas.height)),
+        };
+        size.unwrap_or((0.0, 0.0))
     }
 
     /// 依据当前状态重绘蒙版画布。
@@ -196,14 +203,19 @@ impl EvenOddMask {
     fn repaint(&mut self) {
         let (idx, mask) = (self.spot_index, self.mask_on);
         let mut painted = (0.0f32, 0.0f32);
-        WidgetFactory::update_all_canvases(|canvas| {
+        let f = |canvas: &mut Canvas| {
             if canvas.id == "mask_canvas" {
                 // 全量重绘：清空脏子矩形，令 Canvas::render 走整画布路径（不裁剪到子区域）。
                 canvas.clear_damage_rects();
                 Self::paint(canvas, idx, mask);
                 painted = (canvas.width, canvas.height);
             }
-        });
+        };
+        // 限定当前视图分发，避免误画其它视图的同名画布（详见 canvas_wh 同源注释）。
+        match Application::get_current_view_id() {
+            Some(view_id) => WidgetFactory::update_canvases_in_view(view_id, f),
+            None => WidgetFactory::update_all_canvases(f),
+        };
         self.painted_w = painted.0;
         self.painted_h = painted.1;
     }
@@ -215,7 +227,7 @@ impl EvenOddMask {
     /// band 须覆盖「上一帧选区 ∪ 本帧选区」并留边距兜住描边与上方尺寸文字。
     fn repaint_partial(&mut self, band_local: (f32, f32, f32, f32)) {
         let (idx, mask) = (self.spot_index, self.mask_on);
-        WidgetFactory::update_all_canvases_incremental(|canvas| {
+        let f = |canvas: &mut Canvas| {
             if canvas.id == "mask_canvas" {
                 Self::paint(canvas, idx, mask);
                 // 局部坐标 → 绝对裁剪坐标，四周外扩 8px 余量
@@ -228,7 +240,12 @@ impl EvenOddMask {
                     (by1 - by0) + pad * 2.0,
                 );
             }
-        });
+        };
+        // 限定当前视图分发（详见 canvas_wh 同源注释）。
+        match Application::get_current_view_id() {
+            Some(view_id) => WidgetFactory::update_canvases_in_view_incremental(view_id, f),
+            None => WidgetFactory::update_all_canvases_incremental(f),
+        };
     }
 
     /// 同步按钮文案与状态文本到绑定字段。

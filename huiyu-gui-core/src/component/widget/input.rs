@@ -71,7 +71,7 @@ pub struct Input {
     /// 拖拽开始时的光标位置
     pub drag_start_cursor: usize,
     /// 背景颜色（可选）
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 前景（文本）颜色
     pub foreground_color: Color,
     /// 光标颜色
@@ -177,7 +177,7 @@ impl Default for Input {
             is_clearable: false,
             is_dragging: false,
             drag_start_cursor: 0,
-            background_color: Some(theme.input_bg_normal),
+            background_color: Some(ColorStyle::Color(theme.input_bg_normal)),
             foreground_color: theme.input_fg_color,
             cursor_color: theme.input_cursor_color,
             selection_color: theme.input_selection_color,
@@ -527,42 +527,45 @@ impl Input {
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
 
-        let bg_color = if self.is_disabled {
-            Color::rgba(theme.input_bg_disabled.red, theme.input_bg_disabled.green, theme.input_bg_disabled.blue, self.opacity)
+        let bg_style: ColorStyle = if self.is_disabled {
+            ColorStyle::Color(Color::rgba(theme.input_bg_disabled.red, theme.input_bg_disabled.green, theme.input_bg_disabled.blue, self.opacity))
         } else if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                parse_color(hover_bg).unwrap_or(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
-            } else if let Some(color) = self.background_color {
-                Color::rgba(color.red, color.green, color.blue, self.opacity)
+                crate::ui::gradient_util::resolve_paint(Some(hover_bg),
+                    Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity))
             } else {
-                Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity)
+                match &self.background_color {
+                    Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+                    Some(cs) => cs.clone(),
+                    None => ColorStyle::Color(Color::rgba(theme.input_bg_hover.red, theme.input_bg_hover.green, theme.input_bg_hover.blue, self.opacity)),
+                }
             }
-        } else if let Some(color) = self.background_color {
-            Color::rgba(color.red, color.green, color.blue, self.opacity)
         } else {
-            Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)
+            match &self.background_color {
+                Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+                Some(cs) => cs.clone(),
+                None => ColorStyle::Color(Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)),
+            }
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
         if actual_border_width > 0.0 {
             // 统一使用外层+内层矩形方案，避免整数截断和 stroke 毛边问题
-            let border_color = if self.is_disabled {
-                theme.input_border_disabled
-            } else if let Some(ref color) = self.border_color {
-                parse_color(color).unwrap_or(theme.input_border_normal)
+            // 边框 ColorStyle：border-color / hover-border-color 为 Option<String>，支持纯色与 linear-gradient 渐变。
+            // 采用外层(边框)+内层(背景)矩形方案，渐变按外层矩形包围盒计算，在边框环带上自然呈现。
+            let border_style = if self.is_disabled {
+                ColorStyle::Color(theme.input_border_disabled)
+            } else if self.border_color.is_some() {
+                crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), theme.input_border_normal)
             } else if self.minlength.map_or(false, |min| self.text.chars().count() < min) {
-                theme.input_border_error
+                ColorStyle::Color(theme.input_border_error)
             } else if self.is_focused {
-                theme.input_border_focused
+                ColorStyle::Color(theme.input_border_focused)
             } else if self.is_hovered {
-                if let Some(ref hover_border) = self.hover_border_color {
-                    parse_color(hover_border).unwrap_or(theme.input_border_hover)
-                } else {
-                    theme.input_border_hover
-                }
+                crate::ui::gradient_util::resolve_paint(self.hover_border_color.as_ref(), theme.input_border_hover)
             } else {
-                theme.input_border_normal
+                ColorStyle::Color(theme.input_border_normal)
             };
 
             if radius > 0.0 {
@@ -574,7 +577,7 @@ impl Input {
                     outer_radius,
                 );
                 let outer_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    .fill_attr(FillAttr::new().color_style(border_style.clone()));
                 render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(outer_rect, outer_draw_attr)));
 
                 let inner_x = self.x + actual_border_width;
@@ -590,14 +593,14 @@ impl Input {
                         inner_radius,
                     );
                     let inner_draw_attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                     render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(inner_rect, inner_draw_attr)));
                 }
             } else {
                 // 无圆角：外层矩形（边框色）+ 内层矩形（背景色）
                 let outer_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
                 let outer_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    .fill_attr(FillAttr::new().color_style(border_style));
                 render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(outer_rect, outer_draw_attr)));
 
                 let inner_x = self.x + actual_border_width;
@@ -607,7 +610,7 @@ impl Input {
                 if inner_w > 0.0 && inner_h > 0.0 {
                     let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
                     let inner_draw_attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                     render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(inner_rect, inner_draw_attr)));
                 }
             }
@@ -620,11 +623,11 @@ impl Input {
                     self.width as i32, self.height as i32,
                     rounded_radius,
                 );
-                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style.clone()));
                 render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(rounded_rect, bg_draw_attr)));
             } else {
                 let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style.clone()));
                 render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(bg_rect, bg_draw_attr)));
             }
         }
@@ -816,7 +819,7 @@ impl Input {
         let color = if self.is_focused && self.cursor_visible.get() {
             self.cursor_color
         } else {
-            self.background_color.unwrap_or(theme.input_bg_normal)
+            self.background_color.clone().unwrap_or(ColorStyle::Color(theme.input_bg_normal)).unwrap_or_color(theme.input_bg_normal)
         };
         
         let clip_rect = Rect::new(
@@ -918,7 +921,7 @@ impl Widget for Input {
                     self.foreground_color = c;
                 }
             }
-            "background-color" => self.background_color = parse_color(value),
+            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
             "border-color" => self.border_color = Some(value.to_string()),
             "font-size" => {
                 if let Ok(v) = value.parse::<f32>() {

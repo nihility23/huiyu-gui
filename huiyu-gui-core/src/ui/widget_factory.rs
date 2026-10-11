@@ -578,7 +578,7 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
-        Self::update_all_canvases_impl(f, true)
+        Self::update_all_canvases_impl(None, f, true)
     }
 
     /// [`update_all_canvases`] 的**增量**变体：命中画布只 `mark_dirty`（含插槽宿主容器），
@@ -589,15 +589,39 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
-        Self::update_all_canvases_impl(f, false)
+        Self::update_all_canvases_impl(None, f, false)
     }
 
-    /// 画布分发核心：`force_full=true` 时把实际绘制到画布的视图登记为需全量渲染。
-    fn update_all_canvases_impl<F>(mut f: F, force_full: bool) -> usize
+    /// [`update_all_canvases`] 的**限定视图**变体：仅在 `view_id` 对应视图的注册表内分发绘制，
+    /// 不跨全部视图扫描。多视图并存（原地导航残留、多窗口）时避免误命中其它视图的同名/无 id 画布。
+    pub fn update_canvases_in_view<F>(view_id: ViewId, f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
-        let widget_registries = Self::snapshot_widget_registries();
+        Self::update_all_canvases_impl(Some(view_id), f, true)
+    }
+
+    /// [`update_canvases_in_view`] 的增量变体（不强制全量渲染）。
+    pub fn update_canvases_in_view_incremental<F>(view_id: ViewId, f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        Self::update_all_canvases_impl(Some(view_id), f, false)
+    }
+
+    /// 画布分发核心：`scope=Some(view_id)` 时只在**该视图**注册表内分发，`None` 时遍历全部视图；
+    /// `force_full=true` 时把实际绘制到画布的视图登记为需全量渲染。
+    fn update_all_canvases_impl<F>(scope: Option<ViewId>, mut f: F, force_full: bool) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::canvas::Canvas),
+    {
+        // 限定视图：仅取该 view 的注册表（不存在则空）；否则快照全部视图注册表。
+        let widget_registries: Vec<Arc<Mutex<WidgetRegistry>>> = match scope {
+            Some(view_id) => Self::get_widget_registry_sync(view_id)
+                .map(|r| vec![r])
+                .unwrap_or_default(),
+            None => Self::snapshot_widget_registries(),
+        };
         let mut count = 0usize;
         // 逐视图：先扫主注册表 Canvas，再扫插槽 ScrollView 内部 Canvas（两路无交集，不重复绘制）。
         // 记录本视图实际绘制到的画布数，force_full 且命中时把该视图标记为需全量渲染，
@@ -635,11 +659,40 @@ impl WidgetFactory {
     /// 会作为副作用把整块画布标脏；而 `on_update` 在**每次**增量重绘后都会被回调（`on_dirty_update`），
     /// 于是「读一次尺寸 → 画布脏 → 下一次任意重绘（如鼠标移动）又全量重画画布 → on_update 再读 → 再脏 ……」
     /// 形成连锁无谓重绘，表现为持续掉帧、卡顿。纯读取请一律改用本方法。
-    pub fn read_canvas_by_id<R, F>(id: &str, mut f: F) -> Option<R>
+    pub fn read_canvas_by_id<R, F>(id: &str, f: F) -> Option<R>
     where
         F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
     {
-        for widget_registry in Self::snapshot_widget_registries() {
+        Self::read_canvas_by_id_scoped(None, id, f)
+    }
+
+    /// [`read_canvas_by_id`] 的**限定视图**变体：只在 `view_id` 对应视图的注册表内按 id 命中，
+    /// 避免跨全部视图取第一个同名 id 而读到别的（残留）视图里的同名画布。
+    pub fn read_canvas_by_id_in_view<R, F>(view_id: ViewId, id: &str, f: F) -> Option<R>
+    where
+        F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
+    {
+        Self::read_canvas_by_id_scoped(Some(view_id), id, f)
+    }
+
+    /// 只读查询核心：`scope=Some(view_id)` 时仅扫该视图注册表，`None` 时遍历全部视图取首个命中。
+    /// 绝不 `mark_dirty`（副作用契约见 [`read_canvas_by_id`]）。
+    fn read_canvas_by_id_scoped<R, F>(scope: Option<ViewId>, id: &str, mut f: F) -> Option<R>
+    where
+        F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
+    {
+        // 锁序规范（见 handle_inner_event / Application::get_window_id_by_view_id）：
+        // **先取注册表句柄、再逐个 lock**。限定视图时经 get_widget_registry_sync 拿到该 view
+        // 的真实共享 Arc<Mutex<WidgetRegistry>>（std 锁，非深拷贝）；snapshot 路径返回的已是
+        // owned Vec，drop 空操作即消除持读锁期间锁 registry 与全量 draw()（持 registry 等 windows
+        // 写锁）构成 ABBA 死锁的隐患。
+        let widget_registries: Vec<Arc<Mutex<WidgetRegistry>>> = match scope {
+            Some(view_id) => Self::get_widget_registry_sync(view_id)
+                .map(|r| vec![r])
+                .unwrap_or_default(),
+            None => Self::snapshot_widget_registries(),
+        };
+        for widget_registry in widget_registries {
             let reg = widget_registry.lock().unwrap();
             // ① 主注册表顶层 Canvas
             for canvas_id in reg.find_all_canvas_ids() {

@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
-use huiyu_gui_ui::style::color::Color;
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
@@ -2635,25 +2634,41 @@ impl WidgetRegistry {
                         }
                         // Tab handling
                         if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                            use crate::component::widget::tab::TabStripAction;
                             let old_index = tab.selected_index;
-                            if let Some(_clicked_index) = tab.handle_mouse_pressed(x, y) {
-                                if tab.selected_index != old_index {
-                                    self.dirty_widgets.insert(*id);
-                                    // Tab 切换页面需要全量渲染，清除前一页的残留内容
-                                    self.needs_full_render = true;
-                                    let title = tab.get_selected_title().unwrap_or_default();
-                                    events.push(Event::new(EventType::Change, *id)
-                                        .with_item(tab.selected_index, title));
+                            match tab.handle_mouse_pressed(x, y) {
+                                TabStripAction::Selected(_) => {
+                                    if tab.selected_index != old_index {
+                                        self.dirty_widgets.insert(*id);
+                                        // Tab 切换页面需要全量渲染，清除前一页的残留内容
+                                        self.needs_full_render = true;
+                                        let title = tab.get_selected_title().unwrap_or_default();
+                                        events.push(Event::new(EventType::Change, *id)
+                                            .with_item(tab.selected_index, title));
+                                    }
                                 }
-                            } else {
-                                // 点击在内容区域，转发到内容组件
-                                if let Some(handler_name) = tab.handle_content_click(x, y) {
+                                // 点击 × 删除标签：已内置移除，派发 @close（携被删索引与原标题）
+                                TabStripAction::Closed(idx, title) => {
                                     self.dirty_widgets.insert(*id);
-                                    if !handler_name.is_empty() {
-                                        // 有 @click handler，生成 Click 事件
-                                        let event = Event::new(EventType::Click, *id)
-                                            .with_value(handler_name);
-                                        events.push(event);
+                                    self.needs_full_render = true;
+                                    events.push(Event::new(EventType::Close, *id).with_item(idx, title));
+                                }
+                                // 点击 + 新增标签：已内置追加并选中，派发 @add
+                                TabStripAction::Added(idx, title) => {
+                                    self.dirty_widgets.insert(*id);
+                                    self.needs_full_render = true;
+                                    events.push(Event::new(EventType::Add, *id).with_item(idx, title));
+                                }
+                                TabStripAction::Ignored => {
+                                    // 点击在内容区域，转发到内容组件
+                                    if let Some(handler_name) = tab.handle_content_click(x, y) {
+                                        self.dirty_widgets.insert(*id);
+                                        if !handler_name.is_empty() {
+                                            // 有 @click handler，生成 Click 事件
+                                            let event = Event::new(EventType::Click, *id)
+                                                .with_value(handler_name);
+                                            events.push(event);
+                                        }
                                     }
                                 }
                             }
@@ -5770,7 +5785,19 @@ impl WidgetRegistry {
                     count += 1;
                 }
             }
+            // 标脏宿主 ScrollView：使 registry 增量渲染进入该 ScrollView.render。
             self.mark_dirty(scroll_id);
+            // 仅 mark_dirty 不足以击穿 ScrollView.render 的「无变化早退」：偏移未变、dirty_children
+            // 空、画面可复用、未置 needs_full_redraw 时，ScrollView.render 只复绘边框/滚动条（装饰）
+            // 而**跳过内容重绘** → 刚烘焙进内层 Canvas 的新图元被漏画（增量/复用路径成因）。
+            // 故把该 Canvas 登记为宿主 ScrollView 的脏子组件，令其走「局部重绘」分支真正重画该画布。
+            if let Some(sp) = self.widgets.get(&scroll_id) {
+                if let Ok(sw) = sp.lock() {
+                    if let Some(scroll) = sw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.mark_child_dirty(&canvas_ptr);
+                    }
+                }
+            }
         }
         count
     }
@@ -5850,10 +5877,19 @@ impl WidgetRegistry {
             if let Ok(mut w) = canvas_ptr.lock() {
                 if let Some(canvas) = w.as_any_mut().downcast_mut::<crate::component::widget::canvas::Canvas>() {
                     f(canvas);
-                    self.mark_dirty(scroll_id);
-                    return true;
                 }
             }
+            // 标脏宿主 ScrollView + 登记该 Canvas 为脏子组件（击穿 ScrollView 无变化早退，
+            // 详见 with_all_inner_canvases_mut 同名注释）；canvas 锁已释放后再取 ScrollView 锁。
+            self.mark_dirty(scroll_id);
+            if let Some(sp) = self.widgets.get(&scroll_id) {
+                if let Ok(sw) = sp.lock() {
+                    if let Some(scroll) = sw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        scroll.mark_child_dirty(&canvas_ptr);
+                    }
+                }
+            }
+            return true;
         }
         false
     }
@@ -6691,6 +6727,16 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(c) = get_attr_string(component, "color") {
                 button.text_color = Some(c);
             }
+            // 图标：支持仅有图标无文本；构建期解码缓存，绘制尺寸可用 icon-width/height 覆盖。
+            if let Some(icon) = get_attr_url(component, "icon") {
+                button.set_icon(&icon);
+            }
+            if let Some(iw) = get_attr_float(component, "icon-width") {
+                button.icon_width = iw;
+            }
+            if let Some(ih) = get_attr_float(component, "icon-height") {
+                button.icon_height = ih;
+            }
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
@@ -6718,6 +6764,21 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
                 if let Some(color) = pseudo_color(clicked_attrs, "color") {
                     button.clicked_text_color = Some(color);
+                }
+            }
+
+            // :pressed 伪类——鼠标按住不放期间的即时态样式，与 :hover/:clicked 对称。
+            if !component.pressed_attributes.is_empty() {
+                let pressed_attrs = &component.pressed_attributes;
+
+                if let Some(color) = pseudo_color(pressed_attrs, "background-color") {
+                    button.pressed_bg_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(pressed_attrs, "border-color") {
+                    button.pressed_border_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(pressed_attrs, "color") {
+                    button.pressed_text_color = Some(color);
                 }
             }
             
@@ -6808,8 +6869,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             label.border_color = border_color;
             label.border_radius = border_radius.unwrap_or(0.0);
             
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
-                label.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                label.set_background_style(bg_color);
             }
             
             if let Some(h_align_str) = get_attr_string(component, "h-align") {
@@ -6913,7 +6974,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 input.border_radius = border_radius;
             }
 
-            if let Some(bg) = get_attr_color(component, "background-color") {
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
                 input.background_color = Some(bg);
             }
             if let Some(fg) = get_attr_color(component, "color") {
@@ -7022,7 +7083,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 rich.border_radius = border_radius;
             }
-            if let Some(bg) = get_attr_color(component, "background-color") {
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
                 rich.background_color = Some(bg);
             }
             if let Some(fg) = get_attr_color(component, "color") {
@@ -7055,10 +7116,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(radius) = get_attr_float(component, "border-radius") {
                 image.set_border_radius(radius);
             }
-            if let Some(bg) = get_attr_string(component, "background-color") {
-                if let Ok(c) = Color::parse(&bg) {
-                    image.background_color = Some(c);
-                }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                image.background_color = Some(bg);
             }
             if let Some(bc) = get_attr_string(component, "border-color") {
                 image.border_color = Some(bc);
@@ -7282,6 +7341,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(color) = get_attr_color(component, "color") {
                 loading.set_color(color);
             }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                loading.background_color = Some(bg);
+            }
 
             tracing::debug!("Created Loading at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
@@ -7338,6 +7400,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(flip_v) = get_attr_bool(component, "flip-vertical") {
                 anim.flip_vertical = flip_v;
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                anim.background_color = Some(bg);
             }
 
             // 自动播放
@@ -7677,6 +7742,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(placeholder) = get_attr_string(component, "placeholder") {
                 datepicker.placeholder = placeholder;
             }
+            // 范围（开始/结束）选择模式
+            if let Some(r) = get_attr_string(component, "range") {
+                datepicker.range = r == "true" || r == "1";
+            } else if matches!(component.attributes.get("range"), Some(AttrValue::Bool(true))) {
+                datepicker.range = true;
+            }
 
             tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);
             Some(Arc::new(Mutex::new(Box::new(datepicker) as Box<dyn Widget>)))
@@ -7788,14 +7859,17 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
-                layout.set_background(bg_color);
-            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
-                layout.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
             }
             
             if let Some((width, color)) = get_attr_border(component) {
                 layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -7811,14 +7885,17 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
-                layout.set_background(bg_color);
-            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
-                layout.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
             }
             
             if let Some((width, color)) = get_attr_border(component) {
                 layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -7834,14 +7911,17 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
-                layout.set_background(bg_color);
-            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
-                layout.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
             }
             
             if let Some((width, color)) = get_attr_border(component) {
                 layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -7857,14 +7937,17 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
-                layout.set_background(bg_color);
-            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
-                layout.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
             }
             
             if let Some((width, color)) = get_attr_border(component) {
                 layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -7880,14 +7963,17 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
             
-            if let Some(bg_color) = get_attr_color(component, "background") {
-                layout.set_background(bg_color);
-            } else if let Some(bg_color) = get_attr_color(component, "background-color") {
-                layout.set_background(bg_color);
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
             }
             
             if let Some((width, color)) = get_attr_border(component) {
                 layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
             }
             
             if let Some(radius) = get_attr_float(component, "border-radius") {
@@ -7970,7 +8056,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             select.set_options(options);
 
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 select.background_color = Some(bg_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8016,7 +8102,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 list.item_height = item_height;
             }
 
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 tracing::debug!("List background_color set to: {:?}", bg_color);
                 list.background_color = Some(bg_color);
             }
@@ -8095,7 +8181,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 tree.searchable = *v != 0.0;
             }
 
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 tree.background_color = Some(bg_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8164,7 +8250,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
 
             // 设置样式属性（与 Tree 一致的模式）
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 table.background_color = Some(bg_color);
             }
             if let Some(border_color) = get_attr_string(component, "border-color") {
@@ -8290,6 +8376,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 Some(AttrValue::String(s)) => dialog.is_visible = s == "true" || s == "1",
                 _ => {}
             }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                dialog.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                dialog.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                dialog.border_width = Some(bw);
+            }
 
             tracing::debug!("Created Dialog at ({}, {}) size ({}, {}), title='{}', modal={}, visible={}",
                 layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible);
@@ -8327,6 +8422,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(AttrValue::String(s)) = component.attributes.get("name") {
                 popup.name = s.clone();
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                popup.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                popup.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                popup.border_width = Some(bw);
             }
 
             tracing::debug!("Created Popup at ({}, {}) size ({}, {}), content='{}', close_on_click_outside={}, shadow={}, visible={}, padding={}",
@@ -8397,7 +8501,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 if let Some(c) = get_attr_color(ch, "color") {
                                     node.color = Some(c);
                                 }
-                                if let Some(c) = get_attr_color(ch, "background-color").or_else(|| get_attr_color(ch, "bg")) {
+                                if let Some(c) = get_attr_color_style(ch, "background-color").or_else(|| get_attr_color_style(ch, "bg")) {
                                     node.background_color = Some(c);
                                 }
                                 if let Some(s) = get_attr_float(ch, "font-size") {
@@ -8490,7 +8594,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 tab.tab_height = tab_height;
             }
 
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 tab.background_color = Some(bg_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8502,7 +8606,18 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 tab.border_radius = border_radius;
             }
-
+            if let Some(closable) = get_attr_bool(component, "closable") {
+                tab.closable = closable;
+            }
+            if let Some(addable) = get_attr_bool(component, "addable") {
+                tab.addable = addable;
+            }
+            if let Some(style) = get_attr_string(component, "tab-style") {
+                tab.tab_style = match style.as_str() {
+                    "line" | "underline" => crate::component::widget::tab::TabStyle::Line,
+                    _ => crate::component::widget::tab::TabStyle::Card,
+                };
+            }
             // 从子节点解析标签页
             for child in &component.children {
                 match child.tag.as_str() {
@@ -8535,7 +8650,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height
             );
 
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 scroll.background_color = Some(bg_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8573,10 +8688,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(id) = get_attr_string(component, "id") {
                 canvas.id = id;
             }
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 canvas.background_color = Some(bg_color);
             }
-            if let Some(border_color) = get_attr_color(component, "border-color") {
+            if let Some(border_color) = get_attr_color_style(component, "border-color") {
                 canvas.border_color = Some(border_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8599,10 +8714,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(id) = get_attr_string(component, "id") {
                 surface.id = id;
             }
-            if let Some(bg_color) = get_attr_color(component, "background-color") {
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 surface.background_color = Some(bg_color);
             }
-            if let Some(border_color) = get_attr_color(component, "border-color") {
+            if let Some(border_color) = get_attr_color_style(component, "border-color") {
                 surface.border_color = Some(border_color);
             }
             if let Some(border_width) = get_attr_float(component, "border-width") {
@@ -8648,7 +8763,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                     let ch = get_attr_float(child, "height").unwrap_or(0.0);
                     let mut cutout = MaskCutout::new(cx, cy, cw, ch);
                     if let Some(r) = get_attr_float(child, "radius") { cutout.radius = r; }
-                    if let Some(bc) = get_attr_color(child, "border-color") { cutout.border_color = Some(bc); }
+                    if let Some(bc) = get_attr_color_style(child, "border-color") { cutout.border_color = Some(bc); }
                     if let Some(bw) = get_attr_float(child, "border-width") { cutout.border_width = bw; }
                     mask.cutout = Some(cutout);
                 }
@@ -8687,7 +8802,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 badge.font_size = font_size;
             }
-            if let Some(bg) = get_attr_color(component, "background-color") {
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
                 badge.background_color = Some(bg);
             }
 
@@ -9060,6 +9175,17 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
     }
 }
 
+/// 获取组件属性的颜色样式（同时支持纯色与 `linear-gradient(...)` 渐变）。
+/// 属性缺失或无法识别时返回 `None`，调用方自行选择主题兜底。
+fn get_attr_color_style(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color_style::ColorStyle> {
+    let raw: Option<&String> = match component.attributes.get(key) {
+        Some(AttrValue::Color(c)) => Some(c),
+        Some(AttrValue::String(s)) => Some(s),
+        _ => None,
+    };
+    raw.and_then(|s| crate::ui::gradient_util::parse_color_style(s))
+}
+
 /// 解析单个组件节点的「可继承纯色底色」，用于构建期沿祖先链为无显式底色的 Label 播种继承源。
 ///
 /// 返回值语义：
@@ -9070,6 +9196,18 @@ fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::styl
 /// - 无任何背景属性 → `None`：透明容器，子组件穿透继承父链底色。
 pub(crate) fn node_solid_bg(component: &Component) -> Option<crate::component::widget::label::BgSource> {
     use crate::component::widget::label::BgSource;
+    // 渐变背景视为「非纯色」：中断祖先链并退化为主题 surface 兜底——渐变端点需按图形
+    // 包围盒计算，不能把祖父纯色铺在渐变之下，也不把渐变透传给子件继承。
+    let bg_raw: Option<&String> = match component.attributes.get("background-color") {
+        Some(AttrValue::Color(c)) => Some(c),
+        Some(AttrValue::String(s)) => Some(s),
+        _ => None,
+    };
+    if let Some(s) = bg_raw {
+        if crate::ui::gradient_util::is_gradient_str(s) {
+            return Some(BgSource::ThemeSurface);
+        }
+    }
     if let Some(c) = get_attr_color(component, "background-color") {
         if c.alpha == 0 {
             return None;

@@ -61,7 +61,11 @@ fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint<'_> {
     paint.anti_alias = true;
     match color_style {
         ColorStyle::Gradient(grad) => {
-            paint.shader = create_tiny_skia_gradient(grad).unwrap();
+            // 渐变桩当前返回 None（真实渐变在 tiny_skia_render.rs 的 paint_for 中按包围盒实现）；
+            // 用 if-let 避免误用时 unwrap panic——shader 保持默认，不会崩。
+            if let Some(shader) = create_tiny_skia_gradient(grad) {
+                paint.shader = shader;
+            }
         }
         ColorStyle::Color(color) => {
             paint.set_color(tiny_skia::Color::from_rgba8(color.red,color.green,color.blue,color.alpha));

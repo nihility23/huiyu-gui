@@ -20,6 +20,34 @@ Label  { color: white }
 Divider{ color: #66667080 }
 ```
 
+## 渐变色（linear-gradient）
+
+`background-color` 与 `border-color` 支持 CSS 风格的 **线性渐变** `linear-gradient(...)`。渐变由渲染后端按图形包围盒原生绘制，填充与描边均适用。
+
+> ⚠️ 在 `.ui` DSL 中，渐变值**必须整体加双引号**——词法器把 `,`、`;` 视为分隔符且不识别括号，加引号后整串作为一个字符串属性值解析。
+
+### 语法
+
+```
+linear-gradient(<方向>, <色标1> [<位置1>%], <色标2> [<位置2>%], ...)
+```
+
+| 部分 | 说明 | 可选值 |
+|------|------|--------|
+| 方向 | 渐变走向 | 8 个关键字：`to right` / `to left` / `to top` / `to bottom` / `to top left` / `to top right` / `to bottom left` / `to bottom right`；或角度 `Ndeg`（如 `45deg`、`90deg`） |
+| 色标 | 颜色 + 可选位置 | 颜色写法同上表（`#rrggbb` / `#rrggbbaa` / 英文色名），可选追加 `位置%`（如 `#30cfd0 20%`）；**至少 2 个色标**，缺省位置时按色标数均分 |
+
+```qml
+Button { background-color: "linear-gradient(to right, #30cfd0, #330867)" }
+Label  { background-color: "linear-gradient(45deg, #a1c4fd, #c2e9fb)" }
+Input  { border-color: "linear-gradient(to bottom, #6496fa, #ec6fed)" border-width: 2 }
+```
+
+::: tip 范围说明
+- 本期渐变仅支持**背景色** `background-color` 与**边框色** `border-color`。
+- **文字色 `color` 暂不支持渐变**（文字走单色字形光栅化，需另建遮罩填充路径，列为后续阶段）。
+:::
+
 ## 主题核心色板（深灰默认主题）
 
 | 语义 | 主题字段 | 色值 |

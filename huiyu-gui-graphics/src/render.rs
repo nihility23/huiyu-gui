@@ -16,6 +16,26 @@ pub struct DamageRect {
     pub height: u32,
 }
 
+/// Canvas 静态层离屏光栅化缓存。
+///
+/// 由 [`Render::rasterize_static_bitmap`] 一次性产出：把一批**预平移**到画布局部坐标
+/// （原点 (0,0)、尺寸 `logical_w×logical_h`）的矢量图元光栅化为一张 `width×height`（物理
+/// 像素）的**预乘 alpha** RGBA 位图。上层（Canvas）缓存它后，后续每帧只需把这张位图按当前
+/// 画布位置位图贴回（一次纹理 blit），免去对海量顶点（如 ECG 12 导联折线）的逐帧重新光栅化，
+/// 从而同时消除「点击触发的全量重绘」与「拖拽局部重绘」下巨画布的重栅格化开销。
+///
+/// `premul_rgba` 长度 = `width*height*4`，已是预乘格式，可经 `ImageData::new_premultiplied`
+/// 直接回贴、跳过二次转换。
+#[derive(Clone)]
+pub struct StaticBitmap {
+    /// 位图宽（物理像素）
+    pub width: u32,
+    /// 位图高（物理像素）
+    pub height: u32,
+    /// 预乘 alpha 的 RGBA 像素数据
+    pub premul_rgba: Vec<u8>,
+}
+
 /// 渲染器 trait，定义图形渲染的核心抽象接口
 pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
@@ -166,6 +186,20 @@ pub trait Render: Send + Sync {
     /// `present_with_damage` 局部提交；返回 `None` 表示需全量提交（整幅变化 / 脏区过多 /
     /// 画面不可复用）。默认 `None`（不支持脏矩形的渲染器退化为全量提交）。
     fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
+        None
+    }
+
+    /// 把一批已**预平移**到画布局部坐标（原点 (0,0)、尺寸 `logical_w×logical_h`）的矢量
+    /// 图元离屏光栅化为一张物理像素位图（见 [`StaticBitmap`]），供 Canvas 静态层缓存复用。
+    ///
+    /// 默认 `None`：不支持离屏捕获的后端返回 `None`，调用方（Canvas）自动回退为逐帧矢量
+    /// 重绘，行为与开启缓存前完全一致（零回归）。支持的后端（tiny-skia）会覆写它。
+    fn rasterize_static_bitmap(
+        &mut self,
+        _shapes: &[Shape],
+        _logical_w: f32,
+        _logical_h: f32,
+    ) -> Option<StaticBitmap> {
         None
     }
 }

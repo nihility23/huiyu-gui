@@ -4,7 +4,7 @@
 //! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
 //! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
 
-use huiyu_gui_graphics::render::{Render, DamageRect};
+use huiyu_gui_graphics::render::{Render, DamageRect, StaticBitmap};
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
@@ -20,7 +20,7 @@ use huiyu_gui_graphics::basic_shape::triangle::Triangle;
 use huiyu_gui_graphics::layer::Layer;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Shader, Transform};
+use tiny_skia::{FillRule, LinearGradient, Paint, Path, PathBuilder, Point, Pixmap, Rect, Shader, SpreadMode, Transform};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
@@ -1215,83 +1215,152 @@ impl TinySkiaRender {
 
     /// 带裁剪区域的描边路径绘制
     fn draw_stroke_path_with_clip(&self, path: &Path, stroke_attr: &StrokeAttr, clip: Option<&tiny_skia::Mask>, transform: Transform) {
-        let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
-        self.pixmap.write().unwrap().stroke_path(
-            path,
-            &paint,
-            &tiny_skia::Stroke {
-                width: stroke_attr.line_width as f32,
-                ..Default::default()
-            },
-            transform,
-            clip,
-        );
+        if let Some(paint) = self.paint_for(&stroke_attr.color_style, path.bounds()) {
+            self.pixmap.write().unwrap().stroke_path(
+                path,
+                &paint,
+                &tiny_skia::Stroke {
+                    width: stroke_attr.line_width as f32,
+                    ..Default::default()
+                },
+                transform,
+                clip,
+            );
+        }
     }
 
     /// 带裁剪区域的填充路径绘制；`even_odd` 为 true 时采用奇偶填充规则
     fn draw_fill_path_with_clip(&self, path: &Path, fill_attr: &FillAttr, clip: Option<&tiny_skia::Mask>, transform: Transform, even_odd: bool) {
-        let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
         let rule = if even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-        self.pixmap.write().unwrap().fill_path(
-            path,
-            &paint,
-            rule,
-            transform,
-            clip,
-        );
+        if let Some(paint) = self.paint_for(&fill_attr.color_style, path.bounds()) {
+            self.pixmap.write().unwrap().fill_path(
+                path,
+                &paint,
+                rule,
+                transform,
+                clip,
+            );
+        }
     }
 
     /// 无裁剪区域的描边路径绘制
     #[allow(dead_code)]
     fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
         let transform = self.scale_transform();
-        let paint = Self::create_tiny_skia_paint(&stroke_attr.color_style);
-        self.pixmap.write().unwrap().stroke_path(
-            path,
-            &paint,
-            &tiny_skia::Stroke {
-                width: stroke_attr.line_width as f32,
-                ..Default::default()
-            },
-            transform,
-            None,
-        );
+        if let Some(paint) = self.paint_for(&stroke_attr.color_style, path.bounds()) {
+            self.pixmap.write().unwrap().stroke_path(
+                path,
+                &paint,
+                &tiny_skia::Stroke {
+                    width: stroke_attr.line_width as f32,
+                    ..Default::default()
+                },
+                transform,
+                None,
+            );
+        }
     }
 
     #[allow(dead_code)]
     fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
         let transform = self.scale_transform();
-        let paint = Self::create_tiny_skia_paint(&fill_attr.color_style);
-        self.pixmap.write().unwrap().fill_path(
-            path,
-            &paint,
-            FillRule::default(),
-            transform,
-            None,
-        );
+        if let Some(paint) = self.paint_for(&fill_attr.color_style, path.bounds()) {
+            self.pixmap.write().unwrap().fill_path(
+                path,
+                &paint,
+                FillRule::default(),
+                transform,
+                None,
+            );
+        }
     }
 
-    /// 从颜色样式创建 tiny-skia Paint 对象
-    fn create_tiny_skia_paint(color_style: &ColorStyle) -> Paint<'_> {
+    /// 按颜色样式与图形包围盒构造 tiny-skia Paint。
+    ///
+    /// - 纯色/透明：与旧逻辑一致，直接设色或留默认。
+    /// - 渐变：`bounds` 为路径自身坐标系（未含 DPI 变换）的包围盒；渐变端点在此空间计算，
+    ///   再由 `fill_path`/`stroke_path` 把同一个 `transform` 同时作用于 path 几何与 shader
+    ///   （见 tiny-skia painter.rs），从而让渐变随图形一起缩放到设备坐标、始终对齐包围盒。
+    ///
+    /// 返回 `None` 表示该渐变退化到无法绘制（无有效色标），调用方应跳过绘制而非回退黑色。
+    fn paint_for(&self, color_style: &ColorStyle, bounds: Rect) -> Option<Paint<'static>> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
         match color_style {
             ColorStyle::Gradient(grad) => {
-                if let Some(shader) = Self::create_tiny_skia_gradient(grad) {
-                    paint.shader = shader;
-                }
+                paint.shader = Self::gradient_shader(grad, bounds)?;
             }
             ColorStyle::Color(color) => {
                 paint.set_color(tiny_skia::Color::from_rgba8(color.red, color.green, color.blue, color.alpha));
             }
             ColorStyle::None => {}
         }
-        paint
+        Some(paint)
     }
 
-    /// 创建 tiny-skia 渐变着色器（暂未实现）
-    fn create_tiny_skia_gradient(_gradient: &Gradient) -> Option<Shader<'_>> {
-        None
+    /// 构造线性渐变的 tiny-skia 色标数组。
+    /// `rates` 缺省或长度与颜色数不符时按 0..1 均匀分布兜底；单色时位置记 0。
+    /// 因 `GradientStop::position` 非公开字段，先以 `(位置, 颜色)` 元组排序再转色标，保证升序。
+    fn build_linear_stops(gradient: &Gradient) -> Vec<tiny_skia::GradientStop> {
+        let n = gradient.colors.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let has_rates = gradient.rates.len() == n;
+        let mut pairs: Vec<(f32, tiny_skia::Color)> = gradient
+            .colors
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let pos = if has_rates {
+                    gradient.rates[i].clamp(0.0, 1.0)
+                } else if n == 1 {
+                    0.0
+                } else {
+                    i as f32 / (n as f32 - 1.0)
+                };
+                (pos, tiny_skia::Color::from_rgba8(c.red, c.green, c.blue, c.alpha))
+            })
+            .collect();
+        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        pairs
+            .into_iter()
+            .map(|(pos, color)| tiny_skia::GradientStop::new(pos, color))
+            .collect()
+    }
+
+    /// 沿 `dir` 过包围盒中心求渐变起止点（图像坐标：x 右、y 下）。
+    /// 半程长取方向在各轴上的投影跨度，保证渐变覆盖整个包围盒；方向退化（零向量/非有限）时回退自上而下。
+    fn linear_endpoints(dir: (f32, f32), bounds: Rect) -> (Point, Point) {
+        let w = bounds.width();
+        let h = bounds.height();
+        let cx = bounds.x() + w / 2.0;
+        let cy = bounds.y() + h / 2.0;
+        let (mut dx, mut dy) = dir;
+        let len = (dx * dx + dy * dy).sqrt();
+        if !len.is_finite() || len < 1e-6 {
+            dx = 0.0;
+            dy = 1.0;
+        } else {
+            dx /= len;
+            dy /= len;
+        }
+        let half = (dx.abs() * w + dy.abs() * h) / 2.0;
+        (
+            Point::from_xy(cx - dx * half, cy - dy * half),
+            Point::from_xy(cx + dx * half, cy + dy * half),
+        )
+    }
+
+    /// 按包围盒构造 tiny-skia 线性渐变着色器。无有效色标时返回 `None`。
+    /// shader 自身不加额外变换（传 identity），DPI/用户变换交由 `fill_path`/`stroke_path` 的 transform 统一施加。
+    fn gradient_shader(gradient: &Gradient, bounds: Rect) -> Option<Shader<'static>> {
+        let stops = Self::build_linear_stops(gradient);
+        if stops.is_empty() {
+            return None;
+        }
+        let (start, end) = Self::linear_endpoints(gradient.dir, bounds);
+        LinearGradient::new(start, end, stops, SpreadMode::Pad, Transform::identity())
     }
 
     /// 向路径添加圆弧段（使用 kurbo 库进行 SVG 弧线到贝塞尔曲线的转换）
@@ -1822,5 +1891,158 @@ impl Render for TinySkiaRender {
 
     fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
         self.present_rects.lock().unwrap().take()
+    }
+
+    /// 把一批已预平移到画布局部坐标的矢量图元离屏光栅化为一张 `pw×ph`（物理像素）预乘位图。
+    ///
+    /// 实现：临时把持久 `pixmap` 换出、装入一块透明的 scratch，用与各 draw_* 相同的路径直接
+    /// 光栅化进 scratch（这些 shape 未烘焙 clip_mask，走无裁剪分支、不触碰全屏 mask 缓存），
+    /// 取出其预乘 RGBA 字节后原样换回真实 pixmap——真实画面（上一帧可复用像素）全程不受影响。
+    /// 捕获期间登记的脏区属于 scratch 局部坐标、与真实画面无关，故进出时暂存/还原 `damage` 与
+    /// `full_damage`，丢弃捕获产生的脏区。仅在 Canvas 静态层失效重烘焙时调用一次。
+    fn rasterize_static_bitmap(&mut self, shapes: &[Shape], logical_w: f32, logical_h: f32) -> Option<StaticBitmap> {
+        let sf = self.scale_factor;
+        if sf <= 0.0 || logical_w <= 0.0 || logical_h <= 0.0 {
+            return None;
+        }
+        let pw = ((logical_w * sf) as u32).max(1);
+        let ph = ((logical_h * sf) as u32).max(1);
+        // 尺寸上限防御：异常巨大的画布不缓存（回退逐帧矢量重绘），避免一次占用过多内存。
+        if (pw as u64) * (ph as u64) > 40_000_000 {
+            return None;
+        }
+        let scratch = Pixmap::new(pw, ph)?;
+        // 隔离脏区/全量标记：捕获只写 scratch，不污染真实画面的提交脏区。
+        let saved_damage = std::mem::take(&mut *self.damage.lock().unwrap());
+        let saved_full = self.full_damage.swap(false, Ordering::Relaxed);
+        // 换出真实 pixmap、装入 scratch；捕获结束后原样换回。
+        let real = {
+            let mut guard = self.pixmap.write().ok()?;
+            std::mem::replace(&mut *guard, scratch)
+        };
+        for shape in shapes {
+            match shape {
+                Shape::Rectangle(rectangle) => self.draw_rectangle(&rectangle.0, &rectangle.1),
+                Shape::Polygon(polygon) => self.draw_polygon(&polygon.0, &polygon.1),
+                Shape::Polyline(polyline) => self.draw_polyline(&polyline.0, &polyline.1),
+                Shape::Triangle(triangle) => self.draw_triangle(&triangle.0, &triangle.1),
+                Shape::Circle(circle) => self.draw_circle(&circle.0, &circle.1),
+                Shape::Line(line) => self.draw_line(&line.0, &line.1),
+                Shape::Arc(arc) => self.draw_arc(&arc.0, &arc.1),
+                Shape::Ellipse(ellipse) => self.draw_ellipse(&ellipse.0, &ellipse.1),
+                Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&ellipse_a.0, &ellipse_a.1),
+                Shape::Sector(sector) => self.draw_sector(&sector.0, &sector.1),
+                Shape::Text(text) => self.draw_text_shape(&text.0, &text.1),
+                Shape::Image(img_data) => self.draw_image_shape(img_data),
+            }
+        }
+        // 取出 scratch 内容（预乘 RGBA），再把真实 pixmap 换回。
+        let out = {
+            let guard = self.pixmap.read().ok()?;
+            StaticBitmap { width: pw, height: ph, premul_rgba: guard.data().to_vec() }
+        };
+        {
+            let mut guard = self.pixmap.write().ok()?;
+            *guard = real;
+        }
+        *self.damage.lock().unwrap() = saved_damage;
+        self.full_damage.store(saved_full, Ordering::Relaxed);
+        Some(out)
+    }
+}
+
+/// 阶段0 后端原生渐变渲染层单测：验证色标构造、包围盒端点计算与 shader 可构造。
+#[cfg(test)]
+mod gradient_tests {
+    use super::*;
+    use huiyu_gui_ui::style::color::Color;
+
+    #[test]
+    fn build_stops_uses_rates_when_matched() {
+        let g = Gradient::linear((0.0, 1.0), &[
+            (Color::rgb(0, 0, 0), 0.0),
+            (Color::rgb(255, 255, 255), 1.0),
+        ]);
+        let stops = TinySkiaRender::build_linear_stops(&g);
+        assert_eq!(stops.len(), 2);
+    }
+
+    #[test]
+    fn build_stops_uniform_fallback_when_rates_absent() {
+        // rates 与 colors 长度不符时按均匀分布兜底，不应 panic，且色标数与颜色数一致。
+        let mut g = Gradient::linear((0.0, 1.0), &[
+            (Color::rgb(255, 0, 0), 0.0),
+            (Color::rgb(0, 255, 0), 0.0),
+            (Color::rgb(0, 0, 255), 0.0),
+        ]);
+        g.rates.clear();
+        let stops = TinySkiaRender::build_linear_stops(&g);
+        assert_eq!(stops.len(), 3);
+    }
+
+    #[test]
+    fn build_stops_sorts_and_clamps_out_of_range() {
+        // 乱序 + 越界位置（1.5 / -0.2），应被排序并 clamp 到 0..=1 而不 panic。
+        let g = Gradient::linear((0.0, 1.0), &[
+            (Color::rgb(255, 0, 0), 1.5),
+            (Color::rgb(0, 0, 255), -0.2),
+        ]);
+        let stops = TinySkiaRender::build_linear_stops(&g);
+        assert_eq!(stops.len(), 2);
+    }
+
+    #[test]
+    fn build_stops_empty_for_no_colors() {
+        let g = Gradient::linear((0.0, 1.0), &[]);
+        assert!(TinySkiaRender::build_linear_stops(&g).is_empty());
+    }
+
+    #[test]
+    fn endpoints_to_bottom_span_full_height() {
+        // dir=(0,1) 自上而下：端点 x 取中心，y 从包围盒顶到底完整跨越。
+        let b = Rect::from_xywh(10.0, 20.0, 100.0, 40.0).unwrap();
+        let (s, e) = TinySkiaRender::linear_endpoints((0.0, 1.0), b);
+        assert!((s.x - 60.0).abs() < 1e-3);
+        assert!((s.y - 20.0).abs() < 1e-3);
+        assert!((e.x - 60.0).abs() < 1e-3);
+        assert!((e.y - 60.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn endpoints_to_right_span_full_width() {
+        // dir=(1,0) 自左而右：端点 y 取中心，x 从包围盒左到右完整跨越。
+        let b = Rect::from_xywh(0.0, 0.0, 80.0, 30.0).unwrap();
+        let (s, e) = TinySkiaRender::linear_endpoints((1.0, 0.0), b);
+        assert!((s.x - 0.0).abs() < 1e-3);
+        assert!((s.y - 15.0).abs() < 1e-3);
+        assert!((e.x - 80.0).abs() < 1e-3);
+        assert!((e.y - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn endpoints_degenerate_dir_falls_back_vertical() {
+        // 零向量方向应回退自上而下（x 相同、y 递增），不因除零产生 NaN。
+        let b = Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap();
+        let (s, e) = TinySkiaRender::linear_endpoints((0.0, 0.0), b);
+        assert!((s.x - e.x).abs() < 1e-3);
+        assert!(s.y < e.y);
+        assert!(s.y.is_finite() && e.y.is_finite());
+    }
+
+    #[test]
+    fn gradient_shader_constructs_for_two_stops() {
+        let b = Rect::from_xywh(0.0, 0.0, 100.0, 50.0).unwrap();
+        let g = Gradient::linear((0.0, 1.0), &[
+            (Color::rgb(0, 0, 0), 0.0),
+            (Color::rgb(255, 255, 255), 1.0),
+        ]);
+        assert!(TinySkiaRender::gradient_shader(&g, b).is_some());
+    }
+
+    #[test]
+    fn gradient_shader_none_for_empty_stops() {
+        let b = Rect::from_xywh(0.0, 0.0, 100.0, 50.0).unwrap();
+        let g = Gradient::linear((0.0, 1.0), &[]);
+        assert!(TinySkiaRender::gradient_shader(&g, b).is_none());
     }
 }

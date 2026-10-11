@@ -135,8 +135,10 @@ pub enum EventType {
     Confirm,
     /// 取消事件（Dialog 取消按钮）
     Cancel,
-    /// 关闭事件（Dialog 关闭按钮 / 点击蒙版）
+    /// 关闭事件（Dialog 关闭按钮 / 点击蒙版 / Tab 标签页关闭 ×）
     Close,
+    /// 新增事件（Tab addable 点击 + 追加标签页）
+    Add,
     /// 表单字段校验事件（FormItem 校验完成时触发）
     Validate,
     /// 播放进度事件（Audio/Video 播放中周期性触发，携带当前位置秒数）
@@ -190,6 +192,7 @@ impl EventType {
             "confirm" => Some(EventType::Confirm),
             "cancel" => Some(EventType::Cancel),
             "close" => Some(EventType::Close),
+            "add" => Some(EventType::Add),
             "validate" => Some(EventType::Validate),
             "time" => Some(EventType::Time),
             "ended" => Some(EventType::Ended),

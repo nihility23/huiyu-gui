@@ -49,7 +49,7 @@ pub struct Video {
     /// 适配模式
     pub fit: ImageFit,
     /// 背景色
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
 
     /// 上一次读到的帧序号（用于判定是否需要重绘）
     last_frame_seq: u64,
@@ -169,9 +169,9 @@ impl Video {
 impl Widget for Video {
     fn render(&self, render: &mut dyn Render) {
         // 背景（视频默认黑底）
-        let bg = self.background_color.unwrap_or(Color::rgb(0, 0, 0));
+        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgb(0, 0, 0)));
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
 
         let mut status_text: Option<String> = None;
@@ -306,8 +306,8 @@ impl Widget for Video {
                 }
             }
             "background-color" => {
-                if let Ok(c) = Color::parse(value) {
-                    self.background_color = Some(c);
+                if let Some(cs) = crate::ui::gradient_util::parse_color_style(value) {
+                    self.background_color = Some(cs);
                 }
             }
             "fit" => {
