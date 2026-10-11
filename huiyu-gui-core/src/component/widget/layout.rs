@@ -41,12 +41,12 @@ pub struct Layout {
     pub height: f32,
     /// 布局类型（垂直/水平/盒式/网格/叠放）
     pub layout_type: LayoutType,
-    /// 背景颜色（可选）
-    pub background: Option<Color>,
+    /// 背景颜色（可选，支持纯色与 linear-gradient 渐变）
+    pub background: Option<ColorStyle>,
     /// 边框宽度（可选）
     pub border_width: Option<f32>,
-    /// 边框颜色（可选）
-    pub border_color: Option<Color>,
+    /// 边框颜色（可选，支持纯色与 linear-gradient 渐变）
+    pub border_color: Option<ColorStyle>,
     /// 边框圆角半径（可选）
     pub border_radius: Option<f32>,
 }
@@ -67,12 +67,23 @@ impl Layout {
     }
 
     pub fn set_background(&mut self, color: Color) {
-        self.background = Some(color);
+        self.background = Some(ColorStyle::Color(color));
+    }
+
+    /// 设置背景样式（纯色或渐变）。
+    pub fn set_background_style(&mut self, style: ColorStyle) {
+        self.background = Some(style);
     }
 
     pub fn set_border(&mut self, width: f32, color: Color) {
         self.border_width = Some(width);
-        self.border_color = Some(color);
+        self.border_color = Some(ColorStyle::Color(color));
+    }
+
+    /// 设置边框样式（纯色或渐变）。
+    pub fn set_border_style(&mut self, width: f32, style: ColorStyle) {
+        self.border_width = Some(width);
+        self.border_color = Some(style);
     }
 
     pub fn set_border_radius(&mut self, radius: f32) {
@@ -84,9 +95,9 @@ impl Widget for Layout {
     fn render(&self, render: &mut dyn Render) {
         let radius = self.border_radius.unwrap_or(0.0).min(self.width.min(self.height) / 2.0);
         
-        if let Some(bg_color) = self.background {
+        if let Some(bg_style) = self.background.clone() {
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             
             if radius > 0.0 {
                 let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
@@ -98,28 +109,41 @@ impl Widget for Layout {
             }
         }
 
-        if let (Some(width), Some(color)) = (self.border_width, self.border_color) {
+        if let (Some(width), Some(border_style)) = (self.border_width, self.border_color.clone()) {
             if radius > 0.0 {
                 let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
                 let rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(ColorStyle::Color(color)));
+                    .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(border_style));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
             } else {
-                let draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+                match border_style {
+                    // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
+                    ColorStyle::Color(color) => {
+                        let draw_attr = DrawAttr::new()
+                            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
 
-                let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr.clone())));
+                        let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, width as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr.clone())));
 
-                let bottom = Rectangle::new(self.x as i32, (self.y + self.height - width) as i32, self.width as i32, width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr.clone())));
+                        let bottom = Rectangle::new(self.x as i32, (self.y + self.height - width) as i32, self.width as i32, width as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr.clone())));
 
-                let left = Rectangle::new(self.x as i32, self.y as i32, width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr.clone())));
+                        let left = Rectangle::new(self.x as i32, self.y as i32, width as i32, self.height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr.clone())));
 
-                let right = Rectangle::new((self.x + self.width - width) as i32, self.y as i32, width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                        let right = Rectangle::new((self.x + self.width - width) as i32, self.y as i32, width as i32, self.height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                    }
+                    // 渐变：改走一次描边（四矩形各自渐变会割裂）。
+                    ColorStyle::Gradient(_) => {
+                        let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                        let draw_attr = DrawAttr::new()
+                            .stroke_attr(StrokeAttr::new().line_width(width as u32).color_style(border_style));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+                    }
+                    ColorStyle::None => {}
+                }
             }
         }
     }

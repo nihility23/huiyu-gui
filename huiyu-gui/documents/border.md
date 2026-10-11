@@ -46,6 +46,7 @@ Button {
 ::: tip 说明
 - 线型当前支持 `solid`（实线）；分割线（Divider）另有 `dashed` / `dotted` 线型，见 [Divider 分割线](divider.md)。
 - 颜色支持 `#rrggbb`、`#rrggbbaa` 与英文色名，详见 [Color 色彩](color.md)。
+- `border-color` 亦支持 CSS 风格 **线性渐变** `linear-gradient(...)`；渐变值在 `.ui` 中**必须整体加双引号**（如 `border-color: "linear-gradient(to right, #30cfd0, #330867)"`），语法与方向/色标详见 [Color 色彩](color.md#渐变色linear-gradient)。
 - `border-radius` 对 Button / Label / Input / Image / 布局容器等均生效。
 :::
 

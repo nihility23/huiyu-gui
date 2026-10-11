@@ -48,7 +48,7 @@ pub struct Dialog {
     /// 按钮区域高度
     pub button_area_height: f32,
 
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     pub border_color: Option<String>,
     pub border_width: Option<f32>,
     pub border_radius: f32,
@@ -201,6 +201,10 @@ impl Dialog {
         let _is_hovered = self.is_hovered;
         let _is_dragging = self.is_dragging;
         let _border_radius = self.border_radius;
+        // 面板背景/边框：支持纯色与渐变（渐变时边框改走一次描边）。
+        let bg_opt = self.background_color.clone();
+        let border_opt = self.border_color.clone();
+        let bw_opt = self.border_width;
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
             let theme = crate::theme::get_theme();
@@ -215,22 +219,34 @@ impl Dialog {
             }
 
             // 对话框主体
+            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.surface_color));
             let dialog_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
 
-            // 边框
-            let border_color = theme.border_color;
-            let bw = 1.0_f32;
-            let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+            // 边框（纯色走 4 矩形；渐变走一次描边，端点由后端按包围盒计算）
+            let border_style = border_opt.as_ref()
+                .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
+                .unwrap_or(ColorStyle::Color(theme.border_color));
+            let bw = bw_opt.unwrap_or(1.0);
+            match border_style {
+                ColorStyle::Color(bc) => {
+                    let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                }
+                ColorStyle::Gradient(g) => {
+                    let stroke_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect, DrawAttr::new().stroke_attr(StrokeAttr::new().line_width((bw.max(1.0)) as u32).color_style(ColorStyle::Gradient(g))))));
+                }
+                ColorStyle::None => {}
+            }
 
             // 标题栏背景
             let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);

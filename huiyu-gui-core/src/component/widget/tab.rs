@@ -4,6 +4,8 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::polyline::Polyline;
+use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
@@ -18,12 +20,74 @@ use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+// ========== 标签条（卡片式）几何常量 ==========
+/// 卡片与标签条上下边距（浮动药丸效果）
+const TAB_INSET_Y: f32 = 6.0;
+/// 相邻卡片之间的水平间隙
+const TAB_GAP: f32 = 8.0;
+/// closable 时每个标签右侧 × 关闭按钮区宽度
+const TAB_CLOSE_W: f32 = 20.0;
+/// addable 时末尾 + 添加按钮宽度
+const TAB_ADD_W: f32 = 30.0;
+/// 标签文字字号
+const TAB_FONT: f32 = 13.0;
+
+/// 构造未选中标签的“开口”边框折线点序列：左竖边 → 顶部圆角 → 右竖边，**不含底边**。
+/// 底边交由头部基线（分隔线）承担，避免居中描边在基线下方再画一条错位的“下边框”。
+fn open_top_border_points(x: f32, y: f32, w: f32, bottom_y: f32, r: f32) -> Vec<Point> {
+    let r = r.min((w * 0.5).max(0.0)).min((bottom_y - y).max(0.0));
+    let mut pts: Vec<Point> = Vec::new();
+    pts.push(Point::new(x.round() as i32, bottom_y.round() as i32)); // 左下（开口端点）
+    pts.push(Point::new(x.round() as i32, (y + r).round() as i32)); // 左竖边至左上弧起点
+    let steps = 5i32;
+    // 左上角圆弧：180° → 270°
+    for s in 1..=steps {
+        let a = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
+        pts.push(Point::new(((x + r) + r * a.cos()).round() as i32, ((y + r) + r * a.sin()).round() as i32));
+    }
+    // 顶边至右上弧起点
+    pts.push(Point::new((x + w - r).round() as i32, y.round() as i32));
+    // 右上角圆弧：270° → 360°
+    for s in 1..=steps {
+        let a = std::f32::consts::PI * 1.5 + std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
+        pts.push(Point::new(((x + w - r) + r * a.cos()).round() as i32, ((y + r) + r * a.sin()).round() as i32));
+    }
+    pts.push(Point::new((x + w).round() as i32, bottom_y.round() as i32)); // 右下（开口端点）
+    pts
+}
+
+/// 标签条点击命中结果
+#[derive(Debug, Clone)]
+pub enum TabStripAction {
+    /// 未命中标签条（应转发内容区点击）
+    Ignored,
+    /// 点中标签主体（携带索引，选中态可能变化）
+    Selected(usize),
+    /// 点击 × 关闭了某标签（索引 + 原标题）
+    Closed(usize, String),
+    /// 点击 + 新增了标签（新索引 + 标题）
+    Added(usize, String),
+}
+
+/// 标签条视觉风格
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabStyle {
+    /// 圆角卡片 / 浏览器标签风格（默认）
+    Card,
+    /// 无边框下划线风格：纯文字标签 + 选中项底部主色下划线 + 标签条底部分隔线
+    Line,
+}
+
 /// 缓存的布局位置信息
 struct CachedLayout {
     /// 计算布局时的 Tab 宽度（用于判断是否需要重新计算）
     tab_width: f32,
     /// 计算布局时的内容区高度
     content_h: f32,
+    /// 计算布局时 Tab 的 y 坐标（内容位置以此为基准烘焙）。
+    /// 当外层 ScrollView 滚动改变 self.y 时，据此算出位移量整体平移内容，
+    /// 使标签页内容随外层滚动条一起移动（否则内容会钉在构建时的旧位置）。
+    built_y: f32,
     /// 每个子组件的 (x, y, width, height, component_id)
     positions: Vec<(f32, f32, f32, f32, u64)>,
 }
@@ -110,11 +174,21 @@ pub struct TabControl {
     pub is_focused: bool,
     /// 当前悬停的标签索引
     pub hovered_tab: Option<usize>,
+    /// 当前悬停的关闭按钮(×)所属标签索引
+    pub hovered_close: Option<usize>,
+    /// 添加按钮(+)是否悬停
+    pub hovered_add: bool,
+    /// 是否可关闭（每个标签显示 × 删除按钮，默认 false）
+    pub closable: bool,
+    /// 是否可添加（末尾显示 + 按钮，默认 false）
+    pub addable: bool,
+    /// 标签条视觉风格（Card 卡片 / Line 无边框下划线），默认 Card
+    pub tab_style: TabStyle,
     /// 是否按下
     is_pressed: bool,
 
     /// 背景颜色
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 边框颜色
     pub border_color: Option<String>,
     /// 边框宽度
@@ -123,6 +197,10 @@ pub struct TabControl {
     pub border_radius: f32,
     /// 内容区域滚动偏移
     pub scroll_offset: f32,
+    /// 内容 widget（ContentInfo::Widgets 路径）构建时 Tab 的 y 坐标。
+    /// 构建时把内容位置烘焙为当时的绝对 content_y；外层 ScrollView 滚动会改变 self.y，
+    /// 渲染时按 (self.y - content_built_y) 平移这些 widget，使内容随外层滚动一起移动。
+    content_built_y: std::cell::Cell<f32>,
     /// 内容实际高度（用于判断是否需要滚动条）
     pub content_total_height: f32,
     /// 页面模板子树的「继承底色来源」映射（component.id → BgSource）。
@@ -140,12 +218,18 @@ impl TabControl {
             tab_padding: 16.0,
             is_focused: false,
             hovered_tab: None,
+            hovered_close: None,
+            hovered_add: false,
+            closable: false,
+            addable: false,
+            tab_style: TabStyle::Card,
             is_pressed: false,
             background_color: None,
             border_color: None,
             border_width: None,
             border_radius: 0.0,
             scroll_offset: 0.0,
+            content_built_y: std::cell::Cell::new(y),
             content_total_height: 0.0,
             inner_bg_map: RefCell::new(HashMap::new()),
         }
@@ -186,26 +270,139 @@ impl TabControl {
         self.pages.borrow().get(self.selected_index).map(|p| p.title.clone())
     }
 
-    /// 处理鼠标点击，返回被点击的标签页索引
-    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<usize> {
-        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.tab_height {
-            return None;
+    /// 计算第 i 个标签卡片的左边界与槽位宽（与渲染几何一致）。
+    /// 返回 (card_left, card_right)；若越界返回 None。
+    fn slot_bounds(&self, page: &TabPage, x_offset: f32) -> (f32, f32) {
+        let slot_w = page.width + if self.closable { TAB_CLOSE_W } else { 0.0 };
+        let card_left = x_offset + TAB_GAP * 0.5;
+        (card_left, card_left + slot_w)
+    }
+
+    /// 标签条总宽（所有卡片 + 可选 + 按钮），用于 mx 右边界判定。
+    fn strip_right_edge(&self) -> f32 {
+        let pages = self.pages.borrow();
+        let mut x = self.x;
+        for page in pages.iter() {
+            x += page.width + if self.closable { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
+        }
+        if self.addable { x += TAB_ADD_W; }
+        x
+    }
+
+    /// 处理标签条点击：命中标签主体则选中；命中 × 则删除该页；命中 + 则追加新页。
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> TabStripAction {
+        if my < self.y || my > self.y + self.tab_height
+            || mx < self.x || mx > self.strip_right_edge() {
+            return TabStripAction::Ignored;
         }
 
-        let mut clicked_index = None;
-        let mut x_offset = self.x;
-        for (i, page) in self.pages.borrow().iter().enumerate() {
-            if mx >= x_offset && mx <= x_offset + page.width {
-                clicked_index = Some(i);
-                break;
+        enum Hit { Sel(usize), Close(usize), Add, None }
+        let mut hit = Hit::None;
+        {
+            let pages = self.pages.borrow();
+            let mut x_offset = self.x;
+            for (i, page) in pages.iter().enumerate() {
+                let (card_left, card_right) = self.slot_bounds(page, x_offset);
+                if mx >= card_left && mx <= card_right {
+                    hit = if self.closable && mx >= card_left + page.width {
+                        Hit::Close(i)
+                    } else {
+                        Hit::Sel(i)
+                    };
+                    break;
+                }
+                x_offset += page.width + if self.closable { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
             }
-            x_offset += page.width;
+            if let Hit::None = hit {
+                if self.addable && mx >= x_offset && mx <= x_offset + TAB_ADD_W {
+                    hit = Hit::Add;
+                }
+            }
         }
-        if let Some(i) = clicked_index {
-            self.select_page(i);
-            self.is_pressed = true;
+
+        match hit {
+            Hit::Sel(i) => {
+                self.select_page(i);
+                self.is_pressed = true;
+                TabStripAction::Selected(i)
+            }
+            Hit::Close(i) => match self.remove_page_at(i) {
+                Some(title) => TabStripAction::Closed(i, title),
+                None => TabStripAction::Ignored,
+            },
+            Hit::Add => {
+                let (idx, title) = self.append_page();
+                TabStripAction::Added(idx, title)
+            }
+            Hit::None => TabStripAction::Ignored,
         }
-        clicked_index
+    }
+
+    /// 删除指定索引标签页，返回其原标题；同步收缩选中索引。同时失效悬停态。
+    fn remove_page_at(&mut self, index: usize) -> Option<String> {
+        let title = {
+            let mut pages = self.pages.borrow_mut();
+            if index >= pages.len() {
+                return None;
+            }
+            pages.remove(index).title
+        };
+        let count = self.pages.borrow().len();
+        if count == 0 {
+            self.selected_index = 0;
+        } else if index < self.selected_index {
+            self.selected_index -= 1;
+        } else if self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+        self.hovered_tab = None;
+        self.hovered_close = None;
+        Some(title)
+    }
+
+    /// 追加一个默认标题的新标签页并选中，返回 (新索引, 标题)。
+    fn append_page(&mut self) -> (usize, String) {
+        let (idx, title) = {
+            let mut pages = self.pages.borrow_mut();
+            let title = format!("标签 {}", pages.len() + 1);
+            pages.push(TabPage::new(&title));
+            (pages.len() - 1, title)
+        };
+        self.selected_index = idx;
+        self.hovered_tab = Some(idx);
+        (idx, title)
+    }
+
+    /// 更新标签条悬停态（主体 / × / +），供固有方法与 Hoverable 共用。
+    fn update_strip_hover(&mut self, mx: f32, my: f32) {
+        let mut h_tab = None;
+        let mut h_close = None;
+        let mut h_add = false;
+        if my >= self.y && my <= self.y + self.tab_height
+            && mx >= self.x && mx <= self.strip_right_edge() {
+            let pages = self.pages.borrow();
+            let mut x_offset = self.x;
+            for (i, page) in pages.iter().enumerate() {
+                let (card_left, card_right) = self.slot_bounds(page, x_offset);
+                if mx >= card_left && mx <= card_right {
+                    if self.closable && mx >= card_left + page.width {
+                        h_close = Some(i);
+                    } else {
+                        h_tab = Some(i);
+                    }
+                    break;
+                }
+                x_offset += page.width + if self.closable { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
+            }
+            if h_tab.is_none() && h_close.is_none() {
+                if self.addable && mx >= x_offset && mx <= x_offset + TAB_ADD_W {
+                    h_add = true;
+                }
+            }
+        }
+        self.hovered_tab = h_tab;
+        self.hovered_close = h_close;
+        self.hovered_add = h_add;
     }
 
     pub fn handle_mouse_release(&mut self) -> bool {
@@ -563,20 +760,7 @@ impl TabControl {
     }
 
     pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
-        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.tab_height {
-            self.hovered_tab = None;
-            return;
-        }
-
-        let mut x_offset = self.x;
-        for (i, page) in self.pages.borrow().iter().enumerate() {
-            if mx >= x_offset && mx <= x_offset + page.width {
-                self.hovered_tab = Some(i);
-                return;
-            }
-            x_offset += page.width;
-        }
-        self.hovered_tab = None;
+        self.update_strip_hover(mx, my);
     }
 
     /// 确保当前选中页的内容 widget 已创建
@@ -629,6 +813,8 @@ impl TabControl {
         let page = &mut self.pages.borrow_mut()[self.selected_index];
         page.content_widgets = widgets;
         page.content_widget_ids = ids;
+        // 记录构建时 self.y，供渲染时按外层滚动位移平移内容（见 render 的 ContentInfo::Widgets 分支）。
+        self.content_built_y.set(self.y);
     }
 
     /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id) 元组
@@ -711,7 +897,11 @@ impl TabControl {
     /// 供 create_single_widget 为内部无显式底色的 Label 注入，替代旧「恒铺主题 surface(白)」语义。
     /// 在每次顶层构建页面前调用一次（映射覆盖整棵模板子树，递归创建的叶子均可按 id 命中）。
     fn refresh_inner_bg_map(&self, template: &Component) {
-        let seed = self.background_color.map(crate::component::widget::label::BgSource::Explicit);
+        let seed = self.background_color.as_ref().and_then(|cs| match cs {
+            // 渐变视为「非纯色」，不作为子件继承底色种子（避免把渐变铺给子件）。
+            ColorStyle::Color(c) => Some(crate::component::widget::label::BgSource::Explicit(*c)),
+            _ => None,
+        });
         let mut bg_map = HashMap::new();
         crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(template), seed, &mut bg_map);
         *self.inner_bg_map.borrow_mut() = bg_map;
@@ -1382,16 +1572,15 @@ impl TabControl {
 
     /// 绘制边框
     fn draw_border(&self, render: &mut dyn Render) {
-        use crate::component::widget::widget_trait::parse_color;
         let theme = crate::theme::get_theme();
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
-        let border_color = if let Some(ref color) = self.border_color {
-            parse_color(color).unwrap_or(theme.border_color)
+        let border_style = if let Some(ref color) = self.border_color {
+            crate::ui::gradient_util::resolve_paint(Some(color), theme.border_color)
         } else if self.is_focused {
-            theme.border_focused_color
+            ColorStyle::Color(theme.border_focused_color)
         } else {
-            theme.border_color
+            ColorStyle::Color(theme.border_color)
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
@@ -1400,21 +1589,34 @@ impl TabControl {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
             let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
             let border_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
         } else {
-            let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-            let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-            let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-            let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+            match border_style {
+                // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
+                ColorStyle::Color(border_color) => {
+                    let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+                    let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+                    let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
+                    let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                }
+                // 渐变：改走一次描边（四矩形各自渐变会割裂）。
+                ColorStyle::Gradient(_) => {
+                    let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                    let draw_attr = DrawAttr::new()
+                        .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+                }
+                ColorStyle::None => {}
+            }
         }
     }
 
@@ -1443,6 +1645,7 @@ impl TabControl {
                 pages[self.selected_index].cached_layout = Some(CachedLayout {
                     tab_width: self.width,
                     content_h,
+                    built_y: self.y,
                     positions,
                 });
             }
@@ -1454,7 +1657,11 @@ impl TabControl {
             return;
         }
         if let Some(ref layout) = pages[self.selected_index].cached_layout {
+            // 外层 ScrollView 滚动会改变 self.y：按与构建时的位移量整体平移内容，
+            // 使标签页内容随外层滚动条一起移动（宽度/高度未变时不重算布局，仅平移）。
+            let dy = self.y - layout.built_y;
             for &(x, y, w, h, comp_id) in &layout.positions {
+                let y = y + dy;
                 // 通过 comp_id 查找缓存 widget
                 if let Some(widget_ptr) = pages[self.selected_index].cached_widget_map.get(&comp_id) {
                     if let Ok(mut widget) = widget_ptr.lock() {
@@ -1692,6 +1899,96 @@ impl TabControl {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
+
+    /// 渲染无边框下划线风格标签条：纯文字标签 + 选中项底部主色下划线 + 标签条底部分隔线。
+    /// 布局几何与卡片风格完全一致（slot_bounds），故命中测试无需区分风格。
+    fn render_line_strip(&self, render: &mut dyn Render, pages: &[TabPage]) {
+        let theme = crate::theme::get_theme();
+        let content_y = self.y + self.tab_height;
+        let text_y = self.y + (self.tab_height - TAB_FONT) / 2.0;
+
+        // 标签条区域与内容区同底色（无边框、无独立色带），仅靠底部分隔线区分
+        let strip_bg_color = match &self.background_color {
+            Some(ColorStyle::Color(c)) => *c,
+            _ => theme.surface_color,
+        };
+        let strip_bg = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.tab_height as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_bg,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_bg_color))))));
+
+        // 标签条底部分隔线（横贯整宽，浅色 border）
+        let divider = Rectangle::new(self.x as i32, (content_y - 1.0) as i32, self.width as i32, 1);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(divider,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+
+        let mut x_offset = self.x;
+        for (i, page) in pages.iter().enumerate() {
+            let is_selected = i == self.selected_index;
+            let is_hovered = self.hovered_tab == Some(i);
+            let close_hover = self.hovered_close == Some(i);
+            let slot_w = page.width + if self.closable { TAB_CLOSE_W } else { 0.0 };
+            let card_x = x_offset + TAB_GAP * 0.5;
+
+            // 纯文字标题（无卡片底 / 无边框）
+            let approx_tw = page.title.chars().count() as f32 * TAB_FONT;
+            let tx = card_x + ((page.width - approx_tw) * 0.5).max(0.0);
+            let text_color = if is_selected {
+                theme.primary_color
+            } else if is_hovered {
+                theme.on_surface_color
+            } else {
+                Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+            };
+            let text = Text::new(tx as i32, text_y as i32, page.title.clone())
+                .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
+            render.draw_shape(Shape::Text(ShapeAttr(text,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+
+            // 选中项底部主色下划线（覆盖分隔线形成强调条）
+            if is_selected {
+                let bar_w = page.width.max(approx_tw + 8.0);
+                let bar_x = card_x + (page.width - bar_w) * 0.5;
+                let bar = Rectangle::new(bar_x as i32, (content_y - 2.0) as i32, bar_w as i32, 2);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bar,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
+            }
+
+            // 关闭按钮 ×
+            if self.closable {
+                let close_cx = card_x + page.width + TAB_CLOSE_W * 0.5;
+                let xcol = if close_hover {
+                    theme.primary_color
+                } else {
+                    Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 170)
+                };
+                let gs = 14.0_f32;
+                let gx = close_cx - gs * 0.5;
+                let gy = self.y + (self.tab_height - gs) / 2.0;
+                let xt = Text::new(gx as i32, gy as i32, "×".to_string())
+                    .with_font(Font::new(theme.font_family.clone(), gs));
+                render.draw_shape(Shape::Text(ShapeAttr(xt,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(xcol))))));
+            }
+
+            x_offset += slot_w + TAB_GAP;
+        }
+
+        // 添加按钮 +（纯文字，无边框）
+        if self.addable {
+            let acol = if self.hovered_add {
+                theme.primary_color
+            } else {
+                Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+            };
+            let gs = 16.0_f32;
+            let gx = x_offset + TAB_GAP * 0.5 + TAB_ADD_W * 0.5 - gs * 0.5;
+            let gy = self.y + (self.tab_height - gs) / 2.0;
+            let pt = Text::new(gx as i32, gy as i32, "+".to_string())
+                .with_font(Font::new(theme.font_family.clone(), gs));
+            render.draw_shape(Shape::Text(ShapeAttr(pt,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(acol))))));
+        }
+    }
 }
 
 // ======================== Widget trait 实现 ========================
@@ -1712,86 +2009,162 @@ impl Widget for TabControl {
         let content_h = self.height - self.tab_height;
 
         // 内容区域背景
-        let content_bg = if let Some(ref bg) = self.background_color {
-            *bg
+        let content_style = if let Some(ref bg) = self.background_color {
+            bg.clone()
         } else {
-            theme.surface_color
+            ColorStyle::Color(theme.surface_color)
         };
         let content_rect = Rectangle::new(self.x as i32, content_y as i32, self.width as i32, content_h as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(content_rect,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(content_bg))))));
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(content_style)))));
 
-        // 标签栏背景
+        // 标签栏：closable/addable 可选；风格由 tab_style 决定（Card 卡片 / Line 无边框下划线）
         let pages = self.pages.borrow();
-        {
-            let header_bg = Color::rgb(38, 38, 42);
+        if self.tab_style == TabStyle::Line {
+            self.render_line_strip(render, pages.as_slice());
+        } else {
+            // 头部底色：与内容区 surface 区分的 background 色
             let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.tab_height as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_bg))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.background_color))))));
 
-            // 渲染每个标签
-            let mut x_offset = self.x;
-            for (i, page) in pages.iter().enumerate() {
-            let is_selected = i == self.selected_index;
-            let is_hovered = self.hovered_tab == Some(i);
-
-            // 标签背景
-            let tab_color = if is_selected {
-                theme.surface_color
-            } else if is_hovered {
-                Color::rgba(100, 150, 250, 40)
-            } else {
-                Color::rgb(38, 38, 42)
+            // 未选中标签/加号按钮：底边对齐基线上一行（content_y-1），使填充不遮盖基线，
+            // 再由开口折线边框（不含底边）+ 基线共同形成连续底线，避免重复错位的“下边框”。
+            let card_h = (self.tab_height - TAB_INSET_Y - 1.0).max(1.0);
+            let card_y = self.y + TAB_INSET_Y;
+            let radius = ((card_h * 0.5).min(9.0)) as i32;
+            let text_y = self.y + (self.tab_height - TAB_FONT) / 2.0;
+            // 浏览器风格选中标签：顶部圆角、底部开口并与内容区相接（填充与内容同底色）。
+            // 高度不额外 +1：使左右竖边框正好终止于分隔线（content_y），不再向下超出横线。
+            let content_y = self.y + self.tab_height;
+            let sel_card_h = (self.tab_height - TAB_INSET_Y).max(1.0);
+            let sel_radius = Radius::new(Unit::Px(radius), Unit::Px(radius), Unit::Px(0), Unit::Px(0));
+            // 未选中标签/加号：仅顶部圆角、底部直角，使底边平贴分隔线（底部不倒角）。
+            let unsel_radius = Radius::new(Unit::Px(radius), Unit::Px(radius), Unit::Px(0), Unit::Px(0));
+            let content_solid = match &self.background_color {
+                Some(ColorStyle::Color(c)) => *c,
+                _ => theme.surface_color,
             };
-            let tab_rect = Rectangle::new(x_offset as i32, self.y as i32, page.width as i32, self.tab_height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(tab_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tab_color))))));
 
-            // 选中标签底部指示线
-            if is_selected {
-                let indicator_height = 2.0_f32;
-                let indicator_width = page.width * 0.7;
-                let indicator_x = x_offset + (page.width - indicator_width) / 2.0;
-                let indicator_y = self.y + self.tab_height - indicator_height;
-                let indicator_rect = Rectangle::new(indicator_x as i32, indicator_y as i32, indicator_width as i32, indicator_height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(indicator_rect,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
-            }
-
-            // 标签文本
-            let text_color = if is_selected {
-                theme.primary_color
-            } else if is_hovered {
-                theme.on_surface_color
-            } else {
-                Color::rgb(160, 160, 170)
-            };
-            let font_size = 13.0;
-            let text_y = self.y + (self.tab_height - font_size) / 2.0;
-            let text = Text::new((x_offset + self.tab_padding / 2.0) as i32, text_y as i32, page.title.clone())
-                .with_font(Font::new(theme.font_family.clone(), font_size));
-            render.draw_shape(Shape::Text(ShapeAttr(text,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
-
-            // 标签分隔线
-            if i > 0 {
-                let sep_x = x_offset;
-                let sep_rect = Rectangle::new(sep_x as i32, (self.y + 8.0) as i32, 1, (self.tab_height - 16.0) as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(sep_rect,
+            // 头部底部分隔线：与外框（顶部边框）同色的灰线，横跨整个头部底边 content_y。
+            // 需在标签绘制之前画——选中标签靠自身实心填充+底部开口覆盖此线，形成与内容区无缝相接。
+            {
+                let bw = self.border_width.unwrap_or(1.0).max(1.0) as i32;
+                let divider = Rectangle::new(self.x as i32, (content_y - bw as f32) as i32, self.width as i32, bw);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(divider,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
             }
 
-            x_offset += page.width;
+            let mut x_offset = self.x;
+
+            for (i, page) in pages.iter().enumerate() {
+                let is_selected = i == self.selected_index;
+                let is_hovered = self.hovered_tab == Some(i);
+                let close_hover = self.hovered_close == Some(i);
+                let slot_w = page.width + if self.closable { TAB_CLOSE_W } else { 0.0 };
+                let card_x = x_offset + TAB_GAP * 0.5;
+
+                // 选中：内容底色实心 + 顶圆角、向下延伸到内容区；未选中：与头部同底的描边药丸卡片
+                let (fill_color, cur_card_h, cur_radius) = if is_selected {
+                    (content_solid, sel_card_h, sel_radius)
+                } else {
+                    let fc = if is_hovered {
+                        Color::rgba(theme.surface_color.red, theme.surface_color.green, theme.surface_color.blue, 150)
+                    } else {
+                        theme.background_color
+                    };
+                    (fc, card_h, unsel_radius)
+                };
+                let fill_rect = Rectangle::new_with_radius(card_x as i32, card_y as i32, slot_w as i32, cur_card_h as i32, cur_radius);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color))))));
+
+                // 卡片描边：统一灰色细边框。选中项不再用主色加粗，而是靠
+                // 「底部开口 + 蓝色文字 + 与内容同色实心」与未选中项区分（对齐参考样式）。
+                let border_col = theme.border_color;
+                let stroke_w = 1;
+                if is_selected {
+                    let stroke_rect = Rectangle::new_with_radius(card_x as i32, card_y as i32, slot_w as i32, cur_card_h as i32, cur_radius);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect,
+                        DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(stroke_w).color_style(ColorStyle::Color(border_col))))));
+                } else {
+                    // 未选中：只画左/上/右三边，底边交给头部基线，避免重复且错位的“下边框”。
+                    let pts = open_top_border_points(card_x, card_y, slot_w, content_y - 1.0, radius as f32);
+                    render.draw_shape(Shape::Polyline(ShapeAttr(Polyline::from_points(pts),
+                        DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(stroke_w).color_style(ColorStyle::Color(border_col))))));
+                }
+
+                // 选中标签：抹去底边描边，形成“开口”与内容区无缝相接
+                if is_selected {
+                    let open_rect = Rectangle::new((card_x + 1.0) as i32, (content_y - 1.0) as i32, (slot_w - 2.0) as i32, 3);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(open_rect,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(content_solid))))));
+                }
+
+                // 标题（在文字区居中）
+                let approx_tw = page.title.chars().count() as f32 * TAB_FONT;
+                let tx = card_x + ((page.width - approx_tw) * 0.5).max(0.0);
+                let text_color = if is_selected {
+                    theme.primary_color
+                } else if is_hovered {
+                    theme.on_surface_color
+                } else {
+                    Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                };
+                let text = Text::new(tx as i32, text_y as i32, page.title.clone())
+                    .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
+                render.draw_shape(Shape::Text(ShapeAttr(text,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+
+                // 关闭按钮 ×
+                if self.closable {
+                    let close_cx = card_x + page.width + TAB_CLOSE_W * 0.5;
+                    let xcol = if close_hover {
+                        theme.primary_color
+                    } else {
+                        Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 170)
+                    };
+                    let gs = 14.0_f32;
+                    let gx = close_cx - gs * 0.5;
+                    let gy = self.y + (self.tab_height - gs) / 2.0;
+                    let xt = Text::new(gx as i32, gy as i32, "×".to_string())
+                        .with_font(Font::new(theme.font_family.clone(), gs));
+                    render.draw_shape(Shape::Text(ShapeAttr(xt,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(xcol))))));
+                }
+
+                x_offset += slot_w + TAB_GAP;
+            }
+
+            // 添加按钮 +
+            if self.addable {
+                let add_fill = if self.hovered_add { theme.surface_color } else { theme.background_color };
+                let add_border = if self.hovered_add { theme.primary_color } else { theme.border_color };
+                let fill_rect = Rectangle::new_with_radius(x_offset as i32, card_y as i32, TAB_ADD_W as i32, card_h as i32, unsel_radius);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(add_fill))))));
+                let stroke_rect = Rectangle::new_with_radius(x_offset as i32, card_y as i32, TAB_ADD_W as i32, card_h as i32, unsel_radius);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect,
+                    DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(add_border))))));
+                let acol = if self.hovered_add {
+                    theme.primary_color
+                } else {
+                    Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                };
+                let gs = 16.0_f32;
+                let gx = x_offset + TAB_ADD_W * 0.5 - gs * 0.5;
+                let gy = self.y + (self.tab_height - gs) / 2.0;
+                let pt = Text::new(gx as i32, gy as i32, "+".to_string())
+                    .with_font(Font::new(theme.font_family.clone(), gs));
+                render.draw_shape(Shape::Text(ShapeAttr(pt,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(acol))))));
+            }
         }
 
-        // 标签栏底部分隔线
-        let bottom_line = Rectangle::new(self.x as i32, (self.y + self.tab_height - 1.0) as i32, self.width as i32, 1);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+        // 内容区域边框（Line 风格为无边框，跳过外框绘制）
+        if self.tab_style != TabStyle::Line {
+            self.draw_border(render);
         }
-
-        // 内容区域边框
-        self.draw_border(render);
 
         // 渲染选中标签页的内容（使用 clip 裁剪 + 滚动偏移）
         // 先提取需要的信息，然后释放 borrow，避免 render_template_content 中的 borrow_mut 冲突
@@ -1818,11 +2191,14 @@ impl Widget for TabControl {
 
             match info {
                 ContentInfo::Widgets(widgets) => {
+                    // 外层 ScrollView 滚动会改变 self.y：widget 位置在构建时烘焙为当时的绝对 content_y，
+                    // 这里按 (self.y - content_built_y) 平移，使内容随外层滚动一起移动；再叠加 Tab 自身内容滚动。
+                    let dy = self.y - self.content_built_y.get();
                     for widget_ptr in &widgets {
                         if let Ok(mut w) = widget_ptr.lock() {
                             // 应用滚动偏移
                             let (wx, wy) = w.get_position();
-                            w.set_position(wx, wy - self.scroll_offset);
+                            w.set_position(wx, wy + dy - self.scroll_offset);
                             w.render(render);
                             w.set_position(wx, wy);
                         }
@@ -1891,6 +2267,9 @@ impl Widget for TabControl {
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
+            "tab-style" => {
+                self.tab_style = if value == "line" || value == "underline" { TabStyle::Line } else { TabStyle::Card };
+            }
             "current" | "current-index" | "currentIndex" | "index" => {
                 if let Ok(idx) = value.trim().parse::<usize>() {
                     if idx < self.get_page_count() {
@@ -1939,21 +2318,7 @@ impl Clickable for TabControl {
 
 impl Hoverable for TabControl {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
-        // 内联悬停逻辑（避免与固有方法 handle_mouse_move 递归冲突）
-        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.tab_height {
-            self.hovered_tab = None;
-            return;
-        }
-
-        let mut x_offset = self.x;
-        for (i, page) in self.pages.borrow().iter().enumerate() {
-            if mx >= x_offset && mx <= x_offset + page.width {
-                self.hovered_tab = Some(i);
-                return;
-            }
-            x_offset += page.width;
-        }
-        self.hovered_tab = None;
+        self.update_strip_hover(mx, my);
     }
 
     fn is_hovered(&self) -> bool {

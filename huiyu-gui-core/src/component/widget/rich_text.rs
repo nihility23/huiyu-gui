@@ -247,7 +247,7 @@ pub struct RichEditor {
     pub is_focused: bool,
     pub is_hovered: bool,
     pub is_readonly: bool,
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     pub foreground_color: Color,
     pub cursor_color: Color,
     pub selection_color: Color,
@@ -418,7 +418,7 @@ impl Default for RichEditor {
             is_focused: false,
             is_hovered: false,
             is_readonly: false,
-            background_color: Some(theme.input_bg_normal),
+            background_color: Some(ColorStyle::Color(theme.input_bg_normal)),
             foreground_color: theme.input_fg_color,
             cursor_color: theme.input_cursor_color,
             selection_color: theme.input_selection_color,
@@ -2384,28 +2384,32 @@ impl Widget for RichEditor {
         let theme = crate::theme::get_theme();
         let border_w = self.border_width.unwrap_or(1.0);
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
-        let bg_color = self.background_color.unwrap_or(theme.input_bg_normal);
-        let bg_color = Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity);
+        // 背景：纯色按 opacity 重组，渐变原样透传（端点由后端按包围盒计算）。
+        let bg_style: ColorStyle = match &self.background_color {
+            Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+            Some(other) => other.clone(),
+            None => ColorStyle::Color(Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)),
+        };
 
         // ---- 外框 + 背景 ----
         if border_w > 0.0 {
             let border_color = if self.is_focused { theme.input_border_focused }
                 else if self.is_hovered { theme.input_border_hover }
                 else { theme.input_border_normal };
-            let mut mk = |x: f32, y: f32, w: f32, h: f32, r: f32, col: Color| {
+            let mut mk = |x: f32, y: f32, w: f32, h: f32, r: f32, col: ColorStyle| {
                 let rect = if r > 0.0 {
                     Rectangle::new_with_radius(x as i32, y as i32, w as i32, h as i32, Radius::new_with_same(Unit::Px(r as i32)))
                 } else {
                     Rectangle::new(x as i32, y as i32, w as i32, h as i32)
                 };
                 render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(col))))));
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(col)))));
             };
-            mk(self.x, self.y, self.width, self.height, radius, border_color);
+            mk(self.x, self.y, self.width, self.height, radius, ColorStyle::Color(border_color));
             let iw = self.width - 2.0 * border_w;
             let ih = self.height - 2.0 * border_w;
             if iw > 0.0 && ih > 0.0 {
-                mk(self.x + border_w, self.y + border_w, iw, ih, (radius - border_w).max(0.0), bg_color);
+                mk(self.x + border_w, self.y + border_w, iw, ih, (radius - border_w).max(0.0), bg_style.clone());
             }
         } else {
             let rect = if radius > 0.0 {
@@ -2414,7 +2418,7 @@ impl Widget for RichEditor {
                 Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32)
             };
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
         }
 
         // ---- 工具栏带 ----
@@ -2609,7 +2613,11 @@ impl Widget for RichEditor {
         if self.is_focused && !self.link_mode {
             if let Some((cx, cy)) = self.char_point(self.cursor, render) {
                 if cy >= tb_y + self.toolbar_height && cy <= content_bottom {
-                    let col = if self.cursor_visible.get() { self.cursor_color } else { bg_color };
+                    // 光标隐藏时以「解析后纯色底」擦除（渐变取首色标）。
+                    let erase_color = self.background_color.as_ref()
+                        .map(|cs| cs.unwrap_or_color(theme.input_bg_normal))
+                        .unwrap_or(theme.input_bg_normal);
+                    let col = if self.cursor_visible.get() { self.cursor_color } else { erase_color };
                     let r = Rectangle::new(cx as i32, cy as i32, 2, self.line_h() as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(r,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(col)))
@@ -2707,7 +2715,7 @@ impl Widget for RichEditor {
             "value" | "text" => { let v = value.replace("\\n", "\n"); self.set_text(&v); }
             "placeholder" => self.placeholder = value.to_string(),
             "color" => { if let Some(c) = parse_color(value) { self.foreground_color = c; } }
-            "background-color" => self.background_color = parse_color(value),
+            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
             "border-color" => self.border_color = Some(value.to_string()),
             "font-size" => { if let Ok(v) = value.parse::<f32>() { self.font_size = v; } }
             "readonly" => self.is_readonly = value == "true",

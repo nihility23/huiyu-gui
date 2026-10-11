@@ -68,8 +68,8 @@ pub struct Label {
     pub text: String,
     /// 文本颜色
     pub color: Color,
-    /// 背景颜色（可选）
-    pub background_color: Option<Color>,
+    /// 背景颜色（可选，支持纯色与 linear-gradient 渐变）
+    pub background_color: Option<ColorStyle>,
     /// 字体大小
     pub font_size: f32,
     /// 字体粗细
@@ -186,7 +186,12 @@ impl Label {
     }
 
     pub fn set_background(&mut self, color: Color) {
-        self.background_color = Some(color);
+        self.background_color = Some(ColorStyle::Color(color));
+    }
+
+    /// 设置背景样式（纯色或渐变）。
+    pub fn set_background_style(&mut self, style: ColorStyle) {
+        self.background_color = Some(style);
     }
 
     pub fn clear_background(&mut self) {
@@ -259,30 +264,40 @@ impl Label {
             // 三级兜底解析底色来源：显式 background-color > 构建期注入的继承纯色祖先 > 主题 surface。
             // 继承来源为主题变体时动态读取当前主题色（不破坏运行时换肤），为字面色时直接使用烘焙值。
             let resolved_inherited = match self.inherited_bg {
-                Some(BgSource::Explicit(c)) => Some(c),
-                Some(BgSource::ThemeBackground) => Some(_theme.background_color),
-                Some(BgSource::ThemeSurface) => Some(_theme.surface_color),
+                Some(BgSource::Explicit(c)) => Some(ColorStyle::Color(c)),
+                Some(BgSource::ThemeBackground) => Some(ColorStyle::Color(_theme.background_color)),
+                Some(BgSource::ThemeSurface) => Some(ColorStyle::Color(_theme.surface_color)),
                 None => None,
             };
-            let base = self.background_color.or(resolved_inherited);
-            let bg_color = if self.is_hovered {
+            // 底色 ColorStyle：显式 background-color > 继承纯色。显式若为渐变则原样透传
+            // （不参与 opacity/悬停增亮的单色算术）。
+            let base: Option<ColorStyle> = self.background_color.clone().or(resolved_inherited);
+            let bg_style: ColorStyle = if self.is_hovered {
                 if let Some(ref hover_bg) = self.hover_bg_color {
-                    parse_color(hover_bg).unwrap_or(base.unwrap_or(_theme.surface_color))
-                } else if let Some(bg_color) = base {
-                    Color::rgba(
-                        (bg_color.red as f32 * 1.1).min(255.0) as u8,
-                        (bg_color.green as f32 * 1.1).min(255.0) as u8,
-                        (bg_color.blue as f32 * 1.1).min(255.0) as u8,
-                        self.opacity,
-                    )
+                    // hover 显式背景：支持纯色/渐变；按原语义纯色不叠加 opacity。
+                    let fb = base.clone().unwrap_or(ColorStyle::Color(_theme.surface_color));
+                    crate::ui::gradient_util::resolve_paint(Some(hover_bg), fb.unwrap_or_color(_theme.surface_color))
                 } else {
-                    _theme.surface_color
+                    match &base {
+                        Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(
+                            (c.red as f32 * 1.1).min(255.0) as u8,
+                            (c.green as f32 * 1.1).min(255.0) as u8,
+                            (c.blue as f32 * 1.1).min(255.0) as u8,
+                            self.opacity,
+                        )),
+                        Some(cs) => cs.clone(),
+                        None => ColorStyle::Color(_theme.surface_color),
+                    }
                 }
-            } else if let Some(bg_color) = base {
-                Color::rgba(bg_color.red, bg_color.green, bg_color.blue, self.opacity)
             } else {
-                _theme.surface_color
+                match &base {
+                    Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+                    Some(cs) => cs.clone(),
+                    None => ColorStyle::Color(_theme.surface_color),
+                }
             };
+            // 擦除条带用代表纯色（渐变取其首色标），与背景色一致方可无缝擦除。
+            let bg_color = bg_style.unwrap_or_color(_theme.surface_color);
             // 本次文字实际需要的绘制宽度：取 max(self.width, 实测文本宽) 保证背景覆盖整行
             // （否则变长溢出/变短残留）。关键：必须用【与文字光栅化完全相同的字体族/字重】测量。
             // render.get_text_width 内部走 measure_text_width(family=None)，即 cosmic 默认回退字体；
@@ -327,38 +342,48 @@ impl Label {
                 Rectangle::new(bg_x, bg_y, draw_w_i, bg_h)
             };
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
         }
 
         if has_border {
-            let border_color = if let Some(ref color) = self.border_color {
-                parse_color(color).unwrap_or(Color::rgba(80, 80, 90, 255))
-            } else {
-                Color::rgba(80, 80, 90, 255)
-            };
+            // 边框支持纯色与 linear-gradient 渐变（border-color 为 Option<String>）。
+            let border_style = crate::ui::gradient_util::resolve_paint(
+                self.border_color.as_ref(), Color::rgba(80, 80, 90, 255));
 
             if radius > 0.0 {
                 let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
                 let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
                 let border_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(ColorStyle::Color(border_color)));
+                    .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_attr)));
             } else {
-                let border_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                match border_style {
+                    ColorStyle::Color(border_color) => {
+                        let border_attr = DrawAttr::new()
+                            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-                let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_attr.clone())));
+                        let top_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(top_rect, border_attr.clone())));
 
-                let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_attr.clone())));
+                        let bottom_rect = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_rect, border_attr.clone())));
 
-                let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_attr.clone())));
+                        let left_rect = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(left_rect, border_attr.clone())));
 
-                let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_attr)));
+                        let right_rect = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_attr)));
+                    }
+                    // 渐变边框：四矩形各自渐变会割裂，改走一次描边（后端按矩形包围盒计算端点）。
+                    ColorStyle::Gradient(_) => {
+                        let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                        let border_attr = DrawAttr::new()
+                            .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_attr)));
+                    }
+                    ColorStyle::None => {}
+                }
             }
         }
 
@@ -566,7 +591,7 @@ impl Widget for Label {
                     self.font_size = v;
                 }
             }
-            "background-color" => self.background_color = parse_color(value),
+            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
             "border-color" => self.border_color = Some(value.to_string()),
             _ => {}
         }

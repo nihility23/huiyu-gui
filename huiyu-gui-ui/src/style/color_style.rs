@@ -18,3 +18,22 @@ pub enum ColorStyle{
     /// 渐变色
     Gradient(Gradient)
 }
+
+impl ColorStyle{
+    /// 取一个「代表纯色」：
+    /// - `Color(c)` → `Some(c)`；
+    /// - `Gradient(g)` → 首色标（用于参与透明度/测量等只认单色的旧逻辑兜底）；
+    /// - `None` → `None`。
+    pub fn solid_color(&self) -> Option<Color> {
+        match self {
+            ColorStyle::Color(c) => Some(*c),
+            ColorStyle::Gradient(g) => g.colors.first().copied(),
+            ColorStyle::None => None,
+        }
+    }
+
+    /// 取纯色，缺失（含 `None`/无色标渐变）时回退到 `fallback`。
+    pub fn unwrap_or_color(&self, fallback: Color) -> Color {
+        self.solid_color().unwrap_or(fallback)
+    }
+}

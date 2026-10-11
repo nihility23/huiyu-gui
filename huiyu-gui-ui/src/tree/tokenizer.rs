@@ -31,6 +31,9 @@ pub struct Component {
     /// `:clicked` 伪类属性：鼠标点击后【锁定】的选中态样式（镜像 `:hover`）。
     /// 对 Tree/List/Table 用于配置选中行背景色；对 Button 用于配置点击后保持的高亮色。
     pub clicked_attributes: HashMap<String, AttrValue>,
+    /// `:pressed` 伪类属性：鼠标【按住不放】期间的即时态样式（镜像 `:hover`/`:clicked`）。
+    /// 松开鼠标即恢复；对 Button 用于配置按下时的背景/边框/文本色，覆盖主题默认按下色。
+    pub pressed_attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
 }
 
@@ -42,6 +45,7 @@ impl Component {
             attributes: HashMap::new(),
             hover_attributes: HashMap::new(),
             clicked_attributes: HashMap::new(),
+            pressed_attributes: HashMap::new(),
             children: Vec::new(),
         }
     }
@@ -371,13 +375,15 @@ impl Parser {
         }
     }
 
-    /// 解析一个伪类块 `:hover { ... }` / `:clicked { ... }`，将属性写入 [Component] 对应的 map。
-    /// 调用方已消费 `:` 与伪类名 `pseudo`；此处消费紧随其后的 `{ key: value ... }`。
-    /// 未知伪类直接 panic（与原 `:hover` 分支的兜底行为一致）。
+    /// 解析一个伪类块 `:hover { ... }` / `:clicked { ... }` / `:pressed { ... }`，
+    /// 将属性写入 [Component] 对应的 map。调用方已消费 `:` 与伪类名 `pseudo`；
+    /// 此处消费紧随其后的 `{ key: value ... }`。未知伪类直接 panic（与原兜底行为一致）。
     fn parse_pseudo_block(&mut self, component: &mut Component, pseudo: &str) {
-        let is_clicked = match pseudo {
-            "hover" => false,
-            "clicked" => true,
+        // 目标伪类桶：:hover / :clicked / :pressed 三选一；未知伪类直接 panic。
+        let bucket = match pseudo {
+            "hover" => 0u8,
+            "clicked" => 1u8,
+            "pressed" => 2u8,
             other => panic!("Unknown pseudo-class: :{}", other),
         };
         self.expect(Token::LBrace);
@@ -386,11 +392,12 @@ impl Parser {
                 break;
             }
             let (key, value) = self.parse_attribute();
-            if is_clicked {
-                component.clicked_attributes.insert(key, value);
-            } else {
-                component.hover_attributes.insert(key, value);
-            }
+            let map = match bucket {
+                1 => &mut component.clicked_attributes,
+                2 => &mut component.pressed_attributes,
+                _ => &mut component.hover_attributes,
+            };
+            map.insert(key, value);
         }
         self.expect(Token::RBrace);
     }

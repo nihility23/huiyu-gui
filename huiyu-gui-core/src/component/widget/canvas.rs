@@ -24,6 +24,7 @@ use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use std::sync::Arc as StdArc;
+use std::cell::RefCell;
 
 /// 画布结构体
 /// 存储绘制命令列表，render 时通过 Render trait 输出
@@ -34,8 +35,8 @@ pub struct Canvas {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub background_color: Option<Color>,
-    pub border_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
+    pub border_color: Option<ColorStyle>,
     pub border_width: Option<f32>,
     pub border_radius: f32,
     /// 存储的绘制命令
@@ -61,6 +62,45 @@ pub struct Canvas {
     /// `@mousedown`/`@mouseup` 为离散事件不受影响；拖拽结束时 `@mouseup` 仍携带最终坐标，故节流只丢弃
     /// 中间采样点、不丢手势终值。可经 DSL 属性 `event-throttle: "33"`（≈30fps）配置。
     pub event_throttle_ms: u64,
+    /// **静态层位图缓存**（opt-in，默认关闭 → 零回归）：声明 `shapes[0..static_layer_count]`
+    /// 为「静态层」——一次性离屏光栅化为位图并缓存，后续每帧只把该位图贴回、仅重新光栅化
+    /// 叠加层 `shapes[static_layer_count..]`。用于巨型矢量画布（如 ECG 12 导联折线，单条 Polyline
+    /// 横跨全宽、bbox 逐图元剔除失效）：点击触发的全量重绘与拖拽触发的局部重绘都无需再逐帧
+    /// 重建/光栅化数万顶点。0 表示关闭（走原逐 shape 重绘路径）。
+    static_layer_count: usize,
+    /// 已缓存的静态层位图 + 其校验键。`render` 为 `&self`，故用 `RefCell` 内部可变。
+    static_cache: RefCell<Option<CachedStaticLayer>>,
+}
+
+/// 静态层位图缓存项：位图（尺寸 + 预乘 RGBA，用 `Arc` 共享避免每帧克隆数万字节）+ 校验键。
+struct CachedStaticLayer {
+    width_px: u32,
+    height_px: u32,
+    premul_rgba: StdArc<Vec<u8>>,
+    key: StaticCacheKey,
+}
+
+/// 静态层缓存校验键：静态层数量、烘焙原点(painted_x/y)、画布逻辑尺寸、DPI 缩放。
+/// 命中即复用位图；任一不符即离屏重捕获。
+#[derive(Clone, Copy)]
+struct StaticCacheKey {
+    count: usize,
+    painted_x: f32,
+    painted_y: f32,
+    width: f32,
+    height: f32,
+    scale_factor: f32,
+}
+
+impl StaticCacheKey {
+    fn matches(&self, other: &StaticCacheKey) -> bool {
+        self.count == other.count
+            && (self.painted_x - other.painted_x).abs() < 0.5
+            && (self.painted_y - other.painted_y).abs() < 0.5
+            && (self.width - other.width).abs() < 0.5
+            && (self.height - other.height).abs() < 0.5
+            && (self.scale_factor - other.scale_factor).abs() < 1e-3
+    }
 }
 
 impl Canvas {
@@ -80,6 +120,8 @@ impl Canvas {
             dirty: true,
             damage_rects: Vec::new(),
             event_throttle_ms: 0,
+            static_layer_count: 0,
+            static_cache: RefCell::new(None),
         }
     }
 
@@ -98,6 +140,23 @@ impl Canvas {
         self.painted_x = self.x;
         self.painted_y = self.y;
         self.dirty = true;
+        // 内容整体重置 → 静态层位图失效，下次 render 重新离屏捕获。
+        self.static_cache.borrow_mut().take();
+    }
+
+    /// 声明静态层边界：`shapes[0..count]` 为可缓存的静态层，`render` 会一次性把它们离屏
+    /// 光栅化为位图并缓存，后续每帧仅回贴位图、只重新光栅化叠加层 `shapes[count..]`。
+    /// `count == 0` 关闭该优化（走原逐 shape 重绘路径）。应用侧典型用法：烘焙静态层后
+    /// `canvas.set_static_layer_count(canvas.shape_count())`；静态内容变化时先 `clear_shapes`
+    /// （自动失效缓存）再重新烘焙。校验键含数量/原点/尺寸/DPI，任一变化自动重捕获。
+    pub fn set_static_layer_count(&mut self, count: usize) {
+        self.static_layer_count = count;
+    }
+
+    /// 显式失效静态层位图缓存（下次 `render` 重新离屏捕获）。用于「静态 shape 数量不变但
+    /// 内容变了」的场景（如数据刷新后重烘焙且图元数相同）；[`Canvas::clear_shapes`] 已隐含此调用。
+    pub fn invalidate_static_cache(&mut self) {
+        self.static_cache.borrow_mut().take();
     }
 
     /// 当前已入队 shape 数量。应用侧把它作为"静态层末尾"的快照位置。
@@ -579,23 +638,23 @@ impl Widget for Canvas {
         let (kx1, ky1, kx2, ky2) = (kx as f32, ky as f32, kx as f32 + kw as f32, ky as f32 + kh as f32);
 
         // 绘制背景
-        if let Some(bg_color) = self.background_color {
+        if let Some(bg_style) = self.background_color.clone() {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(
                 huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
             ));
         }
 
         // 绘制边框（用单个 stroke 矩形替代4个填充矩形）
-        if let Some(border_color) = self.border_color {
+        if let Some(border_style) = self.border_color.clone() {
             let bw = self.border_width.unwrap_or(1.0);
             let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
                 .stroke_attr(StrokeAttr::new()
                     .line_width(bw as u32)
-                    .color_style(ColorStyle::Color(border_color)));
+                    .color_style(border_style));
             render.draw_shape(Shape::Rectangle(
                 huiyu_gui_graphics::shape::ShapeAttr(border_rect, draw_attr)
             ));
@@ -607,14 +666,84 @@ impl Widget for Canvas {
         //    不进入后端绘制路径（bounding_box 返回 None 者保守一律绘制）。
         let dx = self.x - self.painted_x;
         let dy = self.y - self.painted_y;
-        for shape in &self.shapes {
-            let translated = shape.clone().translate(dx, dy);
-            if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
-                if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
-                    continue;
+        let n = self.static_layer_count;
+        if n > 0 && n <= self.shapes.len() {
+            // ===== 静态层位图缓存路径（opt-in）=====
+            // 把 shapes[0..n] 一次性离屏光栅化为位图并缓存，之后每帧只贴回位图、仅重新
+            // 光栅化叠加层 shapes[n..]。命中时巨画布的数万顶点不再逐帧重建/光栅化——
+            // 点击(全量重绘)与拖拽(局部重绘)同时受益。
+            let sf = render.get_scale_factor();
+            let key = StaticCacheKey {
+                count: n,
+                painted_x: self.painted_x,
+                painted_y: self.painted_y,
+                width: self.width,
+                height: self.height,
+                scale_factor: sf,
+            };
+            let need_capture = match self.static_cache.borrow().as_ref() {
+                Some(c) => !c.key.matches(&key),
+                None => true,
+            };
+            if need_capture {
+                // 预平移到画布局部坐标（减去烘焙原点）后离屏捕获；仅在静态层变化时执行一次。
+                let local: Vec<Shape> = self.shapes[..n]
+                    .iter()
+                    .map(|s| s.clone().translate(-self.painted_x, -self.painted_y))
+                    .collect();
+                let captured = render
+                    .rasterize_static_bitmap(&local, self.width, self.height)
+                    .map(|bmp| CachedStaticLayer {
+                        width_px: bmp.width,
+                        height_px: bmp.height,
+                        premul_rgba: StdArc::new(bmp.premul_rgba),
+                        key,
+                    });
+                *self.static_cache.borrow_mut() = captured;
+            }
+            // 命中缓存：位图贴回当前画布矩形（draw_shape 会自动烘焙当前 clip、把落笔收窄到脏区），
+            // 再仅重新光栅化叠加层。未命中（后端不支持离屏捕获）则回退逐 shape 全量重绘。
+            let replay = self
+                .static_cache
+                .borrow()
+                .as_ref()
+                .map(|c| (c.width_px, c.height_px, c.premul_rgba.clone()));
+            match replay {
+                Some((bw, bh, arc)) => {
+                    let img = ImageData::new_premultiplied(arc, bw, bh, self.x, self.y, self.width, self.height);
+                    render.draw_shape(Shape::Image(img));
+                    for shape in &self.shapes[n..] {
+                        let translated = shape.clone().translate(dx, dy);
+                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
+                            if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                                continue;
+                            }
+                        }
+                        render.draw_shape(translated);
+                    }
+                }
+                None => {
+                    for shape in &self.shapes {
+                        let translated = shape.clone().translate(dx, dy);
+                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
+                            if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                                continue;
+                            }
+                        }
+                        render.draw_shape(translated);
+                    }
                 }
             }
-            render.draw_shape(translated);
+        } else {
+            for shape in &self.shapes {
+                let translated = shape.clone().translate(dx, dy);
+                if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
+                    if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                        continue;
+                    }
+                }
+                render.draw_shape(translated);
+            }
         }
 
         render.pop_clip();
@@ -651,11 +780,10 @@ impl Widget for Canvas {
     fn is_interactive(&self) -> bool { true }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
         match attr_name {
             "id" => self.id = value.to_string(),
-            "background-color" => self.background_color = parse_color(value),
-            "border-color" => self.border_color = parse_color(value),
+            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
+            "border-color" => self.border_color = crate::ui::gradient_util::parse_color_style(value),
             "event-throttle" => self.event_throttle_ms = value.trim().parse::<u64>().unwrap_or(0),
             _ => {}
         }

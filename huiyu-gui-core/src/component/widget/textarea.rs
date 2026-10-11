@@ -52,7 +52,7 @@ pub struct TextArea {
     pub is_focused: bool,
     pub is_hovered: bool,
     pub is_readonly: bool,
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     pub foreground_color: Color,
     pub cursor_color: Color,
     pub selection_color: Color,
@@ -111,7 +111,7 @@ impl Default for TextArea {
             is_focused: false,
             is_hovered: false,
             is_readonly: false,
-            background_color: Some(theme.input_bg_normal),
+            background_color: Some(ColorStyle::Color(theme.input_bg_normal)),
             foreground_color: theme.input_fg_color,
             cursor_color: theme.input_cursor_color,
             selection_color: theme.input_selection_color,
@@ -768,16 +768,18 @@ impl TextArea {
     /// 计算滚动条几何：返回 (x, 宽度, 轨道顶部, 轨道高, 滑块高, 滑块顶部)；无需滚动时 None
     fn scrollbar_geom(&self, render: &dyn Render) -> Option<(f32, f32, f32, f32, f32, f32)> {
         let content_h = self.content_height(render);
-        let track_h = self.visible_height();
-        if content_h <= track_h {
+        // 文本视口（扣除上下 padding）决定是否需要滚动及滑块比例；轨道行程覆盖整个内框
+        let visible_h = self.visible_height();
+        if content_h <= visible_h {
             return None;
         }
         let scrollbar_w = 6.0;
         let x = self.x + self.width - scrollbar_w - 4.0;
         let border_w = self.border_width.unwrap_or(1.0);
-        let track_top = self.y + self.padding_top + border_w;
-        let thumb_h = (track_h / content_h * track_h).max(20.0);
-        let max_scroll = content_h - track_h;
+        let track_top = self.y + border_w;
+        let track_h = self.height - 2.0 * border_w;
+        let thumb_h = (visible_h / content_h * track_h).max(20.0);
+        let max_scroll = content_h - visible_h;
         let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
         Some((x, scrollbar_w, track_top, track_h, thumb_h, thumb_y))
     }
@@ -802,8 +804,9 @@ impl TextArea {
     /// 拖拽滚动条滑块更新 scroll_y
     pub fn scroll_from_drag(&mut self, y: f32, render: &dyn Render) {
         if let Some((_x, _w, track_top, track_h, thumb_h, _ty)) = self.scrollbar_geom(render) {
-            let content_h = self.content_height(render);
-            let max_scroll = (content_h - track_h).max(0.0);
+            // 与 scrollbar_geom 的正向映射保持一致：滚动范围按文本视口（content_h - visible_h），
+            // 滑块行程按整框轨道（track_h - thumb_h）；切勿用 track_h 当作可视高度。
+            let max_scroll = (self.content_height(render) - self.visible_height()).max(0.0);
             let denom = (track_h - thumb_h).max(1.0);
             let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
             self.scroll_y = ratio * max_scroll;
@@ -913,22 +916,23 @@ impl Widget for TextArea {
         let actual_border_width = self.border_width.unwrap_or(1.0);
 
         // 背景
-        let bg_color = if let Some(color) = self.background_color {
-            Color::rgba(color.red, color.green, color.blue, self.opacity)
-        } else {
-            Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)
+        let bg_style: ColorStyle = match &self.background_color {
+            Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+            Some(other) => other.clone(),
+            None => ColorStyle::Color(Color::rgba(theme.input_bg_normal.red, theme.input_bg_normal.green, theme.input_bg_normal.blue, self.opacity)),
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
 
         if actual_border_width > 0.0 {
-            let border_color = if self.is_focused {
+            let state_border = if self.is_focused {
                 theme.input_border_focused
             } else if self.is_hovered {
                 theme.input_border_hover
             } else {
                 theme.input_border_normal
             };
+            let border_style: ColorStyle = crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), state_border);
 
             if radius > 0.0 {
                 let outer_radius = Radius::new_with_same(Unit::Px(radius as i32));
@@ -938,7 +942,7 @@ impl Widget for TextArea {
                     outer_radius,
                 );
                 let outer_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    .fill_attr(FillAttr::new().color_style(border_style.clone()));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
 
                 let inner_x = self.x + actual_border_width;
@@ -954,13 +958,13 @@ impl Widget for TextArea {
                         inner_radius,
                     );
                     let inner_draw_attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                        .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
                 }
             } else {
                 let outer_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
                 let outer_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                    .fill_attr(FillAttr::new().color_style(border_style.clone()));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
 
                 let inner_x = self.x + actual_border_width;
@@ -970,7 +974,7 @@ impl Widget for TextArea {
                 if inner_w > 0.0 && inner_h > 0.0 {
                     let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
                     let inner_draw_attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                        .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
                 }
             }
@@ -982,10 +986,10 @@ impl Widget for TextArea {
                     self.width as i32, self.height as i32,
                     rounded_radius,
                 );
-                render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color))))));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rounded_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style.clone())))));
             } else {
                 let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color))))));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style.clone())))));
             }
         }
 
@@ -1197,7 +1201,7 @@ impl Widget for TextArea {
             let color = if self.is_focused && self.cursor_visible.get() {
                 self.cursor_color
             } else {
-                self.background_color.unwrap_or(theme.input_bg_normal)
+                self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.input_bg_normal)).unwrap_or(theme.input_bg_normal)
             };
 
             let cursor_rect = Rectangle::new(
@@ -1216,13 +1220,14 @@ impl Widget for TextArea {
         }
 
         // 滚动条（在裁剪区域内绘制，避免超出可视区域）
+        // 轨道覆盖整个内框高度（border 到 border），仅滚动范围/滑块比例按文本视口（扣除上下 padding）计算
         let content_h = self.content_height(render);
         let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
         if content_h > visible_h {
             let scrollbar_w = 6.0;
             let scrollbar_x = self.x + self.width - scrollbar_w - 4.0;
-            let track_top = self.y + self.padding_top + actual_border_width;
-            let track_h = visible_h;
+            let track_top = self.y + actual_border_width;
+            let track_h = self.height - 2.0 * actual_border_width;
             let thumb_h = (visible_h / content_h * track_h).max(20.0);
             let max_scroll = content_h - visible_h;
             let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
@@ -1283,7 +1288,7 @@ impl Widget for TextArea {
                     self.foreground_color = c;
                 }
             }
-            "background-color" => self.background_color = parse_color(value),
+            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
             "border-color" => self.border_color = Some(value.to_string()),
             "font-size" => {
                 if let Ok(v) = value.parse::<f32>() {

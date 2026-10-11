@@ -59,15 +59,58 @@ Tab {
 }
 ```
 
+### 可关闭 / 可添加（卡片式）
+
+标签栏默认为**浏览器标签风格**：未选中标签是一枚四周闭合的圆角药丸卡片（与标签栏同底、仅描边）；**选中标签顶部圆角、底部开口**，以内容区同底色实心向下接入下方内容面板（`primary` 描边/文字），视觉上与内容连成一片。配色随主题自适应。
+`closable` 让每个标签右侧显示 **×** 删除按钮，`addable` 在末尾显示 **+** 追加按钮——二者均为**可选开关，默认关闭**。
+
+```qml
+Tab {
+    width: 460px
+    height: 300px
+    closable: true      // 每个标签显示 × 关闭按钮
+    addable: true       // 末尾显示 + 追加按钮
+    @close: "on_tab_close"   // 点击 ×：内置删除该页并回调（item_index=被删索引, item_data=原标题）
+    @add: "on_tab_add"       // 点击 +：内置追加“标签 N”并选中后回调（item_index=新索引, item_data=新标题）
+    @change: "on_tab_change" // 切换标签（item_index=新选中索引, item_data=标题）
+    TabPage { title: "Tab 1" Label { text: "页 1" } }
+    TabPage { title: "Tab 2" Label { text: "页 2" } }
+    TabPage { title: "Tab 3" Label { text: "页 3" } }
+}
+```
+
+> 点击 × 会**直接移除**对应标签页（选中索引自动收缩），点击 + 会**直接追加**一个默认标题页；两者随后分别派发 `@close` / `@add` 供应用侧同步数据。
+
+### 无边框下划线风格（tab-style: "line"）
+
+将 `tab-style` 设为 `"line"`（别名 `"underline"`）即切换为**无边框下划线风格**：标签为纯文字、**无卡片边框与外框**；选中项文字为主色并在底部绘制一条主色**下划线条**，标签条底部有一条分隔线。适用于截图那种简洁的行内标签。
+
+```qml
+Tab {
+    width: 460px
+    height: 260px
+    tab-height: 40
+    tab-style: "line"   // 无边框下划线风格（默认 "card" 为圆角卡片式）
+    TabPage { title: "Tab-0" Label { text: "页 0" } }
+    TabPage { title: "Tab-1" Label { text: "页 1" } }
+    TabPage { title: "Tab-2" Label { text: "页 2" } }
+}
+```
+
+> 字符串属性值需加引号（`tab-style: "line"`）。下划线风格同样支持 `closable` / `addable`（以纯文字 × / + 呈现）；因无外框，`border-*` 属性在该风格下不作用于标签条。
+
 ## Tab Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | tab-height | 标签栏高度（px） | number | — | 36 |
-| background-color | 组件背景色 | string | 颜色值 | 无 |
+| tab-style | 标签栏风格（值需加引号） | string | `"card"`（圆角卡片）/ `"line"`（无边框下划线，别名 `"underline"`） | `"card"` |
+| closable | 每个标签显示 × 删除按钮 | bool | true / false | false |
+| addable | 末尾显示 + 追加按钮 | bool | true / false | false |
+| background-color | 内容区背景色（可渐变，值需加引号） | string | 颜色值 | 无 |
 | border-width | 边框宽度（px） | number | — | 无 |
-| border-color | 边框颜色 | string | 颜色值 | 无 |
-| border-radius | 边框圆角（px） | number | — | 0 |
+| border-color | 边框颜色（可渐变，值需加引号） | string | 颜色值 | 无 |
+| border-radius | 内容区边框圆角（px） | number | — | 0 |
 
 ### TabPage Attributes
 
@@ -86,15 +129,22 @@ Tab {
 | `select_page(index)` | 选中指定页 | — |
 | `get_page_count()` | 页数量 | `usize` |
 | `get_selected_title()` | 当前选中标题 | `Option<String>` |
-| `handle_mouse_pressed(mx, my)` | 点击标签栏命中页并选中 | `Option<usize>` |
+| `handle_mouse_pressed(mx, my)` | 点击标签条：命中主体选中 / × 删除 / + 追加 | `TabStripAction`（`Selected`/`Closed`/`Added`/`Ignored`） |
 
 ## Tab Events
 
-Tab 不派发 DSL 事件；切页由点击标签栏内部处理，`selected_index` 反映当前页。
+Tab 通过标签条交互派发以下 DSL 事件（`@change` / `@close` / `@add` 回调名注册在 `Tab` 节点上）：
+
+| 事件 | 触发时机 | 携带数据 |
+|------|----------|----------|
+| `@change` | 点击标签主体切换选中页 | `item_index`=新选中索引，`item_data`=标题 |
+| `@close` | `closable` 下点击某标签的 × | `item_index`=被删索引，`item_data`=原标题 |
+| `@add` | `addable` 下点击末尾 + | `item_index`=新页索引，`item_data`=新标题 |
 
 ::: warning 注意
-- 标签宽度按标题字符数估算（`20 + 标题长度 × 9`），从左到右依次排布。
-- 仅标签栏区域（高度 `tab-height`）响应切页点击；页内组件的交互由 Tab 转发。
+- 标签宽度按标题字符数估算（`20 + 标题字节长度 × 9`），`closable` 时每枚再右侧预留 × 区宽度；从左到右依次排布。
+- 仅标签条区域（高度 `tab-height`）响应切页 / 关闭 / 添加点击；页内组件的交互由 Tab 转发。
+- 点击 × 会真实删除该页、点击 + 会真实追加页（默认标题「标签 N」）；应用可据 `@close`/`@add` 回调同步自身数据模型。
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::
 

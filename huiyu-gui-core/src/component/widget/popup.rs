@@ -6,7 +6,7 @@
 
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn};
 use huiyu_gui_graphics::render::Render;
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -31,7 +31,7 @@ pub struct Popup {
 
     pub is_hovered: bool,
 
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     pub border_color: Option<String>,
     pub border_width: Option<f32>,
     pub border_radius: f32,
@@ -112,6 +112,9 @@ impl Popup {
         let content = self.content.clone();
         let show_shadow = self.show_shadow;
         let padding = self.padding;
+        let bg_opt = self.background_color.clone();
+        let border_opt = self.border_color.clone();
+        let bw_opt = self.border_width;
         let bounds = (x, y, width, height);
 
         // render 闭包
@@ -130,19 +133,33 @@ impl Popup {
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 60)))))));
             }
             let popup_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.surface_color));
             render.draw_shape(Shape::Rectangle(ShapeAttr(popup_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
 
-            let border_color = theme.border_color;
-            let bw = 1.0_f32;
-            let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
-            let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+            let border_style = border_opt.as_ref()
+                .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
+                .unwrap_or(ColorStyle::Color(theme.border_color));
+            let bw = bw_opt.unwrap_or(1.0);
+            match border_style {
+                // 纯色：四矩形（保持既有像素观感）。
+                ColorStyle::Color(border_color) => {
+                    let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+                    let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+                    let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+                    let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color))))));
+                }
+                // 渐变：改走一次描边。
+                ColorStyle::Gradient(_) => {
+                    let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(bw as u32).color_style(border_style)))));
+                }
+                ColorStyle::None => {}
+            }
 
             if !content.is_empty() {
                 let content_text = Text::new((x + padding) as i32, (y + padding) as i32, content.clone())

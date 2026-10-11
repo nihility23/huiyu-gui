@@ -58,6 +58,11 @@ pub struct Gradient{
     /// 终点 Y 坐标
     pub y2: i32,
 
+    /// 线性渐变方向向量（图像坐标：x 向右、y 向下）。
+    /// 渲染后端按图形包围盒沿此方向计算实际起止点，故此处只需方向、无需绝对坐标。
+    /// 默认 `(0.0, 1.0)` 即自上而下（与 CSS 缺省 `to bottom` 一致）。
+    pub dir: (f32, f32),
+
     /// 渐变曲线类型
     pub gradient_curve: GradientCurve,
     // 颜色
@@ -67,6 +72,30 @@ pub struct Gradient{
     /// 各颜色的位置比例
     pub rates: Vec<f32>,
 }
+
+impl Gradient {
+    /// 构造一个线性渐变：`dir` 为图像坐标方向向量，`stops` 为 `(颜色, 位置0..1)` 且需已按位置升序。
+    /// 位置数组缺省或长度不符时由后端按均匀分布兜底。
+    pub fn linear(dir: (f32, f32), stops: &[(Color, f32)]) -> Gradient {
+        let mut colors = Vec::with_capacity(stops.len());
+        let mut rates = Vec::with_capacity(stops.len());
+        for (c, p) in stops {
+            colors.push(*c);
+            rates.push(*p);
+        }
+        Gradient {
+            x1: 0,
+            x2: 0,
+            y1: 0,
+            y2: 0,
+            dir,
+            gradient_curve: GradientCurve::Linear,
+            colors,
+            rates,
+        }
+    }
+}
+
 impl From<&str> for Gradient {
     fn from(_s: &str) -> Gradient {
         Gradient{
@@ -74,6 +103,7 @@ impl From<&str> for Gradient {
             x2: 0,
             y1: 0,
             y2: 0,
+            dir: (0.0, 1.0),
             gradient_curve: GradientCurve::EaseIn,
             colors: Vec::new(),
             rates: Vec::new(),

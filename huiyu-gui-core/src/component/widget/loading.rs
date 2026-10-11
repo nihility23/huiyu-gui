@@ -48,7 +48,7 @@ pub struct Loading {
     /// 指示器颜色
     pub color: Color,
     /// 背景颜色
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     /// 内部帧同步动画驱动器
     frame_animation: FrameAnimation,
 }
@@ -112,9 +112,9 @@ impl Loading {
     pub fn render(&self, render: &mut dyn Render) {
         // 用背景色填充整个 Loading 区域，清除旧弧段（增量渲染必须先清除）
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_color = self.background_color.unwrap_or(Color::rgba(30, 30, 35, 255));
+        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgba(30, 30, 35, 255)));
         let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            .fill_attr(FillAttr::new().color_style(bg_style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
         let indicator_size = self.indicator_size();

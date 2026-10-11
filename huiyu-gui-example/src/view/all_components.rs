@@ -651,6 +651,20 @@ impl AllComponents {
     #[callback]
     async fn on_select_change(&mut self, _event: &Event) { debug!("[AllComponents] Select changed"); }
 
+    /// Tab 卡片式标签页：点击 × 关闭（组件已内置删除该页）→ 携带 item_index=被删索引、item_data=原标题
+    #[callback]
+    async fn on_tab_close(&mut self, event: &Event) {
+        let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
+        debug!("[AllComponents] Tab @close -> index={} title={:?}", idx, event.item_data);
+    }
+
+    /// Tab 卡片式标签页：点击 + 新增（组件已内置追加并选中）→ 携带 item_index=新索引、item_data=新标题
+    #[callback]
+    async fn on_tab_add(&mut self, event: &Event) {
+        let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
+        debug!("[AllComponents] Tab @add -> index={} title={:?}", idx, event.item_data);
+    }
+
     #[callback]
     async fn on_slider_change(&mut self, _event: &Event) { debug!("[AllComponents] Slider changed"); }
 

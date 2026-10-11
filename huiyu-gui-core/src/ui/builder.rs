@@ -165,3 +165,17 @@ pub fn get_attr_color(component: &Component, key: &str) -> Option<Color> {
         _ => None,
     }
 }
+
+/// 获取组件属性的颜色样式值（同时支持纯色与 `linear-gradient(...)` 渐变）。
+///
+/// 兼容两种词法形态：`#rrggbb` 被解析为 [AttrValue::Color]，而命名色或
+/// 带引号的渐变串被解析为 [AttrValue::String]。属性缺失或无法识别时返回 `None`，
+/// 由调用方自行选择主题兜底。
+pub fn get_attr_color_style(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color_style::ColorStyle> {
+    let raw: Option<&String> = match component.attributes.get(key) {
+        Some(AttrValue::Color(c)) => Some(c),
+        Some(AttrValue::String(s)) => Some(s),
+        _ => None,
+    };
+    raw.and_then(|s| crate::ui::gradient_util::parse_color_style(s))
+}

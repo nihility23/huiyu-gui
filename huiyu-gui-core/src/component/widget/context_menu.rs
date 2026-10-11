@@ -38,8 +38,8 @@ pub struct ContextMenuItem {
     pub enabled: bool,
     /// 文本颜色覆盖（图标/标签/箭头）；`None` 跟随主题（正常/禁用色）。
     pub color: Option<Color>,
-    /// 该项行底色覆盖（常态背景，悬停高亮仍覆盖其上）；`None` 无额外底色。
-    pub background_color: Option<Color>,
+    /// 该项行底色覆盖（常态背景，悬停高亮仍覆盖其上）；`None` 无额外底色。支持纯色与渐变。
+    pub background_color: Option<ColorStyle>,
     /// 字号覆盖（默认 13.0）；`None` 用默认。
     pub font_size: Option<f32>,
     /// 字体族覆盖（默认跟随主题）；`None` 用主题字体。
@@ -74,7 +74,7 @@ impl ContextMenuItem {
     /// 链式设置文本颜色。
     pub fn with_color(mut self, color: Color) -> Self { self.color = Some(color); self }
     /// 链式设置行底色。
-    pub fn with_background_color(mut self, color: Color) -> Self { self.background_color = Some(color); self }
+    pub fn with_background_color(mut self, color: Color) -> Self { self.background_color = Some(ColorStyle::Color(color)); self }
     /// 链式设置字号。
     pub fn with_font_size(mut self, size: f32) -> Self { self.font_size = Some(size); self }
     /// 链式设置字体族。
@@ -469,10 +469,10 @@ impl ContextMenu {
                     item_font.weight = item.eff_weight();
                     let text_color = item.color.unwrap_or(if item.enabled { theme.on_surface_color } else { theme.input_fg_disabled });
                     // 行底色（常态背景，绘制于悬停高亮之下）
-                    if let Some(bg_c) = item.background_color {
+                    if let Some(bg_style) = item.background_color.clone() {
                         let bgr = Rectangle::new(pl.x as i32, iy as i32, pl.w as i32, MENU_ITEM_H as i32);
                         render.draw_shape(Shape::Rectangle(ShapeAttr(bgr,
-                            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_c))))));
+                            DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
                     }
                     let ty = iy + (MENU_ITEM_H - fsize) / 2.0;
                     if hov == i as i32 && item.enabled {

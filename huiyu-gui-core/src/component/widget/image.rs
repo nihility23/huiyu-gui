@@ -66,8 +66,8 @@ pub struct Image {
     decoded: Option<DecodedImage>,
     /// 图像加载是否出错
     load_error: bool,
-    /// 背景颜色
-    pub background_color: Option<Color>,
+    /// 背景颜色（支持纯色与 linear-gradient 渐变）
+    pub background_color: Option<ColorStyle>,
     /// 边框颜色
     pub border_color: Option<String>,
     /// 按当前显示尺寸缩放并预乘后的位图缓存。
@@ -316,11 +316,11 @@ impl Image {
 
 impl Widget for Image {
     fn render(&self, render: &mut dyn Render) {
-        // 绘制背景
-        let bg_color = self.background_color.unwrap_or(Color::rgb(45, 45, 50));
+        // 绘制背景（纯色或渐变；渐变端点由后端按包围盒计算）
+        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgb(45, 45, 50)));
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
         let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            .fill_attr(FillAttr::new().color_style(bg_style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
         if let Some(ref decoded) = self.decoded {
@@ -393,16 +393,17 @@ impl Widget for Image {
             render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
         }
 
-        // 绘制边框
-        if let Some(ref border_color) = self.border_color {
+        // 绘制边框（纯色或 linear-gradient 均支持；渐变端点由后端按包围盒计算）
+        if self.border_color.is_some() {
+            let border_style = crate::ui::gradient_util::resolve_paint(
+                self.border_color.as_ref(),
+                Color::rgb(80, 80, 90));
             let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-            if let Ok(color) = Color::parse(border_color) {
-                let draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new()
-                        .line_width(1)
-                        .color_style(ColorStyle::Color(color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, draw_attr)));
-            }
+            let draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new()
+                    .line_width(1)
+                    .color_style(border_style));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, draw_attr)));
         }
     }
 
@@ -436,8 +437,8 @@ impl Widget for Image {
         match attr_name {
             "src" => self.set_src(value),
             "background-color" => {
-                if let Ok(c) = Color::parse(value) {
-                    self.background_color = Some(c);
+                if let Some(cs) = crate::ui::gradient_util::parse_color_style(value) {
+                    self.background_color = Some(cs);
                 }
             }
             "border-color" => self.border_color = Some(value.to_string()),

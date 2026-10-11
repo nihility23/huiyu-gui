@@ -46,8 +46,8 @@ pub struct Surface {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub background_color: Option<Color>,
-    pub border_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
+    pub border_color: Option<ColorStyle>,
     pub border_width: Option<f32>,
     pub border_radius: f32,
     /// 层级提示：true 表示希望悬浮在窗口内容之上。
@@ -309,23 +309,23 @@ impl Widget for Surface {
         }
 
         // 绘制背景
-        if let Some(bg_color) = self.background_color {
+        if let Some(bg_style) = self.background_color.clone() {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(
                 huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
             ));
         }
 
         // 绘制边框（单个 stroke 矩形）
-        if let Some(border_color) = self.border_color {
+        if let Some(border_style) = self.border_color.clone() {
             let bw = self.border_width.unwrap_or(1.0);
             let border_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let draw_attr = DrawAttr::new()
                 .stroke_attr(StrokeAttr::new()
                     .line_width(bw as u32)
-                    .color_style(ColorStyle::Color(border_color)));
+                    .color_style(border_style));
             render.draw_shape(Shape::Rectangle(
                 huiyu_gui_graphics::shape::ShapeAttr(border_rect, draw_attr)
             ));
@@ -374,11 +374,10 @@ impl Widget for Surface {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
         match attr_name {
             "id" => self.id = value.to_string(),
-            "background-color" => { self.background_color = parse_color(value); self.dirty = true; }
-            "border-color" => { self.border_color = parse_color(value); self.dirty = true; }
+            "background-color" => { self.background_color = crate::ui::gradient_util::parse_color_style(value); self.dirty = true; }
+            "border-color" => { self.border_color = crate::ui::gradient_util::parse_color_style(value); self.dirty = true; }
             "z-order-on-top" => self.z_order_on_top = value == "true" || value == "1",
             "create" => { if value == "true" { self.create(); } }
             "destroy" => { if value == "true" { self.destroy(); } }

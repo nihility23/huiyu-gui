@@ -63,7 +63,7 @@ pub struct Select {
     /// 与 overlay render_fn 共享的 hovered_index（-1 表示 None）
     hovered_index_shared: Arc<AtomicI32>,
     is_pressed: bool,
-    pub background_color: Option<Color>,
+    pub background_color: Option<ColorStyle>,
     pub hover_bg_color: Option<String>,
     pub border_radius: f32,
     pub border_width: Option<f32>,
@@ -579,26 +579,29 @@ impl Select {
         let theme = crate::theme::get_theme();
         let display_h = self.wrap_content_height();
 
-        // 主体背景色
-        let bg_color = if self.is_hovered {
+        // 主体背景色（纯色或渐变；hover 对纯色作增亮，渐变原样透传）
+        let bg_style: ColorStyle = if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
-                parse_color(hover_bg).unwrap_or(theme.select_option_bg_hover)
-            } else if let Some(ref bg) = self.background_color {
-                Color::rgba(
-                    (bg.red as f32 * 1.1).min(255.0) as u8,
-                    (bg.green as f32 * 1.1).min(255.0) as u8,
-                    (bg.blue as f32 * 1.1).min(255.0) as u8,
-                    255,
-                )
+                crate::ui::gradient_util::resolve_paint(Some(hover_bg), theme.select_option_bg_hover)
+            } else if let Some(bg) = &self.background_color {
+                match bg {
+                    ColorStyle::Color(c) => ColorStyle::Color(Color::rgba(
+                        (c.red as f32 * 1.1).min(255.0) as u8,
+                        (c.green as f32 * 1.1).min(255.0) as u8,
+                        (c.blue as f32 * 1.1).min(255.0) as u8,
+                        255,
+                    )),
+                    other => other.clone(),
+                }
             } else {
-                theme.select_option_bg_normal
+                ColorStyle::Color(theme.select_option_bg_normal)
             }
-        } else if let Some(ref bg) = self.background_color {
-            *bg
+        } else if let Some(bg) = &self.background_color {
+            bg.clone()
         } else if self.is_focused {
-            theme.select_option_bg_normal
+            ColorStyle::Color(theme.select_option_bg_normal)
         } else {
-            theme.surface_color
+            ColorStyle::Color(theme.surface_color)
         };
 
         let radius = self.border_radius.min(self.width.min(display_h) / 2.0);
@@ -641,7 +644,7 @@ impl Select {
                     inner_radius,
                 );
                 let inner_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
             }
         } else {
@@ -658,7 +661,7 @@ impl Select {
             if inner_w > 0.0 && inner_h > 0.0 {
                 let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
                 let inner_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+                    .fill_attr(FillAttr::new().color_style(bg_style.clone()));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(inner_rect, inner_draw_attr)));
             }
         }

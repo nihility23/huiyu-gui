@@ -691,6 +691,13 @@ impl Application {
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
                         win.render.clear();
+                        // 全量重绘同样要先同步聚焦输入组件的滚动偏移，否则该帧沿用上一帧的 scroll_y：
+                        // TextArea 末尾回车新增行后光标行号已越出可视区，但未随光标下滚 → 光标被顶到
+                        // 文本视口下方（贴到/越过下边框）。增量分支已在 render 前调用本函数，此处对齐。
+                        {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.update_scroll_offsets(win.render.as_mut());
+                        }
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         let t1 = crate::common::time_compat::Instant::now();
                         if has_overlay {
@@ -738,6 +745,10 @@ impl Application {
                             win.present();
                         } else {
                             win.render.clear();
+                            {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.update_scroll_offsets(win.render.as_mut());
+                            }
                             WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                             if has_notifications {
                                 let registry = widget_registry.lock().unwrap();
