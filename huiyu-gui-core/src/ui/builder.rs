@@ -120,12 +120,26 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         }
     } else {
-        match value {
+        // 内置英文色名关键字全集，与 widget_trait / widget_factory 的 parse_color 及 ReadMe 记录保持一致，
+        // 使经 gradient_util::parse_color_style(resolve_paint) 解析的组件
+        // （Button/Label/Input/Dialog/... 的 background-color）支持同一套色名。
+        match value.to_lowercase().as_str() {
             "red" => Some(Color::rgb(255, 0, 0)),
             "green" => Some(Color::rgb(0, 255, 0)),
             "blue" => Some(Color::rgb(0, 0, 255)),
             "white" => Some(Color::rgb(255, 255, 255)),
             "black" => Some(Color::rgb(0, 0, 0)),
+            "yellow" => Some(Color::rgb(255, 255, 0)),
+            "cyan" => Some(Color::rgb(0, 255, 255)),
+            "magenta" => Some(Color::rgb(255, 0, 255)),
+            "orange" => Some(Color::rgb(255, 165, 0)),
+            "purple" => Some(Color::rgb(128, 0, 128)),
+            "pink" => Some(Color::rgb(255, 192, 203)),
+            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
+            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
+            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
+            "brown" => Some(Color::rgb(165, 42, 42)),
+            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
             _ => None,
         }
     }

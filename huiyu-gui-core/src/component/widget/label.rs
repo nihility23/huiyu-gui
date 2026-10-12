@@ -283,7 +283,7 @@ impl Label {
                             (c.red as f32 * 1.1).min(255.0) as u8,
                             (c.green as f32 * 1.1).min(255.0) as u8,
                             (c.blue as f32 * 1.1).min(255.0) as u8,
-                            self.opacity,
+                            ((c.alpha as u16 * self.opacity as u16) / 255) as u8,
                         )),
                         Some(cs) => cs.clone(),
                         None => ColorStyle::Color(_theme.surface_color),
@@ -291,7 +291,15 @@ impl Label {
                 }
             } else {
                 match &base {
-                    Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(c.red, c.green, c.blue, self.opacity)),
+                    // 背景 alpha 需同时尊重颜色自带 alpha（如 #rrggbbaa / transparent）与控件 opacity，
+                    // 二者相乘。旧实现直接用 opacity 覆盖 alpha，会把 transparent（alpha=0）
+                    // 变成不透明黑，导致 background-color: transparent 不生效。
+                    Some(ColorStyle::Color(c)) => ColorStyle::Color(Color::rgba(
+                        c.red,
+                        c.green,
+                        c.blue,
+                        ((c.alpha as u16 * self.opacity as u16) / 255) as u8,
+                    )),
                     Some(cs) => cs.clone(),
                     None => ColorStyle::Color(_theme.surface_color),
                 }

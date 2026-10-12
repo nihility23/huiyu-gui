@@ -35,9 +35,9 @@ VLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "横向渐变" width: 140px height: 44px background-color: "linear-gradient(to right, #409eff, #667eea)" color: #ffffff border-width: 0 border-radius: 8px @click: "on_button_click" }
-        Button { text: "纵向渐变" width: 140px height: 44px background-color: "linear-gradient(to bottom, #f6d365, #fda085)" color: #ffffff border-width: 0 border-radius: 22px @click: "on_button_click" }
-        Button { width: 44px height: 44px icon: "assets/image/folder-fill.png" background-color: "linear-gradient(135deg, #30cfd0, #330867)" border-width: 0 border-radius: 12px @click: "on_button_click" }
+        Button { text: "横向渐变" width: 140px height: 44px background-color: "linear-gradient(to right, #2e72b8, #495ba8)" color: #ffffff border-width: 0 border-radius: 8px @click: "on_button_click" }
+        Button { text: "纵向渐变" width: 140px height: 44px background-color: "linear-gradient(to bottom, #d69a1e, #e06a3f)" color: #ffffff border-width: 0 border-radius: 22px @click: "on_button_click" }
+        Button { width: 44px height: 44px icon: "assets/image/folder-fill.png" background-color: "linear-gradient(135deg, #249b9c, #2b0654)" border-width: 0 border-radius: 12px @click: "on_button_click" }
         Button { text: "渐变边框" width: 140px height: 44px background-color: #ffffff color: #303133 border-width: 2 border-radius: 0 border-color: "linear-gradient(to right, #f56c6c, #409eff)" @click: "on_button_click" }
     }
 }
