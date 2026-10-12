@@ -697,6 +697,24 @@ impl Table {
         self.columns.iter().map(|c| c.width).sum()
     }
 
+    /// 列宽自适应填充：当各列固定宽度之和小于表格可用宽度时，按比例把剩余宽度分摊到每一列，
+    /// 使列恰好铺满表格容器，避免右侧留出一大片空白（数据看起来「位置不对」）。
+    /// 仅在不会触发横向滚动（列总宽 < 表宽）时拉伸；列总宽 >= 表宽时保持原样，交由横向滚动处理。
+    /// 在 create_widget 解析完列后调用一次，把结果烘焙进 `col.width`，
+    /// 使渲染与命中测试（均读取 `col.width`）自动保持一致。
+    pub fn balance_column_widths(&mut self, table_width: f32) {
+        if self.columns.is_empty() || table_width <= 0.0 {
+            return;
+        }
+        let total: f32 = self.columns.iter().map(|c| c.width).sum();
+        if total > 0.0 && total < table_width {
+            let scale = table_width / total;
+            for col in self.columns.iter_mut() {
+                col.width *= scale;
+            }
+        }
+    }
+
     /// 最大垂直滚动偏移量
     fn get_max_scroll_offset_y(&self) -> f32 {
         let total_height = self.data.len() as f32 * self.row_height;
@@ -1281,6 +1299,40 @@ impl Table {
         x
     }
 
+    /// 用与文本绘制一致的字体族测量像素宽度（逻辑像素）。
+    /// 旧代码用 `chars.len() * font_size * 0.6` 估算，CJK 按 UTF-8 字节（每字 3 字节）严重失真，
+    /// 导致居中/右对齐的单元格文本「位置不对」。改用真实测量保证对齐像素准确。
+    fn measure_width(&self, render: &dyn Render, text: &str, font_size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let family = crate::theme::get_theme().font_family.clone();
+        render.get_text_width_font(text, font_size, &family, false, false)
+    }
+
+    /// 将单元格文本裁剪到可用宽度内：超出则逐字符截断并追加省略号，
+    /// 确保文本右缘不越过本列分隔线（修复「数据串到分隔线」）。
+    fn fit_text(&self, render: &dyn Render, text: &str, font_size: f32, avail_w: f32) -> String {
+        if text.is_empty() || avail_w <= 0.0 {
+            return text.to_string();
+        }
+        if self.measure_width(render, text, font_size) <= avail_w {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        loop {
+            if chars.is_empty() {
+                return "…".to_string();
+            }
+            chars.pop();
+            let mut candidate: String = chars.iter().collect();
+            candidate.push('…');
+            if self.measure_width(render, &candidate, font_size) <= avail_w {
+                return candidate;
+            }
+        }
+    }
+
     /// 下拉选项面板的整体矩形 (x, y, width, height)；未展开或当前列非枚举列时返回 None。
     /// 优先在编辑单元格下方展开；下方空间不足则向上翻转。
     pub fn dropdown_rect(&self) -> Option<(f32, f32, f32, f32)> {
@@ -1625,9 +1677,12 @@ impl Table {
             };
             let text_color = theme.on_surface_color;
             let font_size = 13.0;
+            // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
+            let avail_w = (col.width - 20.0).max(0.0);
+            let display_title = self.fit_text(&*render, &title_with_sort, font_size, avail_w);
             let text_x = x_offset + 10.0;
             let text_y = self.y + (self.header_height - font_size) / 2.0;
-            let text = Text::new(text_x as i32, text_y as i32, title_with_sort)
+            let text = Text::new(text_x as i32, text_y as i32, display_title)
                 .with_font(Font::new(theme.font_family.clone(), font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
@@ -1704,19 +1759,19 @@ impl Table {
                 let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
 
                 let font_size = 13.0;
+                let left_pad = 10.0;
+                let right_pad = 10.0;
+                // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
+                let avail_w = (col.width - left_pad - right_pad).max(0.0);
+                let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
+                let text_w = self.measure_width(&*render, &display_text, font_size);
 
-                    // 文本对齐
+                // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
                 let text_x = match col.align {
-                    Alignment::Start => x_offset + 10.0,
-                    Alignment::Center => {
-                        let text_width = cell_text.len() as f32 * font_size * 0.6;
-                        x_offset + (col.width - text_width) / 2.0
-                    }
-                    Alignment::End => {
-                        let text_width = cell_text.len() as f32 * font_size * 0.6;
-                        x_offset + col.width - text_width - 10.0
-                    }
-                    Alignment::Stretch => x_offset + 10.0,
+                    Alignment::Start => x_offset + left_pad,
+                    Alignment::Center => x_offset + (col.width - text_w) / 2.0,
+                    Alignment::End => x_offset + col.width - right_pad - text_w,
+                    Alignment::Stretch => x_offset + left_pad,
                 };
 
                 // 文本垂直居中
@@ -1728,7 +1783,7 @@ impl Table {
                     theme.list_item_text_color
                 };
 
-                let text = Text::new(text_x as i32, text_y as i32, cell_text)
+                let text = Text::new(text_x as i32, text_y as i32, display_text)
                     .with_font(Font::new(theme.font_family.clone(), font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
@@ -1773,24 +1828,23 @@ impl Table {
                 }
                 let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
                 let font_size = 13.0;
+                let left_pad = 10.0;
+                let right_pad = 10.0;
+                let avail_w = (col.width - left_pad - right_pad).max(0.0);
+                let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
+                let text_w = self.measure_width(&*render, &display_text, font_size);
                 let x_offset = self.col_x(col_idx);
                 let text_x = match col.align {
-                    Alignment::Start => x_offset + 10.0,
-                    Alignment::Center => {
-                        let text_width = cell_text.len() as f32 * font_size * 0.6;
-                        x_offset + (col.width - text_width) / 2.0
-                    }
-                    Alignment::End => {
-                        let text_width = cell_text.len() as f32 * font_size * 0.6;
-                        x_offset + col.width - text_width - 10.0
-                    }
-                    Alignment::Stretch => x_offset + 10.0,
+                    Alignment::Start => x_offset + left_pad,
+                    Alignment::Center => x_offset + (col.width - text_w) / 2.0,
+                    Alignment::End => x_offset + col.width - right_pad - text_w,
+                    Alignment::Stretch => x_offset + left_pad,
                 };
                 // 跨整组垂直居中
                 let block_h = self.row_height * group_rows as f32;
                 let text_y = row_y + (block_h - font_size) / 2.0;
                 let text_color = theme.list_item_text_color;
-                let text = Text::new(text_x as i32, text_y as i32, cell_text)
+                let text = Text::new(text_x as i32, text_y as i32, display_text)
                     .with_font(Font::new(theme.font_family.clone(), font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));

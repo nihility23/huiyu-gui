@@ -2694,8 +2694,8 @@ impl WidgetFactory {
                     _ => 1.0,
                 };
                 let color = match color_val.as_ref() {
-                    AttrValue::Color(c) => Self::parse_color(c).unwrap_or(Color::rgb(255, 0, 0)),
-                    AttrValue::String(s) => Self::parse_color(s).unwrap_or(Color::rgb(255, 0, 0)),
+                    AttrValue::Color(c) => crate::ui::builder::parse_color(c).unwrap_or(Color::rgb(255, 0, 0)),
+                    AttrValue::String(s) => crate::ui::builder::parse_color(s).unwrap_or(Color::rgb(255, 0, 0)),
                     _ => Color::rgb(255, 0, 0),
                 };
                 tracing::debug!("Parsed border from AttrValue::Border: width={}, color=({},{},{})", width, color.red, color.green, color.blue);
@@ -2712,7 +2712,7 @@ impl WidgetFactory {
                         width = part.trim_end_matches("px").parse().unwrap_or(1.0);
                     } else if part == "solid" || part == "dashed" || part == "dotted" {
                     } else {
-                        if let Some(c) = Self::parse_color(part) {
+                        if let Some(c) = crate::ui::builder::parse_color(part) {
                             color = c;
                         }
                     }
@@ -2751,42 +2751,9 @@ impl WidgetFactory {
 
     fn get_attr_color(component: &Component, key: &str) -> Option<Color> {
         match component.attributes.get(key) {
-            Some(AttrValue::Color(c)) => Self::parse_color(c),
-            Some(AttrValue::String(s)) => Self::parse_color(s),
+            Some(AttrValue::Color(c)) => crate::ui::builder::parse_color(c),
+            Some(AttrValue::String(s)) => crate::ui::builder::parse_color(s),
             _ => None,
-        }
-    }
-
-    fn parse_color(value: &str) -> Option<Color> {
-        let value = value.trim();
-        if value.starts_with('#') {
-            let hex = value.trim_start_matches('#');
-            match hex.len() {
-                6 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                    Some(Color::rgb(r, g, b))
-                }
-                8 => {
-                    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                    let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-                    Some(Color::rgba(r, g, b, a))
-                }
-                _ => None,
-            }
-        } else {
-            match value {
-                "red" => Some(Color::rgb(255, 0, 0)),
-                "green" => Some(Color::rgb(0, 255, 0)),
-                "blue" => Some(Color::rgb(0, 0, 255)),
-                "white" => Some(Color::rgb(255, 255, 255)),
-                "black" => Some(Color::rgb(0, 0, 0)),
-                "transparent" => Some(Color::rgba(0, 0, 0, 0)),
-                _ => None,
-            }
         }
     }
 }

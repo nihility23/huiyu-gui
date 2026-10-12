@@ -120,9 +120,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         }
     } else {
-        // 内置英文色名关键字全集，与 widget_trait / widget_factory 的 parse_color 及 ReadMe 记录保持一致，
-        // 使经 gradient_util::parse_color_style(resolve_paint) 解析的组件
-        // （Button/Label/Input/Dialog/... 的 background-color）支持同一套色名。
+        // 内置英文色名关键字全集（ReadMe 记录的那一套）。本函数是全仓库唯一的颜色解析实现：
+        // widget_trait 通过 `pub(crate) use` 再导出本函数供各 widget 复用，widget_factory 与
+        // gradient_util::parse_color_style / resolve_paint 均直接调用本函数，故色名与大小写行为全局一致。
         match value.to_lowercase().as_str() {
             "red" => Some(Color::rgb(255, 0, 0)),
             "green" => Some(Color::rgb(0, 255, 0)),

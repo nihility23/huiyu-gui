@@ -8422,6 +8422,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
 
+            // 列宽自适应填充：若各列固定宽度之和小于表格实际宽度，按比例铺满容器，避免右侧空白。
+            table.balance_column_widths(layout.width);
+
             tracing::debug!("Created Table at ({}, {}) size ({}, {}), row_height={}, header_height={}",
                 layout.x, layout.y, layout.width, layout.height, table.row_height, table.header_height);
             Some(Arc::new(Mutex::new(Box::new(table) as Box<dyn Widget>)))
@@ -9386,47 +9389,7 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
     }
 }
 
-pub(crate) fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
-    use huiyu_gui_ui::style::color::Color;
-    
-    let value = value.trim();
-    if value.starts_with('#') {
-        let hex = value.trim_start_matches('#');
-        match hex.len() {
-            6 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                Some(Color::rgb(r, g, b))
-            }
-            8 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-                Some(Color::rgba(r, g, b, a))
-            }
-            _ => None,
-        }
-    } else {
-        match value.to_lowercase().as_str() {
-            "red" => Some(Color::rgb(255, 0, 0)),
-            "green" => Some(Color::rgb(0, 255, 0)),
-            "blue" => Some(Color::rgb(0, 0, 255)),
-            "white" => Some(Color::rgb(255, 255, 255)),
-            "black" => Some(Color::rgb(0, 0, 0)),
-            "yellow" => Some(Color::rgb(255, 255, 0)),
-            "cyan" => Some(Color::rgb(0, 255, 255)),
-            "magenta" => Some(Color::rgb(255, 0, 255)),
-            "orange" => Some(Color::rgb(255, 165, 0)),
-            "purple" => Some(Color::rgb(128, 0, 128)),
-            "pink" => Some(Color::rgb(255, 192, 203)),
-            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
-            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
-            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
-            "brown" => Some(Color::rgb(165, 42, 42)),
-            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
-            _ => None,
-        }
-    }
-}
+// 全仓库唯一的颜色解析实现是 builder::parse_color；此处仅做再导出（re-export），
+// 让各 widget 的 `use crate::component::widget::widget_trait::parse_color` 直接复用同一函数，
+// 不再另写一份包装函数体。
+pub(crate) use crate::ui::builder::parse_color;
