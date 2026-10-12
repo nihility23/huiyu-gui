@@ -6,7 +6,7 @@
 VLayout {
     width: match_parent
     height: match_parent
-    background-color: #f0f2f5
+    background-color: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)"
     space: 0
     # 应用内全局快捷键（与焦点无关）：无论焦点在哪个组件（甚至无输入框聚焦），
     # 只要窗口在前台收到按键都会进入 on_global_key（event.value=组合编码）。
@@ -19,7 +19,7 @@ VLayout {
         space: 6px
         v-align: center
         padding-left: 16px
-        background-color: #ffffff
+        background-color: "linear-gradient(90deg, #ffffff 0%, #eef5ff 100%)"
         Label {
             text: "全部组件示例 All Components"
             font-size: 18px
@@ -71,7 +71,7 @@ VLayout {
         List {
             width: 220px
             height: match_parent
-            background-color: #ffffff
+            background-color: #f6f9fe
             data: {{categories}}
             @click: "on_select_category"
             ListItemLayout {
@@ -80,6 +80,14 @@ VLayout {
                     width: match_parent
                     padding-left: 16px
                     v-align: center
+                    Label {
+                        text: "{{icon}}"
+                        font-size: 16px
+                        color: #409EFF
+                        width: 28px
+                        height: match_parent
+                        v-align: center
+                    }
                     Label {
                         text: $name
                         font-size: 15px

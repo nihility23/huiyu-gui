@@ -24,7 +24,7 @@ use std::collections::HashMap;
 /// 卡片与标签条上下边距（浮动药丸效果）
 const TAB_INSET_Y: f32 = 6.0;
 /// 相邻卡片之间的水平间隙
-const TAB_GAP: f32 = 8.0;
+const TAB_GAP: f32 = 4.0;
 /// closable 时每个标签右侧 × 关闭按钮区宽度
 const TAB_CLOSE_W: f32 = 20.0;
 /// addable 时末尾 + 添加按钮宽度
@@ -1571,6 +1571,7 @@ impl TabControl {
     // ========== 渲染辅助方法 ==========
 
     /// 绘制边框
+    #[allow(dead_code)]
     fn draw_border(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
@@ -1929,9 +1930,9 @@ impl TabControl {
             let slot_w = page.width + if self.closable { TAB_CLOSE_W } else { 0.0 };
             let card_x = x_offset + TAB_GAP * 0.5;
 
-            // 纯文字标题（无卡片底 / 无边框）
-            let approx_tw = page.title.chars().count() as f32 * TAB_FONT;
-            let tx = card_x + ((page.width - approx_tw) * 0.5).max(0.0);
+            // 纯文字标题（无卡片底 / 无边框）：用实测字宽水平居中，垂直以标签条高度居中
+            let tw = render.get_text_width(&page.title, TAB_FONT);
+            let tx = card_x + (page.width - tw) * 0.5;
             let text_color = if is_selected {
                 theme.primary_color
             } else if is_hovered {
@@ -1946,7 +1947,7 @@ impl TabControl {
 
             // 选中项底部主色下划线（覆盖分隔线形成强调条）
             if is_selected {
-                let bar_w = page.width.max(approx_tw + 8.0);
+                let bar_w = page.width.max(tw + 8.0);
                 let bar_x = card_x + (page.width - bar_w) * 0.5;
                 let bar = Rectangle::new(bar_x as i32, (content_y - 2.0) as i32, bar_w as i32, 2);
                 render.draw_shape(Shape::Rectangle(ShapeAttr(bar,
@@ -2032,8 +2033,7 @@ impl Widget for TabControl {
             // 再由开口折线边框（不含底边）+ 基线共同形成连续底线，避免重复错位的“下边框”。
             let card_h = (self.tab_height - TAB_INSET_Y - 1.0).max(1.0);
             let card_y = self.y + TAB_INSET_Y;
-            let radius = ((card_h * 0.5).min(9.0)) as i32;
-            let text_y = self.y + (self.tab_height - TAB_FONT) / 2.0;
+            let radius = ((card_h * 0.5).min(5.0)) as i32;
             // 浏览器风格选中标签：顶部圆角、底部开口并与内容区相接（填充与内容同底色）。
             // 高度不额外 +1：使左右竖边框正好终止于分隔线（content_y），不再向下超出横线。
             let content_y = self.y + self.tab_height;
@@ -2101,9 +2101,12 @@ impl Widget for TabControl {
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(content_solid))))));
                 }
 
-                // 标题（在文字区居中）
-                let approx_tw = page.title.chars().count() as f32 * TAB_FONT;
-                let tx = card_x + ((page.width - approx_tw) * 0.5).max(0.0);
+                // 标题（在文字区内水平+垂直居中）
+                // 水平：用渲染器实测字宽，避免按字节数估算导致的偏移；
+                // 垂直：以卡片实际高度居中（选中/未选中卡片高度不同），文字顶边坐标据此推算。
+                let text_y = card_y + (cur_card_h - TAB_FONT) / 2.0;
+                let tw = render.get_text_width(&page.title, TAB_FONT);
+                let tx = card_x + (page.width - tw) * 0.5;
                 let text_color = if is_selected {
                     theme.primary_color
                 } else if is_hovered {
@@ -2161,10 +2164,7 @@ impl Widget for TabControl {
             }
         }
 
-        // 内容区域边框（Line 风格为无边框，跳过外框绘制）
-        if self.tab_style != TabStyle::Line {
-            self.draw_border(render);
-        }
+        // 外边框：Card 与 Line 风格均不绘制整体外框，使标签条更简洁（仅保留头部基线分隔线 + 卡片描边）。
 
         // 渲染选中标签页的内容（使用 clip 裁剪 + 滚动偏移）
         // 先提取需要的信息，然后释放 borrow，避免 render_template_content 中的 borrow_mut 冲突

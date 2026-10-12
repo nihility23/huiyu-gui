@@ -27,14 +27,16 @@ use huiyu_gui_core::ui::widget_factory::WidgetFactory;
 use huiyu_gui_macros::{SelectOption, view};
 
 /// 左侧分类导航项。字段名须为 `value`：List 模板 `$name` 取 `display_value()`，
-/// 而后者约定读取 `value` 字段（见 list.rs）。
+/// 而后者约定读取 `value` 字段（见 list.rs）。`icon` 供模板 `{{icon}}` 插值读取，
+/// 在每个分类名前渲染一枚图标。
 #[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]
 pub struct ComponentItem {
     pub value: String,
+    pub icon: String,
 }
 impl ComponentItem {
-    pub fn new(title: &str) -> ComponentItem {
-        ComponentItem { value: title.to_string() }
+    pub fn new(icon: &str, title: &str) -> ComponentItem {
+        ComponentItem { value: title.to_string(), icon: icon.to_string() }
     }
 }
 
@@ -262,50 +264,50 @@ impl AllComponents {
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
 
-        // 分类项顺序 == PAGES 顺序（共 33 页）
-        for title in [
-            "总览 Overview",
-            "按钮 Button",
-            "标签 Label",
-            "链接 Link",
-            "输入框 Input",
-            "多行文本 TextArea",
-            "选择控件 Check/Switch/Radio",
-            "下拉选择 Select",
-            "滑块 Slider",
-            "进度与加载 Progress/Loading",
-            "图片 Image",
-            "二维码/条码 Code",
-            "徽标 Badge",
-            "分隔/分栏 Divider/Splitter",
-            "折叠面板 Collapse",
-            "列表与树 List/Tree",
-            "表格 Table",
-            "标签页 Tab",
-            "日期/日历 DatePicker",
-            "文字提示 Tooltip",
-            "画布 Canvas",
-            "图表 Chart",
-            "网格布局 GridLayout",
-            "弹窗与通知 Dialog/Popup",
-            "轮播 Carousel",
-            "表单 Form",
-            "嵌套滚动 ScrollView",
-            "音视频 Audio/Video",
-            "动画 Animation",
-            "面包屑/步骤条 Breadcrumb/Steps",
-            "菜单/工具栏 Menu/Tool",
-            "上传 Upload",
-            "专用对话框 Dialogs",
-            "曲面 Surface",
-            "遮罩 Mask",
-            "分页 Pagination",
-            "颜色选择 ColorPicker",
-            "级联选择 Cascader",
-            "右键菜单 ContextMenu",
-            "键盘事件 Keyboard",
+        // 分类项顺序 == PAGES 顺序（共 33 页）；每项带一枚图标（emoji），经模板 {{icon}} 渲染在名称前
+        for (icon, title) in [
+            ("📋", "总览 Overview"),
+            ("🔘", "按钮 Button"),
+            ("🏷️", "标签 Label"),
+            ("🔗", "链接 Link"),
+            ("✍️", "输入框 Input"),
+            ("📝", "多行文本 TextArea"),
+            ("☑️", "选择控件 Check/Switch/Radio"),
+            ("📂", "下拉选择 Select"),
+            ("🎚️", "滑块 Slider"),
+            ("⏳", "进度与加载 Progress/Loading"),
+            ("🖼️", "图片 Image"),
+            ("🔳", "二维码/条码 Code"),
+            ("🎖️", "徽标 Badge"),
+            ("➖", "分隔/分栏 Divider/Splitter"),
+            ("📁", "折叠面板 Collapse"),
+            ("🌳", "列表与树 List/Tree"),
+            ("📊", "表格 Table"),
+            ("📑", "标签页 Tab"),
+            ("📅", "日期/日历 DatePicker"),
+            ("💬", "文字提示 Tooltip"),
+            ("🎨", "画布 Canvas"),
+            ("📈", "图表 Chart"),
+            ("🔲", "网格布局 GridLayout"),
+            ("🔔", "弹窗与通知 Dialog/Popup"),
+            ("🎠", "轮播 Carousel"),
+            ("📇", "表单 Form"),
+            ("📜", "嵌套滚动 ScrollView"),
+            ("🎬", "音视频 Audio/Video"),
+            ("✨", "动画 Animation"),
+            ("🧭", "面包屑/步骤条 Breadcrumb/Steps"),
+            ("🛠️", "菜单/工具栏 Menu/Tool"),
+            ("📤", "上传 Upload"),
+            ("🗂️", "专用对话框 Dialogs"),
+            ("🌐", "曲面 Surface"),
+            ("🎭", "遮罩 Mask"),
+            ("📄", "分页 Pagination"),
+            ("🌈", "颜色选择 ColorPicker"),
+            ("🌲", "级联选择 Cascader"),
+            ("🖱️", "右键菜单 ContextMenu"),
+            ("⌨️", "键盘事件 Keyboard"),
         ] {
-            self.categories.push(ComponentItem::new(title));
+            self.categories.push(ComponentItem::new(icon, title));
         }
 
         // Select 选项
