@@ -6104,6 +6104,70 @@ impl WidgetRegistry {
         false
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
+    /// 命中后标脏宿主 widget 触发重绘。先查主注册表，未命中再穿透插槽 ScrollView 内部缓存。
+    pub fn with_list_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::list::List),
+    {
+        // 1. 主注册表路径：先收集指针、锁外回调，避免同时持有多把 widget 锁
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>() {
+                    if list.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    f(list);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 内部缓存路径（update_region 片段中的 List 位于插槽 ScrollView 内部）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::list::List>()
+                                .map(|list| list.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    f(list);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（动态增删顶级菜单、改写子菜单等），
     /// 命中后标脏宿主 widget 触发重绘。先查主注册表，未命中再穿透插槽 ScrollView 内部缓存。
     pub fn with_menu_bar_by_id<F>(&mut self, id: &str, mut f: F) -> bool
@@ -7544,6 +7608,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(thickness) = get_attr_float(component, "bar-thickness") {
                 progress.bar_thickness = thickness;
             }
+            // 圆角半径（倒角）：值不超过条形厚度一半，渲染时自动收敛
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                progress.border_radius = radius;
+            }
 
             tracing::debug!("Created Progress at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",
                 layout.x, layout.y, layout.width, layout.height, progress.value, progress.min_value, progress.max_value);
@@ -8091,6 +8159,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             let mut list = crate::component::widget::list::List::new(
                 layout.x, layout.y, layout.width, layout.height
             );
+
+            // 字符串 id：供 WidgetFactory::with_list_by_id 命令式定位（如按索引高亮选中项）
+            if let Some(id) = get_attr_string(component, "id") {
+                list.id = id;
+            }
 
             if let Some(item_count) = get_attr_float(component, "item-count") {
                 list.set_item_count(item_count as usize);

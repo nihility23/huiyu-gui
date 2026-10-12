@@ -8,6 +8,13 @@ VLayout {
     Progress { width: 360px height: 20px value: 60 min: 0 max: 100 show-percentage: true }
     Progress { width: 360px height: 20px value: 100 min: 0 max: 100 status: success show-percentage: true }
     Progress { width: 360px height: 20px value: 40 min: 0 max: 100 status: warning show-percentage: true }
+    Label { text: "倒角 / 圆角（border-radius，不超过厚度一半自动收敛为胶囊）：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    VLayout { width: match_parent height: wrap_content space: 12px
+        Progress { width: 360px height: 16px value: 70 min: 0 max: 100 border-radius: 4px show-percentage: true }
+        Progress { width: 360px height: 16px value: 55 min: 0 max: 100 status: success border-radius: 8px show-percentage: true }
+        Progress { width: 360px height: 24px value: 85 min: 0 max: 100 status: warning border-radius: 12px show-percentage: true }
+        Progress { width: 360px height: 20px value: 100 min: 0 max: 100 status: error border-radius: 20px show-percentage: true }
+    }
     HLayout { width: match_parent height: 60px space: 24px v-align: center
         Loading { width: 50px height: 50px size: small }
         Loading { width: 60px height: 60px size: medium }

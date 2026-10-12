@@ -6,7 +6,7 @@
 VLayout {
     width: match_parent
     height: match_parent
-    background-color: #f0f2f5
+    background-color: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)"
     space: 0
     # 应用内全局快捷键（与焦点无关）：无论焦点在哪个组件（甚至无输入框聚焦），
     # 只要窗口在前台收到按键都会进入 on_global_key（event.value=组合编码）。
@@ -19,7 +19,8 @@ VLayout {
         space: 6px
         v-align: center
         padding-left: 16px
-        background-color: #ffffff
+        # 背景铺满整条：用两端都保持浅蓝色调的渐变，避免中段褪成近白导致右半段看似无背景。
+        background-color: "linear-gradient(90deg, #dbeafe 0%, #d9e6fb 50%, #e0e7ff 100%)"
         Label {
             text: "全部组件示例 All Components"
             font-size: 18px
@@ -69,9 +70,10 @@ VLayout {
 
         # 左侧：组件分类列表（点击回调 on_select_category → update_region 切换右侧内容）
         List {
+            id: "ac_category_list"
             width: 220px
             height: match_parent
-            background-color: #ffffff
+            background-color: #f6f9fe
             data: {{categories}}
             @click: "on_select_category"
             ListItemLayout {
@@ -80,6 +82,11 @@ VLayout {
                     width: match_parent
                     padding-left: 16px
                     v-align: center
+                    Image {
+                        src: "{{icon}}"
+                        width: 28px
+                        height: match_parent
+                    }
                     Label {
                         text: $name
                         font-size: 15px
@@ -109,8 +116,7 @@ VLayout {
                 space: 12px
                 padding: 28px
                 Label { text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold color: #1f2329 width: match_parent height: 40px }
-                Label { text: "本页面汇集框架 DSL 支持的全部可视组件。左侧为分类导航，点击任意分类即可在右侧查看该组件的用法与交互演示。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
-                Label { text: "涵盖：Button / Label / Link / Input / TextArea / CheckBox / Switch / Radio / Select / Slider / Progress / Loading / Image / QrCode / Barcode / Badge / Divider / Splitter / Collapse / List / Tree / Table / Tab / DatePicker / Calendar / Tooltip / Canvas / GridLayout / Dialog / Popup / Notification 等。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+                Label { text: "本页面汇集框架 DSL 支持的全部可视组件，按功能分组。点击任意条目即可联动左侧菜单：右侧切换到该组件演示，左侧同步高亮。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
             }
         }
     }

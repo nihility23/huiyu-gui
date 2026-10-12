@@ -126,6 +126,30 @@ const TEXT_SUBPIXEL: bool = true;
 /// 失去子像素锐度）。取中间值可在保留大部分横向锐度的同时压掉"毛刺"般的彩色描边。默认 40。
 const TEXT_SUBPIXEL_FRINGE: u32 = 40;
 
+/// 判断文本是否包含彩色位图字形（emoji / 符号象形）。
+///
+/// LCD 子像素光栅化路径（[`rasterize_text_subpixel`]）以每像素 3 字节灰度覆盖度存储，
+/// 无法合成彩色位图字形——它对 `Content::Color` 直接跳过，导致 emoji 被画成空白（仍占位宽）。
+/// 含此类字符的文本改走灰度 AA 路径（cosmic-text `Buffer::draw` 能绘制彩色 emoji）。代价仅是
+/// 这些少量标签在低 DPI 下失去子像素横向锐度，普通中英文文本仍走子像素路径保持清晰。
+fn contains_color_emoji(text: &str) -> bool {
+    text.chars().any(|c| {
+        let cp = c as u32;
+        // 星平面码点几乎全是 emoji（📋🎨…）；BMP 内再覆盖技术/几何/装饰符号及变体选择符。
+        // 注意：不纳入箭头区 0x2190..=0x21FF（→ ← ↑ ↔ 等）——该段全部为文本呈现的单色
+        // 字形（无默认 emoji），子像素路径可正确光栅化；若误列入会让「进入 →」这类按钮
+        // 在低 DPI（100% 扩展屏）退回灰度 AA，比相邻子像素文字明显发虚。
+        cp > 0xFFFF
+            || matches!(cp,
+                0x200D            // ZWJ（组合 emoji）
+                | 0x2300..=0x23FF // 杂项技术符号（⏳  等）
+                | 0x25A0..=0x27BF // 几何图形/杂项符号与装饰符（★ ▶ ● ☑ ✍ 等）
+                | 0x2B00..=0x2BFF // 杂项符号与箭头
+                | 0xFE00..=0xFE0F // 变体选择符（emoji 呈现）
+            )
+    })
+}
+
 /// 把框架的字重枚举映射为 cosmic-text 的 Weight 常量。
 fn map_weight(w: FontWeight) -> Weight {
     match w {
@@ -745,7 +769,8 @@ impl TinySkiaRender {
         // 缓存与 blit，故对滚动、脏区、缓存 key 等下游逻辑完全透明。倍率为 1 时等价于原始 1× 路径。
         // 子像素分支：低 DPI（scale_factor < 1.5，典型 100% 屏）且开关开启时走 ClearType 风格
         // LCD 子像素光栅化；否则走原灰度 AA 路径（含超采样基础设施，ss 恒为 1）。
-        let cached = if TEXT_SUBPIXEL && self.scale_factor < 1.5 {
+        // 含彩色 emoji/符号的文本强制走 AA 路径——子像素路径无法合成彩色位图字形会画成空白。
+        let cached = if TEXT_SUBPIXEL && self.scale_factor < 1.5 && !contains_color_emoji(&text.content) {
             self.rasterize_text_subpixel(text, color)
         } else {
         let ss = TEXT_SUPERSAMPLE as f32;

@@ -789,6 +789,21 @@ impl WidgetFactory {
         false
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub fn with_list_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::list::List),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_list_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（增删顶级菜单、改写其 submenu），
     /// 命中后自动标脏重绘。供 View 在 `on_create` / 回调中动态编辑菜单。
     /// ```ignore

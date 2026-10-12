@@ -9,6 +9,8 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::common::LayoutDirection;
 
@@ -135,11 +137,25 @@ impl Progress {
 
 impl Progress {
     pub fn render(&self, render: &mut dyn Render) {
-        // 先用背景色填充整个 Progress 区域，清除旧内容（避免增量渲染时残影）
-        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+        // 先用背景色填充整个 Progress 区域，清除旧内容（避免增量渲染时残影）。
+        // 该底色矩形与轨道同盒，若设了 border-radius 需一并倒角：否则直角底色的四角会
+        // 从圆角轨道下方露出，表现为「填充/轨道倒了角、背景却没跟着倒」。半径取
+        // border-radius 与盒子短边一半的较小值，与轨道渲染的收敛规则保持一致。
+        let box_r = match self.orientation {
+            LayoutDirection::Horizontal => (self.border_radius.min(self.height / 2.0)).max(0.0) as i32,
+            LayoutDirection::Vertical => (self.border_radius.min(self.width / 2.0)).max(0.0) as i32,
+        };
         let bg_color = Color::rgba(30, 30, 35, 255);
         let bg_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+        let bg_rect = if box_r > 0 {
+            Rectangle::new_with_radius(
+                self.x as i32, self.y as i32, self.width as i32, self.height as i32,
+                Radius::new_with_same(Unit::Px(box_r)),
+            )
+        } else {
+            Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32)
+        };
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
         let fill_color = self.get_fill_color();
@@ -175,9 +191,12 @@ impl Progress {
             self.height
         };
         let bar_y = self.y + (self.height - bar_height) / 2.0;
+        // 圆角半径（倒角）：不超过条形厚度的一半，避免圆角相互吞没
+        let r = (self.border_radius.min(bar_height / 2.0)).max(0.0) as i32;
+        let radius = Radius::new_with_same(Unit::Px(r));
 
         // 绘制轨道背景
-        let track_rect = Rectangle::new(self.x as i32, bar_y as i32, self.width as i32, bar_height as i32);
+        let track_rect = Rectangle::new_with_radius(self.x as i32, bar_y as i32, self.width as i32, bar_height as i32, radius.clone());
         let track_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
@@ -186,11 +205,12 @@ impl Progress {
             // 不确定模式：绘制滑动条
             let slide_width = self.width * 0.3;
             let slide_x = self.x + self.indeterminate_offset;
-            let slide_rect = Rectangle::new(
+            let slide_rect = Rectangle::new_with_radius(
                 slide_x.max(self.x) as i32,
                 bar_y as i32,
                 slide_width as i32,
                 bar_height as i32,
+                radius,
             );
             let slide_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
@@ -200,11 +220,12 @@ impl Progress {
             let percentage = self.get_percentage() / 100.0;
             let fill_width = self.width * percentage;
             if fill_width > 0.0 {
-                let fill_rect = Rectangle::new(
+                let fill_rect = Rectangle::new_with_radius(
                     self.x as i32,
                     bar_y as i32,
                     fill_width as i32,
                     bar_height as i32,
+                    radius,
                 );
                 let fill_draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
@@ -220,9 +241,12 @@ impl Progress {
             self.width
         };
         let bar_x = self.x + (self.width - bar_width) / 2.0;
+        // 圆角半径（倒角）：不超过条形宽度的一半
+        let r = (self.border_radius.min(bar_width / 2.0)).max(0.0) as i32;
+        let radius = Radius::new_with_same(Unit::Px(r));
 
         // 绘制轨道背景
-        let track_rect = Rectangle::new(bar_x as i32, self.y as i32, bar_width as i32, self.height as i32);
+        let track_rect = Rectangle::new_with_radius(bar_x as i32, self.y as i32, bar_width as i32, self.height as i32, radius.clone());
         let track_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
@@ -231,11 +255,12 @@ impl Progress {
             // 不确定模式：绘制滑动条
             let slide_height = self.height * 0.3;
             let slide_y = self.y + self.height - self.indeterminate_offset - slide_height;
-            let slide_rect = Rectangle::new(
+            let slide_rect = Rectangle::new_with_radius(
                 bar_x as i32,
                 slide_y.max(self.y).min(self.y + self.height - slide_height) as i32,
                 bar_width as i32,
                 slide_height as i32,
+                radius,
             );
             let slide_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));
@@ -245,11 +270,12 @@ impl Progress {
             let percentage = self.get_percentage() / 100.0;
             let fill_height = self.height * percentage;
             if fill_height > 0.0 {
-                let fill_rect = Rectangle::new(
+                let fill_rect = Rectangle::new_with_radius(
                     bar_x as i32,
                     (self.y + self.height - fill_height) as i32,
                     bar_width as i32,
                     fill_height as i32,
+                    radius,
                 );
                 let fill_draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill_color)));

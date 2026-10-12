@@ -1631,7 +1631,19 @@ impl ScrollView {
                     btn.is_pressed = true;
                     let handler = self.find_click_handler_for_button(btn);
                     self.mark_child_dirty(&widget_ptr);
-                    return Some(handler.unwrap_or_default());
+                    // 内部 Button 的 @click：以 pending event 携带 handler 名（value）与按钮文字
+                    // （item_data=label）。回调既能按 handler 名解析，又能经 String 参数读到被点击
+                    // 按钮的文本（如总览页按组件名跳转）。返回 Some(String::new()) 抑制外层重复
+                    // 派发（外层对空 handler 不再构造事件，改由下方 take_pending_events 收集本事件）。
+                    if let Some(h) = handler {
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                .with_value(h)
+                                .with_item_data(btn.label.clone()),
+                        );
+                    }
+                    return Some(String::new());
                 }
                 // Badge：转发点击到内部子组件（如包裹的 Button），命中时以子组件
                 // component.id 冒泡 Click 事件——其 @click handler 已由

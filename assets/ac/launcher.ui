@@ -29,13 +29,13 @@ Window {
     height: 720px
     min-width: 860px
     min-height: 600px
-    background-color: #f0f2f5
+    background-color: #eef3fb
 
     VLayout {
         width: match_parent
         height: match_parent
         space: 0
-        background-color: #f0f2f5
+        background-color: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)"
 
         # ===== 顶部品牌栏 =====
         HLayout {
@@ -91,7 +91,7 @@ Window {
             height: 0
             weight: 1
             space: 0
-            background-color: #f0f2f5
+            background-color: #eef4fc
 
             VLayout {
                 width: match_parent

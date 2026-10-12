@@ -12,7 +12,7 @@ use huiyu_gui_graphics::rect::Rect;
 use huiyu_gui_graphics::render::Render;
 use crate::component::widget::widget_trait::Widget;
 use crate::event::KeyMods;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// 多行文本输入框结构体
 #[derive(Debug)]
@@ -74,6 +74,15 @@ pub struct TextArea {
     /// Web 端已发起异步粘贴读取、等待 [`UiMessage::PasteResult`] 回投的标记
     /// （浏览器剪贴板读取只能经 Promise，无法在同步按键处理内完成）
     pub paste_pending: bool,
+    /// 上一次「自动滚动到光标」时的光标 char 索引。
+    /// 仅当光标相对该值发生变化（键盘/输入/点击移动）时，`update_scroll` 才把视图滚动到
+    /// 保证光标可见；否则只把偏移限制在合法范围。借此区分「用户手动拖滚动条」与「光标移动」，
+    /// 避免每帧把滚动条强行拉回光标位置导致手动滚动被立即复位。
+    auto_scroll_cursor: usize,
+    /// 最近一次渲染时计算的可视行（软换行后）全局字符区间 [start, end)。
+    /// 供上下方向键按「可视行」而非「逻辑行」导航（长行软换行后也能逐行移动）。
+    /// 渲染每帧刷新，交互前必已就绪；为空时回退到逻辑行导航。
+    cached_rows: RefCell<Vec<(usize, usize)>>,
     cursor_visible: Cell<bool>,
     /// 光标闪烁帧计数器
     cursor_blink_counter: Cell<u32>,
@@ -126,6 +135,8 @@ impl Default for TextArea {
             wrap: true,
             text_on_focus: String::new(),
             paste_pending: false,
+            auto_scroll_cursor: 0,
+            cached_rows: RefCell::new(Vec::new()),
             cursor_visible: Cell::new(true),
             cursor_blink_counter: Cell::new(0),
             cursor_blink_interval: 10,
@@ -271,6 +282,52 @@ impl TextArea {
             }
         }
         result
+    }
+
+    /// 计算每个【可视行（软换行后的一行）】对应的全局字符区间 [start, end)（end 不含换行符）。
+    /// 与 `get_wrapped_lines` 使用同一套二分切分逻辑，保证行划分一致。
+    /// 供上下方向键按可视行导航：长逻辑行被软换行成多行时，Up/Down 能在这些行之间移动。
+    fn compute_row_ranges(&self, render: &dyn Render) -> Vec<(usize, usize)> {
+        let border_w = self.border_width.unwrap_or(1.0);
+        let avail = self.width - self.padding_left - self.padding_right - 2.0 * border_w;
+        let mut rows = Vec::new();
+        let mut global = 0usize; // 当前逻辑行首字符的全局 char 索引
+        for line in self.get_lines() {
+            let line_len = line.chars().count();
+            let need_wrap = self.wrap
+                && avail > 0.0
+                && line_len > 0
+                && render.get_text_width(line, self.font_size) > avail;
+            if !need_wrap {
+                rows.push((global, global + line_len));
+            } else {
+                let chars: Vec<char> = line.chars().collect();
+                let mut start = 0usize;
+                while start < chars.len() {
+                    let mut end = chars.len();
+                    let mut lo = start + 1;
+                    let mut hi = chars.len();
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2;
+                        let sub: String = chars[start..mid].iter().collect();
+                        if render.get_text_width(&sub, self.font_size) <= avail {
+                            lo = mid + 1;
+                            end = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    if end <= start {
+                        end = start + 1;
+                    }
+                    let end = end.min(chars.len());
+                    rows.push((global + start, global + end));
+                    start = end;
+                }
+            }
+            global += line_len + 1; // +1 for '\n'
+        }
+        rows
     }
 
     /// 为一个【可视行（软换行后的一行）】绘制与选区 [sel_min, sel_max) 相交部分的高亮矩形。
@@ -443,13 +500,22 @@ impl TextArea {
         (content_h - visible_h).max(0.0)
     }
 
-    /// 更新滚动偏移，确保光标可见
-    pub fn update_scroll(&self, render: &dyn Render) -> f32 {
+    /// 更新滚动偏移，确保光标可见。
+    ///
+    /// 关键：仅当光标相对 `auto_scroll_cursor` 发生变化（键盘/输入/点击移动）时才把视图滚动到
+    /// 光标处；若光标未动（用户在拖拽滚动条 / 无操作），只把 scroll_y 限制在合法范围后原样保留。
+    /// 否则每帧无条件按光标复位，会让手动拖动的滚动条立刻被拉回光标位置（表现为「滚动条不管用」）。
+    pub fn update_scroll(&mut self, render: &dyn Render) -> f32 {
+        let max_scroll = self.max_scroll(render);
+        if self.cursor == self.auto_scroll_cursor {
+            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+            return self.scroll_y;
+        }
+
         let cursor_line = self.cursor_wrapped_line(render);
         let line_h = self.font_size * self.line_height;
         let cursor_y = cursor_line as f32 * line_h;
-        let border_w = self.border_width.unwrap_or(1.0);
-        let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * border_w;
+        let visible_h = self.visible_height();
 
         let mut scroll = self.scroll_y;
         if cursor_y - scroll + line_h > visible_h {
@@ -458,8 +524,10 @@ impl TextArea {
         if cursor_y < scroll {
             scroll = cursor_y;
         }
-        let max_scroll = self.max_scroll(render);
-        scroll.clamp(0.0, max_scroll)
+        let scroll = scroll.clamp(0.0, max_scroll);
+        self.auto_scroll_cursor = self.cursor;
+        self.scroll_y = scroll;
+        scroll
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -632,6 +700,26 @@ impl TextArea {
     }
 
     pub fn move_cursor_up(&mut self, shift: bool) {
+        // 优先按【可视行】导航：长逻辑行被软换行成多行时，Up 能逐可视行上移。
+        // cached_rows 每帧渲染刷新；若尚未就绪（空）则回退到逻辑行导航。
+        let rows = self.cached_rows.borrow().clone();
+        if let Some(idx) = rows.iter().position(|&(s, e)| self.cursor >= s && self.cursor <= e) {
+            let (s, _) = rows[idx];
+            let col = self.cursor.saturating_sub(s);
+            if idx > 0 {
+                let (ps, pe) = rows[idx - 1];
+                self.set_cursor_pos(ps + col.min(pe.saturating_sub(ps)), shift);
+            } else {
+                self.set_cursor_pos(0, shift);
+            }
+            return;
+        }
+        if !rows.is_empty() {
+            // 有缓存但光标未命中（异常）：移到文首
+            self.set_cursor_pos(0, shift);
+            return;
+        }
+        // 回退：按逻辑行
         let (line, col) = self.cursor_line_col();
         if line > 0 {
             // 移到上一行同列位置
@@ -651,6 +739,26 @@ impl TextArea {
     }
 
     pub fn move_cursor_down(&mut self, shift: bool) {
+        // 见 move_cursor_up：优先按可视行导航，缓存未就绪时回退逻辑行。
+        let rows = self.cached_rows.borrow().clone();
+        if let Some(idx) = rows.iter().position(|&(s, e)| self.cursor >= s && self.cursor <= e) {
+            let (s, _) = rows[idx];
+            let col = self.cursor.saturating_sub(s);
+            if idx + 1 < rows.len() {
+                let (ns, ne) = rows[idx + 1];
+                self.set_cursor_pos(ns + col.min(ne.saturating_sub(ns)), shift);
+            } else {
+                let len = self.text.chars().count();
+                self.set_cursor_pos(len, shift);
+            }
+            return;
+        }
+        if !rows.is_empty() {
+            let len = self.text.chars().count();
+            self.set_cursor_pos(len, shift);
+            return;
+        }
+        // 回退：按逻辑行
         let (line, col) = self.cursor_line_col();
         let lines = self.get_lines();
         if line < lines.len() - 1 {
@@ -1000,10 +1108,21 @@ impl Widget for TextArea {
             self.width - 2.0 * actual_border_width,
             self.height - 2.0 * actual_border_width,
         );
+        // 文本可视裁剪区：在内框基础上再扣除上下左右 padding，使文字/选区/光标不会画进 padding 区
+        // （滚动时贴边被裁），修复「字会越界」。滚动条仍用 clip_rect（跨整个内框高度）。
+        let text_clip = Rect::new(
+            self.x + actual_border_width + self.padding_left,
+            self.y + actual_border_width + self.padding_top,
+            (self.width - 2.0 * actual_border_width - self.padding_left - self.padding_right).max(0.0),
+            (self.height - 2.0 * actual_border_width - self.padding_top - self.padding_bottom).max(0.0),
+        );
 
         let line_h = self.font_size * self.line_height;
         let text_x = self.x + self.padding_left + actual_border_width;
         let text_start_y = self.y + self.padding_top + actual_border_width - self.scroll_y;
+
+        // 缓存本次渲染的可视行区间，供上下方向键按可视行导航（handle_key 无 render 可用）。
+        *self.cached_rows.borrow_mut() = self.compute_row_ranges(render);
 
         // 渲染选中文本高亮
         // 必须按【软换行后的可视行】逐行计算，与下方文本渲染(get_wrapped_lines)使用同一套行划分。
@@ -1027,7 +1146,7 @@ impl Widget for TextArea {
 
                     if !need_wrap {
                         // 整个逻辑行仅占一个可视行
-                        self.draw_selection_segment(render, &clip_rect, line, line_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
+                        self.draw_selection_segment(render, &text_clip, line, line_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
                         wrapped_idx += 1;
                     } else {
                         // 该逻辑行被软换行成多个可视行：二分复算与 get_wrapped_lines 一致的切分点
@@ -1054,7 +1173,7 @@ impl Widget for TextArea {
                             let end_c = end_c.min(chars.len());
                             let row_text: String = chars[start_c..end_c].iter().collect();
                             let row_global_start = line_start + start_c;
-                            self.draw_selection_segment(render, &clip_rect, &row_text, row_global_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
+                            self.draw_selection_segment(render, &text_clip, &row_text, row_global_start, min, max, wrapped_idx, text_x, text_start_y, line_h);
                             wrapped_idx += 1;
                             start_c = end_c;
                         }
@@ -1075,7 +1194,7 @@ impl Widget for TextArea {
             text.font = font;
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.placeholder_color)))
-                .clip_mask(clip_rect.clone());
+                .clip_mask(text_clip.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
             let font = Font::new(self.font_family.clone(), self.font_size);
@@ -1099,7 +1218,7 @@ impl Widget for TextArea {
                 text_obj.font = font.clone();
                 let draw_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
-                    .clip_mask(clip_rect.clone());
+                    .clip_mask(text_clip.clone());
                 render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
             }
         }
@@ -1213,7 +1332,7 @@ impl Widget for TextArea {
             let cursor_draw_attr = DrawAttr {
                 stroke_attr: None,
                 fill_attr: Some(FillAttr { color_style: ColorStyle::Color(color) }),
-                clip_mask: Some(clip_rect.clone()),
+                clip_mask: Some(text_clip.clone()),
                 transform: None,
             };
             render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
