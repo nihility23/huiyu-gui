@@ -1,10 +1,117 @@
-# 片段：总览 Overview（与 shell 默认内容一致）
+# 片段：总览 Overview —— 按功能分组展示全部组件，点击任意条目 = 联动左侧菜单（切右侧内容 + 高亮该项）
 VLayout {
     width: match_parent
     height: wrap_content
-    space: 12px
+    space: 14px
     padding: 28px
     Label { text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold color: #1f2329 width: match_parent height: 40px }
-    Label { text: "本页面汇集框架 DSL 支持的全部可视组件。左侧为分类导航，点击任意分类即可在右侧查看该组件的用法与交互演示。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
-    Label { text: "涵盖：Button / Label / Link / Input / TextArea / CheckBox / Switch / Radio / Select / Slider / Progress / Loading / Image / QrCode / Barcode / Badge / Divider / Splitter / Collapse / List / Tree / Table / Tab / DatePicker / Calendar / Tooltip / Canvas / GridLayout / Dialog / Popup / Notification 等。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "本页面汇集框架 DSL 支持的全部可视组件，按功能分组。点击任意条目即可联动左侧菜单：右侧切换到该组件演示，左侧同步高亮。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
+
+    # ===== 基础组件 =====
+    Label { text: "基础组件" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "按钮 Button" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "标签 Label" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "链接 Link" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "图片 Image" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "二维码/条码 Code" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "徽标 Badge" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "分隔/分栏 Divider/Splitter" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 表单控件 =====
+    Label { text: "表单控件" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "输入框 Input" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "多行文本 TextArea" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "选择控件 Check/Switch/Radio" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "下拉选择 Select" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "滑块 Slider" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "日期/日历 DatePicker" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "颜色选择 ColorPicker" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "级联选择 Cascader" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 布局容器 =====
+    Label { text: "布局容器" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "网格布局 GridLayout" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "折叠面板 Collapse" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "标签页 Tab" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "嵌套滚动 ScrollView" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "曲面 Surface" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "遮罩 Mask" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 数据展示 =====
+    Label { text: "数据展示" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "列表与树 List/Tree" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "表格 Table" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "图表 Chart" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "进度与加载 Progress/Loading" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "分页 Pagination" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 反馈浮层 =====
+    Label { text: "反馈浮层" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "弹窗与通知 Dialog/Popup" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "文字提示 Tooltip" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "专用对话框 Dialogs" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "右键菜单 ContextMenu" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 多媒体动画 =====
+    Label { text: "多媒体动画" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "画布 Canvas" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "轮播 Carousel" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "音视频 Audio/Video" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "动画 Animation" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+
+    # ===== 导航交互 =====
+    Label { text: "导航交互" font-size: 16px font-weight: bold color: #409EFF width: match_parent height: 28px }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "表单 Form" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "面包屑/步骤条 Breadcrumb/Steps" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "菜单/工具栏 Menu/Tool" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
+    HLayout {
+        width: match_parent height: wrap_content space: 10px
+        Button { text: "上传 Upload" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+        Button { text: "键盘事件 Keyboard" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF; color: #ffffff; } @click: "on_overview_jump" }
+    }
 }

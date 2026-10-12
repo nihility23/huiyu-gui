@@ -2,12 +2,16 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::component::widget::widget_trait::{Widget, Clickable};
 use crate::operation::hoverable::Hoverable;
@@ -121,6 +125,8 @@ pub enum SelectionMode {
 /// 列表控件结构体
 /// 支持数据绑定、模板化渲染、滚动和选择的复杂列表组件
 pub struct List {
+    /// DSL 字符串 id：供 `WidgetFactory::with_list_by_id` 命令式定位（如按索引高亮选中项）。
+    pub id: String,
     /// 列表的x坐标位置
     pub x: f32,
     /// 列表的y坐标位置
@@ -176,11 +182,17 @@ pub struct List {
     /// 点击锁定（选中）状态下列表项的背景颜色（可选，来自 `:clicked`）；
     /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
     pub clicked_bg_color: Option<String>,
+    /// 模板 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA。
+    /// 列表项每次重绘都会走模板渲染，若无缓存则每帧每行重复解码图片（严重卡顿）。
+    /// 用 `RefCell` 承载内部可变性：`Box<dyn Widget>` 仅需 `Send`（无需 `Sync`），
+    /// 与 `Image` 组件自身的 `scaled_cache` 同理。
+    icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
 }
 
 impl List {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
+            id: String::new(),
             x, y, width, height,
             item_count: 0,
             item_height: 50.0,
@@ -201,6 +213,7 @@ impl List {
             border_radius: 0.0,
             hover_bg_color: None,
             clicked_bg_color: None,
+            icon_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -282,6 +295,14 @@ impl List {
 
     pub fn get_selected_index(&self) -> Option<usize> {
         self.selected_index
+    }
+
+    /// 命令式设置当前选中项索引（供 `with_list_by_id` 通道调用，如总览页跳转后同步高亮左侧菜单）。
+    /// 索引越界时忽略，避免渲染/命中错位。
+    pub fn set_selected_index(&mut self, index: usize) {
+        if index < self.item_count {
+            self.selected_index = Some(index);
+        }
     }
 
     /// 解析模板文本中的变量插值：
@@ -433,6 +454,9 @@ impl List {
                 "Label" | "Text" => {
                     self.render_label_at(render, child, child_x, item_y, child_width, child_height, index);
                 }
+                "Image" => {
+                    self.render_image_at(render, child, child_x, item_y, child_width, child_height, index);
+                }
                 "Button" => {
                     let is_hovered = self.hovered_index == Some(index);
                     self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, is_hovered);
@@ -440,6 +464,60 @@ impl List {
                 _ => {}
             }
         }
+    }
+
+    /// 渲染模板内的 `Image` 子件（如左侧菜单项的图标图片）。
+    /// `src` 支持 `{{field}}` 插值（如 `{{icon}}` 绑定数据项的图片路径）。
+    /// 位图经 `icon_cache` 缓存，避免每帧每行重复解码。按 Contain 等比缩放并在槽内居中，
+    /// 四周留 6px 内边距。
+    fn render_image_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+        let raw_src = component.attributes.get("src")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let path = self.resolve_template(&raw_src, index);
+        if path.is_empty() {
+            return;
+        }
+
+        // 命中缓存则直接克隆 Arc 引用；否则解码一次并入缓存（失败缓存为空占位亦不重复解码——
+        // 这里对失败路径不做负缓存，缺失图片通常是配置问题、行数有限，重解码代价可忽略）。
+        let decoded = {
+            let mut cache = self.icon_cache.borrow_mut();
+            if let Some(d) = cache.get(&path) {
+                Some(Arc::clone(d))
+            } else {
+                crate::common::asset_image::load_rgba(&path).map(|d| {
+                    let arc = Arc::new(d);
+                    cache.insert(path.clone(), Arc::clone(&arc));
+                    arc
+                })
+            }
+        };
+        let decoded = match decoded {
+            Some(d) => d,
+            None => return,
+        };
+
+        // Contain 等比缩放：在扣除内边距后的子框内铺满较短边，剩余空间居中。
+        let pad = 6.0f32;
+        let box_w = (width - pad * 2.0).max(1.0);
+        let box_h = (height - pad * 2.0).max(1.0);
+        let iw = decoded.width as f32;
+        let ih = decoded.height as f32;
+        if iw <= 0.0 || ih <= 0.0 {
+            return;
+        }
+        let scale = (box_w / iw).min(box_h / ih);
+        let dw = iw * scale;
+        let dh = ih * scale;
+        let dx = x + pad + (box_w - dw) / 2.0;
+        let dy = y + pad + (box_h - dh) / 2.0;
+        let img = ImageData::new(Arc::clone(&decoded.data), decoded.width, decoded.height, dx, dy, dw, dh);
+        render.draw_shape(Shape::Image(img));
     }
 
     fn render_label_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {

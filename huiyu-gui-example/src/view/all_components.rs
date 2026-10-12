@@ -256,6 +256,9 @@ pub struct AllComponents {
     /// 全局快捷键页：最近一次命中的应用内全局快捷键（`{{global_key_status}}` 绑定）。
     /// 无论焦点在哪个组件（甚至无输入框聚焦）都会更新，体现“全局”与聚焦无关。
     pub global_key_status: String,
+    /// 首次渲染后置位：把 content_slot 初始内容切到「总览」片段并高亮左侧第 0 项，
+    /// 使启动首屏与点击「总览」完全一致（内联默认内容仅作首帧占位，随即被片段替换）。
+    pub overview_booted: bool,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -264,48 +267,49 @@ impl AllComponents {
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
 
-        // 分类项顺序 == PAGES 顺序（共 33 页）；每项带一枚图标（emoji），经模板 {{icon}} 渲染在名称前
+        // 分类项顺序 == PAGES 顺序（共 40 页）；每项带一枚图标（assets/image 下的图片），
+        // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
-            ("📋", "总览 Overview"),
-            ("🔘", "按钮 Button"),
-            ("🏷️", "标签 Label"),
-            ("🔗", "链接 Link"),
-            ("✍️", "输入框 Input"),
-            ("📝", "多行文本 TextArea"),
-            ("☑️", "选择控件 Check/Switch/Radio"),
-            ("📂", "下拉选择 Select"),
-            ("🎚️", "滑块 Slider"),
-            ("⏳", "进度与加载 Progress/Loading"),
-            ("🖼️", "图片 Image"),
-            ("🔳", "二维码/条码 Code"),
-            ("🎖️", "徽标 Badge"),
-            ("➖", "分隔/分栏 Divider/Splitter"),
-            ("📁", "折叠面板 Collapse"),
-            ("🌳", "列表与树 List/Tree"),
-            ("📊", "表格 Table"),
-            ("📑", "标签页 Tab"),
-            ("📅", "日期/日历 DatePicker"),
-            ("💬", "文字提示 Tooltip"),
-            ("🎨", "画布 Canvas"),
-            ("📈", "图表 Chart"),
-            ("🔲", "网格布局 GridLayout"),
-            ("🔔", "弹窗与通知 Dialog/Popup"),
-            ("🎠", "轮播 Carousel"),
-            ("📇", "表单 Form"),
-            ("📜", "嵌套滚动 ScrollView"),
-            ("🎬", "音视频 Audio/Video"),
-            ("✨", "动画 Animation"),
-            ("🧭", "面包屑/步骤条 Breadcrumb/Steps"),
-            ("🛠️", "菜单/工具栏 Menu/Tool"),
-            ("📤", "上传 Upload"),
-            ("🗂️", "专用对话框 Dialogs"),
-            ("🌐", "曲面 Surface"),
-            ("🎭", "遮罩 Mask"),
-            ("📄", "分页 Pagination"),
-            ("🌈", "颜色选择 ColorPicker"),
-            ("🌲", "级联选择 Cascader"),
-            ("🖱️", "右键菜单 ContextMenu"),
-            ("⌨️", "键盘事件 Keyboard"),
+            ("assets/image/总览.png", "总览 Overview"),
+            ("assets/image/按钮.png", "按钮 Button"),
+            ("assets/image/标签.png", "标签 Label"),
+            ("assets/image/链接.png", "链接 Link"),
+            ("assets/image/输入框.png", "输入框 Input"),
+            ("assets/image/多行文本.png", "多行文本 TextArea"),
+            ("assets/image/选择控件.png", "选择控件 Check/Switch/Radio"),
+            ("assets/image/下拉选择.png", "下拉选择 Select"),
+            ("assets/image/滑块.png", "滑块 Slider"),
+            ("assets/image/加载.png", "进度与加载 Progress/Loading"),
+            ("assets/image/图片.png", "图片 Image"),
+            ("assets/image/二维码.png", "二维码/条码 Code"),
+            ("assets/image/徽标-copy.png", "徽标 Badge"),
+            ("assets/image/分隔符-copy.png", "分隔/分栏 Divider/Splitter"),
+            ("assets/image/符号-折叠面板.png", "折叠面板 Collapse"),
+            ("assets/image/列表.png", "列表与树 List/Tree"),
+            ("assets/image/表格.png", "表格 Table"),
+            ("assets/image/标签页.png", "标签页 Tab"),
+            ("assets/image/日历.png", "日期/日历 DatePicker"),
+            ("assets/image/文字提示.png", "文字提示 Tooltip"),
+            ("assets/image/画布.png", "画布 Canvas"),
+            ("assets/image/图表.png", "图表 Chart"),
+            ("assets/image/网格布局.png", "网格布局 GridLayout"),
+            ("assets/image/通知.png", "弹窗与通知 Dialog/Popup"),
+            ("assets/image/轮播图.png", "轮播 Carousel"),
+            ("assets/image/表单.png", "表单 Form"),
+            ("assets/image/嵌套.png", "嵌套滚动 ScrollView"),
+            ("assets/image/语音视频.png", "音视频 Audio/Video"),
+            ("assets/image/动画.png", "动画 Animation"),
+            ("assets/image/面包屑设置.png", "面包屑/步骤条 Breadcrumb/Steps"),
+            ("assets/image/工具栏.png", "菜单/工具栏 Menu/Tool"),
+            ("assets/image/上传.png", "上传 Upload"),
+            ("assets/image/通知.png", "专用对话框 Dialogs"),
+            ("assets/image/三维曲面图.png", "曲面 Surface"),
+            ("assets/image/遮罩.png", "遮罩 Mask"),
+            ("assets/image/page,分页,多页,多标签.png", "分页 Pagination"),
+            ("assets/image/颜色选择.png", "颜色选择 ColorPicker"),
+            ("assets/image/级联选择.png", "级联选择 Cascader"),
+            ("assets/image/右键菜单.png", "右键菜单 ContextMenu"),
+            ("assets/image/有线键盘.png", "键盘事件 Keyboard"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -410,6 +414,7 @@ impl AllComponents {
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
         self.surface_dirty = false;
+        self.overview_booted = false;
         self.canvas_win_w = 0.0;
         self.canvas_win_h = 0.0;
         self.surface_win_w = 0.0;
@@ -473,6 +478,21 @@ impl AllComponents {
     /// 内部完整支持点击/悬停/聚焦/输入；片段内 {{}} 绑定在重建后由框架重新推送数据）。
     #[callback]
     async fn on_select_category(&mut self, index: usize, _item_value: value::ItemValue<ComponentItem>) {
+        self.apply_category(index);
+    }
+
+    /// 总览页条目点选：按钮文字（=分类标题）经 item_data 传入，据此在 categories 中
+    /// 定位对应索引，再复用 apply_category —— 与点击左侧菜单效果完全一致：切右侧内容 + 高亮左侧项。
+    #[callback]
+    async fn on_overview_jump(&mut self, title: String) {
+        debug!("[AllComponents] overview jump -> {:?}", title);
+        if let Some(idx) = self.categories.iter().position(|c| c.value == title) {
+            self.apply_category(idx);
+        }
+    }
+
+    /// 切换分类的共享实现：置画布/曲面脏标记 → update_region 重建 content_slot → 命令式同步左侧 List 高亮。
+    fn apply_category(&mut self, index: usize) {
         debug!("[AllComponents] select category {} -> {}", index, PAGES.get(index).copied().unwrap_or("?"));
         if PAGES.get(index).is_some() {
             if index == CANVAS_PAGE_INDEX {
@@ -482,6 +502,19 @@ impl AllComponents {
                 self.surface_dirty = true;
             }
             Application::get_instance().update_region_from_view("content_slot", PAGES[index]);
+            // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
+            huiyu_gui_core::ui::widget_factory::WidgetFactory::with_list_by_id("ac_category_list", |list| {
+                list.set_selected_index(index);
+            });
+        }
+    }
+
+    /// 首次渲染：content_slot 已由内联默认内容建树，此时把它切到「总览」片段并高亮左侧第 0 项，
+    /// 使启动首屏与点击「总览」完全一致（仅执行一次）。
+    async fn on_render(&mut self) {
+        if !self.overview_booted {
+            self.overview_booted = true;
+            self.apply_category(0);
         }
     }
 
