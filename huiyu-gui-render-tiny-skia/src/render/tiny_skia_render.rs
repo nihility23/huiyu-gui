@@ -344,13 +344,57 @@ impl TinySkiaRender {
     }
 
     fn draw_rectangle(&self, rectangle: &Rectangle, draw_attr: &DrawAttr) {
-        let path;
         let w = rectangle.width as f32;
         let h = rectangle.height as f32;
         if w <= 0.0 || h <= 0.0 {
             return;
         }
-        if rectangle.radius.is_none() || rectangle.radius.unwrap().is_zero() {
+        let has_radius = rectangle.radius.is_some() && !rectangle.radius.unwrap().is_zero();
+
+        // 快速路径：轴对齐、无圆角、无描边、无用户变换的纯色/渐变矩形填充。
+        // 本框架的裁剪区恒为轴对齐矩形（见 push_clip / clip_mask），故「矩形 ∩ 裁剪框」
+        // 直接一次 fill_rect 即可，彻底省去通用路径里为每个 shape 分配 / 清零 / 填充整屏
+        // clip mask 的巨额开销——这正是大量矩形背景被 ScrollView 视口裁剪时每帧耗时数十毫秒
+        // 的主因（实测：42 个被裁剪矩形约占单帧光栅化耗时的一半）。
+        // 渐变端点仍按原始矩形包围盒计算，仅把填充范围裁到交集，颜色分布与原路径完全一致。
+        if !has_radius && draw_attr.stroke_attr.is_none() && draw_attr.transform.is_none() {
+            if let Some(fill_attr) = &draw_attr.fill_attr {
+                let clip = draw_attr
+                    .clip_mask
+                    .as_ref()
+                    .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+                let (rx, ry, rw, rh) = match clip {
+                    Some((cx, cy, cw, ch)) => {
+                        let x0 = (rectangle.x as f32).max(cx);
+                        let y0 = (rectangle.y as f32).max(cy);
+                        let x1 = (rectangle.x as f32 + w).min(cx + cw);
+                        let y1 = (rectangle.y as f32 + h).min(cy + ch);
+                        (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+                    }
+                    None => (rectangle.x as f32, rectangle.y as f32, w, h),
+                };
+                if rw <= 0.0 || rh <= 0.0 {
+                    return;
+                }
+                self.add_damage_logical(rx, ry, rw, rh, None);
+                // 渐变按原始矩形求端点；填充只写交集区域（硬边裁剪，视口边界观感更正确）。
+                let bounds = tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h)
+                    .or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0))
+                    .unwrap();
+                if let Some(paint) = self.paint_for(&fill_attr.color_style, bounds) {
+                    if let Some(dst) = tiny_skia::Rect::from_xywh(rx, ry, rw, rh) {
+                        self.pixmap
+                            .write()
+                            .unwrap()
+                            .fill_rect(dst, &paint, self.scale_transform(), None);
+                    }
+                }
+                return;
+            }
+        }
+
+        let path;
+        if !has_radius {
             path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
                 tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
             }));

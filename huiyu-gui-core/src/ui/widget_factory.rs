@@ -2280,7 +2280,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
                 if (component.tag == "TabPage" || component.tag == "TabItem") && !component.children.is_empty() {
                     Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
@@ -2432,7 +2432,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
 
@@ -2470,7 +2470,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
 
@@ -2536,7 +2536,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
 
@@ -2591,7 +2591,7 @@ impl WidgetFactory {
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "TabPage" || component.tag == "TabItem" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" {
                 continue;
             }
 

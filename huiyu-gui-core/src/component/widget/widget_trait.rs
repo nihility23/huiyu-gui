@@ -8322,6 +8322,24 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 table.header_height = header_height;
             }
 
+            // 单元格合并：`span-method: "注册名"`，名字对应 register_table_span_method 登记的纯函数
+            if let Some(name) = get_attr_string(component, "span-method") {
+                table.span_method = Some(name);
+            }
+
+            // 首列复选框选择列：`selectable: true` 启用行勾选 + 表头全选；`checkbox-width` 自定义选择列宽。
+            // 必须在 balance_column_widths 之前设置，列宽自适应才能扣除 gutter。
+            match component.attributes.get("selectable") {
+                Some(AttrValue::Bool(b)) => table.selectable = *b,
+                Some(AttrValue::String(s)) => table.selectable = s != "false" && s != "0",
+                _ => {}
+            }
+            if let Some(cw) = get_attr_float(component, "checkbox-width") {
+                if cw > 0.0 {
+                    table.checkbox_width = cw;
+                }
+            }
+
             // 设置样式属性（与 Tree 一致的模式）
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 table.background_color = Some(bg_color);
@@ -8384,13 +8402,6 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(false) || table_editable;
-                        // 列级纵向合并：merge: true 时相邻同值单元格合并显示
-                        let merge = match child.attributes.get("merge") {
-                            Some(AttrValue::Bool(b)) => *b,
-                            Some(AttrValue::String(s)) => s != "false" && s != "0",
-                            Some(AttrValue::Number(n, _)) => *n != 0.0,
-                            _ => false,
-                        };
                         // 列级下拉枚举选项：options: "在职,离职,休假"（逗号分隔字符串）
                         // 或 options: A B C（CSS 简写多值，逐个非空 token 作为一项）
                         let options: Vec<String> = match child.attributes.get("options") {
@@ -8410,7 +8421,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 .collect(),
                             _ => Vec::new(),
                         };
-                        table.add_column_full(&field, &title, width, editable, merge, options);
+                        // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
+                        if child.children.is_empty() {
+                            table.add_column_full(&field, &title, width, editable, options);
+                        } else {
+                            table.add_column_with_template(&field, &title, width, editable, options, child.children.clone());
+                        }
                     }
                     "TableRowLayout" => {
                         // 行模板（类似 TreeItemLayout）

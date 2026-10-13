@@ -1103,33 +1103,42 @@ impl ScrollView {
                     if !inner_overlays.is_empty() {
                         self.pending_overlay.borrow_mut().extend(inner_overlays);
                     }
+                    // 内层 ScrollView 滚动后，外层须把该内层登记为脏子组件，否则外层命中
+                    // 「无变化早退」漏画内层区域（与下方内层 List/Tree/Table 同一处理）。
+                    if scrolled {
+                        self.mark_child_dirty(&widget_ptr);
+                    }
                     return scrolled;
                 }
             }
             // 入参 delta 约定「正值=向下滚」，而 List/Tree/Table 的 scroll_by 约定「正值=向上」
             // （TextArea 的 scroll_y 随正值增大），故转发时需取反，否则内部组件滚轮方向相反。
             let up_delta = -delta;
+            let mut inner_scrolled = false;
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.scroll_by(up_delta);
-                    return true;
-                }
-                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    inner_scrolled = true;
+                } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     tree.scroll_by(up_delta);
-                    return true;
-                }
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    inner_scrolled = true;
+                } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.scroll_by(up_delta);
-                    return true;
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    inner_scrolled = true;
+                } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     textarea.scroll_y = (textarea.scroll_y + delta).max(0.0);
-                    return true;
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    inner_scrolled = true;
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     rich.scroll_y = (rich.scroll_y + delta).max(0.0);
-                    return true;
+                    inner_scrolled = true;
                 }
+            }
+            // 内层组件滚动后其自身可视内容已变，但外层 ScrollView 的 scroll_offset 未变，
+            // ScrollView::render 会命中「无变化早退」而漏画该子组件 → 表现为内层滚动反应迟钝、
+            // 要等下一次无关整页重绘才刷新。必须把它登记为脏子组件，交由局部重绘路径只重绘其自身。
+            if inner_scrolled {
+                self.mark_child_dirty(&widget_ptr);
+                return true;
             }
         }
         false
@@ -1532,7 +1541,28 @@ impl ScrollView {
                     return Some(String::new());
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    list.handle_mouse_pressed(mx, adjusted_y);
+                    // List 被包进 ScrollView 后走此转发路径：需与顶层 registry 一致地冒泡
+                    // 行级 @click（若声明）与行模板子件 @click（ListItemLayout 内 Button 等）。
+                    if let Some(clicked_index) = list.handle_mouse_pressed(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let data_str = list.get_item_display_value(clicked_index).unwrap_or_default();
+                        let mut event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                            .with_item(clicked_index, data_str.clone());
+                        if let Some(any) = list.get_item_cloned_any(clicked_index) {
+                            event = event.with_item_any(any);
+                        }
+                        self.pending_events.borrow_mut().push(event);
+
+                        if let Some((handler_name, _, _, _, _)) = list.get_clicked_child(mx, adjusted_y, clicked_index) {
+                            let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                .with_item(clicked_index, data_str)
+                                .with_value(handler_name);
+                            if let Some(any) = list.get_item_cloned_any(clicked_index) {
+                                child_event = child_event.with_item_any(any);
+                            }
+                            self.pending_events.borrow_mut().push(child_event);
+                        }
+                    }
                     self.mark_child_dirty(&widget_ptr);
                     return Some(String::new());
                 }
@@ -1541,6 +1571,30 @@ impl ScrollView {
                     tracing::debug!("[SV_CLICK_TREE] hit at ({:.1},{:.1}) adj_y={:.1} tree.y={:.1} tree.h={:.1} roots={} clicked={:?}",
                         mx, my, adjusted_y, tree.y, tree.height, tree.root_count(),
                         info.as_ref().map(|i| (i.row_index, i.path.clone(), i.key.clone())));
+                    // Tree 被包进 ScrollView 后走此转发路径：与顶层 registry 一致地冒泡
+                    // 行级 @click（若声明）与行模板子件 @click（TreeItemLayout 内 Button 等，经 child_handler）。
+                    if let Some(click_info) = info.as_ref() {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let data_str = click_info.key.clone();
+                        let cloned_any = tree.get_selected_cloned_any();
+                        let mut event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                            .with_item(click_info.row_index, data_str.clone());
+                        if let Some(any) = cloned_any {
+                            event = event.with_item_any(any);
+                        }
+                        self.pending_events.borrow_mut().push(event);
+
+                        if let Some(ref handler) = click_info.child_handler {
+                            let cloned_any2 = tree.get_selected_cloned_any();
+                            let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                .with_item(click_info.row_index, data_str)
+                                .with_value(handler.clone());
+                            if let Some(any) = cloned_any2 {
+                                child_event = child_event.with_item_any(any);
+                            }
+                            self.pending_events.borrow_mut().push(child_event);
+                        }
+                    }
                     // Tree 为定高+内部滚动组件：展开/收起/勾选只改变其自身矩形内的绘制，
                     // 必须把命中的 Tree 登记为脏子组件，否则 ScrollView 增量渲染会因
                     // dirty_children 为空而早退，导致点击展开没有任何视觉反馈。
@@ -1550,7 +1604,31 @@ impl ScrollView {
                 // 内部 Table：下拉选项点选、滚动条、编辑提交等逻辑全在 handle_mouse_pressed 内完成；
                 // 点选后收集 last_committed 冒泡 @change。
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.handle_mouse_pressed(mx, adjusted_y);
+                    // Table 被包进 ScrollView 后走此转发路径：需与顶层 registry 一致地冒泡
+                    // 行级 @click（若声明）与列自定义单元格模板子件 @click（如操作列 Button）。
+                    // handle_mouse_pressed 返回的 click_info.child_handler 若丢弃，子件点击将无法路由到视图回调。
+                    if let Some(click_info) = table.handle_mouse_pressed(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let data_str = click_info.key.clone();
+                        let cloned_any = table.get_selected_cloned_any();
+                        let mut event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                            .with_item(click_info.row_index, data_str.clone());
+                        if let Some(any) = cloned_any {
+                            event = event.with_item_any(any);
+                        }
+                        self.pending_events.borrow_mut().push(event);
+
+                        if let Some(ref handler) = click_info.child_handler {
+                            let cloned_any2 = table.get_selected_cloned_any();
+                            let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                .with_item(click_info.row_index, data_str)
+                                .with_value(handler.clone());
+                            if let Some(any) = cloned_any2 {
+                                child_event = child_event.with_item_any(any);
+                            }
+                            self.pending_events.borrow_mut().push(child_event);
+                        }
+                    }
                     if let Some((row, field, value)) = table.take_last_committed() {
                         let tid = self.template_id_of(&widget_ptr);
                         self.pending_events.borrow_mut().push(
