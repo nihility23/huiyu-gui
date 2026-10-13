@@ -17,7 +17,28 @@ VLayout {
         Column { field: "name" title: "姓名" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }
         Column { field: "city" title: "城市" width: 120 }
-        Column { field: "status" title: "状态（下拉）" width: 120 options: "在职,离职,休假" }
+        Column { field: "status" title: "状态" width: 120 }
+    }
+
+    Label { text: "分隔线样式（竖向列分隔线 + 自定义横线颜色）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 默认仅有横向行分隔线（row-line 默认 true，column-line 默认 false）。
+    // column-line: true 开启竖向列分隔线；两者的颜色与宽度均可各自配置（row-line-color / row-line-width / column-line-color / column-line-width）。
+    Table {
+        width: match_parent
+        height: 220px
+        data: {{table_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        column-line-color: #dcdfe6
+        column-line-width: 1
+        row-line: true
+        row-line-color: #b3d4ff
+        row-line-width: 1
+        Column { field: "name" title: "姓名" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
     }
 
     Label { text: "自定义列样式（图标+文本 / 标签 / 操作按钮）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }

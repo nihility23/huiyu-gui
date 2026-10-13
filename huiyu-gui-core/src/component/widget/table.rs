@@ -323,8 +323,6 @@ pub struct TableColumn {
     pub align: Alignment,
     /// 是否可编辑（双击进入编辑模式）
     pub editable: bool,
-    /// 枚举选项：非空时该列为下拉选择列，编辑时弹出选项列表而非自由文本
-    pub options: Vec<String>,
     /// 单元格自定义模板（来自 DSL 中 `Column { ... }` 的子节点，如 Label/Button/Image）。
     /// 非空时该列每格按模板横向布局渲染，取代默认的纯文本单元格。
     pub cell_template: Vec<Component>,
@@ -338,7 +336,6 @@ impl TableColumn {
             width,
             align: Alignment::Start,
             editable: false,
-            options: Vec::new(),
             cell_template: Vec::new(),
         }
     }
@@ -350,12 +347,6 @@ impl TableColumn {
 
     pub fn with_editable(mut self, editable: bool) -> Self {
         self.editable = editable;
-        self
-    }
-
-    /// 设为下拉选择列（枚举值选项）
-    pub fn with_options(mut self, options: Vec<String>) -> Self {
-        self.options = options;
         self
     }
 
@@ -525,6 +516,19 @@ pub struct Table {
     /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
     pub clicked_bg_color: Option<String>,
 
+    /// 是否绘制行分隔线（相邻数据行之间的横线）。默认 `true`。
+    pub show_row_line: bool,
+    /// 行分隔线宽度（px）；`None` 时默认 1。
+    pub row_line_width: Option<f32>,
+    /// 行分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退主题 `border_color`。
+    pub row_line_color: Option<String>,
+    /// 是否绘制列分隔线（相邻列之间的竖线）。默认 `false`。
+    pub show_column_line: bool,
+    /// 列分隔线宽度（px）；`None` 时默认 1。
+    pub column_line_width: Option<f32>,
+    /// 列分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退主题 `border_color`。
+    pub column_line_color: Option<String>,
+
     /// 行点击回调
     click_callback: Option<TableClickCallback>,
 
@@ -546,8 +550,6 @@ pub struct Table {
     /// 故在表格内缓存已提交值；渲染单元格与再次进入编辑时优先读取该缓存，保证编辑后单元格
     /// 立即显示新值。重新设置数据（set_data* / clear_data）时清空。
     edit_overrides: HashMap<(usize, String), String>,
-    /// 下拉选择列编辑时是否展开选项面板（当前编辑列为枚举列时置 true）
-    pub dropdown_open: bool,
 
     /// 是否启用首列复选框（选择列）：为 true 时在表格最左侧固定绘制一列复选框，
     /// 表头复选框可一键全选 / 取消全选，行复选框切换该行勾选状态。
@@ -593,6 +595,12 @@ impl Table {
             border_radius: 0.0,
             hover_bg_color: None,
             clicked_bg_color: None,
+            show_row_line: true,
+            row_line_width: None,
+            row_line_color: None,
+            show_column_line: false,
+            column_line_width: None,
+            column_line_color: None,
             click_callback: None,
             sort_column: None,
             sort_ascending: true,
@@ -601,7 +609,6 @@ impl Table {
             editing_text: String::new(),
             last_committed: None,
             edit_overrides: HashMap::new(),
-            dropdown_open: false,
             selectable: false,
             checkbox_width: 40.0,
             checked_rows: HashSet::new(),
@@ -618,7 +625,6 @@ impl Table {
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
-        self.dropdown_open = false;
         // 勾选态按行下标存储，数据重新绑定后下标语义改变，需清空
         self.checked_rows.clear();
     }
@@ -700,13 +706,11 @@ impl Table {
         self.columns.push(TableColumn::new(field, title, width).with_editable(editable));
     }
 
-    /// 添加列定义（可指定下拉枚举选项）
-    /// options 非空时该列为下拉选择列。
-    pub fn add_column_full(&mut self, field: &str, title: &str, width: f32, editable: bool, options: Vec<String>) {
+    /// 添加列定义（含可编辑属性）
+    pub fn add_column_full(&mut self, field: &str, title: &str, width: f32, editable: bool) {
         self.columns.push(
             TableColumn::new(field, title, width)
-                .with_editable(editable)
-                .with_options(options),
+                .with_editable(editable),
         );
     }
 
@@ -717,13 +721,11 @@ impl Table {
         title: &str,
         width: f32,
         editable: bool,
-        options: Vec<String>,
         template: Vec<Component>,
     ) {
         self.columns.push(
             TableColumn::new(field, title, width)
                 .with_editable(editable)
-                .with_options(options)
                 .with_template(template),
         );
     }
@@ -1342,20 +1344,13 @@ impl Table {
     /// 返回被点击行的 Some(TableClickInfo)，
     /// 如果使用了模板且点击了子组件（如 Button），额外返回 handler 名
     pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<TableClickInfo> {
-        // 下拉选项面板优先：命中选项→选中并提交；点击面板外其他区域→先提交关闭再继续常规处理
-        if self.dropdown_open {
-            if let Some(idx) = self.dropdown_option_index(mx, my) {
-                if let Some(col) = self.editing_col {
-                    if let Some(opt) = self.columns[col].options.get(idx).cloned() {
-                        self.editing_text = opt;
-                        self.commit_edit();
-                    }
-                }
-                return None;
-            }
-            if !self.is_point_on_scrollbar_y(mx, my) && !self.is_point_on_scrollbar_x(mx, my) {
-                self.commit_edit();
-            }
+        // 若正在编辑（双击自由文本编辑态），点击其它区域先提交编辑。
+        // 注：点击滚动条时不提交，避免提交后退出编辑态导致紧随其后的拖拽失效。
+        if self.editing_row.is_some()
+            && !self.is_point_on_scrollbar_y(mx, my)
+            && !self.is_point_on_scrollbar_x(mx, my)
+        {
+            self.commit_edit();
         }
 
         // 检查是否点击了垂直滚动条
@@ -1525,8 +1520,6 @@ impl Table {
             self.editing_row = Some(edit_row);
             self.editing_col = Some(edit_col);
             self.editing_text = cell_text;
-            // 枚举列（options 非空）：展开下拉选项面板；否则为自由文本编辑
-            self.dropdown_open = !self.columns[edit_col].options.is_empty();
         }
     }
 
@@ -1555,7 +1548,6 @@ impl Table {
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
-        self.dropdown_open = false;
     }
 
     /// 取出并清空最近一次编辑提交记录（供事件派发器读取以发出 @change）
@@ -1568,7 +1560,6 @@ impl Table {
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
-        self.dropdown_open = false;
     }
 
     /// 处理编辑状态下的键盘输入
@@ -1586,28 +1577,12 @@ impl Table {
                 self.cancel_edit();
                 true
             }
-            "Backspace" if !self.dropdown_open => {
+            "Backspace" => {
                 self.editing_text.pop();
                 true
             }
-            "Delete" if !self.dropdown_open => {
+            "Delete" => {
                 self.editing_text.clear();
-                true
-            }
-            // 下拉枚举列：↑/↓ 在选项间移动高亮，Enter 提交
-            "ArrowDown" | "ArrowUp" if self.dropdown_open => {
-                if let Some(col) = self.editing_col {
-                    let opts = &self.columns[col].options;
-                    if !opts.is_empty() {
-                        let cur = opts.iter().position(|o| *o == self.editing_text).unwrap_or(0);
-                        let next = if key == "ArrowDown" {
-                            (cur + 1) % opts.len()
-                        } else {
-                            (cur + opts.len() - 1) % opts.len()
-                        };
-                        self.editing_text = opts[next].clone();
-                    }
-                }
                 true
             }
             _ => false,
@@ -1618,10 +1593,6 @@ impl Table {
     pub fn handle_edit_char(&mut self, c: char) -> bool {
         if self.editing_row.is_none() {
             return false;
-        }
-        // 下拉枚举列不接受自由文本输入（只能通过选项点击/方向键选择）
-        if self.dropdown_open {
-            return true;
         }
         if !c.is_control() {
             self.editing_text.push(c);
@@ -1732,7 +1703,7 @@ impl Table {
         let y = self.y + self.header_height + (r as f32) * self.row_height - self.scroll_offset_y;
         let h = rs as f32 * self.row_height;
 
-        // 编辑态：合并锚点同样可编辑，铺满合并区绘制编辑框（白底 + 顶边主色 + 文本/光标/下拉箭头）
+        // 编辑态：合并锚点同样可编辑，铺满合并区绘制编辑框（白底 + 顶边主色 + 文本/光标）
         if self.editing_row == Some(r) && self.editing_col == Some(c) {
             let edit_bg = Color::rgb(255, 255, 255);
             let bg_rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
@@ -1751,19 +1722,10 @@ impl Table {
             let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
 
-            let col = &self.columns[c];
-            if col.options.is_empty() {
-                let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
-                let cursor = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (h - 8.0) as i32);
-                let cursor_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(cursor, cursor_attr)));
-            } else {
-                let arrow_x = x + w - 20.0;
-                let arrow = Text::new(arrow_x as i32, text_y as i32, "▼".to_string())
-                    .with_font(Font::new(theme.font_family.clone(), 10.0));
-                let arrow_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(arrow, arrow_attr)));
-            }
+            let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+            let cursor = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (h - 8.0) as i32);
+            let cursor_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(cursor, cursor_attr)));
             return;
         }
 
@@ -1797,14 +1759,19 @@ impl Table {
         let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
 
-        // 边框（仅显式配置边框时）：画合并区右缘与底缘分隔线
-        if self.has_custom_border() {
-            let line_color = theme.border_color;
-            let vr = Rectangle::new((x + w - 1.0) as i32, y as i32, 1, h as i32);
-            let vr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
+        // 合并区分隔线：右缘按列分隔线配置、底缘按行分隔线配置各自绘制（跨越合并宽高）
+        if self.show_column_line {
+            let clw = self.column_line_width.unwrap_or(1.0).max(1.0);
+            let style = crate::ui::gradient_util::resolve_paint(self.column_line_color.as_ref(), theme.border_color);
+            let vr = Rectangle::new((x + w - clw) as i32, y as i32, clw as i32, h as i32);
+            let vr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(vr, vr_attr)));
-            let hr = Rectangle::new(x as i32, (y + h - 1.0) as i32, w as i32, 1);
-            let hr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
+        }
+        if self.show_row_line {
+            let rlw = self.row_line_width.unwrap_or(1.0).max(1.0);
+            let style = crate::ui::gradient_util::resolve_paint(self.row_line_color.as_ref(), theme.border_color);
+            let hr = Rectangle::new(x as i32, (y + h - rlw) as i32, w as i32, rlw as i32);
+            let hr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(hr, hr_attr)));
         }
     }
@@ -1989,59 +1956,6 @@ impl Table {
         }
     }
 
-    /// 下拉选项面板的整体矩形 (x, y, width, height)；未展开或当前列非枚举列时返回 None。
-    /// 优先在编辑单元格下方展开；下方空间不足则向上翻转。
-    pub fn dropdown_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        if !self.dropdown_open {
-            return None;
-        }
-        let row = self.editing_row?;
-        let col = self.editing_col?;
-        let c = self.columns.get(col)?;
-        if c.options.is_empty() {
-            return None;
-        }
-        let item_h = self.row_height;
-        let w = c.width.max(120.0);
-        let h = item_h * c.options.len() as f32 + 4.0;
-        let x = self.col_x(col);
-        let cell_y = self.y + self.header_height + (row as f32) * self.row_height - self.scroll_offset_y;
-        // 默认在单元格下方；若超出表格底边则翻到上方
-        let mut y = cell_y + self.row_height;
-        if y + h > self.y + self.height {
-            y = (cell_y - h).max(self.y + self.header_height);
-        }
-        Some((x, y, w, h))
-    }
-
-    /// 点击是否落在下拉面板范围内（用于失焦前置提交时判定是否应保留编辑态）
-    pub fn dropdown_hit(&self, mx: f32, my: f32) -> bool {
-        match self.dropdown_rect() {
-            Some((x, y, w, h)) => mx >= x && mx <= x + w && my >= y && my <= y + h,
-            None => false,
-        }
-    }
-
-    /// 点击命中的下拉选项索引；未命中返回 None
-    fn dropdown_option_index(&self, mx: f32, my: f32) -> Option<usize> {
-        let (x, y, w, h) = self.dropdown_rect()?;
-        if !(mx >= x && mx <= x + w && my >= y && my <= y + h) {
-            return None;
-        }
-        let top_pad = 2.0;
-        let rel = my - y - top_pad;
-        if rel < 0.0 {
-            return None;
-        }
-        let idx = (rel / self.row_height).floor() as usize;
-        let col = self.editing_col?;
-        if idx < self.columns[col].options.len() {
-            Some(idx)
-        } else {
-            None
-        }
-    }
-
     /// 检测是否点击了模板中的子组件（如带 @click 的 Button）。
     /// 优先行级模板（TableRowLayout）；无行模板时按被点击列的单元格自定义模板做命中测试。
     pub fn get_clicked_child(&self, mx: f32, my: f32, row: usize, col: usize) -> Option<String> {
@@ -2095,6 +2009,15 @@ impl Table {
     pub fn handle_mouse_released(&mut self) {
         self.is_dragging_scrollbar_y = false;
         self.is_dragging_scrollbar_x = false;
+    }
+
+    /// 供外层滚动容器转发的悬停处理：更新悬停行/列，
+    /// 返回视觉是否发生变化（true 时调用方需登记该子件为脏并重绘）。
+    pub fn handle_mouse_move_changed(&mut self, mx: f32, my: f32) -> bool {
+        let old_row = self.hovered_row;
+        let old_col = self.hovered_col;
+        self.handle_mouse_move(mx, my);
+        old_row != self.hovered_row || old_col != self.hovered_col
     }
 
     /// 处理滚动条拖拽
@@ -2264,6 +2187,28 @@ impl Table {
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
     }
 
+    /// 绘制一条行分隔线（横线）：其下缘对齐 `bottom_y`，横向铺满表格宽度。
+    /// 宽度默认 1px、颜色默认主题 `border_color`，可经 `row-line-width` / `row-line-color` 覆盖。
+    fn draw_row_line_at(&self, render: &mut dyn Render, bottom_y: f32) {
+        let theme = crate::theme::get_theme();
+        let w = self.row_line_width.unwrap_or(1.0).max(1.0);
+        let style = crate::ui::gradient_util::resolve_paint(self.row_line_color.as_ref(), theme.border_color);
+        let rect = Rectangle::new(self.x as i32, (bottom_y - w) as i32, self.width as i32, w as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 绘制一条列分隔线（竖线）：其右缘对齐 `right_x`，纵向覆盖 `[top_y, top_y+height]`。
+    /// 宽度默认 1px、颜色默认主题 `border_color`，可经 `column-line-width` / `column-line-color` 覆盖。
+    fn draw_column_line_at(&self, render: &mut dyn Render, right_x: f32, top_y: f32, height: f32) {
+        let theme = crate::theme::get_theme();
+        let w = self.column_line_width.unwrap_or(1.0).max(1.0);
+        let style = crate::ui::gradient_util::resolve_paint(self.column_line_color.as_ref(), theme.border_color);
+        let rect = Rectangle::new((right_x - w) as i32, top_y as i32, w as i32, height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
     /// 绘制垂直滚动条
     fn draw_scrollbar_y(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
@@ -2326,12 +2271,9 @@ impl Table {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
             }
 
-            // 列分隔线（仅在显式配置边框时绘制，否则不显示默认灰色框线）
-            if self.has_custom_border() {
-                let line_color = theme.border_color;
-                let line_rect = Rectangle::new((x_offset + col.width - 1.0) as i32, self.y as i32, 1, self.header_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, draw_attr)));
+            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
+            if self.show_column_line {
+                self.draw_column_line_at(render, x_offset + col.width, self.y, self.header_height);
             }
 
             // 标题文本（含排序指示器）
@@ -2355,12 +2297,9 @@ impl Table {
             x_offset += col.width;
         }
 
-        // 表头底线（仅在显式配置边框时绘制）
-        if self.has_custom_border() {
-            let bottom_line_color = theme.border_color;
-            let bottom_line = Rectangle::new(self.x as i32, (self.y + self.header_height - 1.0) as i32, self.width as i32, 1);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bottom_line_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, draw_attr)));
+        // 表头底线：作为表头与首行之间的行分隔线（默认开启，受 `row-line` 控制）
+        if self.show_row_line {
+            self.draw_row_line_at(render, self.y + self.header_height);
         }
     }
 
@@ -2421,20 +2360,11 @@ impl Table {
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
-                if col.options.is_empty() {
-                    // 自由文本编辑：绘制光标
-                    let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
-                    let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
-                    let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
-                } else {
-                    // 下拉枚举列：右侧绘制 ▼ 箭头提示可选项
-                    let arrow_x = x_offset + col.width - 20.0;
-                    let arrow = Text::new(arrow_x as i32, text_y as i32, "▼".to_string())
-                        .with_font(Font::new(theme.font_family.clone(), 10.0));
-                    let arrow_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
-                    render.draw_shape(Shape::Text(ShapeAttr(arrow, arrow_attr)));
-                }
+                // 自由文本编辑：绘制光标
+                let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+                let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
+                let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
             } else if !col.cell_template.is_empty() {
                 // 列自定义模板：按模板横向排布渲染该格（图标 / 标签 / 按钮等），取代默认纯文本
                 let key = row_data.key();
@@ -2487,59 +2417,12 @@ impl Table {
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
 
-            // 列分隔线（仅在显式配置边框时绘制）
-            if self.has_custom_border() {
-                let line_color = theme.border_color;
-                let line_rect = Rectangle::new((x_offset + col.width - 1.0) as i32, y as i32, 1, self.row_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(line_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(line_rect, draw_attr)));
+            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
+            if self.show_column_line {
+                self.draw_column_line_at(render, x_offset + col.width, y, self.row_height);
             }
 
             x_offset += col.width;
-        }
-    }
-
-    /// 渲染下拉选项面板（枚举列编辑中，dropdown_open 为 true 时）
-    fn render_dropdown(&self, render: &mut dyn Render) {
-        let (x, y, w, h) = match self.dropdown_rect() {
-            Some(r) => r,
-            None => return,
-        };
-        let col_idx = match self.editing_col {
-            Some(c) => c,
-            None => return,
-        };
-        let opts = &self.columns[col_idx].options;
-        let theme = crate::theme::get_theme();
-
-        // 面板背景 + 边框
-        let panel = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
-        let panel_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))))
-            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.border_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(panel, panel_attr)));
-
-        let item_h = self.row_height;
-        let font_size = 13.0;
-        for (i, opt) in opts.iter().enumerate() {
-            let iy = y + 2.0 + (i as f32) * item_h;
-            let selected = *opt == self.editing_text;
-            if selected {
-                let hl = Rectangle::new((x + 1.0) as i32, iy as i32, (w - 2.0) as i32, item_h as i32);
-                let hl_color = Color::rgba(
-                    theme.primary_color.red,
-                    theme.primary_color.green,
-                    theme.primary_color.blue,
-                    40,
-                );
-                let hl_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(hl_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(hl, hl_attr)));
-            }
-            let text = Text::new((x + 10.0) as i32, (iy + (item_h - font_size) / 2.0) as i32, opt.clone())
-                .with_font(Font::new(theme.font_family.clone(), font_size));
-            let tcolor = if selected { theme.primary_color } else { theme.list_item_text_color };
-            let tattr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tcolor)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, tattr)));
         }
     }
 
@@ -2699,6 +2582,12 @@ impl Widget for Table {
                 } else {
                     self.render_row_default(render, i, row_y, span_grid.as_ref());
                 }
+
+                // 行分隔线（默认开启）：画在本行底缘，模板行与普通行均适用。
+                // 合并区会在 pass 2 用底色覆盖其内部线段，并在自身底缘重绘，故合并不产生多余横线。
+                if self.show_row_line {
+                    self.draw_row_line_at(render, row_y + self.row_height);
+                }
             }
 
             // pass 2：合并锚点统一置顶绘制（覆盖跨行/跨列区域，规避被后续行背景覆盖）
@@ -2717,9 +2606,6 @@ impl Widget for Table {
 
         self.draw_scrollbar_y(render);
         self.draw_scrollbar_x(render);
-
-        // 下拉选项面板置顶绘制（受表格裁剪约束）
-        self.render_dropdown(render);
 
         // 恢复裁剪区域
         render.pop_clip();

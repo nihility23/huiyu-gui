@@ -2163,6 +2163,13 @@ impl ScrollView {
                     if was_hovered != tree.is_hovered() {
                         changed = true;
                     }
+                } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    // 内部 Table：行悬停高亮 + 下拉(枚举)列选项面板悬停高亮（面板展开时）。
+                    // 仅当悬停行/列/下拉项真正变化时才登记脏区重绘，避免每次移动都整表重绘导致卡顿。
+                    if table.handle_mouse_move_changed(mx, adjusted_y) {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
                 } else if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                     // 鼠标进入 Badge：转发 hover 到内部子组件（Button/Label）
                     if badge.handle_content_mouse_move(mx, adjusted_y) {
@@ -2603,14 +2610,10 @@ impl ScrollView {
     }
 
     /// 失焦提交：对内部处于编辑态的 Table 调用 commit_edit 并收集变更记录。
-    /// 点击落在表格外部时由顶层派发器调用（传入屏幕坐标 mx/my），确保编辑单元格被提交并发出 @change。
-    /// 例外：某表格下拉选项面板展开且点击落在面板上时跳过提交，交由 handle_content_click 转发的
-    /// handle_mouse_pressed 完成选项选中。
-    pub fn commit_inner_table_edits(&mut self, mx: f32, my: f32) -> Vec<(u64, usize, String, String)> {
+    /// 点击落在表格外部时由顶层派发器调用（传入屏幕坐标 mx/my，当前实现不依赖坐标），
+    /// 确保编辑单元格被提交并发出 @change。
+    pub fn commit_inner_table_edits(&mut self, _mx: f32, _my: f32) -> Vec<(u64, usize, String, String)> {
         let mut out = Vec::new();
-        let adjusted_y = my + self.scroll_offset;
-        // 横向滚动：屏幕 x 折算为内容空间 x，使下拉面板命中判断与已滚动的内容对齐。
-        let mx = mx + self.scroll_offset_x;
         let tables: Vec<(u64, WidgetPtr)> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().filter(|c| c.tag == "Table")
@@ -2620,7 +2623,7 @@ impl ScrollView {
         for (tid, wp) in tables {
             if let Ok(mut w) = wp.lock() {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(mx, adjusted_y)) {
+                    if table.is_editing() {
                         table.commit_edit();
                         if let Some((row, field, value)) = table.take_last_committed() {
                             out.push((tid, row, field, value));

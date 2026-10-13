@@ -2182,11 +2182,10 @@ impl WidgetRegistry {
         // 失焦前置提交：任意按下都先提交仍在编辑中的表格单元格（无论点击落在何处），
         // 并发出 @change。顶层 Table 直接提交；嵌套在 ScrollView/TabControl 内的表格
         // 经容器冒泡提交。原 Table 分支仅在点击落进表格内时提交，导致点击别处不提交——此处补齐。
-        // 例外：枚举列的下拉选项面板展开且点击落在面板上时不提交，留给点击处理选选项。
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
+                    if table.is_editing() {
                         table.commit_edit();
                         if let Some((row, field, value)) = table.take_last_committed() {
                             events.push(Event::new(EventType::Change, *id)
@@ -2598,9 +2597,8 @@ impl WidgetRegistry {
                             self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                            // 点击时如果正在编辑（且点击不在下拉选项面板上），先提交编辑；
-                            // 面板上的点击留给 handle_mouse_pressed 完成选项选中+提交
-                            if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
+                            // 点击时如果正在编辑，先提交编辑
+                            if table.is_editing() {
                                 table.commit_edit();
                             }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
@@ -2624,7 +2622,7 @@ impl WidgetRegistry {
                                     events.push(child_event);
                                 }
                             }
-                            // 下拉选项点选提交（handle_mouse_pressed 内完成）后收集变更发出 @change
+                            // 单元格编辑提交后收集变更发出 @change
                             if let Some((row, field, value)) = table.take_last_committed() {
                                 events.push(Event::new(EventType::Change, *id)
                                     .with_item(row, format!("{}={}", field, value))
@@ -8354,6 +8352,38 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 table.hover_bg_color = Some(hover_bg);
             }
 
+            // 行分隔线：默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            match component.attributes.get("row-line") {
+                Some(AttrValue::Bool(b)) => table.show_row_line = *b,
+                Some(AttrValue::String(s)) => table.show_row_line = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.show_row_line = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "row-line-color") {
+                table.row_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "row-line-width") {
+                if w > 0.0 {
+                    table.row_line_width = Some(w);
+                }
+            }
+
+            // 列分隔线：默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
+            match component.attributes.get("column-line") {
+                Some(AttrValue::Bool(b)) => table.show_column_line = *b,
+                Some(AttrValue::String(s)) => table.show_column_line = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.show_column_line = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "column-line-color") {
+                table.column_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "column-line-width") {
+                if w > 0.0 {
+                    table.column_line_width = Some(w);
+                }
+            }
+
             // Table 的选中（锁定）行背景：来自 `:clicked { background-color }` 伪类。
             if !component.clicked_attributes.is_empty() {
                 if let Some(color) = pseudo_color(&component.clicked_attributes, "background-color") {
@@ -8402,30 +8432,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(false) || table_editable;
-                        // 列级下拉枚举选项：options: "在职,离职,休假"（逗号分隔字符串）
-                        // 或 options: A B C（CSS 简写多值，逐个非空 token 作为一项）
-                        let options: Vec<String> = match child.attributes.get("options") {
-                            Some(AttrValue::String(s)) => s
-                                .split(',')
-                                .map(|t| t.trim().to_string())
-                                .filter(|t| !t.is_empty())
-                                .collect(),
-                            Some(AttrValue::Values(vs)) => vs
-                                .iter()
-                                .flat_map(|v| match v {
-                                    AttrValue::String(s) => s.split(',').map(|t| t.trim().to_string()).collect::<Vec<_>>(),
-                                    AttrValue::Number(n, _) => vec![n.to_string()],
-                                    _ => vec![],
-                                })
-                                .filter(|t| !t.is_empty())
-                                .collect(),
-                            _ => Vec::new(),
-                        };
                         // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
                         if child.children.is_empty() {
-                            table.add_column_full(&field, &title, width, editable, options);
+                            table.add_column_full(&field, &title, width, editable);
                         } else {
-                            table.add_column_with_template(&field, &title, width, editable, options, child.children.clone());
+                            table.add_column_with_template(&field, &title, width, editable, child.children.clone());
                         }
                     }
                     "TableRowLayout" => {
