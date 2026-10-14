@@ -20,19 +20,19 @@ Window {
             background-color: #5a5a9e
             padding-left: 20px
             padding-right: 20px
-            BoxLayout {
-                width: wrap_content
+            HLayout {
+                width: 0
                 height: match_parent
-                h-align: start
+                weight: 1
+                space: 0
                 v-align: center
                 Label { text: "🏥" font-size: 20px width: wrap_content height: match_parent v-align: center color: #ffffff background-color: #5a5a9e }
                 Label { text: "  健康体检系统" font-size: 18px font-weight: bold color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
             }
-            BoxLayout {
-                width: 0
+            HLayout {
+                width: wrap_content
                 height: match_parent
-                weight: 1
-                h-align: end
+                space: 0
                 v-align: center
                 Button { text: "← 返回首页" width: wrap_content height: 34px margin-right: 16px font-size: 14px color: #ffffff background-color: #6b6bb0 border-width: 0 border-radius: 6px :hover { background-color: #7a7ac0; } @click: "back_to_launcher" }
                 Label { text: "内科 ▾" font-size: 14px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
