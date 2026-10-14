@@ -1,0 +1,154 @@
+# 布局属性绑定示例（改造阶段2）：width / height / padding 等【布局类】属性随模型实时重排，
+# 并叠加 background-color / color 等【普通属性】绑定（走 set_attr）。
+# - 布局类绑定（width/height/padding）：被 locate 在构建前消费，值变化触发整树重排，
+#   由 WidgetFactory::apply_layout_bindings 实现（写回具体值 → 重跑 locate → 复用 resize 整树重建管线）。
+# - 普通属性绑定（background-color/color）：走 apply_attr_bindings → set_widget_attr → Label::set_bound_attr。
+# 内边距的可见化：外层绑定盒为蓝色实底容器，padding 使其内部白色块内缩，
+# padding 越大蓝环越厚——一眼可见。根为 Window，经 launcher 原地进入。模型见 view/layout_bind.rs。
+Window {
+    title: "Huiyu GUI - 布局属性绑定"
+    width: 920px
+    height: 660px
+    min-width: 680px
+    min-height: 520px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：返回 + 标题 =====
+        HLayout {
+            width: match_parent
+            height: 60px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "← 返回首页" width: 116px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "back_to_launcher" }
+            Label { text: "布局属性绑定 · width / height / padding / 颜色 随模型实时生效" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 控制条 1：尺寸与内边距（布局类绑定） =====
+        HLayout {
+            width: match_parent
+            height: 52px
+            space: 10px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "尺寸/内边距：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Button { text: "宽 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "narrow" }
+            Button { text: "宽 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "widen" }
+            Button { text: "高 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "shorter" }
+            Button { text: "高 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "taller" }
+            Button { text: "内边距 −" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "less_pad" }
+            Button { text: "内边距 +" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "more_pad" }
+        }
+        # ===== 控制条 2：颜色（普通属性绑定）+ 重置 =====
+        HLayout {
+            width: match_parent
+            height: 52px
+            space: 10px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "颜色：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Button { text: "切换背景色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "cycle_bg" }
+            Button { text: "切换文字色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8; } @click: "cycle_fg" }
+            Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "reset" }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 演示区 =====
+        # 绑定盒（外层）：width/height/padding 均绑定模型；蓝色实底 + 2px 边框作为参照框，
+        # padding 使其【内部白色块】内缩——padding 越大，四周蓝色环越厚（内边距一眼可见）。
+        # 内部白块承载两个颜色绑定 Label：底色={{box_bg}}、文字色={{box_fg}}（普通属性绑定）。
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 20px
+            padding: 24px
+            v-align: center
+            background-color: #f0f2f5
+
+            # —— 绑定盒（外层：布局属性绑定） ——
+            VLayout {
+                id: bound_box
+                width: {{box_w}}
+                height: {{box_h}}
+                padding: {{box_pad}}
+                space: 0
+                background-color: #409EFF
+                border: 2px solid #337ecc
+                border-radius: 10px
+
+               # —— 内部填充块：填满内容区（受外层 padding 内缩），随外层 padding 变化留出蓝环 ——
+                VLayout {
+                    id: bound_inner
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    space: 8px
+                    padding: 12px
+                    background-color: #ffffff
+                    border-radius: 6px
+
+                    # 颜色绑定 Label：底色与文字色由模型字段驱动（background-color / color 走 set_attr）
+                    Label {
+                        id: color_label
+                        text: `底色 {{box_bg}}`
+                        background-color: {{box_bg}}
+                        color: {{box_fg}}
+                        font-size: 15px
+                        font-weight: bold
+                        h-align: center
+                        v-align: center
+                        width: match_parent
+                        height: 40px
+                        border-radius: 6px
+                    }
+                    Label { text: `宽 {{box_w}} · 高 {{box_h}}` font-size: 13px color: #606266 width: match_parent height: wrap_content }
+                    Label { text: `内边距 {{box_pad}}` font-size: 13px color: #606266 width: match_parent height: wrap_content }
+                }
+            }
+
+            # —— 相邻弹性区（weight:1）：绑定盒变宽则此区被压缩，直观体现“重排兄弟” ——
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 8px
+                padding: 16px
+                background-color: #ffffff
+                border: 1px solid #dcdfe6
+                border-radius: 10px
+                Label { text: "相邻弹性区（weight:1）" font-size: 15px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+                Label { text: "左侧绑定盒变宽 → 本区被压缩；变窄 → 扩张。整树随模型实时重排，最大化/滚动等状态不丢。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+            }
+        }
+
+        # ===== 底部状态栏：普通属性绑定（非布局），展示当前模型值 =====
+        HLayout {
+            width: match_parent
+            height: 48px
+            space: 24px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: `box_w={{box_w}}` font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Label { text: `box_h={{box_h}}` font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Label { text: `box_pad={{box_pad}}` font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Label { text: `box_bg={{box_bg}}` font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            Label { text: `box_fg={{box_fg}}` font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        }
+    }
+}
