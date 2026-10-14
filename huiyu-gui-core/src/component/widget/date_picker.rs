@@ -33,16 +33,20 @@ pub enum DatePickerClickAction {
 }
 
 /// 日期选择器组件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct DatePicker {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     /// 选中的年份
+    #[bind(skip)]
     pub year: i32,
     /// 选中的月份 (1-12)
+    #[bind(skip)]
     pub month: u32,
     /// 选中的日期
+    #[bind(skip)]
     pub selected_day: Option<u32>,
     /// 是否为范围（开始/结束）选择模式（DSL `range: true` 开启）
     pub range: bool,
@@ -51,31 +55,45 @@ pub struct DatePicker {
     /// 范围选择的结束日期 (年, 月, 日)
     pub range_end: Option<(i32, u32, u32)>,
     /// 日历面板当前浏览的年份（切月只改浏览位置，不清除已选日期）
+    #[bind(skip)]
     pub view_year: i32,
     /// 日历面板当前浏览的月份 (1-12)（左日历 / 单选月）
+    #[bind(skip)]
     pub view_month: u32,
     /// 范围模式右侧日历浏览的年/月
+    #[bind(skip)]
     pub view2_year: i32,
+    #[bind(skip)]
     pub view2_month: u32,
     /// 今天的年月日
+    #[bind(skip)]
     pub today_year: i32,
+    #[bind(skip)]
     pub today_month: u32,
+    #[bind(skip)]
     pub today_day: u32,
     /// 是否展开日历面板
+    #[bind(skip)]
     pub is_expanded: bool,
     /// 输入框文本
+    #[bind(skip)]
     pub display_text: String,
     /// 占位文本（未选择日期时显示）
     pub placeholder: String,
     /// 鼠标悬停状态
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 日历面板中悬停的日期单元格（面板编码：`panel*CELLS_PER_PANEL + cell`，-1 表示无）
+    #[bind(skip)]
     hovered_cell: i32,
     /// 悬停的月份切换按钮（0=无，1=左/单面板，2=右面板）
+    #[bind(skip)]
     hover_prev_month: i32,
+    #[bind(skip)]
     hover_next_month: i32,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击时写入）。Overlay 以屏幕坐标
     /// 渲染/命中，面板 y 需减去该偏移；顶层 DatePicker 该值为 0。
+    #[bind(skip)]
     pub scroll_offset: f32,
     /// 与 overlay render_fn 共享的面板悬停状态（面板重绘不依赖重注册）
     hovered_cell_shared: Arc<AtomicI32>,
@@ -845,10 +863,9 @@ impl Widget for DatePicker {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "placeholder" => self.placeholder = value.to_string(),
-            "range" => self.range = value == "true" || value == "1",
-            _ => {}
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

@@ -63,6 +63,7 @@ pub enum BgSource {
 
 /// 文本标签结构体
 /// 用于显示静态文本的UI组件，支持背景、边框和多行显示
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Label {
     /// 显示的文本内容
     pub text: String,
@@ -587,21 +588,11 @@ impl Widget for Label {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "text" => self.text = value.to_string(),
-            "color" => {
-                if let Some(c) = parse_color(value) {
-                    self.color = c;
-                }
-            }
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
-            }
-            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
-            "border-color" => self.border_color = Some(value.to_string()),
-            _ => {}
+        // 先交派生宏按字段类型自动回填（覆盖 text/color/font-size/background-color/border-* 等全部可解析字段），
+        // 未识别的再走公共兜底（width/height 经 set_size）。
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

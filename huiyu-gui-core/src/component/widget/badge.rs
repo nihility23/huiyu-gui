@@ -24,6 +24,7 @@ use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget, W
 
 /// 徽标控件结构体
 /// 包裹内容并在右上角显示标记，支持数字溢出（max+）、小圆点（is-dot）等模式
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Badge {
     /// 控件的x坐标位置
     pub x: f32,
@@ -42,6 +43,7 @@ pub struct Badge {
     /// 是否隐藏徽标（内容仍正常显示）
     pub hidden: bool,
     /// 主题类型：primary / success / warning / info / danger（默认 danger 红色）
+    #[bind("type")]
     pub badge_type: String,
     /// value 为 "0" 时是否显示徽标（Element 默认 true）
     pub show_zero: bool,
@@ -364,19 +366,12 @@ impl Widget for Badge {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "value" => self.value = value.to_string(),
-            "max" => {
-                if let Ok(v) = value.parse::<i64>() {
-                    self.max = Some(v);
-                }
-            }
-            "is-dot" | "is_dot" => self.is_dot = value == "true",
-            "hidden" => self.hidden = value == "true",
-            "show-zero" | "show_zero" => self.show_zero = value == "true",
-            "type" => self.badge_type = value.to_string(),
-            _ => {}
+        // value/max/is-dot/hidden/show-zero/type 等可解析字段交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

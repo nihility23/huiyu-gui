@@ -47,6 +47,7 @@ struct DecodedImage {
 }
 
 /// 图像控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Image {
     /// 控件的x坐标位置
     pub x: f32,
@@ -60,11 +61,13 @@ pub struct Image {
     pub fit: ImageFit,
     /// 边框圆角半径
     pub border_radius: f32,
-    /// 图像源路径
+    /// 图像源路径（走方法型 setter `set_src`，需加载/解码位图，不参与字段宏）
+    #[bind(skip)]
     pub src: Option<String>,
     /// 解码后的图像数据
     decoded: Option<DecodedImage>,
     /// 图像加载是否出错
+    #[bind(skip)]
     load_error: bool,
     /// 背景颜色（支持纯色与 linear-gradient 渐变）
     pub background_color: Option<ColorStyle>,
@@ -434,14 +437,12 @@ impl Widget for Image {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // src 走方法型 setter（需加载/解码），fit 为枚举需字符串映射，二者不走字段宏。
         match attr_name {
-            "src" => self.set_src(value),
-            "background-color" => {
-                if let Some(cs) = crate::ui::gradient_util::parse_color_style(value) {
-                    self.background_color = Some(cs);
-                }
+            "src" => {
+                self.set_src(value);
+                return;
             }
-            "border-color" => self.border_color = Some(value.to_string()),
             "fit" => {
                 self.fit = match value {
                     "contain" | "Contain" => ImageFit::Contain,
@@ -453,13 +454,15 @@ impl Widget for Image {
                     "none" | "None" => ImageFit::None,
                     _ => ImageFit::Fill,
                 };
-            }
-            "border-radius" => {
-                if let Ok(r) = value.parse::<f32>() {
-                    self.border_radius = r;
-                }
+                return;
             }
             _ => {}
         }
+        // 其余可解析字段（background-color/border-color/border-radius）交由派生宏。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

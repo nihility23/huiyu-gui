@@ -28,6 +28,7 @@ pub enum LoadingSize {
 
 /// 加载指示器控件结构体
 /// 内部使用 FrameAnimation 帧同步机制驱动旋转动画
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Loading {
     /// 控件的x坐标位置
     pub x: f32,
@@ -40,6 +41,7 @@ pub struct Loading {
     /// 加载指示器尺寸
     pub size: LoadingSize,
     /// 当前旋转角度（弧度），由 FrameAnimation 驱动
+    #[bind(skip)]
     pub angle: f32,
     /// 是否显示文本提示
     pub show_text: bool,
@@ -200,15 +202,11 @@ impl Widget for Loading {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
-        match attr_name {
-            "text" => self.text = value.to_string(),
-            "color" => {
-                if let Some(c) = parse_color(value) {
-                    self.color = c;
-                }
-            }
-            _ => {}
+        // text/color/show-text/background-color 等可解析字段交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

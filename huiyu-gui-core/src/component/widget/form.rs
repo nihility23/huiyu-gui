@@ -56,6 +56,7 @@ impl LabelPosition {
 }
 
 /// 表单项控件：渲染标签 + 必填星号 + 错误提示，并承载该字段的校验规则
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct FormItem {
     pub x: f32,
     pub y: f32,
@@ -70,6 +71,7 @@ pub struct FormItem {
     /// 字段绑定名（用于 resetFields/validate 语义，可空）
     pub prop: String,
     /// 是否必填
+    #[bind(skip)]
     pub required: bool,
     /// 是否显示错误消息
     pub show_message: bool,
@@ -78,6 +80,7 @@ pub struct FormItem {
     /// 校验规则
     pub rules: FormRule,
     /// 当前错误消息（None 表示通过或未校验）
+    #[bind(skip)]
     pub error: Option<String>,
     /// 字体大小
     pub font_size: f32,
@@ -302,20 +305,25 @@ impl Widget for FormItem {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 枚举/含空串与回退语义的字段手动处理，保留原有行为
         match attr_name {
-            "label" => self.label = value.to_string(),
-            "error" => self.error = if value.is_empty() { None } else { Some(value.to_string()) },
-            "prop" => self.prop = value.to_string(),
-            "required" => self.required = value.parse::<bool>().unwrap_or(!value.is_empty()),
-            // ScrollView 内容模板不经过 propagate_form_attrs，Form 级 label-width/label-position
-            // 需在构建后由此处显式下发，使标签绘制区与字段布局区取同一有效值、保持对齐。
-            "label-width" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.label_width = v;
-                }
+            "label-position" => {
+                self.label_position = LabelPosition::from_str(value);
+                return;
             }
-            "label-position" => self.label_position = LabelPosition::from_str(value),
+            "required" => {
+                self.required = value.parse::<bool>().unwrap_or(!value.is_empty());
+                return;
+            }
+            "error" => {
+                self.error = if value.is_empty() { None } else { Some(value.to_string()) };
+                return;
+            }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

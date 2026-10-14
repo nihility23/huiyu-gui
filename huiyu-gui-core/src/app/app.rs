@@ -572,6 +572,9 @@ impl Application {
                                     {
                                         let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h);
                                         WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
+                                        // 导航而来的是全新一套组件（布局属性仍为 {{}} Interpolation），
+                                        // 需据模型初值写回并再重排，否则 width:{{w}} 等按默认尺寸落位。
+                                        WidgetFactory::apply_layout_bindings(new_view_id).await;
                                     }
                                 }
 

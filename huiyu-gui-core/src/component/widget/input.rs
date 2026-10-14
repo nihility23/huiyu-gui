@@ -9,14 +9,15 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_graphics::rect::Rect;
-use crate::component::widget::widget_trait::{Widget, parse_color};
+use crate::component::widget::widget_trait::Widget;
 use std::cell::Cell;
 
 /// 文本输入框结构体
 /// 一个功能完整的文本输入控件，支持文本编辑、光标移动、选择和IME输入
-#[derive(Debug)]
+#[derive(Debug, huiyu_gui_macros::BindableWidget)]
 pub struct Input {
     /// 输入框的唯一标识符
+    #[bind(skip)]
     pub id: i64,
     /// 输入框的x坐标位置
     pub x: f32,
@@ -38,13 +39,17 @@ pub struct Input {
     pub padding_top: f32,
     /// 下内边距
     pub padding_bottom: f32,
-    /// 当前输入的文本内容
+    /// 当前输入的文本内容（特殊：绑定时同步光标到末尾，故不参与字段宏，由 set_attr 手动处理）
+    #[bind(skip)]
     pub text: String,
     /// 光标位置（字符索引）
+    #[bind(skip)]
     pub cursor: usize,
     /// 选择起始位置（可选）
+    #[bind(skip)]
     pub selection_start: Option<usize>,
     /// 选择结束位置（可选）
+    #[bind(skip)]
     pub selection_end: Option<usize>,
     /// 文本对齐方式
     pub text_align: TextAlign,
@@ -55,24 +60,31 @@ pub struct Input {
     /// 字体粗细
     pub font_weight: String,
     /// 是否获得焦点
+    #[bind(skip)]
     pub is_focused: bool,
     /// 鼠标是否悬停
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 是否处于按下状态
+    #[bind(skip)]
     pub is_pressed: bool,
     /// 是否只读模式
+    #[bind("readonly")]
     pub is_readonly: bool,
     /// 是否多行模式
     pub is_multiline: bool,
     /// 是否显示清除按钮
     pub is_clearable: bool,
     /// 是否正在拖拽选择文本
+    #[bind(skip)]
     pub is_dragging: bool,
     /// 拖拽开始时的光标位置
+    #[bind(skip)]
     pub drag_start_cursor: usize,
     /// 背景颜色（可选）
     pub background_color: Option<ColorStyle>,
     /// 前景（文本）颜色
+    #[bind("color")]
     pub foreground_color: Color,
     /// 光标颜色
     pub cursor_color: Color,
@@ -105,10 +117,13 @@ pub struct Input {
     /// 光标闪烁帧计数器（每帧递增，达到 interval 时切换可见性）
     cursor_blink_counter: Cell<u32>,
     /// 光标闪烁间隔（帧数，约 530ms / 50ms = ~10帧）
+    #[bind(skip)]
     cursor_blink_interval: u32,
     /// 文本水平滚动偏移量
+    #[bind(skip)]
     pub scroll_offset: f32,
     /// IME预编辑文本（输入法组合中的文本）
+    #[bind(skip)]
     pub ime_preedit: Option<String>,
     /// 边框宽度（可选）
     pub border_width: Option<f32>,
@@ -121,16 +136,20 @@ pub struct Input {
     /// 悬停状态的边框颜色（可选）
     pub hover_border_color: Option<String>,
     /// 是否为密码模式（文本渲染为圆点）
+    #[bind("password")]
     pub is_password: bool,
     /// 密码模式下是否显示明文
     pub show_password: bool,
     /// 是否禁用（不可聚焦、不可输入、外观变暗）
+    /// 特殊：禁用时需连带清除焦点/悬停/按下态，故不参与字段宏，由 set_attr 手动处理。
+    #[bind(skip)]
     pub is_disabled: bool,
     /// 最大字符数限制
     pub maxlength: Option<usize>,
     /// 最小字符数（校验指示）
     pub minlength: Option<usize>,
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
+    #[bind(skip)]
     pub text_on_focus: String,
 }
 
@@ -909,46 +928,33 @@ impl Widget for Input {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 需伴随副作用的两个属性手动处理（不走字段宏）：
         match attr_name {
-            // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
+            // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义；
+            // 同步把光标置到末尾，与用户输入后的行为一致。
             "text" | "value" => {
                 self.text = value.to_string();
                 self.cursor = value.chars().count();
+                return;
             }
-            "placeholder" => self.placeholder = value.to_string(),
-            "color" => {
-                if let Some(c) = parse_color(value) {
-                    self.foreground_color = c;
-                }
-            }
-            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
-            "border-color" => self.border_color = Some(value.to_string()),
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
-            }
-            "password" => self.is_password = value == "true",
-            "show-password" => self.show_password = value == "true",
+            // 禁用时需连带清除焦点/悬停/按下态。
             "disabled" => {
-                self.is_disabled = value == "true";
+                self.is_disabled = crate::ui::attr_parse::parse_bool(value);
                 if self.is_disabled {
                     self.is_focused = false;
                     self.is_hovered = false;
                     self.is_pressed = false;
                 }
-            }
-            "maxlength" => {
-                if let Ok(v) = value.parse::<usize>() {
-                    self.maxlength = Some(v);
-                }
-            }
-            "minlength" => {
-                if let Ok(v) = value.parse::<usize>() {
-                    self.minlength = Some(v);
-                }
+                return;
             }
             _ => {}
         }
+        // 其余可解析字段（placeholder/color/background-color/border-color/font-size/
+        // password/show-password/readonly/maxlength/minlength 等）交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

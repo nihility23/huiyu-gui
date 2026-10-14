@@ -15,8 +15,9 @@ use crate::event::KeyMods;
 use std::cell::{Cell, RefCell};
 
 /// 多行文本输入框结构体
-#[derive(Debug)]
+#[derive(Debug, huiyu_gui_macros::BindableWidget)]
 pub struct TextArea {
+    #[bind(skip)]
     pub id: i64,
     pub x: f32,
     pub y: f32,
@@ -28,31 +29,44 @@ pub struct TextArea {
     pub padding_right: f32,
     pub padding_top: f32,
     pub padding_bottom: f32,
-    /// 文本内容（单字符串，包含换行符）
+    /// 文本内容（单字符串，包含换行符；绑定时需反转义 \n 并同步光标，故不参与字段宏）
+    #[bind(skip)]
     pub text: String,
     /// 光标位置（字符索引）
+    #[bind(skip)]
     pub cursor: usize,
     /// 选择起始位置
+    #[bind(skip)]
     pub selection_start: Option<usize>,
     /// 选择结束位置
+    #[bind(skip)]
     pub selection_end: Option<usize>,
     /// 是否正在鼠标拖拽选择
+    #[bind(skip)]
     pub is_dragging: bool,
     /// 拖拽选择的锚点（按下时光标位置）
+    #[bind(skip)]
     pub drag_start_cursor: usize,
     /// 是否正在拖拽滚动条滑块
+    #[bind(skip)]
     pub is_scrollbar_dragging: bool,
     /// 滚动条拖拽时指针相对滑块顶部的偏移
+    #[bind(skip)]
     pub scrollbar_drag_offset: f32,
     pub font_size: f32,
     pub font_family: String,
     pub font_weight: String,
     /// 行高倍数
     pub line_height: f32,
+    /// 是否获得焦点
+    #[bind(skip)]
     pub is_focused: bool,
+    #[bind(skip)]
     pub is_hovered: bool,
+    #[bind("readonly")]
     pub is_readonly: bool,
     pub background_color: Option<ColorStyle>,
+    #[bind("color")]
     pub foreground_color: Color,
     pub cursor_color: Color,
     pub selection_color: Color,
@@ -62,22 +76,27 @@ pub struct TextArea {
     pub border_color: Option<String>,
     pub border_radius: f32,
     /// 垂直滚动偏移
+    #[bind(skip)]
     pub scroll_y: f32,
     /// IME预编辑文本
+    #[bind(skip)]
     pub ime_preedit: Option<String>,
     /// 可见行数（0 表示使用 height）
     pub rows: u32,
     /// 是否自动换行
     pub wrap: bool,
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
+    #[bind(skip)]
     pub text_on_focus: String,
     /// Web 端已发起异步粘贴读取、等待 [`UiMessage::PasteResult`] 回投的标记
     /// （浏览器剪贴板读取只能经 Promise，无法在同步按键处理内完成）
+    #[bind(skip)]
     pub paste_pending: bool,
     /// 上一次「自动滚动到光标」时的光标 char 索引。
     /// 仅当光标相对该值发生变化（键盘/输入/点击移动）时，`update_scroll` 才把视图滚动到
     /// 保证光标可见；否则只把偏移限制在合法范围。借此区分「用户手动拖滚动条」与「光标移动」，
     /// 避免每帧把滚动条强行拉回光标位置导致手动滚动被立即复位。
+    #[bind(skip)]
     auto_scroll_cursor: usize,
     /// 最近一次渲染时计算的可视行（软换行后）全局字符区间 [start, end)。
     /// 供上下方向键按「可视行」而非「逻辑行」导航（长行软换行后也能逐行移动）。
@@ -87,6 +106,7 @@ pub struct TextArea {
     /// 光标闪烁帧计数器
     cursor_blink_counter: Cell<u32>,
     /// 光标闪烁间隔（帧数）
+    #[bind(skip)]
     cursor_blink_interval: u32,
 }
 
@@ -1394,27 +1414,22 @@ impl Widget for TextArea {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
+        // text/value 需特殊处理：反转义 `\n` 并把光标移到末尾（与用户输入一致），不走字段宏。
         match attr_name {
             // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
             "text" | "value" => {
                 self.text = value.replace("\\n", "\n");
                 self.cursor = self.text.chars().count();
-            }
-            "placeholder" => self.placeholder = value.to_string(),
-            "color" => {
-                if let Some(c) = parse_color(value) {
-                    self.foreground_color = c;
-                }
-            }
-            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
-            "border-color" => self.border_color = Some(value.to_string()),
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
+                return;
             }
             _ => {}
         }
+        // 其余可解析字段（placeholder/color/background-color/border-color/font-size/readonly 等）
+        // 交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

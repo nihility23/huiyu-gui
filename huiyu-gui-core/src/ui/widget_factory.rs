@@ -59,6 +59,14 @@ pub struct ViewInfo {
     /// 属性绑定映射：组件 ID -> [(属性名, 字段名)]
     /// 记录每个 widget 的哪些属性绑定了哪个字段，用于 View→Widget 数据推送
     pub attr_bindings: HashMap<u64, Vec<(String, String)>>,
+    /// 布局属性绑定映射：组件 ID -> [(布局属性名, 表达式)]
+    /// 记录 width/height/padding/margin/x/y/weight 等**布局类**属性的 `{{}}` 绑定，供
+    /// [`WidgetFactory::apply_layout_bindings`] 在模型变化时解析取值、写回组件属性树并重跑
+    /// locate 重排。与 `attr_bindings` 分离：布局属性由 locate 在组件构建前消费，走
+    /// `set_widget_attr` 只改控件自身矩形、不会重排兄弟/父容器，故须独立通道。
+    /// 与 attr_bindings 不同，本表**不随组件重建清空**（写回后组件属性已变具体值、
+    /// 不会再被识别为绑定），故为布局绑定的唯一真源，跨 resize/重建保留以便再解析。
+    pub layout_bindings: HashMap<u64, Vec<(String, String)>>,
     /// 保存 List 组件的数据（用于 resize 重建后恢复）
     /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
@@ -91,6 +99,7 @@ impl ViewInfo {
             bindings: HashMap::new(),
             options_bindings: Vec::new(),
             attr_bindings: HashMap::new(),
+            layout_bindings: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
             table_data_cache: HashMap::new(),
@@ -108,6 +117,12 @@ impl ViewInfo {
         self.bindings = bindings;
         self.options_bindings = options_bindings;
         self.attr_bindings = attr_bindings;
+        self
+    }
+
+    /// 设置布局属性绑定（builder 风格，紧接 [`with_view_data`] 调用）。
+    pub fn with_layout_bindings(mut self, layout_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
+        self.layout_bindings = layout_bindings;
         self
     }
 
@@ -168,6 +183,7 @@ impl Clone for ViewInfo {
             bindings: self.bindings.clone(),
             options_bindings: self.options_bindings.clone(),
             attr_bindings: self.attr_bindings.clone(),
+            layout_bindings: self.layout_bindings.clone(),
             list_data_cache,
             tree_data_cache,
             table_data_cache,
@@ -284,6 +300,9 @@ impl ViewRegistry {
                     // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
                     let _ = view_info;
                     WidgetFactory::apply_attr_bindings(view_id).await;
+                    // 回调若改动了被布局绑定的模型字段（如 width 绑定值），需重排布局。
+                    // 无布局绑定的视图在 apply_layout_bindings 内立即早返回，不产生额外重建。
+                    WidgetFactory::apply_layout_bindings(view_id).await;
                     return true;
                 }
             }
@@ -1021,19 +1040,21 @@ impl WidgetFactory {
         let mut reverse_bindings = HashMap::new();
         let mut options_bindings = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
         let view_info = ViewInfo::new(view_id, view_name.clone(), ui_name.clone(), components, layout_results, widget_registry)
-            .with_view_data(Some(view_ref.clone()), callback_handlers, bindings, options_bindings, attr_bindings);
+            .with_view_data(Some(view_ref.clone()), callback_handlers, bindings, options_bindings, attr_bindings)
+            .with_layout_bindings(layout_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -1052,6 +1073,9 @@ impl WidgetFactory {
 
         // 应用属性绑定：从 View 获取绑定字段的初始值，设置到 Widget 属性
         Self::apply_attr_bindings(view_id).await;
+        // 应用布局属性绑定：width/height/padding 等布局类 {{}} 绑定按模型初值写回属性树
+        // 并重排（无布局绑定时内部立即早返回，零开销）。
+        Self::apply_layout_bindings(view_id).await;
 
         view_id
     }
@@ -1331,18 +1355,20 @@ impl WidgetFactory {
         let mut reverse_bindings = HashMap::new();
         let mut options_bindings = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         
         {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
         let view_info = ViewInfo::new(view_id, view_name, ui_name, components, layout_results, widget_registry)
-            .with_view_data(view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings);
+            .with_view_data(view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings)
+            .with_layout_bindings(layout_bindings);
         
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -1437,6 +1463,8 @@ impl WidgetFactory {
         // register_view_from_box 首轮 apply，若不在此重推，Badge.value 等绑定
         // 会在最终存活的组件实例上丢失（显示为属性缺省值）
         Self::apply_attr_bindings(view_id).await;
+        // 同理重推布局属性绑定（width/height/padding 等），使最终存活组件按模型初值重排。
+        Self::apply_layout_bindings(view_id).await;
 
         view_id
     }
@@ -1485,7 +1513,7 @@ impl WidgetFactory {
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, dpi, &bg_map);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map);
             widget_registry.set_reverse_bindings(reverse_bindings);
 
             // 回注编程式全局快捷键的回调路由：clear() 抹掉了 callback_handlers 里的
@@ -1951,6 +1979,161 @@ impl WidgetFactory {
         }
     }
 
+    /// 判定属性名是否为「布局类」属性：这类属性被 locate 在组件构建前消费
+    /// （决定组件在父容器中的位置/尺寸/间距），须走独立的 layout_bindings 通道而非
+    /// 普通 widget 字段绑定（后者经 set_widget_attr 只改控件自身矩形、不重排父/兄弟）。
+    /// 名称做 kebab→snake、小写归一后匹配，兼容 `padding-left`/`padding_left` 两种写法。
+    fn is_layout_attr(name: &str) -> bool {
+        let n = name.to_lowercase().replace('-', "_");
+        matches!(
+            n.as_str(),
+            "width" | "height" | "x" | "y" | "weight"
+                | "min_width" | "min_height" | "max_width" | "max_height"
+                | "padding" | "padding_left" | "padding_right" | "padding_top" | "padding_bottom"
+                | "margin" | "margin_left" | "margin_right" | "margin_top" | "margin_bottom"
+                | "space" | "gap"
+        )
+    }
+
+    /// 拆分数值字符串为 (数值, 可选单位)。兼容纯数字与带 DSL 单位（px/hx/dp/pt/xh）两种写法。
+    fn split_num_unit(v: &str) -> Option<(f32, Option<String>)> {
+        for unit in ["px", "hx", "dp", "pt", "xh"] {
+            if let Some(stripped) = v.strip_suffix(unit) {
+                let num: f32 = stripped.trim().parse().ok()?;
+                return Some((num, Some(unit.to_string())));
+            }
+        }
+        let num: f32 = v.trim().parse().ok()?;
+        Some((num, None))
+    }
+
+    /// 把布局绑定解析出的字符串值转成 locate 可消费的 [`AttrValue`]。
+    /// 支持 `match_parent`/`wrap_content`/带单位数值；`weight` 归一为 [`AttrValue::Weight`]（整型
+    /// 权重），其余数值为 [`AttrValue::Number`]。无法识别时保留字符串（locate 的 `_` 分支会
+    /// 退回内容尺寸估算，行为安全）。
+    fn parse_layout_value(attr_name: &str, raw: &str) -> AttrValue {
+        let v = raw.trim();
+        if v.eq_ignore_ascii_case("match_parent") {
+            return AttrValue::MatchParent;
+        }
+        if v.eq_ignore_ascii_case("wrap_content") {
+            return AttrValue::WrapContent;
+        }
+        if let Some((num, unit)) = Self::split_num_unit(v) {
+            let n = attr_name.to_lowercase().replace('-', "_");
+            if n == "weight" {
+                return AttrValue::Weight(num as i32);
+            }
+            return AttrValue::Number(num, unit);
+        }
+        AttrValue::String(v.to_string())
+    }
+
+    /// 递归地把已解析的布局值写回组件树：按组件 id 命中，将对应属性从
+    /// `Interpolation/Template` 覆盖为具体 [`AttrValue`]，供随后的 locate 消费。
+    fn substitute_layout_attrs(components: &mut Vec<Component>, resolved: &HashMap<u64, Vec<(String, String)>>) {
+        for c in components.iter_mut() {
+            if let Some(attrs) = resolved.get(&c.id) {
+                for (name, val) in attrs {
+                    c.attributes.insert(name.clone(), Self::parse_layout_value(name, val));
+                }
+            }
+            if !c.children.is_empty() {
+                Self::substitute_layout_attrs(&mut c.children, resolved);
+            }
+        }
+    }
+
+    /// 解析绑定表达式为字符串值：裸字段名整体取值；含 `{{}}` 的模板逐标记就地替换、
+    /// 周围静态文本原样保留。与 [`apply_attr_bindings`] 的解析语义保持一致；字段缺失时返回 None。
+    fn eval_layout_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
+        if expr.contains("{{") {
+            let mut out = String::with_capacity(expr.len());
+            let b = expr.as_bytes();
+            let mut i = 0usize;
+            while i < b.len() {
+                if i + 1 < b.len() && b[i] == b'{' && b[i + 1] == b'{' {
+                    match expr[i + 2..].find("}}") {
+                        Some(rel) => {
+                            let field = expr[i + 2..i + 2 + rel].trim();
+                            out.push_str(&view.get_field(field).unwrap_or_default());
+                            i = i + 2 + rel + 2;
+                        }
+                        None => { out.push('{'); i += 1; }
+                    }
+                } else {
+                    let c = expr[i..].chars().next().unwrap();
+                    out.push(c);
+                    i += c.len_utf8();
+                }
+            }
+            Some(out)
+        } else {
+            view.get_field(expr)
+        }
+    }
+
+    /// 应用**布局属性绑定**：模型字段变化后，把 `width/height/padding/...` 等布局类 `{{}}`
+    /// 绑定解析为具体值，写回组件属性树，按当前窗口尺寸重跑 locate，再经
+    /// [`build_widgets_for_view_sync`] 整树重建——复用其与 resize 相同的「重排 + 状态保留 +
+    /// 全量重绘」管线，使 `width: {{w}}` 等随模型实时重排而不丢滚动/焦点等状态。
+    ///
+    /// 锁序：全程严格「先短锁快照、释放后再取下一把锁」——读 VIEW_REGISTRY 快照后释放，
+    /// 异步锁 view_ref 解析取值后释放，最后才调 build_widgets_for_view_sync（其内部自取
+    /// VIEW 写锁 + widget 锁 + 对同一 view_ref 的 try_lock）。我方不并发持有任一把，无死锁。
+    pub async fn apply_layout_bindings(view_id: ViewId) {
+        // 阶段1：短读锁快照所需数据后立即释放，避免与后续写锁/异步锁嵌套。
+        let (view_ref, layout_bindings, components, win_w, win_h) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(view_id) {
+                Some(vi) => (
+                    vi.view_ref.clone(),
+                    vi.layout_bindings.clone(),
+                    vi.components.clone(),
+                    vi.window_width,
+                    vi.window_height,
+                ),
+                None => return,
+            }
+        };
+        if layout_bindings.is_empty() {
+            return;
+        }
+        let view_ref = match view_ref {
+            Some(vr) => vr,
+            None => return,
+        };
+
+        // 阶段2：仅持异步 view 锁解析各布局绑定的当前值，解析完立即释放——随后
+        // build_widgets_for_view_sync 内部会 try_lock 同一 view_ref 恢复数据，须保证其未被
+        // 我方持有，否则 try_lock 失败会跳过 options/数据状态恢复。
+        let resolved: HashMap<u64, Vec<(String, String)>> = {
+            let v = view_ref.lock().await;
+            let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+            for (id, attrs) in &layout_bindings {
+                for (attr_name, expr) in attrs {
+                    if let Some(val) = Self::eval_layout_expr(&v, expr) {
+                        out.entry(*id).or_default().push((attr_name.clone(), val));
+                    }
+                }
+            }
+            out
+        };
+        if resolved.is_empty() {
+            return;
+        }
+
+        // 阶段3：克隆组件树并把解析值写回布局属性；按真实窗口尺寸重算整树布局。
+        let mut substituted = components;
+        Self::substitute_layout_attrs(&mut substituted, &resolved);
+        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&substituted, win_w, win_h);
+
+        // 阶段4：整树重建（内部获取 VIEW 写锁 + widget 锁：重排容器内部、保留交互状态、
+        // request_full_render 全量重绘）。substituted 内布局属性已是具体值，非布局字段绑定仍
+        // 为 Interpolation，会经其内部 attr_bindings 重放逻辑一并重新推送。
+        Self::build_widgets_for_view_sync(view_id, &substituted, &new_layouts);
+    }
+
     pub async fn on_view_leave(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -2038,12 +2221,13 @@ impl WidgetFactory {
                 let mut reverse_bindings = HashMap::new();
                 let mut options_bindings = Vec::new();
                 let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+                let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
                 
                 {
                     let mut reg = widget_registry.lock().unwrap();
                     let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -2064,7 +2248,7 @@ impl WidgetFactory {
                     bindings,
                     options_bindings,
                     attr_bindings
-                );
+                ).with_layout_bindings(layout_bindings);
                 
                 {
                     let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -2153,6 +2337,7 @@ impl WidgetFactory {
         let removed = |id: u64| removed_ids.contains(&id);
         view_info.callback_handlers.retain(|(wid, _), _| !removed(*wid));
         view_info.attr_bindings.retain(|wid, _| !removed(*wid));
+        view_info.layout_bindings.retain(|wid, _| !removed(*wid));
         view_info.options_bindings.retain(|entry| !removed(entry.1));
         view_info.bindings.retain(|_, wid| !removed(*wid));
         {
@@ -2185,6 +2370,7 @@ impl WidgetFactory {
                 &mut reverse,
                 &mut view_info.options_bindings,
                 &mut view_info.attr_bindings,
+                &mut view_info.layout_bindings,
                 dpi,
                 &bg_map,
             );
@@ -2269,13 +2455,14 @@ impl WidgetFactory {
         reverse_bindings: &mut HashMap<u64, String>,
         options_bindings: &mut Vec<(String, u64)>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
         bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
                 }
                 continue;
             }
@@ -2369,6 +2556,16 @@ impl WidgetFactory {
                     if attr_name == "options" || attr_name == "data" {
                         options_bindings.push((field_name.clone(), layout.id));
                         tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
+                    } else if Self::is_layout_attr(attr_name) {
+                        // 布局类属性（width/height/padding/margin/x/y/weight 等）走独立通道：
+                        // 它们被 locate 在构建前消费，不能当作普通 widget 字段绑定（后者经
+                        // set_widget_attr 仅改控件自身矩形、不重排父/兄弟），登记到 layout_bindings。
+                        let list = layout_bindings.entry(layout.id).or_default();
+                        let pair = (attr_name.clone(), field_name.clone());
+                        if !list.contains(&pair) {
+                            list.push(pair);
+                        }
+                        tracing::debug!("Registered layout binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
                     } else {
                         bindings.insert(field_name.clone(), layout.id);
                         reverse_bindings.insert(layout.id, field_name.clone());
@@ -2381,8 +2578,17 @@ impl WidgetFactory {
                 // 纯静态文本（无 {{}}）无需绑定，初值已由 get_attr_string 直接写入。
                 if let AttrValue::Template(tmpl) = attr_value {
                     if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
-                        attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                        tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
+                        if Self::is_layout_attr(attr_name) {
+                            let list = layout_bindings.entry(layout.id).or_default();
+                            let pair = (attr_name.clone(), tmpl.clone());
+                            if !list.contains(&pair) {
+                                list.push(pair);
+                            }
+                            tracing::debug!("Registered layout template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
+                        } else {
+                            attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                            tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
+                        }
                     }
                 }
             }
@@ -2398,7 +2604,7 @@ impl WidgetFactory {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, dpi, bg_map);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
             }
 
             // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，

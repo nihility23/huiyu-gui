@@ -45,6 +45,7 @@ use huiyu_gui_ui::style::font::Font;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Select {
     pub x: f32,
     pub y: f32,
@@ -52,16 +53,25 @@ pub struct Select {
     pub height: f32,
 
     pub options: Vec<SelectOption>,
+    // 选中索引直写可能越界触发 options[..] 取用 panic，绑定层不自动写此字段（两
+    // 选交互由组件内部维护），故跳过。
+    #[bind(skip)]
     pub selected_index: usize,
+    #[bind(skip)]
     pub is_expanded: bool,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击时写入）。Overlay 层以屏幕坐标
     /// 渲染/命中，故下拉列表的 y 需减去该偏移换算回屏幕坐标。顶层 Select 该值为 0。
+    #[bind(skip)]
     pub scroll_offset: f32,
+    #[bind(skip)]
     pub is_focused: bool,
+    #[bind(skip)]
     pub is_hovered: bool,
+    #[bind(skip)]
     pub hovered_index: Option<usize>,
     /// 与 overlay render_fn 共享的 hovered_index（-1 表示 None）
     hovered_index_shared: Arc<AtomicI32>,
+    #[bind(skip)]
     is_pressed: bool,
     pub background_color: Option<ColorStyle>,
     pub hover_bg_color: Option<String>,
@@ -74,14 +84,19 @@ pub struct Select {
     /// 文本颜色（可选，支持颜色字符串解析）
     pub color: Option<String>,
     /// 是否可搜索/过滤（展开时显示搜索输入框；等价于 searchable）
+    #[bind("filterable", "searchable")]
     pub is_filterable: bool,
     /// 是否多选（点击选项切换选中态、下拉保持展开，主体显示已选项拼接）
+    /// 特殊：关闭多选时需连带清空 selected_set，故不参与字段宏，由 set_attr 手动处理。
+    #[bind(skip)]
     pub is_multiple: bool,
     /// 多选模式下选中的原始索引集合（升序去重）
     pub selected_set: Vec<usize>,
     /// 待派发的 @change 值（多选切换后写入，由事件派发层取出）
+    #[bind(skip)]
     pending_change: Option<String>,
     /// 过滤文本（搜索输入框中的文字）
+    #[bind(skip)]
     pub filter_text: String,
     /// 过滤方法回调名（通过 @filter-method 设置，为 None 时使用默认过滤）
     pub filter_method: Option<String>,
@@ -89,9 +104,11 @@ pub struct Select {
     /// filtered_indices[display_index] 表示第 display_index 个显示选项在原始 options 中的索引
     pub filtered_indices: Vec<usize>,
     /// 过滤输入框中的光标位置（字符索引）
+    #[bind(skip)]
     pub filter_cursor: usize,
     /// 下拉弹出面板的滚动偏移（逻辑像素）。选项数超过可见行数上限时，
     /// 列表被钳制到固定高度，超出部分通过此偏移滚动查看（滚轮/滚动条）。
+    #[bind(skip)]
     pub dropdown_scroll: f32,
     /// 与 overlay render_fn 共享的滚动偏移（存储 偏移×100 的整数，保留亚像素）。
     /// 共享使滚动时无需重注册 overlay：render_fn 每帧读取最新值即可。
@@ -545,21 +562,21 @@ impl Widget for Select {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "placeholder" => self.placeholder = value.to_string(),
-            "color" => self.color = Some(value.to_string()),
-            "border-color" => self.border_color = Some(value.to_string()),
-            "filterable" => self.is_filterable = value == "true" || value == "1",
-            "searchable" => self.is_filterable = value == "true" || value == "1",
-            "multiple" => {
-                self.is_multiple = value == "true" || value == "1";
-                if !self.is_multiple {
-                    self.selected_set.clear();
-                }
+        // multiple 需附带副作用：关闭多选时清空 selected_set，不走字段宏。
+        if attr_name == "multiple" {
+            self.is_multiple = crate::ui::attr_parse::parse_bool(value);
+            if !self.is_multiple {
+                self.selected_set.clear();
             }
-            "filter-method" => self.filter_method = Some(value.to_string()),
-            _ => {}
+            return;
         }
+        // 其余可解析字段（placeholder/color/border-color/filterable/searchable/filter-method 等）
+        // 交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

@@ -239,23 +239,50 @@ pub trait Widget: Send {
     fn is_interactive(&self) -> bool { false }
 
     /// 根据属性名设置属性值（用于 {{}} 绑定）
-    /// 默认实现支持 width/height，各组件可覆盖以支持更多属性
+    /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 默认仅处理与几何相关的通用属性 width/height（此处必须内联，
+        // 不能调 widget_common_attr(&mut dyn Widget,..)，否则 &mut Self(?Sized)
+        // 无法转 &mut dyn Widget）。各组件 override 时可先委托 set_bound_attr，
+        // 再调用 widget_common_attr(self,..) 复用同样的 width/height 兜底。
         match attr_name {
             "width" => {
-                if let Ok(w) = value.parse::<f32>() {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
                     let (_, h) = self.get_size();
-                    self.set_size(w, h);
+                    self.set_size(v, h);
                 }
             }
             "height" => {
-                if let Ok(h) = value.parse::<f32>() {
-                    let (w, _) = self.get_size();
-                    self.set_size(w, h);
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    let (wd, _) = self.get_size();
+                    self.set_size(wd, v);
                 }
             }
             _ => { let _ = value; }
         }
+    }
+}
+
+/// 各组件 `set_attr` 的公共兜底：处理与几何相关的通用属性 `width`/`height`。
+///
+/// 派生宏 `BindableWidget` 生成的 `set_bound_attr` 覆盖组件自身字段后，未识别的
+/// 属性统一交由此函数收尾，避免每个组件 override `set_attr` 时丢失默认的
+/// width/height 支持（旧实现里一旦 override 就丢这两个分支）。
+pub fn widget_common_attr(w: &mut dyn Widget, attr_name: &str, value: &str) {
+    match attr_name {
+        "width" => {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                let (_, h) = w.get_size();
+                w.set_size(v, h);
+            }
+        }
+        "height" => {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                let (wd, _) = w.get_size();
+                w.set_size(wd, v);
+            }
+        }
+        _ => { let _ = value; }
     }
 }
 
