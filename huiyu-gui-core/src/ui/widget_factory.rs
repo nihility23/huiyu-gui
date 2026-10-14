@@ -916,6 +916,26 @@ impl WidgetFactory {
         count
     }
 
+    /// 只读探测：当前所有视图中是否存在「已创建但前台缓冲为空（尚未成功提交一帧）」的 Surface。
+    ///
+    /// 用途：宿主（如 `all_components` 的 `on_update`）用它判断**是否需要补绘**，而不是仅依赖
+    /// 点击时置位的一次性脏标记。连续快速点击切换曲面页时，会排队多条 `UpdateRegion` 消息，
+    /// 每条都重建出全新的空白曲面；而共享的脏标记会被第一条消息的渲染提前消耗，导致后续重建
+    /// 的空白曲面因脏标记已为 false 而不再补绘（波形空白、只能靠按钮重画）。本探测直接看实际缓冲
+    /// 状态，无论消息多少/排序如何都能自愈。
+    ///
+    /// 与 [`update_all_surfaces`] 不同：本方法**只读**，不 `mark_dirty`、不登记全量渲染，
+    /// 因而可安全地每次渲染调用而不会形成「读→脏→重绘→再读」的连锁重绘循环。
+    pub fn any_surface_blank() -> bool {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let reg = widget_registry.lock().unwrap();
+            if reg.any_surface_blank() || reg.any_inner_surface_blank() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 让视图中的 Video 加载并播放指定路径的视频文件（穿透主注册表与插槽 ScrollView 内部缓存）。
     /// 对每个命中的 Video 依次 `set_attr("src", path)` 载入源、`set_attr("play", "")` 开始播放。
     /// 返回实际命中并驱动的 Video 数量（片段未加载/无 Video 时为 0）。

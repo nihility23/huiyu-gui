@@ -122,6 +122,13 @@ impl Surface {
         self.state == SurfaceState::Created
     }
 
+    /// 前台缓冲是否已有**已提交**的绘制内容（即成功 lock→draw→post 过至少一帧）。
+    /// 供宿主只读探测「曲面已存在但尚未绘制」——例如连续 `update_region` 重建把
+    /// 一次性脏标记提前消耗后，仍需据实际缓冲状态补绘。纯读，不标脏、不触发重绘。
+    pub fn has_content(&self) -> bool {
+        !self.front_buffer.is_empty()
+    }
+
     /// 重新创建曲面（从 Destroyed/Uncreated 恢复到 Created），清空缓冲并标脏。
     /// 对应 Android `surfaceCreated`。
     pub fn create(&mut self) {

@@ -304,6 +304,11 @@ pub struct AllComponents {
     /// 首次渲染后置位：把 content_slot 初始内容切到「总览」片段并高亮左侧第 0 项，
     /// 使启动首屏与点击「总览」完全一致（内联默认内容仅作首帧占位，随即被片段替换）。
     pub overview_booted: bool,
+    /// 当前已展示的分类页索引（= PAGES 下标，0=总览）。用于 `apply_category` 对
+    /// 「重复点选中同一分类」去重：List 的 @click 每次点击都会触发（不同于 Tab/Radio 只在
+    /// 索引变化时发事件），快速连点会排队多条 UpdateRegion、反复整树重建 content_slot。
+    /// 据此在页码未变时直接 return，从源头消除多余重建。
+    pub current_page: usize,
 }
 
 #[huiyu_gui_macros::view_impl]
@@ -469,6 +474,7 @@ impl AllComponents {
         self.canvas_dirty = false;
         self.surface_dirty = false;
         self.overview_booted = false;
+        self.current_page = 0;
         self.canvas_win_w = 0.0;
         self.canvas_win_h = 0.0;
         self.surface_win_w = 0.0;
@@ -515,10 +521,13 @@ impl AllComponents {
             Application::get_instance().request_redraw();
         }
 
-        // 曲面：同理
+        // 曲面：同理。额外并入「实际缓冲仍为空」的只读探测 any_surface_blank()：连续快速点击
+        // 「曲面」会排队多条 UpdateRegion、每次都重建出全新空白曲面，而 surface_dirty 会被第一条消息的
+        // 渲染提前消耗（置 false），使后续重建的空白曲面因脏标记已清、窗口尺寸又未变（surface_resize=false）
+        // 而不再补绘（表现为波形空白、只有点按钮才重画）。只看实际缓冲状态即可无论消息多少都自愈。
         let surface_resize = win
             .map_or(false, |(w, h)| (w - self.surface_win_w).abs() > 0.5 || (h - self.surface_win_h).abs() > 0.5);
-        if (self.surface_dirty || surface_resize) && AcSurface::paint_all() {
+        if (self.surface_dirty || surface_resize || WidgetFactory::any_surface_blank()) && AcSurface::paint_all() {
             self.surface_dirty = false;
             if let Some((w, h)) = win {
                 self.surface_win_w = w;
@@ -547,8 +556,16 @@ impl AllComponents {
 
     /// 切换分类的共享实现：置画布/曲面脏标记 → update_region 重建 content_slot → 命令式同步左侧 List 高亮。
     fn apply_category(&mut self, index: usize) {
+        // 去重：List 的 @click 每次点击都触发（不同于 Tab/Radio 只在索引变化时发事件），
+        // 重复点当前已展示的分类时，无需再 update_region 整树重建 content_slot（快速连点
+        // 会排队多条 UpdateRegion、反复重建）。页码未变则直接返回。
+        if index == self.current_page {
+            debug!("[AllComponents] select category {} unchanged, skip rebuild", index);
+            return;
+        }
         debug!("[AllComponents] select category {} -> {}", index, PAGES.get(index).copied().unwrap_or("?"));
         if PAGES.get(index).is_some() {
+            self.current_page = index;
             if index == CANVAS_PAGE_INDEX {
                 self.canvas_dirty = true;
             }

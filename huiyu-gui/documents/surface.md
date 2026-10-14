@@ -80,6 +80,10 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 - **渲染触发总纲**：`on_update` 是唯一重绘入口；`handle_window_resize`（最大化/拖拽）整树重建后经 `on_dirty_update` 补调 `on_update`。
 - **Resize 重绘（消除白屏）**：resize 会整树重建、清空 Surface 内容，`on_update` 必须识别出"刚发生 resize"再重新 `lock→绘制→post` 一帧。同样分 **R-1 画布尺寸检测**（自适应 `match_parent`）与 **R-2 窗口尺寸检测**（固定尺寸，用 `Application::get_current_view_size()` 比对窗口逻辑尺寸）——参照 `all_components` 的 `AcSurface`（固定尺寸曲面即靠 R-2 复原）。
 - **片段就绪首绘**：经 `update_region` 换入的曲面，`on_update` 里调绘制入口、**命中才复位 dirty 标志并请求重绘**。
+  ⚠ **一次性 `dirty` 会被快速连点重建提前消耗**：侧栏 List `@click` 每次点击都发，连点同一页会排队多条 `update_region`，
+  共享的 `dirty` 被第一条渲染消耗置 false，后续重建的空白曲面因 `dirty` 已假、尺寸未变而**跳过补绘、永久空白**。修法：
+  补绘条件额外叠加**只读探测** `WidgetFactory::any_surface_blank()`（不标脏、可每渲染安全调用）自愈；更优是从源头对切页
+  回调做**页码去重**（页码未变直接 `return`）。详见 [Canvas · 片段就绪首绘范式](canvas.md#3-片段就绪首绘范式-updateregion-局部重建)。
 - **全量 vs 增量重绘**：`request_redraw`（整帧清空重建）/ `request_redraw_dirty`（只重画被标脏组件、局部提交）；无背景透明组件在增量下叠印的注意同样适用。
 
 **Surface 与 Canvas 的差异**：
@@ -119,6 +123,7 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 |------|------|------|
 | `state()` | — | 返回当前 `SurfaceState` |
 | `is_valid()` | — | 是否处于 `Created` 态（可锁定绘制） |
+| `has_content()` | — | **只读**：前台缓冲是否已有已提交内容（至少成功 post 过一帧）。用于探测「曲面存在但未绘制」，据实补绘（不标脏、不触发重绘） |
 | `create()` | `surfaceCreated` | 从 Destroyed/Uncreated 恢复到 Created，清空双缓冲并标脏，`created_count += 1` |
 | `notify_changed()` | `surfaceChanged` | Created 态下记录尺寸变更（`changed_count += 1`）并标脏；`set_size` 尺寸变化时自动调用 |
 | `destroy()` | `surfaceDestroyed` | 进入 Destroyed，释放双缓冲、退出锁定态，`destroyed_count += 1` |

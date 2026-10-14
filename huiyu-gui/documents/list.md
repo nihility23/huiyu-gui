@@ -85,6 +85,17 @@ List {
 回调中通过 `event.item_index` 取序号、`event.item_data_any` downcast 拿到被点击项的完整数据；若点击落在条目模板内某个带 handler 的子组件上，会再多派发一个 `event.value` 为 handler 名的 @click。
 :::
 
+::: warning @click 每次都发，不去重「重复选中同一项」
+List 每次命中条目都会**无条件**更新 `selected_index` 并派发一个 `@click`，即便点的就是当前已选中项也一样（与 **Tab** /
+**RadioGroup** 不同——后者仅在 `selected_index != old_index`（选中项**发生变化**）时才发 `@change`）。
+
+把 List 用作**分类 / 导航侧栏**（点击切换右侧内容）时，重复点同一分类会触发多次回调；若回调里再做 `update_region` 整树重建，
+快速连点会排队多条重建消息、反复重建同一子树（曾表现为「切到自绘曲面页时波形被重建为空白」，见 [Canvas/Surface 重绘契约](canvas.md)）。
+
+**推荐应用层去重**（不改框架语义）：视图模型记录当前页码，切换回调开头对「页码未变」直接 `return`。
+示例见 `huiyu-gui-example` 的 `ac/all_components`：`apply_category(index)` 开头 `if index == self.current_page { return; }`。
+:::
+
 ## 相关组件
 
 - [Table 表格](table.md)
