@@ -45,6 +45,7 @@ impl MaskCutout {
 }
 
 /// 遮罩控件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Mask {
     /// UI 声明的 id 名
     pub id: String,
@@ -53,10 +54,12 @@ pub struct Mask {
     pub width: f32,
     pub height: f32,
     /// 蒙层颜色（含 alpha，默认半透明黑）
+    #[bind("background-color")]
     pub color: Color,
     /// 遮罩自身圆角
     pub radius: f32,
     /// 可选镂空区（聚光灯）
+    #[bind(skip)]
     pub cutout: Option<MaskCutout>,
     /// 点击蒙层是否关闭（隐藏）自身
     pub close_on_click: bool,
@@ -193,18 +196,9 @@ impl Widget for Mask {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
-        match attr_name {
-            "id" => self.id = value.to_string(),
-            "color" | "background-color" => {
-                if let Some(c) = parse_color(value) { self.color = c; }
-            }
-            "radius" => {
-                if let Ok(r) = value.parse::<f32>() { self.radius = r; }
-            }
-            "visible" => self.visible = value == "true" || value == "1",
-            "close-on-click" => self.close_on_click = value == "true" || value == "1",
-            _ => {}
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

@@ -65,19 +65,92 @@ Table {
 }
 ```
 
-### 列合并与下拉编辑
+### 下拉编辑
 
-`merge: true` 将相邻同值单元格纵向合并（如按部门/状态分组）；`editable: true` 配合 `options` 使该列编辑时以下拉枚举选择。
+`editable: true` 配合 `options` 使该列编辑时以下拉枚举选择。
 
 ```qml
 Table {
     data: {{staff_data}}
     :clicked { background-color: #ecf5ff; }
-    Column { field: "dept"  title: "部门" width: 140 merge: true }
     Column { field: "name"  title: "姓名" width: 120 editable: true }
     Column { field: "state" title: "状态" width: 100 editable: true options: "在职,离职,休假" }
 }
 ```
+
+### 单元格合并（span-method）
+
+需要合并单元格（跨行 `rowspan` / 跨列 `colspan`）时，用 `span-method` 指定一个**已注册的同步纯函数名**，其语义与 Element UI 的 `:span-method` 一致：逐格返回 `[rowspan, colspan]`，返回 `[0, 0]` 表示该格被上方/左侧的锚点覆盖。
+
+`.ui` 中引用注册名：
+
+```qml
+Table {
+    data: {{table_data}}
+    span-method: "arraySpanMethod"
+    Column { field: "name" title: "姓名" width: 150 }
+    Column { field: "age"  title: "年龄" width: 90 }
+}
+```
+
+Rust 侧定义并注册该函数（参数经 `SpanArgs` 间接携带 `{ row, column, rowIndex, columnIndex }`，另附 `rows` 全量行与 `value_of(row, field)` 取值闭包以便按相邻值分组）：
+
+```rust
+use huiyu_gui_core::component::widget::table::{register_table_span_method, SpanArgs};
+
+/// 横向合并（colspan）：偶数行把「姓名」列并入「年龄」列，被覆盖列返回 (0,0)
+fn array_span_method(args: &SpanArgs) -> (usize, usize) {
+    if args.row_index % 2 == 0 {
+        if args.col_index == 0 { return (1, 2); }   // rowspan=1, colspan=2
+        else if args.col_index == 1 { return (0, 0); }
+    }
+    (1, 1)
+}
+
+/// 纵向合并（rowspan）：把「城市」列中相邻同值的单元格合并为一格（同 Element UI objectSpanMethod）
+fn city_span_method(args: &SpanArgs) -> (usize, usize) {
+    if args.col_index != 2 { return (1, 1); }
+    let cur = (args.value_of)(args.row_index, "city");
+    // 与上一行同值 → 被上方锚点覆盖
+    if args.row_index > 0 && (args.value_of)(args.row_index - 1, "city") == cur {
+        return (0, 0);
+    }
+    // 向下统计连续同值行数作为 rowspan
+    let mut span = 1;
+    let mut i = args.row_index + 1;
+    while i < args.rows.len() && (args.value_of)(i, "city") == cur { span += 1; i += 1; }
+    (span, 1)
+}
+
+// 在视图 on_create（或应用 configure）里注册一次：
+register_table_span_method("arraySpanMethod", array_span_method);
+```
+
+::: tip
+- 只需在**锚点格**返回跨度；被覆盖格返回 `(0, 0)`（即便省略，实现也会依据锚点跨度自动判定覆盖）。
+- 合并仅作用于默认列渲染模式（不使用 `TableRowLayout` 行模板时）。
+- `value_of` 读取的是单元格当前显示值（含表内编辑覆盖），故双击把某格改成与邻格同值后会即时合并。
+- 合并后的跨行/跨列单元格**同样支持双击内联编辑**：编辑框铺满整个合并区；点击被覆盖区域会归并到其锚点格再编辑。
+:::
+
+### 选择列（复选框）
+
+设置 `selectable: true` 后，表格最左侧固定出现一列**复选框**（gutter，不随横向滚动）：每行一个可勾选框，表头为**全选框**（部分勾选时显示 indeterminate 短横线）。可用 `checkbox-width` 调整该列宽度。
+
+```qml
+Table {
+    data: {{table_data}}
+    selectable: true
+    checkbox-width: 44px
+    Column { field: "name" title: "姓名" width: 150 }
+    Column { field: "age"  title: "年龄" width: 90 }
+}
+```
+
+- 点击行复选框切换该行勾选；点击表头复选框在全选 / 清空间切换。
+- 复选框交互为纯视图内建行为，不派发 `@click`（不与行选中 / 排序 / 编辑冲突）。
+- 读取勾选结果用运行时方法 `get_checked_keys()`（返回 `Vec<String>`，元素为被勾选行的 `#[key]`）或 `checked_row_indices()`（返回行下标）。
+- 与 `span-method`、`editable` 可共存：选择列 gutter 会一并计入列宽自适应与横向滚动范围。
 
 ## Table Attributes
 
@@ -86,13 +159,16 @@ Table {
 | data | 行数据（绑定 `Vec<T>`，T 需 `#[derive(FieldAccessor)]`） | — | — | — |
 | row-height | 数据行行高 | number (px) | — | — |
 | header-height | 表头行高 | number (px) | — | — |
+| span-method | 单元格合并计算函数的注册名（见下「单元格合并」），为字符串 | string | 已注册名字 | — |
 | background-color | 背景色 | string | 颜色值 | — |
-| border-width | 边框宽度 | number (px) | — | — |
+| border-width | 边框宽度；未设置 `border-width`/`border-color` 时，表格默认不绘制外框线、表头底线及列分隔线（获得焦点时仍会显示焦点描边） | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
 | hover-bg-color | 行悬停背景色 | string | 颜色值 | 主题色 |
 | :clicked 块 | 选中（锁定）行背景（`background-color`） | — | 颜色值 | 主题色 |
 | editable | 是否让所有列变为可编辑 | boolean | true / false | false |
+| selectable | 是否显示最左侧复选框选择列（行勾选 + 表头全选） | boolean | true / false | false |
+| checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |
 
 ## Column Attributes（子节点）
 
@@ -102,7 +178,6 @@ Table {
 | title | 列标题（缺失时回退 header） | string | — | — |
 | width | 列宽 | number (px) | — | 100 |
 | editable | 单元格是否可编辑 | boolean | true / false | false |
-| merge | 列级纵向合并：相邻同值单元格合并显示 | boolean | true / false | false |
 | options | 列级下拉枚举选项（编辑时以下拉形式选择），逗号分隔字符串 | string | `"在职,离职,休假"` | — |
 
 ## Table Events
@@ -123,11 +198,14 @@ Table {
 | 方法 | 说明 |
 |------|------|
 | `set_data(Vec<T>)` / `set_data_any(..)` / `clear_data()` | 运行时替换 / 清空行数据 |
-| `add_column(field, title, width)` / `add_column_full(..)` | 动态追加列（含 editable/merge/options） |
+| `add_column(field, title, width)` / `add_column_full(..)` | 动态追加列（含 editable/options） |
 | `set_editable(bool)` | 运行期切换整表可编辑 |
 | `set_row_height` / `set_header_height` | 调行高 / 表头高 |
 | `get_row_count()` / `get_col_count()` / `get_columns()` | 读取行列信息 |
 | `get_selected_key()` / `get_selected_display_value()` | 读取当前选中行 |
+| `get_checked_keys()` / `checked_row_indices()` | 读取已勾选行的 `#[key]` 列表 / 行下标列表（需 `selectable`） |
+| `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
+| `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |
 
 ## 相关组件
 

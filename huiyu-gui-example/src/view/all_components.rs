@@ -21,6 +21,7 @@ use huiyu_gui_common::{value, Value};
 use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::component::widget::surface::Surface;
+use huiyu_gui_core::component::widget::table::{register_table_span_method, SpanArgs};
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
 use huiyu_gui_core::ui::widget_factory::WidgetFactory;
@@ -145,6 +146,48 @@ impl AcTableData {
     }
 }
 
+/// 「表格」页自定义列样式演示数据：字段名对应 Column 单元格模板中的 `{{字段}}` 插值。
+/// `icon` 为日期列图标资源路径；`date`/`name`/`status` 为各列文本。操作列按钮无数据绑定。
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+pub struct AcStyledData {
+    pub icon: String,
+    pub date: String,
+    pub name: String,
+    pub status: String,
+}
+impl AcStyledData {
+    pub fn new(icon: &str, date: &str, name: &str, status: &str) -> AcStyledData {
+        AcStyledData { icon: icon.to_string(), date: date.to_string(), name: name.to_string(), status: status.to_string() }
+    }
+}
+
+/// 表格单元格合并（span-method）演示：把「姓名」「城市」列中**相邻同值**的单元格纵向合并（rowspan）。
+///
+/// 语义与 Element UI 的 `objectSpanMethod` 一致：某格若与上一行同列同值 → 返回 `(0, 0)` 被上方锚点覆盖；
+/// 否则向下统计连续同值行数作为 `rowspan`。取值经 `args.value_of` 读取，已计入表内编辑覆盖，
+/// 故双击把某格改成与邻格同值后也会即时合并。其余列保持 1×1。
+/// 参数经 `SpanArgs` 间接携带 `{ row, column, rowIndex, columnIndex }`（另附 `rows` / `value_of` 便于分组）。
+fn array_span_method(args: &SpanArgs) -> (usize, usize) {
+    let field = match args.col_index {
+        0 => "name",
+        2 => "city",
+        _ => return (1, 1),
+    };
+    let cur = (args.value_of)(args.row_index, field);
+    // 与上一行同值 → 被上方锚点覆盖
+    if args.row_index > 0 && (args.value_of)(args.row_index - 1, field) == cur {
+        return (0, 0);
+    }
+    // 向下统计连续同值行数作为 rowspan
+    let mut span = 1usize;
+    let mut i = args.row_index + 1;
+    while i < args.rows.len() && (args.value_of)(i, field) == cur {
+        span += 1;
+        i += 1;
+    }
+    (span, 1)
+}
+
 /// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 38 页）
 const PAGES: [&str; 40] = [
     "ac/overview",
@@ -212,6 +255,8 @@ pub struct AllComponents {
     pub tree_data: AcTreeData,
     /// Table 演示数据
     pub table_data: Vec<AcTableData>,
+    /// Table 自定义列样式演示数据
+    pub styled_data: Vec<AcStyledData>,
     /// Cascader 级联演示数据（children 递归）
     pub cascade_data: Vec<AcCascadeData>,
     /// Badge 徽标计数（`{{badge_count}}` 绑定）
@@ -266,6 +311,9 @@ impl AllComponents {
     /// 视图创建：初始化分类项与各组件演示数据
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
+
+        // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
+        register_table_span_method("arraySpanMethod", array_span_method);
 
         // 分类项顺序 == PAGES 顺序（共 40 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
@@ -401,7 +449,7 @@ impl AllComponents {
                 ]),
         ];
 
-        // Table 演示数据（行0-1 同城、行3-4 同城/同状态，用于演示合并列效果）
+        // Table 演示数据
         self.table_data.push(AcTableData::new("张三", 28, "北京", "在职"));
         self.table_data.push(AcTableData::new("李四", 35, "北京", "在职"));
         self.table_data.push(AcTableData::new("王五", 22, "上海", "离职"));
@@ -410,6 +458,12 @@ impl AllComponents {
         self.table_data.push(AcTableData::new("周八", 26, "深圳", "休假"));
         self.table_data.push(AcTableData::new("吴九", 33, "南京", "离职"));
         self.table_data.push(AcTableData::new("郑十", 29, "武汉", "在职"));
+
+        // 自定义列样式演示：日期列(图标+文本)、姓名/状态列(标签)、操作列(编辑/删除按钮)
+        self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-01", "王小虎", "在职"));
+        self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-02", "李大龙", "离职"));
+        self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-03", "张三明", "休假"));
+        self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-04", "赵子龙", "在职"));
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
@@ -509,12 +563,15 @@ impl AllComponents {
         }
     }
 
-    /// 首次渲染：content_slot 已由内联默认内容建树，此时把它切到「总览」片段并高亮左侧第 0 项，
-    /// 使启动首屏与点击「总览」完全一致（仅执行一次）。
+    /// 首次渲染：content_slot 的首帧默认内容已由 `Include` 内联「总览」片段（编译期展开烤入），
+    /// 首屏即完整呈现，**无需**再 `update_region` 换入总览（旧写法此处调 apply_category(0) 会异步整槽
+    /// 重建、先空白后跳出，正是要消除的闪烁）。此处仅需把左侧分类列表高亮同步到第 0 项，与内联内容一致。
     async fn on_render(&mut self) {
         if !self.overview_booted {
             self.overview_booted = true;
-            self.apply_category(0);
+            huiyu_gui_core::ui::widget_factory::WidgetFactory::with_list_by_id("ac_category_list", |list| {
+                list.set_selected_index(0);
+            });
         }
     }
 
@@ -734,6 +791,29 @@ impl AllComponents {
         let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
         debug!("[AllComponents] Tree search keyword={:?}", kw);
         WidgetFactory::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
+    }
+
+    // ===== Table 自定义列：操作列按钮 @click 回调 =====
+    /// 「编辑」按钮：列单元格模板内 Button 的 `@click: "on_edit_row"`。框架命中该子件后经
+    /// Click 事件 value 兜底路由到此回调，携带被点击行索引与该行数据（ItemValue<AcStyledData>）。
+    #[callback]
+    async fn on_edit_row(&mut self, index: usize, _item_value: value::ItemValue<AcStyledData>) {
+        let name = self.styled_data.get(index).map(|d| d.name.clone()).unwrap_or_default();
+        debug!("[AllComponents] Table 操作列[编辑] clicked row={} name={}", index, name);
+        Application::notification("编辑", &format!("编辑第 {} 行：{}", index + 1, name),
+            huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+    }
+
+    /// 「删除」按钮：移除该行数据并请求重绘（演示列模板按钮可读写行数据）。
+    #[callback]
+    async fn on_delete_row(&mut self, index: usize, _item_value: value::ItemValue<AcStyledData>) {
+        let name = self.styled_data.get(index).map(|d| d.name.clone()).unwrap_or_default();
+        if index < self.styled_data.len() {
+            self.styled_data.remove(index);
+        }
+        debug!("[AllComponents] Table 操作列[删除] clicked row={} name={}", index, name);
+        Application::notification("删除", &format!("已删除：{}", name),
+            huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
     }
 
     // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
@@ -1484,6 +1564,10 @@ mod tests {
         let ui = shell.get_ui_content();
         assert!(ui.contains("content_slot"), "all_components missing content_slot");
         assert!(!ui.contains("StackedWidget"), "all_components shell should not use StackedWidget");
+        // content_slot 首帧默认内容已由 Include 内联「总览」片段：总览专有文本与回调应出现在 shell 烤入内容中，
+        // 从而首屏直接完整呈现（旧稀疏占位写法此处只会「欢迎来到」、无分组按钮）。
+        assert!(ui.contains("on_overview_jump"), "overview not inlined into shell slot");
+        assert!(ui.contains("基础组件"), "overview groups not inlined into shell slot");
         for name in ["ac/button", "ac/canvas", "ac/dialog"] {
             let v = WidgetFactory::create_view(name).unwrap();
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);

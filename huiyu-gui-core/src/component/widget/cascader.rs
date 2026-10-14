@@ -68,6 +68,7 @@ pub enum CascaderClickAction {
 }
 
 /// 级联选择器组件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Cascader {
     pub x: f32,
     pub y: f32,
@@ -80,13 +81,17 @@ pub struct Cascader {
     /// 已确认的选中路径（各层索引，空表示未选择）
     pub confirmed: Vec<usize>,
     /// DSL value 属性指定的初始路径（数据尚未绑定时挂起，set_nodes 后应用）
+    #[bind(skip)]
     pending_path: Option<String>,
     /// 是否展开级联面板
+    #[bind(skip)]
     pub is_expanded: bool,
     /// 输入框 hover 状态
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击/移动时写入）。Overlay 以屏幕坐标
     /// 渲染/命中，面板 y 需减去该偏移；顶层 Cascader 该值为 0。
+    #[bind(skip)]
     pub scroll_offset: f32,
     /// 面板展开期间的当前选择路径（各列高亮索引，None = 该列未选）
     cur_selected: Vec<Option<usize>>,
@@ -620,17 +625,19 @@ impl Widget for Cascader {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "placeholder" => self.placeholder = value.to_string(),
-            "value" => {
-                if self.nodes.is_empty() {
-                    // 数据绑定尚未到达：挂起，set_nodes 后应用
-                    self.pending_path = Some(value.to_string());
-                } else {
-                    self.set_value_path(value);
-                }
+        // value 需按路径解析、且与数据到达顺序相关（可能挂起），手动处理
+        if attr_name == "value" {
+            if self.nodes.is_empty() {
+                // 数据绑定尚未到达：挂起，set_nodes 后应用
+                self.pending_path = Some(value.to_string());
+            } else {
+                self.set_value_path(value);
             }
-            _ => {}
+            return;
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

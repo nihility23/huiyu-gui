@@ -13,24 +13,29 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::Widget;
 
 /// 二维码控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct QrCode {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// 待编码内容
+    /// 待编码内容（走方法型 setter `set_data`，需重新编码，不参与字段宏）
+    #[bind(skip)]
     pub data: String,
     /// 前景（深色模块）颜色
+    #[bind("foreground-color")]
     pub color: Color,
     /// 背景颜色
     pub background_color: Color,
     /// 纠错等级：L / M / Q / H
     pub ec_level: qrcode::EcLevel,
     /// 静区宽度（模块数），标准要求 >= 4
+    #[bind("margin")]
     pub quiet_zone: u32,
     /// 缓存的模块矩阵（true=深色），data 或等级变化时重算
     matrix: Vec<Vec<bool>>,
     /// 矩阵边长（不含静区）
+    #[bind(skip)]
     size: usize,
 }
 
@@ -161,18 +166,11 @@ impl Widget for QrCode {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
+        // data/value/text 与 level/ec-level 走方法型 setter（需重新编码），不走字段宏。
         match attr_name {
-            "data" | "value" | "text" => self.set_data(value),
-            "color" | "foreground-color" => {
-                if let Some(c) = parse_color(value) {
-                    self.color = c;
-                }
-            }
-            "background-color" => {
-                if let Some(c) = parse_color(value) {
-                    self.background_color = c;
-                }
+            "data" | "value" | "text" => {
+                self.set_data(value);
+                return;
             }
             "level" | "ec-level" => {
                 let lvl = match value.to_uppercase().as_str() {
@@ -182,14 +180,16 @@ impl Widget for QrCode {
                     _ => qrcode::EcLevel::M,
                 };
                 self.set_ec_level(lvl);
-            }
-            "quiet-zone" | "quiet_zone" | "margin" => {
-                if let Ok(v) = value.trim().parse::<u32>() {
-                    self.quiet_zone = v;
-                }
+                return;
             }
             _ => {}
         }
+        // 其余可解析字段（color/foreground-color/background-color/quiet-zone/margin）交由派生宏。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

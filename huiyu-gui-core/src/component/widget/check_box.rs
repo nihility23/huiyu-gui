@@ -79,16 +79,22 @@ impl CheckBoxSize {
     }
 }
 
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct CheckBox {
+    #[bind(skip)]
     pub id: i64,
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    #[bind("text")]
     pub label: String,
     pub checked: bool,
+    #[bind(skip)]
     pub is_focused: bool,
+    #[bind(skip)]
     pub is_hovered: bool,
+    #[bind(skip)]
     pub is_pressed: bool,
     pub font_size: f32,
     pub font_family: String,
@@ -100,6 +106,8 @@ pub struct CheckBox {
     /// 文本颜色（可选，支持颜色字符串解析）
     pub color: Option<String>,
     /// 是否禁用（禁用时不可交互、外观变暗）
+    /// 特殊：切为禁用时需连带清除 focus/hover/pressed 态，故不参与字段宏，由 set_attr 手动处理。
+    #[bind(skip)]
     pub is_disabled: bool,
 }
 
@@ -387,27 +395,23 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "text" => self.label = value.to_string(),
-            "color" => self.color = Some(value.to_string()),
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
+        // disabled 需附带副作用：切为禁用时清除 focus/hover/pressed，不走字段宏。
+        if attr_name == "disabled" {
+            let was_disabled = self.is_disabled;
+            self.is_disabled = crate::ui::attr_parse::parse_bool(value);
+            if self.is_disabled && !was_disabled {
+                self.is_focused = false;
+                self.is_hovered = false;
+                self.is_pressed = false;
             }
-            "checked" => self.checked = value == "true" || value == "1",
-            "disabled" => {
-                let was_disabled = self.is_disabled;
-                self.is_disabled = value == "true" || value == "1";
-                // 切换为 disabled 时主动清除 focus/hover/pressed 状态
-                if self.is_disabled && !was_disabled {
-                    self.is_focused = false;
-                    self.is_hovered = false;
-                    self.is_pressed = false;
-                }
-            }
-            _ => {}
+            return;
         }
+        // 其余可解析字段（text/color/font-size/checked 等）交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

@@ -12,9 +12,58 @@ VLayout {
         border-width: 1
         editable: true
         border-color: #e4e7ed
+        selectable: true
+        span-method: "arraySpanMethod"
         Column { field: "name" title: "姓名" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }
-        Column { field: "city" title: "城市（合并）" width: 120 merge: true }
-        Column { field: "status" title: "状态（下拉）" width: 120 options: "在职,离职,休假" }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
+    }
+
+    Label { text: "分隔线样式（竖向列分隔线 + 自定义横线颜色）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 默认仅有横向行分隔线（row-line 默认 true，column-line 默认 false）。
+    // column-line: true 开启竖向列分隔线；两者的颜色与宽度均可各自配置（row-line-color / row-line-width / column-line-color / column-line-width）。
+    Table {
+        width: match_parent
+        height: 220px
+        data: {{table_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        column-line-color: #dcdfe6
+        column-line-width: 1
+        row-line: true
+        row-line-color: #b3d4ff
+        row-line-width: 1
+        Column { field: "name" title: "姓名" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
+    }
+
+    Label { text: "自定义列样式（图标+文本 / 标签 / 操作按钮）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 列内自定义单元格：Column 子节点即该列每格的渲染模板（Image 图标 / Label 标签 / Button 按钮）。
+    // 子件 text/src 支持 "{{字段}}" 插值读取行数据；Button 的 @click 直接路由到视图同名回调（携行索引与行数据）。
+    Table {
+        width: match_parent
+        height: 240px
+        data: {{styled_data}}
+        row-height: 48px
+        border-width: 1
+        border-color: #e4e7ed
+        Column { field: "date" title: "日期" width: 200
+            Image { src: "{{icon}}" width: 20px height: 20px }
+            Label { text: "{{date}}" width: match_parent font-size: 14px color: #303133 v-align: center }
+        }
+        Column { field: "name" title: "姓名" width: 160
+            Label { text: "{{name}}" width: 120 font-size: 14px color: #409eff background-color: #ecf5ff border-radius: 4px padding: 10px }
+        }
+        Column { field: "status" title: "状态" width: 140
+            Label { text: "{{status}}" width: 90 font-size: 14px color: #67c23a background-color: #f0f9eb border-radius: 4px padding: 10px }
+        }
+        Column { field: "op" title: "操作" width: 200
+            Button { text: "编辑" width: 68px height: 28px font-size: 13px color: #409eff background-color: #ffffff border-color: #409eff border-width: 1 radius: 4px @click: "on_edit_row" }
+            Button { text: "删除" width: 68px height: 28px font-size: 13px color: #ffffff background-color: #f56c6c radius: 4px @click: "on_delete_row" }
+        }
     }
 }

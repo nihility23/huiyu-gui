@@ -14,6 +14,7 @@ use crate::component::widget::audio_host::{AudioDecoder, AudioHost, AudioPlayer}
 use crate::component::widget::widget_trait::Widget;
 
 /// 音频组件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Audio {
     pub x: f32,
     pub y: f32,
@@ -21,29 +22,40 @@ pub struct Audio {
     pub height: f32,
 
     /// 播放句柄（来自全局音频宿主）
+    #[bind(skip)]
     player: Option<Arc<AudioPlayer>>,
     /// 源路径
+    #[bind(skip)]
     src: Option<String>,
     /// 已加载的音频字节（用于播放/循环时重新解码）
+    #[bind(skip)]
     data: Option<Arc<Vec<u8>>>,
     /// 总时长（秒，未知为 0）
+    #[bind(skip)]
     duration_secs: f64,
     /// 音量 0.0~1.0
+    #[bind(skip)]
     volume: f32,
     /// 是否循环
+    #[bind("loop")]
     loop_play: bool,
     /// 是否自动播放
     autoplay: bool,
     /// 是否已装载到 player(用于区分首次播放与恢复)
+    #[bind(skip)]
     started: bool,
     /// 当前逻辑播放态
+    #[bind(skip)]
     playing: bool,
     /// 上一次是否已报告结束（边沿触发 @ended）
+    #[bind(skip)]
     last_ended: bool,
 
     /// 是否注册 @time 回调
+    #[bind(skip)]
     pub has_time_cb: bool,
     /// 是否注册 @ended 回调
+    #[bind(skip)]
     pub has_ended_cb: bool,
 }
 
@@ -238,20 +250,12 @@ impl Widget for Audio {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 命令/带副作用的属性需手动处理（不可仅写入字段）
         match attr_name {
-            "width" => {
-                if let Ok(w) = value.parse::<f32>() {
-                    self.width = w;
-                }
+            "src" => {
+                self.load_src(value);
+                return;
             }
-            "height" => {
-                if let Ok(h) = value.parse::<f32>() {
-                    self.height = h;
-                }
-            }
-            "src" => self.load_src(value),
-            "autoplay" => self.autoplay = parse_bool(value),
-            "loop" => self.loop_play = parse_bool(value),
             "volume" => {
                 if let Ok(v) = value.parse::<f32>() {
                     self.volume = v.clamp(0.0, 1.0);
@@ -259,23 +263,33 @@ impl Widget for Audio {
                         p.set_volume(self.volume);
                     }
                 }
+                return;
             }
-            "play" => self.play(),
-            "pause" => self.pause(),
-            "stop" => self.stop(),
+            "play" => {
+                self.play();
+                return;
+            }
+            "pause" => {
+                self.pause();
+                return;
+            }
+            "stop" => {
+                self.stop();
+                return;
+            }
             "seek" => {
                 if let Ok(s) = value.parse::<f64>() {
                     self.seek(s);
                 }
+                return;
             }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
-}
-
-/// 解析布尔
-fn parse_bool(v: &str) -> bool {
-    matches!(v.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on" | "")
 }
 
 /// 读取音频文件字节：原路径 → 可执行文件目录。

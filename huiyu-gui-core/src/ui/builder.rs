@@ -120,12 +120,26 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         }
     } else {
-        match value {
+        // 内置英文色名关键字全集（ReadMe 记录的那一套）。本函数是全仓库唯一的颜色解析实现：
+        // widget_trait 通过 `pub(crate) use` 再导出本函数供各 widget 复用，widget_factory 与
+        // gradient_util::parse_color_style / resolve_paint 均直接调用本函数，故色名与大小写行为全局一致。
+        match value.to_lowercase().as_str() {
             "red" => Some(Color::rgb(255, 0, 0)),
             "green" => Some(Color::rgb(0, 255, 0)),
             "blue" => Some(Color::rgb(0, 0, 255)),
             "white" => Some(Color::rgb(255, 255, 255)),
             "black" => Some(Color::rgb(0, 0, 0)),
+            "yellow" => Some(Color::rgb(255, 255, 0)),
+            "cyan" => Some(Color::rgb(0, 255, 255)),
+            "magenta" => Some(Color::rgb(255, 0, 255)),
+            "orange" => Some(Color::rgb(255, 165, 0)),
+            "purple" => Some(Color::rgb(128, 0, 128)),
+            "pink" => Some(Color::rgb(255, 192, 203)),
+            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
+            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
+            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
+            "brown" => Some(Color::rgb(165, 42, 42)),
+            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
             _ => None,
         }
     }

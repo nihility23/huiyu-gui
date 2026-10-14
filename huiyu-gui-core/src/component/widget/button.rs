@@ -23,6 +23,7 @@ use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, p
 
 /// 按钮控件结构体
 /// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Button {
     /// 按钮的x坐标位置
     pub x: f32,
@@ -33,16 +34,21 @@ pub struct Button {
     /// 按钮的高度
     pub height: f32,
     /// 按钮上显示的文本标签（为空时进入"仅图标"模式）
+    #[bind("text")]
     pub label: String,
     /// 文本字体大小
     pub font_size: f32,
     /// 鼠标是否悬停在按钮上
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 按钮是否处于按下状态
+    #[bind(skip)]
     pub is_pressed: bool,
     /// 按钮是否处于点击锁定（选中）状态：点击后保持高亮，再次点击取消
+    #[bind(skip)]
     pub is_clicked: bool,
     /// 按钮是否被禁用（禁用时不可交互）
+    #[bind(skip)]
     pub is_disabled: bool,
     /// 边框宽度（可选）
     pub border_width: Option<f32>,
@@ -69,10 +75,14 @@ pub struct Button {
     /// 按下态（:pressed）的文本颜色（可选）
     pub pressed_text_color: Option<String>,
     /// 文本颜色（可选，支持颜色字符串解析）
+    #[bind("color")]
     pub text_color: Option<String>,
     /// 背景颜色（可选，纯色或 `linear-gradient(...)` 渐变字符串）
+    #[bind("background-color")]
     pub bg_color: Option<String>,
     /// 图标资源路径（可选，支持"仅有图标、无文本"的按钮）
+    /// 走方法型 setter `set_icon`（需解码位图），不参与字段宏绑定。
+    #[bind(skip)]
     pub icon: Option<String>,
     /// 图标绘制宽度（逻辑像素，目标尺寸，与源图缩放无关）
     pub icon_width: f32,
@@ -81,8 +91,10 @@ pub struct Button {
     /// 已解码的图标 RGBA 位图（构建期加载缓存，避免逐帧解码）
     icon_data: Option<Arc<Vec<u8>>>,
     /// 图标源图宽（像素）
+    #[bind(skip)]
     icon_img_w: u32,
     /// 图标源图高（像素）
+    #[bind(skip)]
     icon_img_h: u32,
     /// 点击事件回调函数（私有）
     click_callback: Option<ClickCallback>,
@@ -350,29 +362,17 @@ impl Widget for Button {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "text" => self.label = value.to_string(),
-            "color" => self.text_color = Some(value.to_string()),
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
-            }
-            "background-color" => self.bg_color = Some(value.to_string()),
-            "border-color" => self.border_color = Some(value.to_string()),
-            "icon" => self.set_icon(value),
-            "icon-width" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.icon_width = v;
-                }
-            }
-            "icon-height" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.icon_height = v;
-                }
-            }
-            _ => {}
+        // icon 是方法型 setter（需解码位图），先于字段宏处理。
+        if attr_name == "icon" {
+            self.set_icon(value);
+            return;
         }
+        // 其余可解析字段交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

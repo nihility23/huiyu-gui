@@ -28,6 +28,7 @@ use std::cell::RefCell;
 
 /// 画布结构体
 /// 存储绘制命令列表，render 时通过 Render trait 输出
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Canvas {
     /// UI 中声明的 id 名（多画布场景按此分发各自的绘制逻辑）
     pub id: String,
@@ -42,7 +43,9 @@ pub struct Canvas {
     /// 存储的绘制命令
     shapes: Vec<Shape>,
     /// 绘制内容烘焙时的画布原点（滚动时据此平移 shapes，使其跟随画布移动）
+    #[bind(skip)]
     painted_x: f32,
+    #[bind(skip)]
     painted_y: f32,
     /// 当前用户变换矩阵：后续所有 draw_* 烘焙到各自 Shape 的 DrawAttr.transform，
     /// 渲染时与 DPI 缩放复合后作用于填充与描边（HTML5 Canvas 语义）。
@@ -50,6 +53,7 @@ pub struct Canvas {
     /// save()/restore() 用的变换状态栈
     transform_stack: Vec<Affine>,
     /// 是否需要重绘
+    #[bind(skip)]
     pub dirty: bool,
     /// 本帧脏子矩形集合（绝对逻辑像素，与 shape 烘焙坐标同一空间）。非空时 [`Canvas::render`]
     /// 把绘制裁剪收窄到其并集与画布矩形的交集，仅重绘变化子区、其余像素沿用上一帧（配合
@@ -61,14 +65,17 @@ pub struct Canvas {
     /// 至多每 `event_throttle_ms` 毫秒一次（前缘触发，首个事件立即派发），显著降低回调重入与重绘开销。
     /// `@mousedown`/`@mouseup` 为离散事件不受影响；拖拽结束时 `@mouseup` 仍携带最终坐标，故节流只丢弃
     /// 中间采样点、不丢手势终值。可经 DSL 属性 `event-throttle: "33"`（≈30fps）配置。
+    #[bind("event-throttle")]
     pub event_throttle_ms: u64,
     /// **静态层位图缓存**（opt-in，默认关闭 → 零回归）：声明 `shapes[0..static_layer_count]`
     /// 为「静态层」——一次性离屏光栅化为位图并缓存，后续每帧只把该位图贴回、仅重新光栅化
     /// 叠加层 `shapes[static_layer_count..]`。用于巨型矢量画布（如 ECG 12 导联折线，单条 Polyline
     /// 横跨全宽、bbox 逐图元剔除失效）：点击触发的全量重绘与拖拽触发的局部重绘都无需再逐帧
     /// 重建/光栅化数万顶点。0 表示关闭（走原逐 shape 重绘路径）。
+    #[bind(skip)]
     static_layer_count: usize,
     /// 已缓存的静态层位图 + 其校验键。`render` 为 `&self`，故用 `RefCell` 内部可变。
+    #[bind(skip)]
     static_cache: RefCell<Option<CachedStaticLayer>>,
 }
 
@@ -780,12 +787,9 @@ impl Widget for Canvas {
     fn is_interactive(&self) -> bool { true }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "id" => self.id = value.to_string(),
-            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
-            "border-color" => self.border_color = crate::ui::gradient_util::parse_color_style(value),
-            "event-throttle" => self.event_throttle_ms = value.trim().parse::<u64>().unwrap_or(0),
-            _ => {}
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

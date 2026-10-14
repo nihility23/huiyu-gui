@@ -12,6 +12,7 @@ pub mod view;
 pub mod hot_reload;
 pub mod parse_cache;
 pub mod gradient_util;
+pub mod attr_parse;
 
 pub use builder::UiBuilder;
 pub use widget_factory::WidgetFactory;

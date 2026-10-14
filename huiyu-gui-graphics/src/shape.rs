@@ -30,21 +30,36 @@ pub enum Shape{
 }
 
 impl Shape {
-    /// 设置裁剪区域，返回新的 Shape（用于缓冲式渲染时烘焙 clip）
+    /// 设置裁剪区域，返回新的 Shape（用于缓冲式渲染时烘焙 clip）。
+    /// 若 shape 自身已携带 clip_mask（如 TextArea 设置的内容盒裁剪），则取两者交集，
+    /// 确保组件内部裁剪不会被父容器 clip 覆盖而失效。
     pub fn with_clip(self, clip: Rect) -> Self {
+        /// 计算两个 Rect 的交集；若任一为 None 则返回另一个。
+        fn intersect(existing: &Option<Rect>, new_clip: &Rect) -> Rect {
+            match existing {
+                Some(e) => {
+                    let x1 = e.get_x().max(new_clip.get_x());
+                    let y1 = e.get_y().max(new_clip.get_y());
+                    let x2 = (e.get_x() + e.get_width()).min(new_clip.get_x() + new_clip.get_width());
+                    let y2 = (e.get_y() + e.get_height()).min(new_clip.get_y() + new_clip.get_height());
+                    Rect::new(x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
+                }
+                None => new_clip.clone(),
+            }
+        }
         match self {
-            Shape::Arc(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Arc(attr) }
-            Shape::Ellipse(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Ellipse(attr) }
-            Shape::EllipseA(mut attr) => { attr.1.clip_mask = Some(clip); Shape::EllipseA(attr) }
-            Shape::Line(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Line(attr) }
-            Shape::Rectangle(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Rectangle(attr) }
-            Shape::Triangle(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Triangle(attr) }
-            Shape::Circle(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Circle(attr) }
-            Shape::Polygon(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Polygon(attr) }
-            Shape::Polyline(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Polyline(attr) }
-            Shape::Sector(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Sector(attr) }
-            Shape::Text(mut attr) => { attr.1.clip_mask = Some(clip); Shape::Text(attr) }
-            Shape::Image(mut img) => { img.clip = Some(clip); Shape::Image(img) }
+            Shape::Arc(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Arc(attr) }
+            Shape::Ellipse(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Ellipse(attr) }
+            Shape::EllipseA(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::EllipseA(attr) }
+            Shape::Line(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Line(attr) }
+            Shape::Rectangle(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Rectangle(attr) }
+            Shape::Triangle(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Triangle(attr) }
+            Shape::Circle(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Circle(attr) }
+            Shape::Polygon(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Polygon(attr) }
+            Shape::Polyline(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Polyline(attr) }
+            Shape::Sector(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Sector(attr) }
+            Shape::Text(mut attr) => { let c = intersect(&attr.1.clip_mask, &clip); attr.1.clip_mask = Some(c); Shape::Text(attr) }
+            Shape::Image(mut img) => { let c = intersect(&img.clip, &clip); img.clip = Some(c); Shape::Image(img) }
         }
     }
 

@@ -1525,3 +1525,149 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     expanded.into()
 }
+
+/// BindableWidget 派生宏：为组件结构体自动生成 `set_bound_attr(&mut self, name, value) -> bool`。
+///
+/// 目标：让组件「所有可解析类型的字段」默认支持 `{{}}` 属性绑定，消除逐组件手写的
+/// `set_attr` 白名单。宏按字段类型生成字符串解析分支，支持：
+/// - 数值：`f32/f64` 及整数 `i8..i64/isize/u8..u64/usize`（经 attr_parse 剥离 px/dp/pt 单位）
+/// - `bool` / `String`
+/// - 颜色：`Color` / `ColorStyle`（复用 builder / gradient_util 的唯一解析实现）
+/// - 以上类型的 `Option<..>`
+///
+/// 其它类型（`Vec` / `Cell` / `RefCell` / 闭包 / `Radius` / `Font` / 自定义结构等）自动跳过，
+/// 不参与绑定，避免编译失败。
+///
+/// 字段名与 DSL 属性名默认按 snake_case 原样 + kebab-case 两种形式匹配（`font_size` →
+/// `"font_size" | "font-size"`）。命名不一致时用 `#[bind("...")]` 追加 DSL 别名（可多个），
+/// 例如 `#[bind("color")] pub foreground_color`、`#[bind("value")] pub text`。
+/// 用 `#[bind(skip)]` 显式排除某字段（如内部状态位）。
+#[proc_macro_derive(BindableWidget, attributes(bind))]
+pub fn bindable_widget_derive(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    let struct_name = &input.ident;
+
+    let fields = match &input.data {
+        Data::Struct(s) => match &s.fields {
+            Fields::Named(f) => &f.named,
+            _ => {
+                return quote! {
+                    compile_error!("BindableWidget 只能用于带具名字段的结构体");
+                }
+                .into();
+            }
+        },
+        _ => {
+            return quote! {
+                compile_error!("BindableWidget 只能用于结构体");
+            }
+            .into();
+        }
+    };
+
+    let mut arms: Vec<proc_macro2::TokenStream> = Vec::new();
+    let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for field in fields.iter() {
+        let field_ident = match &field.ident {
+            Some(id) => id,
+            None => continue,
+        };
+        let field_name = field_ident.to_string();
+        let field_ty = &field.ty;
+        let ty_str = quote!(#field_ty).to_string().replace(' ', "");
+
+        // 几何字段 x/y/width/height 自动跳过：其绑定属阶段 2（Component 级布局解析），
+        // 阶段 1 仍由 widget_common_attr 经 set_size/set_position 兜底，避免直接改字段绕过布局契约。
+        if matches!(field_name.as_str(), "x" | "y" | "width" | "height") {
+            continue;
+        }
+
+        // 解析 #[bind(...)]：skip 排除 / 字符串别名追加
+        let mut skip = false;
+        let mut aliases: Vec<String> = Vec::new();
+        for attr in &field.attrs {
+            if !attr.path().is_ident("bind") {
+                continue;
+            }
+            let parsed = attr.parse_args_with(
+                <syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>>::parse_terminated,
+            );
+            if let Ok(exprs) = parsed {
+                for expr in exprs {
+                    match expr {
+                        syn::Expr::Path(p) if p.path.is_ident("skip") => skip = true,
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(s),
+                            ..
+                        }) => aliases.push(s.value()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if skip {
+            continue;
+        }
+
+        // 依字段类型生成赋值分支（返回 bool：是否识别并应用）
+        let assign: proc_macro2::TokenStream = match ty_str.as_str() {
+            "f32" => quote! { if let Some(v) = ::huiyu_gui_core::ui::attr_parse::parse_f32(value) { self.#field_ident = v; true } else { false } },
+            "f64" => quote! { if let Some(v) = ::huiyu_gui_core::ui::attr_parse::parse_f32(value) { self.#field_ident = v as f64; true } else { false } },
+            "bool" => quote! { self.#field_ident = ::huiyu_gui_core::ui::attr_parse::parse_bool(value); true },
+            "String" => quote! { self.#field_ident = value.to_string(); true },
+            "Color" => quote! { if let Some(c) = ::huiyu_gui_core::ui::builder::parse_color(value) { self.#field_ident = c; true } else { false } },
+            "ColorStyle" => quote! { if let Some(c) = ::huiyu_gui_core::ui::gradient_util::parse_color_style(value) { self.#field_ident = c; true } else { false } },
+            "Option<String>" => quote! { self.#field_ident = Some(value.to_string()); true },
+            "Option<f32>" => quote! { self.#field_ident = ::huiyu_gui_core::ui::attr_parse::parse_f32(value); true },
+            "Option<bool>" => quote! { self.#field_ident = Some(::huiyu_gui_core::ui::attr_parse::parse_bool(value)); true },
+            "Option<Color>" => quote! { self.#field_ident = ::huiyu_gui_core::ui::builder::parse_color(value); true },
+            "Option<ColorStyle>" => quote! { self.#field_ident = ::huiyu_gui_core::ui::gradient_util::parse_color_style(value); true },
+            "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                quote! { if let Some(v) = ::huiyu_gui_core::ui::attr_parse::parse_i64(value) { self.#field_ident = v as #field_ty; true } else { false } }
+            }
+            "Option<i8>" | "Option<i16>" | "Option<i32>" | "Option<i64>" | "Option<isize>"
+            | "Option<u8>" | "Option<u16>" | "Option<u32>" | "Option<u64>" | "Option<usize>" => {
+                // 取 Option 内层整数类型用于 as 转换
+                let inner = ty_str
+                    .trim_start_matches("Option<")
+                    .trim_end_matches('>')
+                    .to_string();
+                let inner_ty: proc_macro2::TokenStream = inner.parse().unwrap();
+                quote! { self.#field_ident = ::huiyu_gui_core::ui::attr_parse::parse_i64(value).map(|v| v as #inner_ty); true }
+            }
+            _ => continue, // 不支持的类型：跳过，不生成绑定分支
+        };
+
+        // 收集匹配名：字段原名 + kebab-case 变体 + 显式别名（去重）
+        let mut names: Vec<String> = vec![field_name.clone()];
+        let kebab = field_name.replace('_', "-");
+        if kebab != field_name {
+            names.push(kebab);
+        }
+        names.extend(aliases);
+
+        for nm in names {
+            if !used_names.insert(nm.clone()) {
+                continue; // 同名只登记一次，避免重复 match 分支
+            }
+            arms.push(quote! { #nm => { #assign } });
+        }
+    }
+
+    let expanded = quote! {
+        impl #struct_name {
+            /// 由 BindableWidget 派生宏自动生成：按属性名把绑定字符串解析并回填到对应字段。
+            /// 返回 true 表示该属性被本组件识别并已应用；false 表示不识别，交回调用方兜底。
+            #[doc(hidden)]
+            pub fn set_bound_attr(&mut self, name: &str, value: &str) -> bool {
+                match name {
+                    #(#arms)*
+                    _ => false,
+                }
+            }
+        }
+    };
+
+    expanded.into()
+}

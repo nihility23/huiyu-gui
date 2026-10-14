@@ -72,6 +72,7 @@ fn lighten(color: &Color, ratio: f32) -> Color {
 }
 
 /// 文字链接控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Link {
     /// 链接的x坐标位置
     pub x: f32,
@@ -90,14 +91,17 @@ pub struct Link {
     /// 是否显示下划线（默认 true）
     pub underline: bool,
     /// 是否被禁用
+    #[bind("disabled")]
     pub is_disabled: bool,
     /// 鼠标是否悬停
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 点击跳转的链接地址（可选，仅作数据记录，点击回调中由业务处理）
     pub href: Option<String>,
     /// 前置图标（可选，作为文本前的字形/短字符绘制）
     pub icon: Option<String>,
     /// 显式文本颜色覆盖（可选，优先级高于类型色）
+    #[bind("color")]
     pub text_color: Option<String>,
     /// 点击事件回调（私有）
     click_callback: Option<ClickCallback>,
@@ -243,20 +247,17 @@ impl Widget for Link {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        match attr_name {
-            "text" => self.text = value.to_string(),
-            "color" => self.text_color = Some(value.to_string()),
-            "font-size" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.font_size = v;
-                }
-            }
-            "type" => self.link_type = LinkType::from_str(value),
-            "underline" => self.underline = value.parse::<bool>().unwrap_or(true),
-            "disabled" => self.set_enabled(!value.parse::<bool>().unwrap_or(false)),
-            "href" => self.href = Some(value.to_string()),
-            _ => {}
+        // type 为枚举需字符串映射，不走字段宏。
+        if attr_name == "type" {
+            self.link_type = LinkType::from_str(value);
+            return;
         }
+        // 其余可解析字段（text/color/font-size/underline/disabled 等）交由派生宏。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

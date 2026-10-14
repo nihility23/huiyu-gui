@@ -85,14 +85,17 @@ fn encode_code128b(data: &str) -> Vec<u8> {
 }
 
 /// 条形码控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Barcode {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// 待编码文本
+    /// 待编码文本（走方法型 setter `set_data`，需重算模块缓存，不参与字段宏）
+    #[bind(skip)]
     pub data: String,
     /// 条（前景）颜色
+    #[bind("bar-color")]
     pub color: Color,
     /// 背景颜色
     pub background_color: Color,
@@ -210,27 +213,17 @@ impl Widget for Barcode {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
-        match attr_name {
-            "data" | "value" | "text" => self.set_data(value),
-            "color" | "bar-color" => {
-                if let Some(c) = parse_color(value) {
-                    self.color = c;
-                }
-            }
-            "background-color" => {
-                if let Some(c) = parse_color(value) {
-                    self.background_color = c;
-                }
-            }
-            "show-text" | "show_text" => self.show_text = value == "true",
-            "font-size" => {
-                if let Ok(v) = value.trim_end_matches("px").parse::<f32>() {
-                    self.font_size = v;
-                }
-            }
-            _ => {}
+        // data/value/text 走方法型 setter（需重算模块缓存），不走字段宏。
+        if matches!(attr_name, "data" | "value" | "text") {
+            self.set_data(value);
+            return;
         }
+        // 其余可解析字段（color/bar-color/background-color/show-text/font-size）交由派生宏。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

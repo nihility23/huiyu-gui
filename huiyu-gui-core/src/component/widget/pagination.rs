@@ -97,6 +97,7 @@ pub struct PgSnapshot {
 }
 
 /// 分页控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Pagination {
     /// 控件的x坐标位置
     pub x: f32,
@@ -107,10 +108,13 @@ pub struct Pagination {
     /// 控件的高度
     pub height: f32,
     /// 总条数
+    #[bind(skip)]
     pub total: usize,
     /// 每页条数
+    #[bind(skip)]
     pub page_size: usize,
     /// 当前页码（1-based）
+    #[bind(skip)]
     pub current: usize,
     /// 每页条数可选项
     pub page_size_options: Vec<usize>,
@@ -127,12 +131,16 @@ pub struct Pagination {
     /// 是否显示跳转输入框
     pub show_jumper: bool,
     /// 是否显示每页条数选择
+    #[bind("show-size-changer", "show-size")]
     pub show_size: bool,
     /// 悬停命中的元素索引（handle_move 时刷新）
+    #[bind(skip)]
     hover_idx: Option<usize>,
     /// 跳转输入框是否聚焦
+    #[bind(skip)]
     pub jumper_focused: bool,
     /// 跳转输入框缓存文本
+    #[bind(skip)]
     pub jumper_text: String,
     /// 上次派发事件时的状态快照
     last_snapshot: PgSnapshot,
@@ -594,19 +602,14 @@ impl Widget for Pagination {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        fn parse_bool(v: &str) -> Option<bool> {
-            match v {
-                "true" | "1" => Some(true),
-                "false" | "0" => Some(false),
-                _ => None,
-            }
-        }
+        // total/page-size/current 变更后需夹取当前页；page-size-options 需逗号解析——均手动处理
         match attr_name {
             "total" => {
                 if let Ok(v) = value.parse::<usize>() {
                     self.total = v;
                     self.clamp_current();
                 }
+                return;
             }
             "page-size" => {
                 if let Ok(v) = value.parse::<usize>() {
@@ -615,12 +618,14 @@ impl Widget for Pagination {
                         self.clamp_current();
                     }
                 }
+                return;
             }
             "current" => {
                 if let Ok(v) = value.parse::<usize>() {
                     self.current = v;
                     self.clamp_current();
                 }
+                return;
             }
             "page-size-options" => {
                 // 逗号分隔，如 "10,20,50,100"
@@ -631,30 +636,14 @@ impl Widget for Pagination {
                 if !opts.is_empty() {
                     self.page_size_options = opts;
                 }
-            }
-            "show-total" => {
-                if let Some(b) = parse_bool(value) { self.show_total = b; }
-            }
-            "show-first" => {
-                if let Some(b) = parse_bool(value) { self.show_first = b; }
-            }
-            "show-last" => {
-                if let Some(b) = parse_bool(value) { self.show_last = b; }
-            }
-            "show-prev" => {
-                if let Some(b) = parse_bool(value) { self.show_prev = b; }
-            }
-            "show-next" => {
-                if let Some(b) = parse_bool(value) { self.show_next = b; }
-            }
-            "show-jumper" => {
-                if let Some(b) = parse_bool(value) { self.show_jumper = b; }
-            }
-            "show-size-changer" => {
-                if let Some(b) = parse_bool(value) { self.show_size = b; }
+                return;
             }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

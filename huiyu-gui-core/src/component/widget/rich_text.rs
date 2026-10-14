@@ -219,9 +219,12 @@ struct WrappedLine {
 }
 
 /// 富文本编辑器结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct RichEditor {
+    #[bind(skip)]
     pub id: i64,
     /// 供 DSL / WidgetFactory 按名命中（name: 或 id: 设置）
+    #[bind(skip)]
     pub pub_name: String,
     pub x: f32,
     pub y: f32,
@@ -233,21 +236,33 @@ pub struct RichEditor {
     pub padding_right: f32,
     pub padding_top: f32,
     pub padding_bottom: f32,
+    #[bind(skip)]
     pub text: String,
+    #[bind(skip)]
     pub cursor: usize,
+    #[bind(skip)]
     pub selection_start: Option<usize>,
+    #[bind(skip)]
     pub selection_end: Option<usize>,
+    #[bind(skip)]
     pub is_dragging: bool,
+    #[bind(skip)]
     pub drag_start_cursor: usize,
+    #[bind(skip)]
     pub is_scrollbar_dragging: bool,
+    #[bind(skip)]
     pub scrollbar_drag_offset: f32,
     pub font_size: f32,
     pub font_family: String,
     pub line_height: f32,
+    #[bind(skip)]
     pub is_focused: bool,
+    #[bind(skip)]
     pub is_hovered: bool,
+    #[bind("readonly")]
     pub is_readonly: bool,
     pub background_color: Option<ColorStyle>,
+    #[bind("color")]
     pub foreground_color: Color,
     pub cursor_color: Color,
     pub selection_color: Color,
@@ -256,8 +271,10 @@ pub struct RichEditor {
     pub border_width: Option<f32>,
     pub border_color: Option<String>,
     pub border_radius: f32,
+    #[bind(skip)]
     pub scroll_y: f32,
     pub rows: u32,
+    #[bind(skip)]
     pub text_on_focus: String,
     // ===== 富文本层 =====
     pub spans: Vec<Span>,
@@ -266,17 +283,23 @@ pub struct RichEditor {
     /// 待输入样式（无选区时切换样式 → 后续键入继承）
     pub typing_style: SpanStyle,
     /// 链接输入态
+    #[bind(skip)]
     pub link_mode: bool,
+    #[bind(skip)]
     pub link_draft: String,
     /// IME 预编辑文本
+    #[bind(skip)]
     pub ime_preedit: Option<String>,
     /// 工具栏带高度
+    #[bind(skip)]
     pub toolbar_height: f32,
     /// hover 的工具栏按钮索引
+    #[bind(skip)]
     pub toolbar_hot: Option<usize>,
     /// 打开的颜色选择面板（None 表示关闭）
     pub color_picker: Option<ColorPickerKind>,
     /// 打开的工具栏下拉菜单所属按钮索引（字号/字体/正文/表格；None 表示关闭）
+    #[bind(skip)]
     pub open_menu: Option<usize>,
     /// 内联表格块（各占一个 TABLE_MARK 行）
     pub tables: Vec<TableBlock>,
@@ -290,6 +313,7 @@ pub struct RichEditor {
     redo_stack: Vec<EditorSnapshot>,
     cursor_visible: Cell<bool>,
     cursor_blink_counter: Cell<u32>,
+    #[bind(skip)]
     cursor_blink_interval: u32,
 }
 
@@ -2710,17 +2734,19 @@ impl Widget for RichEditor {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
+        // value/text 需反转义 \n 并走 set_text（同步光标/选区）；其余属性交宏与公共处理
         match attr_name {
-            "value" | "text" => { let v = value.replace("\\n", "\n"); self.set_text(&v); }
-            "placeholder" => self.placeholder = value.to_string(),
-            "color" => { if let Some(c) = parse_color(value) { self.foreground_color = c; } }
-            "background-color" => self.background_color = crate::ui::gradient_util::parse_color_style(value),
-            "border-color" => self.border_color = Some(value.to_string()),
-            "font-size" => { if let Ok(v) = value.parse::<f32>() { self.font_size = v; } }
-            "readonly" => self.is_readonly = value == "true",
+            "value" | "text" => {
+                let v = value.replace("\\n", "\n");
+                self.set_text(&v);
+                return;
+            }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

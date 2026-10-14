@@ -29,6 +29,7 @@ pub enum ProgressStatus {
 
 /// 进度条控件结构体
 /// 用于显示操作进度的条形指示器
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Progress {
     /// 控件的x坐标位置
     pub x: f32,
@@ -38,7 +39,8 @@ pub struct Progress {
     pub width: f32,
     /// 控件的高度
     pub height: f32,
-    /// 当前进度值
+    /// 当前进度值（需按 min/max 夹取，不参与字段宏，由 set_attr 手动处理）
+    #[bind(skip)]
     pub value: f32,
     /// 最小值
     pub min_value: f32,
@@ -51,12 +53,15 @@ pub struct Progress {
     /// 是否为不确定进度模式（动画滚动效果）
     pub indeterminate: bool,
     /// 不确定模式动画偏移量
+    #[bind(skip)]
     pub indeterminate_offset: f32,
     /// 进度条状态
     pub status: ProgressStatus,
     /// 进度条填充颜色（可选，覆盖默认状态颜色）
+    #[bind("color")]
     pub fill_color: Option<Color>,
     /// 轨道背景颜色
+    #[bind("background-color")]
     pub track_color: Option<Color>,
     /// 边框圆角半径
     pub border_radius: f32,
@@ -317,16 +322,19 @@ impl Widget for Progress {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
-        match attr_name {
-            "value" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.value = v.clamp(self.min_value, self.max_value);
-                }
+        // value 需按 min/max 夹取（宏只做裸赋值不夹取），不走字段宏。
+        if attr_name == "value" {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                self.value = v.clamp(self.min_value, self.max_value);
             }
-            "color" => self.fill_color = parse_color(value),
-            "background-color" => self.track_color = parse_color(value),
-            _ => {}
+            return;
         }
+        // 其余可解析字段（color/background-color/min-value/max-value/show-percentage/indeterminate 等）
+        // 交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

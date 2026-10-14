@@ -39,6 +39,7 @@ pub enum SurfaceState {
 /// 曲面控件
 ///
 /// 拥有独立的后备/前台双缓冲绘制列表，通过生命周期状态机控制是否可绘制与可见。
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Surface {
     /// UI 中声明的 id 名（多曲面场景按此分发各自的绘制逻辑）
     pub id: String,
@@ -46,7 +47,9 @@ pub struct Surface {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    #[bind(skip)]
     pub background_color: Option<ColorStyle>,
+    #[bind(skip)]
     pub border_color: Option<ColorStyle>,
     pub border_width: Option<f32>,
     pub border_radius: f32,
@@ -55,21 +58,31 @@ pub struct Surface {
     /// 支持独立曲面后端的合成提示保留，可经运行时属性 `z-order-on-top` 更新。
     pub z_order_on_top: bool,
     /// 当前生命周期状态
+    #[bind(skip)]
     state: SurfaceState,
     /// 是否处于「已锁定绘制」状态（lock 与 post 之间）
+    #[bind(skip)]
     locked: bool,
     /// 后备缓冲：锁定期间的所有绘制命令写入此处
+    #[bind(skip)]
     back_buffer: Vec<Shape>,
     /// 前台缓冲：post 提交后由渲染管线输出的内容
+    #[bind(skip)]
     front_buffer: Vec<Shape>,
     /// 缓冲内容烘焙时的曲面原点（滚动时据此平移，使内容跟随曲面移动）
+    #[bind(skip)]
     painted_x: f32,
+    #[bind(skip)]
     painted_y: f32,
     /// 生命周期事件计数，便于示例/调试观测（surfaceCreated/Changed/Destroyed 次数）
+    #[bind(skip)]
     pub created_count: u32,
+    #[bind(skip)]
     pub changed_count: u32,
+    #[bind(skip)]
     pub destroyed_count: u32,
     /// 是否需要重绘
+    #[bind(skip)]
     pub dirty: bool,
 }
 
@@ -374,14 +387,31 @@ impl Widget for Surface {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 颜色类需额外置脏重绘；create/destroy 为生命周期命令，均手动处理
         match attr_name {
-            "id" => self.id = value.to_string(),
-            "background-color" => { self.background_color = crate::ui::gradient_util::parse_color_style(value); self.dirty = true; }
-            "border-color" => { self.border_color = crate::ui::gradient_util::parse_color_style(value); self.dirty = true; }
-            "z-order-on-top" => self.z_order_on_top = value == "true" || value == "1",
-            "create" => { if value == "true" { self.create(); } }
-            "destroy" => { if value == "true" { self.destroy(); } }
+            "background-color" => {
+                self.background_color = crate::ui::gradient_util::parse_color_style(value);
+                self.dirty = true;
+                return;
+            }
+            "border-color" => {
+                self.border_color = crate::ui::gradient_util::parse_color_style(value);
+                self.dirty = true;
+                return;
+            }
+            "create" => {
+                if value == "true" { self.create(); }
+                return;
+            }
+            "destroy" => {
+                if value == "true" { self.destroy(); }
+                return;
+            }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

@@ -106,31 +106,40 @@ impl CpRect {
 }
 
 /// 颜色选择器组件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct ColorPicker {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     /// 色相 0..360
+    #[bind(skip)]
     pub h: f32,
     /// 饱和度 0..1
+    #[bind(skip)]
     pub s: f32,
     /// 明度 0..1
+    #[bind(skip)]
     pub v: f32,
     /// 透明度 0..1
+    #[bind(skip)]
     pub a: f32,
     /// 数值显示格式
     pub format: CpFormat,
     /// 是否显示透明度滑条
+    #[bind(skip)]
     pub show_alpha: bool,
     /// 是否展开调色面板
+    #[bind(skip)]
     pub is_expanded: bool,
     /// 色块 hover 状态
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 面板内正在拖拽的滑条（按下时置位，鼠标释放时结束）
     pub drag: Option<CpDrag>,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击/移动时写入）。Overlay 以屏幕坐标
     /// 渲染/命中，面板 y 需减去该偏移；顶层 ColorPicker 该值为 0。
+    #[bind(skip)]
     pub scroll_offset: f32,
     /// 最近一次已提交（派发过 @change）的颜色快照，用于收起时 diff
     committed: (f32, f32, f32, f32),
@@ -785,11 +794,16 @@ impl Widget for ColorPicker {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // value/color 需解析 hex 并同步视觉；show-alpha/format 有 sync_visual 副作用且命名/枚举特殊
         match attr_name {
-            "value" | "color" => self.set_hex(value),
+            "value" | "color" => {
+                self.set_hex(value);
+                return;
+            }
             "show-alpha" | "showAlpha" => {
                 self.show_alpha = !(value == "false" || value == "0");
                 self.sync_visual();
+                return;
             }
             "format" => {
                 self.format = match value.to_lowercase().as_str() {
@@ -798,8 +812,13 @@ impl Widget for ColorPicker {
                     _ => CpFormat::Hex,
                 };
                 self.sync_visual();
+                return;
             }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }

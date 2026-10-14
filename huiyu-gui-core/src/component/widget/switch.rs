@@ -9,16 +9,21 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Switch {
+    #[bind(skip)]
     pub id: i64,
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub checked: bool,
+    #[bind(skip)]
     pub is_focused: bool,
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 选中时的颜色，可通过 color 属性配置
+    #[bind("color")]
     pub active_color: Option<Color>,
 }
 
@@ -159,12 +164,12 @@ impl crate::component::widget::widget_trait::Widget for Switch {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
-        use crate::component::widget::widget_trait::parse_color;
-        match attr_name {
-            "checked" => self.checked = value == "true" || value == "1",
-            "color" => self.active_color = parse_color(value),
-            _ => {}
+        // checked/color 等可解析字段交由派生宏统一绑定。
+        if self.set_bound_attr(attr_name, value) {
+            return;
         }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

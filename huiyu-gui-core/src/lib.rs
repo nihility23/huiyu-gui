@@ -20,6 +20,10 @@
 // 真实 tokio 原样保留，桌面行为零变化。其余模块的 `tokio::` 类型（runtime-agnostic 的 sync 原语）
 // 无需重定向即可在 wasm32 编译并被 `tokio_with_wasm::spawn` 驱动。
 
+// 让 `BindableWidget` 等派生宏在本 crate 内部展开时，其生成的 `::huiyu_gui_core::..`
+// 全路径能解析到自身（下游 crate 使用同一宏时该路径本就有效）。
+extern crate self as huiyu_gui_core;
+
 pub use async_trait;
 pub use ctor;
 pub mod window;

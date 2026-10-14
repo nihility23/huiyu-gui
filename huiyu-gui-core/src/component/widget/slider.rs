@@ -34,6 +34,7 @@ fn load_icon(path: &str) -> Option<DecodedIcon> {
 
 /// 滑块控件结构体
 /// 用于在指定范围内选择数值的交互式滑块组件
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Slider {
     /// 控件的x坐标位置
     pub x: f32,
@@ -44,24 +45,31 @@ pub struct Slider {
     /// 控件的高度
     pub height: f32,
     /// 最小值
+    #[bind("min")]
     pub min_value: f32,
     /// 最大值
+    #[bind("max")]
     pub max_value: f32,
-    /// 当前值
+    /// 当前值（需按 min/max 夹取，不参与字段宏，由 set_attr 手动处理）
+    #[bind(skip)]
     pub value: f32,
     /// 步进值（每次调整的最小增量）
     pub step: f32,
     /// 是否正在拖拽滑块手柄
+    #[bind(skip)]
     pub is_dragging: bool,
     /// 是否获得焦点
+    #[bind(skip)]
     pub is_focused: bool,
     /// 滑块方向（水平或垂直）
     pub orientation: LayoutDirection,
     /// 是否显示当前数值
     pub show_value: bool,
     /// 是否处于按下状态
+    #[bind(skip)]
     pub is_pressed: bool,
     /// 鼠标是否悬停在控件上
+    #[bind(skip)]
     pub is_hovered: bool,
     /// 填充颜色（可选，支持颜色字符串解析；作为 fill_color 的低优先级后备）
     pub color: Option<String>,
@@ -78,10 +86,13 @@ pub struct Slider {
     /// 滑轨厚度（0 表示默认 3px）
     pub track_thickness: f32,
     /// 默认图标路径（绘制在手柄上）
+    #[bind(skip)]
     pub icon: Option<String>,
     /// 悬停时切换的图标路径（未设置则用默认图标）
+    #[bind(skip)]
     pub hover_icon: Option<String>,
     /// 拖拽/按下时切换的图标路径（未设置则用默认图标）
+    #[bind(skip)]
     pub active_icon: Option<String>,
     /// 解码后的图标缓存：[默认, 悬停, 激活]
     decoded_icons: [Option<DecodedIcon>; 3],
@@ -425,65 +436,35 @@ impl Widget for Slider {
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
+            // value 需按 min/max 夹取（宏只做裸赋值不夹取）。
             "value" => {
-                if let Ok(v) = value.parse::<f32>() {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
                     self.value = v.clamp(self.min_value, self.max_value);
                 }
+                return;
             }
-            "min" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.min_value = v;
-                }
-            }
-            "max" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.max_value = v;
-                }
-            }
+            // color 作为填充色的低优先级后备（fill-color 优先），需附带副作用。
             "color" => {
                 self.color = Some(value.to_string());
-                // color 作为填充色的低优先级后备（fill-color 优先）
                 if self.fill_color.is_none() {
                     if let Ok(c) = Color::parse(value) {
                         self.fill_color = Some(c);
                     }
                 }
+                return;
             }
-            "track-color" => {
-                if let Ok(c) = Color::parse(value) {
-                    self.track_color = Some(c);
-                }
-            }
-            "fill-color" => {
-                if let Ok(c) = Color::parse(value) {
-                    self.fill_color = Some(c);
-                }
-            }
-            "handle-color" => {
-                if let Ok(c) = Color::parse(value) {
-                    self.handle_color = Some(c);
-                }
-            }
-            "handle-width" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.handle_width = v;
-                }
-            }
-            "handle-height" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.handle_height = v;
-                }
-            }
-            "track-thickness" => {
-                if let Ok(v) = value.parse::<f32>() {
-                    self.track_thickness = v;
-                }
-            }
-            "icon" => self.set_icon(value),
-            "hover-icon" => self.set_hover_icon(value),
-            "active-icon" => self.set_active_icon(value),
+            // icon 系列走方法型 setter（需解码），不走字段宏。
+            "icon" => { self.set_icon(value); return; }
+            "hover-icon" => { self.set_hover_icon(value); return; }
+            "active-icon" => { self.set_active_icon(value); return; }
             _ => {}
         }
+        // 其余可解析字段（min/max/track-color/fill-color/handle-color/handle-* 等）交由派生宏。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        // 未识别的属性回落到公共 width/height 兜底。
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

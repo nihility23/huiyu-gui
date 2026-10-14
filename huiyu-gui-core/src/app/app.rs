@@ -572,6 +572,9 @@ impl Application {
                                     {
                                         let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h);
                                         WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
+                                        // 导航而来的是全新一套组件（布局属性仍为 {{}} Interpolation），
+                                        // 需据模型初值写回并再重排，否则 width:{{w}} 等按默认尺寸落位。
+                                        WidgetFactory::apply_layout_bindings(new_view_id).await;
                                     }
                                 }
 
@@ -1257,8 +1260,18 @@ impl Application {
 
                         if let Some(view_id) = view_id {
                             let view_registry = WidgetFactory::get_view_registry();
+                            let mut any_handler_ran = false;
                             for widget_event in widget_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                if view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await {
+                                    any_handler_ran = true;
+                                }
+                            }
+                            // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型）。
+                            // trigger_event_with_callback 仅回推 {{}} 属性绑定（文本/值），不覆盖 `data:` 行数据；
+                            // 故此处补一次 sync_view_data 把最新模型行数据重新注入组件（与 UpdateRegion 路径一致）。
+                            // set_*_data 会把目标组件标脏 / 置 needs_full_render，紧随其后的 render_dirty_window 即重绘。
+                            if any_handler_ran {
+                                WidgetFactory::sync_view_data(view_id).await;
                             }
                         }
                     }

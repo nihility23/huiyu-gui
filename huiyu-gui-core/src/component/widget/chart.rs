@@ -90,6 +90,7 @@ pub fn default_palette() -> Vec<Color> {
 }
 
 /// 图表控件结构体
+#[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Chart {
     /// 控件的x坐标位置
     pub x: f32,
@@ -744,25 +745,42 @@ impl Widget for Chart {
     /// {{}} 数据绑定入口：支持运行期整体替换数据系列
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         use crate::component::widget::widget_trait::parse_color;
+        // 枚举字段与需自定义列表解析的字段（宏按类型自动跳过）仍手动处理
         match attr_name {
-            "type" => self.chart_type = ChartType::from_str(value),
-            "title" => self.title = Some(value.to_string()),
-            "categories" => self.categories = split_list(value),
-            "values" => self.values = split_numbers(value),
-            "values2" => self.values2 = split_numbers(value),
-            "points" => self.points = split_points(value),
-            "colors" => self.colors = split_list(value).iter().filter_map(|s| parse_color(s)).collect(),
-            "show-value" | "show_value" => {
-                self.show_value = matches!(value.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on")
+            "type" => {
+                self.chart_type = ChartType::from_str(value);
+                return;
             }
-            "value-position" | "value_position" => self.value_position = ValuePosition::from_str(value),
-            "background-color" => {
-                if let Some(c) = parse_color(value) {
-                    self.background_color = c;
-                }
+            "categories" => {
+                self.categories = split_list(value);
+                return;
+            }
+            "values" => {
+                self.values = split_numbers(value);
+                return;
+            }
+            "values2" => {
+                self.values2 = split_numbers(value);
+                return;
+            }
+            "points" => {
+                self.points = split_points(value);
+                return;
+            }
+            "colors" => {
+                self.colors = split_list(value).iter().filter_map(|s| parse_color(s)).collect();
+                return;
+            }
+            "value-position" | "value_position" => {
+                self.value_position = ValuePosition::from_str(value);
+                return;
             }
             _ => {}
         }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
 

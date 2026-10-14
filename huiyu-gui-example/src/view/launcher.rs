@@ -46,6 +46,7 @@ impl Launcher {
     #[callback] pub async fn goto_appointment_home(&mut self) { enter("appointment/appointment_home"); }
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
+    #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
     #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }

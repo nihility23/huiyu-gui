@@ -239,23 +239,50 @@ pub trait Widget: Send {
     fn is_interactive(&self) -> bool { false }
 
     /// 根据属性名设置属性值（用于 {{}} 绑定）
-    /// 默认实现支持 width/height，各组件可覆盖以支持更多属性
+    /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 默认仅处理与几何相关的通用属性 width/height（此处必须内联，
+        // 不能调 widget_common_attr(&mut dyn Widget,..)，否则 &mut Self(?Sized)
+        // 无法转 &mut dyn Widget）。各组件 override 时可先委托 set_bound_attr，
+        // 再调用 widget_common_attr(self,..) 复用同样的 width/height 兜底。
         match attr_name {
             "width" => {
-                if let Ok(w) = value.parse::<f32>() {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
                     let (_, h) = self.get_size();
-                    self.set_size(w, h);
+                    self.set_size(v, h);
                 }
             }
             "height" => {
-                if let Ok(h) = value.parse::<f32>() {
-                    let (w, _) = self.get_size();
-                    self.set_size(w, h);
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    let (wd, _) = self.get_size();
+                    self.set_size(wd, v);
                 }
             }
             _ => { let _ = value; }
         }
+    }
+}
+
+/// 各组件 `set_attr` 的公共兜底：处理与几何相关的通用属性 `width`/`height`。
+///
+/// 派生宏 `BindableWidget` 生成的 `set_bound_attr` 覆盖组件自身字段后，未识别的
+/// 属性统一交由此函数收尾，避免每个组件 override `set_attr` 时丢失默认的
+/// width/height 支持（旧实现里一旦 override 就丢这两个分支）。
+pub fn widget_common_attr(w: &mut dyn Widget, attr_name: &str, value: &str) {
+    match attr_name {
+        "width" => {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                let (_, h) = w.get_size();
+                w.set_size(v, h);
+            }
+        }
+        "height" => {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                let (wd, _) = w.get_size();
+                w.set_size(wd, v);
+            }
+        }
+        _ => { let _ = value; }
     }
 }
 
@@ -2182,11 +2209,10 @@ impl WidgetRegistry {
         // 失焦前置提交：任意按下都先提交仍在编辑中的表格单元格（无论点击落在何处），
         // 并发出 @change。顶层 Table 直接提交；嵌套在 ScrollView/TabControl 内的表格
         // 经容器冒泡提交。原 Table 分支仅在点击落进表格内时提交，导致点击别处不提交——此处补齐。
-        // 例外：枚举列的下拉选项面板展开且点击落在面板上时不提交，留给点击处理选选项。
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
+                    if table.is_editing() {
                         table.commit_edit();
                         if let Some((row, field, value)) = table.take_last_committed() {
                             events.push(Event::new(EventType::Change, *id)
@@ -2598,9 +2624,8 @@ impl WidgetRegistry {
                             self.needs_full_render = true;
                         }
                         if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                            // 点击时如果正在编辑（且点击不在下拉选项面板上），先提交编辑；
-                            // 面板上的点击留给 handle_mouse_pressed 完成选项选中+提交
-                            if table.is_editing() && !(table.dropdown_open && table.dropdown_hit(x, y)) {
+                            // 点击时如果正在编辑，先提交编辑
+                            if table.is_editing() {
                                 table.commit_edit();
                             }
                             if let Some(click_info) = table.handle_mouse_pressed(x, y) {
@@ -2624,7 +2649,7 @@ impl WidgetRegistry {
                                     events.push(child_event);
                                 }
                             }
-                            // 下拉选项点选提交（handle_mouse_pressed 内完成）后收集变更发出 @change
+                            // 单元格编辑提交后收集变更发出 @change
                             if let Some((row, field, value)) = table.take_last_committed() {
                                 events.push(Event::new(EventType::Change, *id)
                                     .with_item(row, format!("{}={}", field, value))
@@ -8322,6 +8347,24 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 table.header_height = header_height;
             }
 
+            // 单元格合并：`span-method: "注册名"`，名字对应 register_table_span_method 登记的纯函数
+            if let Some(name) = get_attr_string(component, "span-method") {
+                table.span_method = Some(name);
+            }
+
+            // 首列复选框选择列：`selectable: true` 启用行勾选 + 表头全选；`checkbox-width` 自定义选择列宽。
+            // 必须在 balance_column_widths 之前设置，列宽自适应才能扣除 gutter。
+            match component.attributes.get("selectable") {
+                Some(AttrValue::Bool(b)) => table.selectable = *b,
+                Some(AttrValue::String(s)) => table.selectable = s != "false" && s != "0",
+                _ => {}
+            }
+            if let Some(cw) = get_attr_float(component, "checkbox-width") {
+                if cw > 0.0 {
+                    table.checkbox_width = cw;
+                }
+            }
+
             // 设置样式属性（与 Tree 一致的模式）
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 table.background_color = Some(bg_color);
@@ -8334,6 +8377,38 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(hover_bg) = get_attr_string(component, "hover-bg-color") {
                 table.hover_bg_color = Some(hover_bg);
+            }
+
+            // 行分隔线：默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            match component.attributes.get("row-line") {
+                Some(AttrValue::Bool(b)) => table.show_row_line = *b,
+                Some(AttrValue::String(s)) => table.show_row_line = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.show_row_line = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "row-line-color") {
+                table.row_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "row-line-width") {
+                if w > 0.0 {
+                    table.row_line_width = Some(w);
+                }
+            }
+
+            // 列分隔线：默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
+            match component.attributes.get("column-line") {
+                Some(AttrValue::Bool(b)) => table.show_column_line = *b,
+                Some(AttrValue::String(s)) => table.show_column_line = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.show_column_line = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "column-line-color") {
+                table.column_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "column-line-width") {
+                if w > 0.0 {
+                    table.column_line_width = Some(w);
+                }
             }
 
             // Table 的选中（锁定）行背景：来自 `:clicked { background-color }` 伪类。
@@ -8384,33 +8459,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(false) || table_editable;
-                        // 列级纵向合并：merge: true 时相邻同值单元格合并显示
-                        let merge = match child.attributes.get("merge") {
-                            Some(AttrValue::Bool(b)) => *b,
-                            Some(AttrValue::String(s)) => s != "false" && s != "0",
-                            Some(AttrValue::Number(n, _)) => *n != 0.0,
-                            _ => false,
-                        };
-                        // 列级下拉枚举选项：options: "在职,离职,休假"（逗号分隔字符串）
-                        // 或 options: A B C（CSS 简写多值，逐个非空 token 作为一项）
-                        let options: Vec<String> = match child.attributes.get("options") {
-                            Some(AttrValue::String(s)) => s
-                                .split(',')
-                                .map(|t| t.trim().to_string())
-                                .filter(|t| !t.is_empty())
-                                .collect(),
-                            Some(AttrValue::Values(vs)) => vs
-                                .iter()
-                                .flat_map(|v| match v {
-                                    AttrValue::String(s) => s.split(',').map(|t| t.trim().to_string()).collect::<Vec<_>>(),
-                                    AttrValue::Number(n, _) => vec![n.to_string()],
-                                    _ => vec![],
-                                })
-                                .filter(|t| !t.is_empty())
-                                .collect(),
-                            _ => Vec::new(),
-                        };
-                        table.add_column_full(&field, &title, width, editable, merge, options);
+                        // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
+                        if child.children.is_empty() {
+                            table.add_column_full(&field, &title, width, editable);
+                        } else {
+                            table.add_column_with_template(&field, &title, width, editable, child.children.clone());
+                        }
                     }
                     "TableRowLayout" => {
                         // 行模板（类似 TreeItemLayout）
@@ -8421,6 +8475,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                     _ => {}
                 }
             }
+
+            // 列宽自适应填充：若各列固定宽度之和小于表格实际宽度，按比例铺满容器，避免右侧空白。
+            table.balance_column_widths(layout.width);
 
             tracing::debug!("Created Table at ({}, {}) size ({}, {}), row_height={}, header_height={}",
                 layout.x, layout.y, layout.width, layout.height, table.row_height, table.header_height);
@@ -9386,47 +9443,7 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
     }
 }
 
-pub(crate) fn parse_color(value: &str) -> Option<huiyu_gui_ui::style::color::Color> {
-    use huiyu_gui_ui::style::color::Color;
-    
-    let value = value.trim();
-    if value.starts_with('#') {
-        let hex = value.trim_start_matches('#');
-        match hex.len() {
-            6 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                Some(Color::rgb(r, g, b))
-            }
-            8 => {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-                let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-                Some(Color::rgba(r, g, b, a))
-            }
-            _ => None,
-        }
-    } else {
-        match value.to_lowercase().as_str() {
-            "red" => Some(Color::rgb(255, 0, 0)),
-            "green" => Some(Color::rgb(0, 255, 0)),
-            "blue" => Some(Color::rgb(0, 0, 255)),
-            "white" => Some(Color::rgb(255, 255, 255)),
-            "black" => Some(Color::rgb(0, 0, 0)),
-            "yellow" => Some(Color::rgb(255, 255, 0)),
-            "cyan" => Some(Color::rgb(0, 255, 255)),
-            "magenta" => Some(Color::rgb(255, 0, 255)),
-            "orange" => Some(Color::rgb(255, 165, 0)),
-            "purple" => Some(Color::rgb(128, 0, 128)),
-            "pink" => Some(Color::rgb(255, 192, 203)),
-            "gray" | "grey" => Some(Color::rgb(128, 128, 128)),
-            "lightgray" | "lightgrey" => Some(Color::rgb(192, 192, 192)),
-            "darkgray" | "darkgrey" => Some(Color::rgb(64, 64, 64)),
-            "brown" => Some(Color::rgb(165, 42, 42)),
-            "transparent" => Some(Color::rgba(0, 0, 0, 0)),
-            _ => None,
-        }
-    }
-}
+// 全仓库唯一的颜色解析实现是 builder::parse_color；此处仅做再导出（re-export），
+// 让各 widget 的 `use crate::component::widget::widget_trait::parse_color` 直接复用同一函数，
+// 不再另写一份包装函数体。
+pub(crate) use crate::ui::builder::parse_color;

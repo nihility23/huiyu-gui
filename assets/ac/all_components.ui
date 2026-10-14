@@ -29,6 +29,7 @@ VLayout {
             width: wrap_content
             height: match_parent
             v-align: center
+            background-color: transparent
         }
         Label {
             text: "左侧选择组件分类 · 右侧区域展示对应组件并可交互（局部子树刷新）"
@@ -38,6 +39,7 @@ VLayout {
             height: match_parent
             weight: 1
             v-align: center
+            background-color: transparent
         }
         Button {
             text: "← 返回首页"
@@ -45,11 +47,12 @@ VLayout {
             height: 34px
             font-size: 14px
             color: #606266
-            background-color: #ffffff
+            background-color: transparent
             border-width: 0
             border-radius: 6px
             :hover { color: #409EFF; background-color: #ecf5ff; }
             @click: "goto_examples_home"
+
         }
     }
     Divider {
@@ -99,8 +102,9 @@ VLayout {
             }
         }
 
-        # 右侧：内容插槽。update_region 目标节点（id: content_slot），
-        # 默认展示总览（与 ac/overview.ui 片段内容一致）。
+        # 右侧：内容插槽。update_region 目标节点（id: content_slot）。
+        # 首帧默认内容直接内联「总览」片段（Include 在编译期展开烤入，运行期首帧即完整呈现），
+        # 避免旧写法「先铺稀疏占位、on_render 再异步 update_region 换入总览」造成的先空白后跳出闪烁。
         ScrollView {
             id: "content_slot"
             width: 0
@@ -110,14 +114,7 @@ VLayout {
             border-left-width: 1
             border-left-color: #e4e7ed
             @scroll: "on_content_scroll"
-            VLayout {
-                width: match_parent
-                height: wrap_content
-                space: 12px
-                padding: 28px
-                Label { text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold color: #1f2329 width: match_parent height: 40px }
-                Label { text: "本页面汇集框架 DSL 支持的全部可视组件，按功能分组。点击任意条目即可联动左侧菜单：右侧切换到该组件演示，左侧同步高亮。" font-size: 15px color: #606266 width: match_parent height: wrap_content }
-            }
+            Include { src: "overview.ui" }
         }
     }
 
