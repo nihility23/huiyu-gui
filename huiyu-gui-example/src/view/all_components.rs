@@ -563,12 +563,15 @@ impl AllComponents {
         }
     }
 
-    /// 首次渲染：content_slot 已由内联默认内容建树，此时把它切到「总览」片段并高亮左侧第 0 项，
-    /// 使启动首屏与点击「总览」完全一致（仅执行一次）。
+    /// 首次渲染：content_slot 的首帧默认内容已由 `Include` 内联「总览」片段（编译期展开烤入），
+    /// 首屏即完整呈现，**无需**再 `update_region` 换入总览（旧写法此处调 apply_category(0) 会异步整槽
+    /// 重建、先空白后跳出，正是要消除的闪烁）。此处仅需把左侧分类列表高亮同步到第 0 项，与内联内容一致。
     async fn on_render(&mut self) {
         if !self.overview_booted {
             self.overview_booted = true;
-            self.apply_category(0);
+            huiyu_gui_core::ui::widget_factory::WidgetFactory::with_list_by_id("ac_category_list", |list| {
+                list.set_selected_index(0);
+            });
         }
     }
 
@@ -1561,6 +1564,10 @@ mod tests {
         let ui = shell.get_ui_content();
         assert!(ui.contains("content_slot"), "all_components missing content_slot");
         assert!(!ui.contains("StackedWidget"), "all_components shell should not use StackedWidget");
+        // content_slot 首帧默认内容已由 Include 内联「总览」片段：总览专有文本与回调应出现在 shell 烤入内容中，
+        // 从而首屏直接完整呈现（旧稀疏占位写法此处只会「欢迎来到」、无分组按钮）。
+        assert!(ui.contains("on_overview_jump"), "overview not inlined into shell slot");
+        assert!(ui.contains("基础组件"), "overview groups not inlined into shell slot");
         for name in ["ac/button", "ac/canvas", "ac/dialog"] {
             let v = WidgetFactory::create_view(name).unwrap();
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);
