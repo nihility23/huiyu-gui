@@ -76,6 +76,22 @@ VLayout {
 
 核心展开函数：[`huiyu-gui-ui/src/tree/include.rs`](../../huiyu-gui-ui/src/tree/include.rs) 的 `expand_includes`。
 
+## 典型用法：内联 `update_region` 插槽的默认首屏
+
+把某容器作为 `update_region` 插槽的 shell 视图时，若插槽内联默认内容只是**稀疏占位**、再在 `on_render` 异步
+`update_region_from_view` 换入真实页，会先空白后跳出（首帧闪烁）。将首屏真实页直接 `Include` 进插槽，**编译期**就展开、
+首帧即完整：
+
+```qml
+ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
+    Include { src: "overview.ui" }   # 同目录直接写文件名
+}
+```
+
+> 配合要点：默认页已编译期内联，`on_render` **不应**再对同一插槽异步 `update_region` 该页（否则二次重建闪烁）。
+> 改 `.ui` 后 cargo 不自动重编，需 `cargo clean -p <crate>` 强制重烤。
+> 完整背景见 ReadMe「§4.4 `Include` 标签」与「§2.3 自绘组件重绘契约」。
+
 ## 相关
 
 - [Label 标签](label.md)

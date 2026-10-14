@@ -78,6 +78,7 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 |------|------|------|
 | `with_tree_by_id` | `pub fn with_tree_by_id<F>(id: &str, f: F) -> bool` | 按 DSL 字符串 `id` 命中 `Tree`，执行 `&mut Tree` 闭包（如 `expand_all`）并标脏重绘。 |
 | `update_all_surfaces` | `pub fn update_all_surfaces<F>(f: F) -> usize` | 遍历所有 `Surface` 各回调一次并标脏，返回访问数量。 |
+| `any_surface_blank` | `pub fn any_surface_blank() -> bool` | **只读**探测：任一视图（含插槽 ScrollView 内部）存在**已创建但前台无内容**的 `Surface`（`!has_content()`）则返回 `true`。**不 `mark_dirty`**、不登记渲染，可安全在 `on_update` 每渲染调用；用于快速连点 `update_region` 把一次性脏标记提前消耗后的**自愈补绘**（详见 [Surface · 片段就绪首绘](surface.md)）。
 | `video_load_and_play` | `pub fn video_load_and_play(path: &str) -> usize` | 让视图中的 `Video` 载入并播放 `path`，返回命中数量。 |
 | `video_command` | `pub fn video_command(cmd: &str) -> usize` | 向全部 `Video` 发送播放控制：`"play"` / `"pause"` / `"stop"`。 |
 | `richtext_hit_by_name` | `pub fn richtext_hit_by_name<F>(name: &str, f: F) -> bool` | 按 `name` 命中 `RichEditor` 执行闭包并标脏。 |

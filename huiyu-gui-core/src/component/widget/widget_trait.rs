@@ -5969,6 +5969,42 @@ impl WidgetRegistry {
         count
     }
 
+    /// 只读探测：主注册表中是否存在前台缓冲为空（尚未成功提交一帧）的 Surface。
+    /// 与 [`find_all_surface_ids`] 配合宿主判断是否需补绘，无任何标脏/重绘副作用。
+    pub fn any_surface_blank(&self) -> bool {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(surface) = w.as_any().downcast_ref::<crate::component::widget::surface::Surface>() {
+                    if !surface.has_content() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 只读探测：插槽 ScrollView 内部缓存中是否存在前台缓冲为空（未绘制）的 Surface。
+    /// 与 [`with_all_inner_surfaces_mut`] 同构但不可变且不标脏，供宿主判断是否需补绘。
+    pub fn any_inner_surface_blank(&self) -> bool {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(surface) = iw.as_any().downcast_ref::<crate::component::widget::surface::Surface>() {
+                                if !surface.has_content() {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 按 `pub_name` 命中一个 RichEditor 并执行回调，随后标脏宿主 widget 触发重绘。
     /// 采用「先收集指针、锁外回调」避免同时持有多把 widget 锁及 `self` 的双重借用。
     /// 返回是否命中并回调。

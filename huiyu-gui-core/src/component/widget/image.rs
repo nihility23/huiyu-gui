@@ -119,6 +119,10 @@ impl Image {
         self.src = Some(path.to_string());
         self.load_error = false;
         self.decoded = None;
+        // 源图已换：必须一并清空「按显示尺寸缓存的缩放位图」。scaled_cache 的命中键只有
+        // (dst_w, dst_h)，若 src 在两张图之间切换而显示尺寸不变（如 16×16 箭头），旧缓存会
+        // 直接命中导致新图不显示。源一变即失效，下次 render 重新缩放。
+        *self.scaled_cache.borrow_mut() = None;
         self.load_image();
     }
 
@@ -145,6 +149,8 @@ impl Image {
 
     /// 从字节数据加载图片
     pub fn load_from_bytes(&mut self, data: Vec<u8>) {
+        // 同 set_src：源像素即将被替换，先失效缩放缓存，避免 (dst_w, dst_h) 命中旧位图。
+        *self.scaled_cache.borrow_mut() = None;
         match image::load_from_memory(&data) {
             Ok(img) => {
                 let rgba = img.to_rgba8();

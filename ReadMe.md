@@ -114,6 +114,10 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 > [Canvas · 重绘与刷新范式](huiyu-gui/documents/canvas.md#重绘与刷新范式)，Surface 差异见
 > [Surface · 重绘与刷新范式](huiyu-gui/documents/surface.md#重绘与刷新范式与-canvas-共用契约)。
 
+> **两条易踩的坑**（详见上述 canvas.md/surface.md）：
+> - **一次性脏标记被快速连点重建提前消耗**→ 切页自绘页永久空白：侧栏 List `@click` 每次都发，连点会排队多条 `update_region`，共享的 `dirty` 被首条渲染消耗置 false，后续重建的空白曲面不再补绘。修法：补绘条件叠加**只读探测** `WidgetFactory::any_surface_blank()`（不标脏）自愈，并从源头对切页回调做**页码去重**。
+> - **`update_region` 插槽首帧闪烁**：插槽内联默认内容若是稀疏占位、再在 `on_render` 异步 `update_region` 换入真实页，会先空白后跳出。改用在 `.ui` 里直接 `Include { src: "xxx.ui" }` **编译期内联**首屏真实内容，首帧即完整（见 §4.4）。
+
 ---
 
 ## 3. 快速开始
@@ -288,6 +292,23 @@ Container {
 
 `Include` 在**编译期**由 `#[view]` 宏把 `.ui` 内容烤入 `ui_str` 时完成文本展开，运行期正常使用不受影响。
 热重载（`reload_ui`）在运行时读盘后**会再次展开** `Include`，因此被引用的公共文件改动也能被热重载捕获。
+
+**典型用法：内联 `update_region` 插槽的默认首屏（消除先空白后跳出闪烁）**
+
+对于把某个容器（如 `ScrollView { id: "content_slot" }`）作为 `update_region` 插槽的 shell 视图，若插槽内联的默认内容只是
+**稀疏占位**，再在 `on_render` 里异步 `update_region_from_view("content_slot", "首屏页")` 换入真实内容，会出现：
+**首帧 paint 稀疏占位 → 异步换入后才变完整**，肉眼即「先短暂空白再跳出」。把首屏真实页直接 `Include` 进插槽，
+编译期就展开、首帧即完整，无需异步换入：
+
+```qml
+ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
+    # 编译期内联首屏页（同目录直接写文件名），首帧即完整；切页时仍走 update_region 替换本插槽子树
+    Include { src: "overview.ui" }
+}
+```
+
+> 配合要点：既然默认页已编译期内联，`on_render` 就**不应**再对同一插槽异步 `update_region` 该页（否则会二次重建闪烁），
+> 只需高亮侧栏选中项。改 `.ui` 资源后 cargo 不自动重编（依赖不跟踪 `.ui`），需 `cargo clean -p <crate>` 强制重烤。
 
 > 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
@@ -1258,6 +1279,14 @@ List {
 | `ListItemLayout` | — | 行模板；内部首个子节点作为模板根 |
 
 - 事件：模板内组件可 `@click`，回调 `(index: usize, item_value: ItemValue<T>)`。
+
+> **List 的 `@click` 语义：每次点击都触发，不去重「重复选中同一项」。**
+> 源码（`WidgetRegistry::handle_inner_event` 的 List 分支）每次命中条目都会**无条件** `selected_index = Some(index)` 并派发一个 `EventType::Click`，即便点的就是当前已选中项也一样。这与 **Tab** / **RadioGroup** 不同——后者只在 `selected_index != old_index`（选中项**发生变化**）时才派发 `@change`，重复点当前项被忽略。
+>
+> 因此把 List 用作**分类 / 导航侧栏**（点击切换右侧内容）时，重复点击同一分类会触发多次回调；若回调里再做 `update_region` 整树重建，快速连点会排队多条重建消息、反复重建同一子树（曾表现为「切到自绘曲面页时波形被重建为空白」）。两种应对：
+>
+> - **应用层去重（推荐，不改框架语义）**：视图模型记录当前页码，切换回调开头对「页码未变」直接返回。示例见 `huiyu-gui-example` 的 `ac/all_components`：`apply_category(index)` 开头 `if index == self.current_page { return; }`，仅在真正切换分类时才 `update_region` 并更新 `current_page`。
+> - **框架层对齐（改动更大）**：给 List 增加一个仅在索引变化时派发的 `@select` 语义事件（与 Tab/Radio 一致），导航类列表改用 `@select` 而非 `@click`。当前 List 的 `@click` 刻意保持「每次都发」，以兼容「把列表当按钮网格、需要对同一项重复操作」的场景。
 
 #### Table（表格）
 
