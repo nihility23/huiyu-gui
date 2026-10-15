@@ -113,6 +113,10 @@ logos = "0.15"
 qrcode = { version = "0.14", default-features = false }
 rodio = "0.22"
 rust_h264 = "0.4"
+# 摄像头采集（纯 Rust 跨平台 webcam 库，Camera 组件后端）。
+# default-features 不含任何输入后端，需显式开 input-native（按目标平台选 MSMF/AVFoundation/V4L2）；
+# decoding 提供帧解码工具。
+nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
 # Web(wasm32) 入口所需：wasm-bindgen 提供 #[wasm_bindgen] JS 互操作与 start 导出。

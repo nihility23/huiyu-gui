@@ -21,6 +21,7 @@ use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
 // 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
@@ -83,7 +84,7 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
     WEB_MAIN_VIEW_ID.with(|c| *c.borrow_mut() = Some(main_view_id));
     debug!("Loading UI from View '{}' with {} windows, view_id: {}", resolved_name, multi_result.windows.len(), main_view_id);
 
-    let main_view_ref = WidgetFactory::get_view_ref(main_view_id);
+    let main_view_ref = global_api::get_view_ref(main_view_id);
 
     // 清理启动路径产生的孤儿视图（与原生 resumed 同源说明）：register_view_from_box 建的完整
     // 组件树并非任何窗口实际渲染的视图，下面为每个 window_def 另建共享同一模型的视图并绑窗。
@@ -191,7 +192,7 @@ impl WebApp {
         }
 
         WidgetFactory::set_view_window_size_and_dpi(view_id, lw as u32, lh as u32, scale_factor);
-        if let Some(components) = WidgetFactory::get_view_components(view_id) {
+        if let Some(components) = global_api::get_view_components(view_id) {
             let locate_result =
                 huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw as u32, lh as u32);
             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
@@ -225,11 +226,11 @@ impl WebApp {
             if let Some(sender) = &ui_sender {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
             }
-            if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+            if let Some(vr) = global_api::get_view_ref(view_id) {
                 let mut v = vr.lock().await;
                 v.on_render().await;
             }
-            WidgetFactory::set_first_render_done(view_id);
+            global_api::set_first_render_done(view_id);
         });
     }
 }
@@ -497,7 +498,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
 
         for view_id in pending_view_ids {
             debug!("Creating window for view_id={} (wasm dynamic)", view_id);
-            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+            if let Some(components) = global_api::get_view_components(view_id) {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 if let Some(window_config) = locate_result.window_config {
                     let window_def = WindowDefinition {

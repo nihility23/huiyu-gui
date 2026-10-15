@@ -10,6 +10,7 @@
 pub mod examples;
 pub mod launcher;
 pub mod evenodd_mask;
+pub mod camera;
 pub mod richtext;
 pub mod layout_bind;
 pub mod course_home;

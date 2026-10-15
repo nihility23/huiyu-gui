@@ -42,6 +42,11 @@ rfd = { workspace = true, optional = true }
 # 注：原 `[target.'cfg(not(target_arch = "wasm32"))'.dependencies] tokio + rt-multi-thread`
 # 叠加块已随 Executor 移入各平台 backend 成员（仅其内部创建多线程 Runtime）。
 
+# 原生桌面（Windows/macOS/Linux）专属依赖：摄像头采集（Camera 组件后端）。
+# Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+nokhwa = { workspace = true }
+
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
 # 其余 wasm 专属依赖（wasm-bindgen/web-sys/js-sys 等）已随事件循环接缝移入

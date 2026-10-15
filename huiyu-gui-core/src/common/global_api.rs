@@ -11,16 +11,21 @@
 //! 门面只做参数透传，不含业务逻辑，故与 `common` 下其它纯工具（dpi/global 等）同层。
 
 use crate::app::app::Application;
+use crate::component::widget::camera::{Camera, CameraFrame};
 use crate::component::widget::canvas::Canvas;
 use crate::component::widget::common::MessageType;
-use crate::component::widget::context_menu::ContextMenu;
+use crate::component::widget::context_menu::{ContextMenuItem, ContextMenu};
 use crate::component::widget::list::List;
 use crate::component::widget::menu_bar::MenuBar;
+use crate::component::widget::rich_text::RichEditor;
 use crate::component::widget::surface::Surface;
 use crate::component::widget::tree::Tree;
+use crate::component::widget::WidgetRegistry;
 use crate::ui::view::View;
-use crate::ui::widget_factory::WidgetFactory;
+use crate::ui::widget_factory::{ViewRef, WidgetFactory};
 use crate::ui::ViewId;
+use huiyu_gui_ui::tree::tokenizer::Component;
+use std::sync::{Arc, Mutex};
 
 // ==================== 视图工厂 / 注册表 ====================
 
@@ -37,6 +42,43 @@ pub fn check_ui_is_window_root(ui_name: &str) -> bool {
 /// 编程式注册一条应用内全局快捷键（转发 [`WidgetFactory::register_global_shortcut`]）。
 pub fn register_global_shortcut(combo: &str, handler: &str) {
     WidgetFactory::register_global_shortcut(combo, handler)
+}
+
+/// 注册一个视图工厂函数（转发 [`WidgetFactory::register_view_factory`]，`#[view]` 宏展开代码调用）。
+pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
+    WidgetFactory::register_view_factory(ui_name, factory)
+}
+
+// ==================== 视图注册表查询 ====================
+
+/// 取指定视图的 `ViewRef` 句柄（转发 [`WidgetFactory::get_view_ref`]）。
+pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
+    WidgetFactory::get_view_ref(view_id)
+}
+
+/// 同步版取视图组件注册表（转发 [`WidgetFactory::get_widget_registry_sync`]）。
+pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+    WidgetFactory::get_widget_registry_sync(view_id)
+}
+
+/// 异步版取视图组件注册表（转发 [`WidgetFactory::get_widget_registry`]）。
+pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+    WidgetFactory::get_widget_registry(view_id).await
+}
+
+/// 取指定视图的组件列表快照（转发 [`WidgetFactory::get_view_components`]）。
+pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {
+    WidgetFactory::get_view_components(view_id)
+}
+
+/// 标记指定视图首帧已渲染（转发 [`WidgetFactory::set_first_render_done`]）。
+pub fn set_first_render_done(view_id: ViewId) {
+    WidgetFactory::set_first_render_done(view_id)
+}
+
+/// 查询指定视图的窗口逻辑尺寸 `(宽, 高)`（转发 [`WidgetFactory::view_window_size`]）。
+pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
+    WidgetFactory::view_window_size(view_id)
 }
 
 // ==================== 浮层 / 弹窗按 ui_name 派发 ====================
@@ -69,6 +111,21 @@ pub fn show_animal_dialog_by_ui_name(ui_name: &str) {
 /// 在指定窗口坐标弹出名为 `name` 的上下文菜单（转发 [`WidgetFactory::show_context_menu`]）。
 pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
     WidgetFactory::show_context_menu(name, x, y)
+}
+
+/// 按 ui_name 隐藏当前 Popup（[`show_popup_by_ui_name`] 的反操作，转发 [`WidgetFactory::hide_popup_by_ui_name`]）。
+pub fn hide_popup_by_ui_name(ui_name: &str) {
+    WidgetFactory::hide_popup_by_ui_name(ui_name)
+}
+
+/// 按 ui_name 隐藏当前 Dialog（[`show_dialog_by_ui_name`] 的反操作，转发 [`WidgetFactory::hide_dialog_by_ui_name`]）。
+pub fn hide_dialog_by_ui_name(ui_name: &str) {
+    WidgetFactory::hide_dialog_by_ui_name(ui_name)
+}
+
+/// 按 ui_name 打开文件对话框（转发 [`WidgetFactory::show_file_dialog_by_ui_name`]）。
+pub fn show_file_dialog_by_ui_name(ui_name: &str) {
+    WidgetFactory::show_file_dialog_by_ui_name(ui_name)
 }
 
 // ==================== Canvas 分发 / 只读 ====================
@@ -119,6 +176,24 @@ where
     F: FnMut(&Canvas) -> R,
 {
     WidgetFactory::read_canvas_by_id_in_view(view_id, id, f)
+}
+
+/// 限定某 ui_name 视图内的 Canvas 分发绘制（转发 [`WidgetFactory::update_canvas_by_ui_name`]）。
+pub fn update_canvas_by_ui_name<F>(ui_name: &str, f: F) -> bool
+where
+    F: FnMut(&mut Canvas),
+{
+    WidgetFactory::update_canvas_by_ui_name(ui_name, f)
+}
+
+/// 为指定 `id` 的 Canvas 登记一个脏矩形（局部重绘，转发 [`WidgetFactory::set_canvas_damage_rect`]）。
+pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
+    WidgetFactory::set_canvas_damage_rect(id, x, y, width, height)
+}
+
+/// 清空指定 `id` 的 Canvas 的全部脏矩形（转发 [`WidgetFactory::clear_canvas_damage_rects`]）。
+pub fn clear_canvas_damage_rects(id: &str) {
+    WidgetFactory::clear_canvas_damage_rects(id)
 }
 
 // ==================== Surface / Video ====================
@@ -180,6 +255,11 @@ where
     WidgetFactory::with_context_menu_by_name(name, f)
 }
 
+/// 编程式替换名为 `name` 的 ContextMenu 的全部菜单项（转发 [`WidgetFactory::set_context_menu_items`]）。
+pub fn set_context_menu_items(name: &str, items: Vec<ContextMenuItem>) -> bool {
+    WidgetFactory::set_context_menu_items(name, items)
+}
+
 // ==================== RichText ====================
 
 /// 向指定 `name` 的 RichEditor 光标处内联插入一张图片（转发 [`WidgetFactory::richtext_insert_image`]）。
@@ -192,6 +272,14 @@ pub fn richtext_get_plain(name: &str) -> Option<String> {
     WidgetFactory::richtext_get_plain(name)
 }
 
+/// 按 DSL `name` 命中一个 RichEditor 并执行回调（转发 [`WidgetFactory::richtext_hit_by_name`]）。
+pub fn richtext_hit_by_name<F>(name: &str, f: F) -> bool
+where
+    F: FnMut(&mut RichEditor),
+{
+    WidgetFactory::richtext_hit_by_name(name, f)
+}
+
 // ==================== Form 校验 ====================
 
 /// 校验当前视图的表单（转发 [`WidgetFactory::validate_form_by_ui_name`]）。
@@ -202,6 +290,11 @@ pub fn validate_form_by_ui_name(ui_name: &str) -> bool {
 /// 重置当前视图表单的所有字段（转发 [`WidgetFactory::reset_form_fields_by_ui_name`]）。
 pub fn reset_form_fields_by_ui_name(ui_name: &str) {
     WidgetFactory::reset_form_fields_by_ui_name(ui_name)
+}
+
+/// 清除当前视图表单的校验状态（转发 [`WidgetFactory::clear_form_validate_by_ui_name`]）。
+pub fn clear_form_validate_by_ui_name(ui_name: &str) {
+    WidgetFactory::clear_form_validate_by_ui_name(ui_name)
 }
 
 // ==================== Application 单例 / 全局状态 ====================
@@ -224,4 +317,82 @@ pub fn notification(
 /// 获取当前窗口所绑定视图的逻辑尺寸 `(宽, 高)`（转发 [`Application::get_current_view_size`]）。
 pub fn get_current_view_size() -> Option<(f32, f32)> {
     Application::get_current_view_size()
+}
+
+/// 获取当前（焦点优先）窗口 id（转发 [`Application::get_current_window_id`]）。
+pub fn get_current_window_id() -> Option<u64> {
+    Application::get_current_window_id()
+}
+
+/// 获取当前获得系统焦点的窗口 id（转发 [`Application::get_focused_window_id`]）。
+pub fn get_focused_window_id() -> Option<u64> {
+    Application::get_focused_window_id()
+}
+
+/// 获取当前窗口所绑定的视图 id（转发 [`Application::get_current_view_id`]）。
+pub fn get_current_view_id() -> Option<ViewId> {
+    Application::get_current_view_id()
+}
+
+/// 按视图 id 反查其所在窗口 id（转发 [`Application::get_window_id_by_view_id`]）。
+pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+    Application::get_window_id_by_view_id(view_id)
+}
+
+/// 获取全部存活窗口 id（转发 [`Application::get_all_window_ids`]）。
+pub fn get_all_window_ids() -> Vec<u64> {
+    Application::get_all_window_ids()
+}
+
+/// 请求指定视图所在窗口全量重绘（转发 [`Application::request_redraw_for_view`]）。
+pub fn request_redraw_for_view(view_id: ViewId) {
+    Application::request_redraw_for_view(view_id)
+}
+
+/// 请求指定视图所在窗口按脏区重绘（转发 [`Application::request_redraw_dirty_for_view`]）。
+pub fn request_redraw_dirty_for_view(view_id: ViewId) {
+    Application::request_redraw_dirty_for_view(view_id)
+}
+
+// ==================== Camera 摄像头 ====================
+
+/// 打开摄像头并启动持续采集（转发 [`Camera::open`]）。
+/// 返回是否成功打开；仅原生桌面平台支持，其余平台返回 false。
+pub fn camera_open(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
+    Camera::open(id, index, width, height, fps)
+}
+
+/// 关闭摄像头并释放设备（转发 [`Camera::close`]）。返回是否实际关闭了一个实例。
+pub fn camera_close(id: &str) -> bool {
+    Camera::close(id)
+}
+
+/// 摄像头是否处于打开状态（转发 [`Camera::is_open`]）。
+pub fn camera_is_open(id: &str) -> bool {
+    Camera::is_open(id)
+}
+
+/// 摄像头最近一次错误信息（转发 [`Camera::error`]）。
+pub fn camera_error(id: &str) -> Option<String> {
+    Camera::error(id)
+}
+
+/// 把摄像头帧上屏目标绑定到指定 Surface（转发 [`Camera::bind_surface`]）。
+pub fn camera_bind_surface(id: &str, surface_id: &str) -> bool {
+    Camera::bind_surface(id, surface_id)
+}
+
+/// 抓取摄像头当前最新帧（转发 [`Camera::capture`]，克隆廉价：Arc 像素）。
+pub fn camera_capture(id: &str) -> Option<CameraFrame> {
+    Camera::capture(id)
+}
+
+/// 只读访问摄像头最新帧（转发 [`Camera::read`]，避免拷贝像素）。
+pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
+    Camera::read(id, f)
+}
+
+/// 摄像头当前帧序号（转发 [`Camera::frame_seq`]，0 表示尚无帧）。
+pub fn camera_frame_seq(id: &str) -> Option<u64> {
+    Camera::frame_seq(id)
 }

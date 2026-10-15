@@ -1506,7 +1506,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let register_block = quote! {
         #[::huiyu_gui_core::ctor::ctor(unsafe, crate_path = ::huiyu_gui_core::ctor)]
         fn #register_fn_name() {
-            ::huiyu_gui_core::ui::widget_factory::WidgetFactory::register_view_factory(
+            ::huiyu_gui_core::common::global_api::register_view_factory(
                 &#ui_name_value,
                 || Box::new(#struct_name::default())
             );

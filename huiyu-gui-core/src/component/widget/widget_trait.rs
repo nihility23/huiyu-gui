@@ -5969,6 +5969,46 @@ impl WidgetRegistry {
         count
     }
 
+    /// [`with_all_inner_surfaces_mut`] 的**谓词增量**变体：逐个回调内部缓存 Surface，仅当回调
+    /// 返回 `true`（实际绘制）才标脏其宿主 ScrollView。供连续帧源（如 Camera 帧上屏）配合
+    /// [`WidgetFactory::paint_surfaces_matching`] 走增量重绘，避免每帧无差别标脏全部宿主。
+    /// 返回命中（回调返回 true）的 Surface 数量。
+    pub fn paint_all_inner_surfaces_matching<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface) -> bool,
+    {
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_surface = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::surface::Surface>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_surface {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, surface_ptr) in found {
+            let mut hit = false;
+            if let Ok(mut w) = surface_ptr.lock() {
+                if let Some(surface) = w.as_any_mut().downcast_mut::<crate::component::widget::surface::Surface>() {
+                    hit = f(surface);
+                }
+            }
+            if hit {
+                self.mark_dirty(scroll_id);
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// 只读探测：主注册表中是否存在前台缓冲为空（尚未成功提交一帧）的 Surface。
     /// 与 [`find_all_surface_ids`] 配合宿主判断是否需补绘，无任何标脏/重绘副作用。
     pub fn any_surface_blank(&self) -> bool {

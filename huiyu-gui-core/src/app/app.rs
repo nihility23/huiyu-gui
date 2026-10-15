@@ -395,6 +395,11 @@ impl Application {
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
 
+                // 摄像头帧上屏驱动：窗循环外全局执行一次（多窗共持 painted_seq，
+                // 放入窗循环会重复消耗新帧序号）；命中的曲面已在内部标脏。
+                let camera_painted =
+                    crate::component::widget::camera::Camera::tick_paint_all();
+
                 for window_id in window_keys {
                     let view_id = {
                         let windows_read = windows.read().await;
@@ -425,7 +430,7 @@ impl Application {
                                     (hl, ev, cursor_changed)
                                 }
                             };
-                            if has_loading || cursor_changed {
+                            if has_loading || cursor_changed || camera_painted {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件
@@ -920,7 +925,7 @@ impl Application {
     /// 经 `view_id → window_id`（[`Application::get_window_id_by_view_id`]）定位，只向该视图当前
     /// 挂载的窗口投递 `RenderRequest`。多窗口 / 原地导航后残留视图并存时，用它替代无上下文的
     /// [`Application::request_redraw`]，根治「重绘打到别的窗口、目标窗口没刷新」的错位。
-    pub fn request_redraw_for_view(view_id: ViewId) {
+    pub(crate) fn request_redraw_for_view(view_id: ViewId) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
@@ -930,7 +935,7 @@ impl Application {
 
     /// 精确请求**指定视图所属窗口**执行一次增量（脏区）重绘（[`Application::request_redraw_for_view`]
     /// 的增量版，投递 `RenderDirtyRequest`）。
-    pub fn request_redraw_dirty_for_view(view_id: ViewId) {
+    pub(crate) fn request_redraw_dirty_for_view(view_id: ViewId) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
@@ -1013,7 +1018,7 @@ impl Application {
     /// 遵循本仓锁序规范：**先持 `windows` 读锁 `cloned()` 出窗口句柄并立即 drop 读锁，再 `lock()`**，
     /// 避免持读锁期间锁窗口 Mutex 与 draw/resize 路径构成 ABBA 死锁。窗口表被写锁占用（导航中）
     /// 或窗口无绑定视图时返回 `None`，调用方据此回退到全局作用域即可。
-    pub fn get_current_view_id() -> Option<ViewId> {
+    pub(crate) fn get_current_view_id() -> Option<ViewId> {
         let window_id = Self::get_current_window_id()?;
         let window = {
             let windows = Self::get_instance().windows.try_read().ok()?;
@@ -1044,7 +1049,7 @@ impl Application {
     /// **先在持 `windows` 读锁时把 `Arc<Mutex<Window>>` 句柄克隆出来并立即 drop 读锁，
     /// 再逐个 `lock()` 读取 view_id**。若在持有读锁期间对窗口 Mutex 加锁，会与「持窗口锁、
     /// 等 windows 写锁」的线程（draw / resize 路径）构成 ABBA 死锁。
-    pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+    pub(crate) fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
         let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
             let windows = Self::get_instance().windows.try_read().ok()?;
             windows.iter().map(|(id, w)| (*id, w.clone())).collect()
@@ -1060,7 +1065,7 @@ impl Application {
     }
 
     /// 获取所有窗口 ID 的列表
-    pub fn get_all_window_ids() -> Vec<u64> {
+    pub(crate) fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
             Ok(windows) => windows.keys().copied().collect(),
             Err(_) => Vec::new(),

@@ -18,6 +18,7 @@ use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
 // 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
@@ -97,7 +98,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
         }
         
         let main_view_ref = if let Some(view_id) = app.main_view_id {
-            WidgetFactory::get_view_ref(view_id)
+            global_api::get_view_ref(view_id)
         } else {
             None
         };
@@ -256,7 +257,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
             
             WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
             
-            let components = WidgetFactory::get_view_components(view_id);
+            let components = global_api::get_view_components(view_id);
             if let Some(components) = components {
                 tracing::debug!("Calculating layout for {} components", components.len());
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, logical_width as u32, logical_height as u32);
@@ -287,12 +288,12 @@ impl ApplicationHandler<UserEvent> for IosApp {
             }
             
             self.executor.block_on(async {
-                if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                if let Some(vr) = global_api::get_view_ref(view_id) {
                     let mut v = vr.lock().await;
                     v.on_render().await;
                 }
                 
-                WidgetFactory::set_first_render_done(view_id);
+                global_api::set_first_render_done(view_id);
             });
             
             self.executor.block_on(async {
@@ -669,7 +670,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                             };
                             let mut widget_events = Vec::new();
                             if let Some(view_id) = view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
                                     let mut registry = widget_registry.lock().unwrap();
                                     widget_events = registry.handle_ime_commit(&text);
                                 }
@@ -699,7 +700,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                             {
                                 let win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
-                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                    if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
                                     }
@@ -726,7 +727,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
         
         for view_id in pending_view_ids {
             tracing::debug!("Creating window for view_id={}", view_id);
-            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+            if let Some(components) = global_api::get_view_components(view_id) {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 
                 if let Some(window_config) = locate_result.window_config {
@@ -825,7 +826,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                             let logical_height = logical_size.height;
                             tracing::debug!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
                             WidgetFactory::set_view_window_size_and_dpi(vid, logical_width as u32, logical_height as u32, scale_factor);
-                            let components = WidgetFactory::get_view_components(vid);
+                            let components = global_api::get_view_components(vid);
                             if let Some(components) = components {
                                 tracing::debug!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
                                 let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
@@ -848,12 +849,12 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     }
                     
                     self.executor.block_on(async {
-                        if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                        if let Some(vr) = global_api::get_view_ref(view_id) {
                             let mut v = vr.lock().await;
                             v.on_render().await;
                         }
                         
-                        WidgetFactory::set_first_render_done(view_id);
+                        global_api::set_first_render_done(view_id);
                     });
                 }
             }

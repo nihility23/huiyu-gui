@@ -345,7 +345,7 @@ static VIEW_FACTORY_REGISTRY: Lazy<RwLock<HashMap<String, ViewFactory>>> = Lazy:
 pub struct WidgetFactory;
 
 impl WidgetFactory {
-    pub fn register_view_factory(ui_name: &str, factory: ViewFactory) {
+    pub(crate) fn register_view_factory(ui_name: &str, factory: ViewFactory) {
         let mut registry = VIEW_FACTORY_REGISTRY.write().unwrap();
         registry.insert(ui_name.to_string(), factory);
     }
@@ -361,17 +361,17 @@ impl WidgetFactory {
     }
 
     /// 获取指定视图的运行时引用
-    pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
+    pub(crate) fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get(view_id).and_then(|v| v.get_view_ref())
     }
 
-    pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+    pub(crate) fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get_widget_registry(view_id)
     }
 
-    pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
+    pub(crate) async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
         Self::get_widget_registry_sync(view_id)
     }
 
@@ -395,12 +395,12 @@ impl WidgetFactory {
         Self::clear_registry_sync();
     }
 
-    pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {
+    pub(crate) fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get(view_id).map(|v| v.components.clone())
     }
 
-    pub fn set_first_render_done(view_id: ViewId) {
+    pub(crate) fn set_first_render_done(view_id: ViewId) {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = registry.get_mut(view_id) {
             view_info.first_render_done = true;
@@ -478,7 +478,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 隐藏 Popup
     /// 遍历所有 view 查找包含 Popup 的 widget_registry 并隐藏
-    pub fn hide_popup_by_ui_name(_ui_name: &str) {
+    pub(crate) fn hide_popup_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(popup_id) = reg.find_popup_id() {
@@ -500,7 +500,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 隐藏 Dialog
     /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并隐藏
-    pub fn hide_dialog_by_ui_name(_ui_name: &str) {
+    pub(crate) fn hide_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(dialog_id) = reg.find_dialog_id() {
@@ -510,7 +510,7 @@ impl WidgetFactory {
     }
 
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
-    pub fn show_file_dialog_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_file_dialog_id() {
@@ -553,7 +553,7 @@ impl WidgetFactory {
     /// 先查主注册表；找不到则回退到 ScrollView 内部缓存
     /// （update_region 片段创建的 Canvas 位于插槽 ScrollView 内部，不进主注册表）。
     /// 返回是否找到并绘制了 Canvas。
-    pub fn update_canvas_by_ui_name<F>(_ui_name: &str, mut f: F) -> bool
+    pub(crate) fn update_canvas_by_ui_name<F>(_ui_name: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
@@ -739,7 +739,7 @@ impl WidgetFactory {
     /// 绘制裁剪收窄到该子区，仅重绘变化区域。**无需**再手动 `request_redraw_dirty()`。
     /// 面向 Chart/Surface/富交互画布「局部内容变化」的高性能场景。基于增量分发
     /// [`update_all_canvases_incremental`]（主注册表画布自动标脏、不强制全量）。
-    pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
+    pub(crate) fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
         let id = id.to_string();
         Self::update_all_canvases_incremental(|canvas| {
             if canvas.id == id {
@@ -749,7 +749,7 @@ impl WidgetFactory {
     }
 
     /// 按 DSL `id` 命中 Canvas 并清空其脏子矩形，恢复整画布绘制路径（全量重绘前调用）。
-    pub fn clear_canvas_damage_rects(id: &str) {
+    pub(crate) fn clear_canvas_damage_rects(id: &str) {
         let id = id.to_string();
         Self::update_all_canvases(|canvas| {
             if canvas.id == id {
@@ -766,14 +766,14 @@ impl WidgetFactory {
     /// 式检测对它们无效；但 resize 会整树重建、清空画布 shapes 造成白屏。此时唯一可靠的 resize 信号
     /// 是**窗口尺寸**——用它做快照比对即可在 resize 后精准触发一次重绘，且不会像 `update_all_canvases`
     /// 那样误标脏引发连锁重绘。
-    pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
+    pub(crate) fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get(view_id).map(|v| (v.window_width as f32, v.window_height as f32))
     }
 
     /// 遍历所有视图，按 `pub_name` 命中第一个同名 RichEditor，执行回调 `f` 并标脏宿主 widget 触发重绘。
     /// 供 View 命令式改写富文本内容（如内联插图、批量设置样式）后自动重绘。返回是否命中。
-    pub fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool
+    pub(crate) fn richtext_hit_by_name<F>(name: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::rich_text::RichEditor),
     {
@@ -862,7 +862,7 @@ impl WidgetFactory {
     }
 
     /// 便捷：整体替换名为 `name` 的 ContextMenu 的菜单树（自动标脏；弹出中则重建 Overlay）。
-    pub fn set_context_menu_items(name: &str, items: Vec<crate::component::widget::context_menu::ContextMenuItem>) -> bool {
+    pub(crate) fn set_context_menu_items(name: &str, items: Vec<crate::component::widget::context_menu::ContextMenuItem>) -> bool {
         Self::with_context_menu_by_name(name, move |menu| menu.set_items(items.clone()))
     }
 
@@ -912,6 +912,42 @@ impl WidgetFactory {
             if painted_here > 0 {
                 reg.request_full_render();
             }
+        }
+        count
+    }
+
+    /// 连续帧源（如 Camera 帧上屏）的**增量**曲面分发：遍历全部视图的 Surface（主注册表 +
+    /// 插槽内部），逐个回调；仅当回调返回 `true`（实际绘制）才标脏该曲面/其宿主 ScrollView。
+    ///
+    /// 与 [`update_all_surfaces`] 的关键区别：**不**登记 `needs_full_render`——命中的曲面
+    /// 只随 `mark_dirty` 走增量重绘（只重画曲面那块矩形）。Surface::render 每帧先铺自身
+    /// 背景再裁剪输出前台缓冲，增量路径无残影；而全量路径会把整窗所有组件（含全部文本）
+    /// 随视频帧率重 raster，连续帧场景下 CPU 开销不可接受。返回命中曲面数。
+    pub(crate) fn paint_surfaces_matching<F>(mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface) -> bool,
+    {
+        let widget_registries = Self::snapshot_widget_registries();
+        let mut count = 0usize;
+        for widget_registry in &widget_registries {
+            let mut reg = widget_registry.lock().unwrap();
+            // 主注册表：先锁 widget 回调、释锁后再标脏（与原路径锁序一致）
+            for surface_id in reg.find_all_surface_ids() {
+                let mut hit = false;
+                if let Some(widget_ptr) = reg.get(surface_id) {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(surface) = w.as_any_mut().downcast_mut::<crate::component::widget::surface::Surface>() {
+                            hit = f(surface);
+                        }
+                    }
+                }
+                if hit {
+                    reg.mark_dirty(surface_id);
+                    count += 1;
+                }
+            }
+            // 插槽内部曲面：谓词版仅命中时标脏宿主 ScrollView
+            count += reg.paint_all_inner_surfaces_matching(&mut f);
         }
         count
     }
@@ -1019,7 +1055,7 @@ impl WidgetFactory {
     }
 
     /// 清除当前视图表单的所有校验提示但保留字段值（仿 Element Form.clearValidate()）。
-    pub fn clear_form_validate_by_ui_name(_ui_name: &str) {
+    pub(crate) fn clear_form_validate_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             reg.clear_all_form_validate();

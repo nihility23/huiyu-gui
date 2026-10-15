@@ -22,7 +22,6 @@
 
 use tracing::debug;
 use std::cell::Cell;
-use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
@@ -186,7 +185,7 @@ impl EvenOddMask {
     fn canvas_wh(&self) -> (f32, f32) {
         // 限定到当前视图的注册表按 id 命中，避免跨全部视图取第一个同名 "mask_canvas"
         // 而读到其它（原地导航后残留）视图里的同名画布尺寸。取不到当前 view 时回退全局作用域。
-        let size = match Application::get_current_view_id() {
+        let size = match global_api::get_current_view_id() {
             Some(view_id) => global_api::read_canvas_by_id_in_view(
                 view_id, "mask_canvas", |canvas| (canvas.width, canvas.height)),
             None => global_api::read_canvas_by_id(
@@ -212,7 +211,7 @@ impl EvenOddMask {
             }
         };
         // 限定当前视图分发，避免误画其它视图的同名画布（详见 canvas_wh 同源注释）。
-        match Application::get_current_view_id() {
+        match global_api::get_current_view_id() {
             Some(view_id) => global_api::update_canvases_in_view(view_id, f),
             None => global_api::update_all_canvases(f),
         };
@@ -242,7 +241,7 @@ impl EvenOddMask {
             }
         };
         // 限定当前视图分发（详见 canvas_wh 同源注释）。
-        match Application::get_current_view_id() {
+        match global_api::get_current_view_id() {
             Some(view_id) => global_api::update_canvases_in_view_incremental(view_id, f),
             None => global_api::update_all_canvases_incremental(f),
         };
