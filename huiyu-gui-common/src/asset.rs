@@ -73,9 +73,12 @@ fn exe_dir() -> Option<PathBuf> {
 
 /// 文件系统资源提供者（桌面默认实现）。
 ///
-/// 查找顺序与改造前各组件保持一致：
+/// 查找顺序：
 /// 1. 原样打开 `path`（相对当前工作目录，或绝对路径）；
-/// 2. 若 `path` 为相对路径且第 1 步失败，回退到「可执行文件所在目录 / path」。
+/// 2. 若 `path` 为相对路径且第 1 步失败，依次以「可执行文件所在目录及其各级祖先」为基目录
+///    拼接查找。这样双击产物（CWD=exe 目录）、IDE 运行（CWD=模块目录）等场景下，即使
+///    `assets/` 未随产物分发，也能从 `target/debug` 逐级上溯到仓根的 `assets/` 命中，
+///    根治「工作目录不对 → 资源全 miss → 每帧重试读盘导致卡顿」。
 pub struct FsAssetProvider;
 
 impl FsAssetProvider {
@@ -84,6 +87,17 @@ impl FsAssetProvider {
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).ok()?;
         Some(buf)
+    }
+
+    /// 以「exe 目录及其各级祖先」为基目录依次拼接相对 `path` 查找，命中第一个即返回。
+    fn search_from_exe_dir(p: &Path) -> Option<Vec<u8>> {
+        let dir = exe_dir()?;
+        for base in dir.ancestors() {
+            if let Some(bytes) = Self::read_bytes(&base.join(p)) {
+                return Some(bytes);
+            }
+        }
+        None
     }
 }
 
@@ -94,16 +108,14 @@ impl AssetProvider for FsAssetProvider {
             return Ok(bytes);
         }
         // 1) 原样路径（工作目录相对 / 绝对）
-        if let Some(bytes) = Self::read_bytes(Path::new(path)) {
+        let p = Path::new(path);
+        if let Some(bytes) = Self::read_bytes(p) {
             return Ok(bytes);
         }
-        // 2) 相对路径回退到可执行文件目录
-        let p = Path::new(path);
+        // 2) 相对路径：从可执行文件目录逐级上溯查找
         if !p.is_absolute() {
-            if let Some(dir) = exe_dir() {
-                if let Some(bytes) = Self::read_bytes(&dir.join(p)) {
-                    return Ok(bytes);
-                }
+            if let Some(bytes) = Self::search_from_exe_dir(p) {
+                return Ok(bytes);
             }
         }
         Err(format!("asset not found: {}", path))
@@ -113,11 +125,11 @@ impl AssetProvider for FsAssetProvider {
         if dynamic_asset(path).is_some() {
             return true;
         }
-        if Path::new(path).exists() {
+        let p = Path::new(path);
+        if p.exists() {
             return true;
         }
-        let p = Path::new(path);
-        !p.is_absolute() && exe_dir().map(|d| d.join(p).exists()).unwrap_or(false)
+        !p.is_absolute() && exe_dir().is_some_and(|dir| dir.ancestors().any(|base| base.join(p).exists()))
     }
 }
 

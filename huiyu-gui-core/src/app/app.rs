@@ -391,6 +391,12 @@ impl Application {
                 }
             }
             UiMessage::LoadingTick => {
+                {
+                    use std::time::Instant;
+                    static TICK_T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                    let t0 = *TICK_T0.get_or_init(Instant::now);
+                    Self::ui_diag(&format!("[DIAG tick] t={}ms", t0.elapsed().as_millis()));
+                }
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);

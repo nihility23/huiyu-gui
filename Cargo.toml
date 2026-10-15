@@ -17,11 +17,11 @@ members = [
 ]
 
 [profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
+opt-level = 3          # 最高运行速度优化（默认 release 就是 3）
+lto = "fat"            # 全量 LTO，跨 crate 内联与优化，速度收益最大
+codegen-units = 1      # 单编译单元，让 LLVM 看到全局信息，优化更彻底
+panic = "unwind"       # 保留栈展开，可 catch_unwind，崩溃可回溯
+strip = false          # 保留符号，便于 profiling / 回溯 / 调试
 
 # 日常联调/真机验证的提速 release 档：thin LTO + 多 codegen 单元，全量首编比 fat LTO 快 40-60%；
 # 代价是产物体积增大 ~10-20%。运行行为与 release 同级（opt-level=2 通常还快于 "z"，仅不代表体积上限）。
