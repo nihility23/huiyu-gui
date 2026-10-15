@@ -1,7 +1,7 @@
 //! iOS 事件循环接缝：`impl ApplicationHandler<UserEvent>`。
 //!
 //! 与桌面/android 的 handler.rs 同源（orphan rule 下以本地壳 [`IosApp`] 实现并转发到
-//! `Application::get_instance()` 单例，回调体逐行一致）。差异仅限：
+//! `huiyu_gui_core::common::global_api::get_instance()` 单例，回调体逐行一致）。差异仅限：
 //! - 建窗表面：不创建 softbuffer Surface，改用
 //!   [`MetalSurface`](crate::metal_surface::MetalSurface) 作为 core `Window.surface`
 //!   （softbuffer 无 iOS 后端，画面须经 CAMetalLayer 呈现）；
@@ -41,7 +41,7 @@ pub(crate) struct IosApp {
 pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
     if let Some(ui_name) = app.start_view_name.take() {
         debug!("Attempting to create view '{}'", ui_name);
-        if let Some(view) = WidgetFactory::create_view(&ui_name) {
+        if let Some(view) = huiyu_gui_core::common::global_api::create_view(&ui_name) {
             debug!("View '{}' created successfully, ui_name: {}", ui_name, view.get_ui_name());
             let ui_content = view.get_ui_content();
             let ui_name = view.get_ui_name().to_string();
@@ -85,7 +85,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
     /// 事件循环恢复回调：加载 UI 并创建初始窗口（iOS：首个 resumed 在 UIApplication
     /// 进入活跃态后进行，窗口为全屏，尺寸由设备屏幕决定）
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         
         if app.main_view_id.is_none() {
             load_ui(app, &self.executor);
@@ -310,7 +310,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
     /// 用户自定义事件回调：处理从外部线程注入的事件
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
                 if let Some(sender) = &app.ui_sender {
@@ -329,7 +329,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、触摸、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
@@ -718,7 +718,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()
@@ -863,7 +863,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
     /// 应用退出回调：清理所有视图和窗口资源
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting, calling on_destroy for all views");
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         self.executor.block_on(async {
             let view_ids: Vec<ViewId> = {
                 let windows = app.windows.read().await;

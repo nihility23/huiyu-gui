@@ -14,21 +14,21 @@
 //! 即使目标是 Window 根，也复用当前启动窗口原地替换，而非另开新弹窗。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::theme::set_theme_by_name;
 use huiyu_gui_macros::view;
 
 /// 在当前窗口内原地进入目标 home 页（对 Window 根也不新建窗口）
 fn enter(ui_name: &str) {
     debug!("launcher enter: {}", ui_name);
-    Application::get_instance().navigate_to_view_in_place(ui_name);
+    global_api::get_instance().navigate_to_view_in_place(ui_name);
 }
 
 /// 切换全局主题并对当前窗口执行一次全量重绘（重绘时各组件按新主题的默认色重建）。
 fn switch_theme(name: &str) {
     debug!("launcher switch theme: {}", name);
     if set_theme_by_name(name) {
-        Application::get_instance().request_redraw();
+        global_api::get_instance().request_redraw();
     } else {
         debug!("theme '{}' not registered", name);
     }
@@ -58,14 +58,14 @@ impl Launcher {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     #[test]
     fn launcher_is_registered_and_window_root() {
-        let v = WidgetFactory::create_view("ac/launcher")
+        let v = global_api::create_view("ac/launcher")
             .expect("view 'ac/launcher' not registered");
         assert!(!v.get_ui_content().trim().is_empty(), "launcher empty content");
         // 启动页根为 Window，可作为独立起始窗口。
-        assert!(WidgetFactory::check_ui_is_window_root("ac/launcher"));
+        assert!(global_api::check_ui_is_window_root("ac/launcher"));
     }
 }

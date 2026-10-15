@@ -54,7 +54,7 @@ mod run_pub {
             .expect("ios: EventLoop 构建失败");
         let proxy = Arc::new(event_loop.create_proxy());
 
-        let application = Application::get_instance();
+        let application = huiyu_gui_core::common::global_api::get_instance();
         application.event_loop_proxy = Some(proxy.clone());
 
         let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();

@@ -350,7 +350,7 @@ impl WidgetFactory {
         registry.insert(ui_name.to_string(), factory);
     }
 
-    pub fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
+    pub(crate) fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
         let registry = VIEW_FACTORY_REGISTRY.read().unwrap();
         registry.get(ui_name).map(|f| f())
     }
@@ -409,7 +409,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 Popup
     /// 遍历所有 view 查找包含 Popup 的 widget_registry 并显示
-    pub fn show_popup_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_popup_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(popup_id) = reg.find_popup_id() {
@@ -421,7 +421,7 @@ impl WidgetFactory {
     /// 在指定窗口坐标弹出命名上下文菜单（名为 `name` 的 ContextMenu 组件）。
     /// 供 `@contextmenu` 回调解析出右键坐标后调用，在光标处弹出一个可点击菜单。
     /// 返回是否命中并弹出。
-    pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
+    pub(crate) fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.find_context_menu_id_by_name(name).is_some() {
@@ -441,7 +441,7 @@ impl WidgetFactory {
     ///
     /// `combo` 需使用与 `@keydown` 一致的组合编码：前缀固定 `Ctrl+Shift+Alt+`，
     /// 字母小写，如 `"Ctrl+s"`、`"Ctrl+Shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`。
-    pub fn register_global_shortcut(combo: &str, handler: &str) {
+    pub(crate) fn register_global_shortcut(combo: &str, handler: &str) {
         // 合成 id 从一个极高的高位区间递减，避开真实 layout.id（由低位递增）。
         let synth_id = GLOBAL_SHORTCUT_ID_COUNTER.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
 
@@ -489,7 +489,7 @@ impl WidgetFactory {
 
     /// 通过 ui_name 显示 Dialog
     /// 遍历所有 view 查找包含 Dialog 的 widget_registry 并显示
-    pub fn show_dialog_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(dialog_id) = reg.find_dialog_id() {
@@ -520,7 +520,7 @@ impl WidgetFactory {
     }
 
     /// 通过 ui_name 显示 MessageBox（注册 Overlay 模态浮层）。
-    pub fn show_message_box_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_message_box_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_message_box_id() {
@@ -530,7 +530,7 @@ impl WidgetFactory {
     }
 
     /// 通过 ui_name 显示 ProgressDialog（注册 Overlay 模态浮层）。
-    pub fn show_progress_dialog_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_progress_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_progress_dialog_id() {
@@ -540,7 +540,7 @@ impl WidgetFactory {
     }
 
     /// 通过 ui_name 显示 AnimalDialog（注册 Overlay 模态浮层）。
-    pub fn show_animal_dialog_by_ui_name(_ui_name: &str) {
+    pub(crate) fn show_animal_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if let Some(id) = reg.find_animal_dialog_id() {
@@ -593,7 +593,7 @@ impl WidgetFactory {
     /// 二次提交（只渲染一次），又规避透明/半透明组件在增量路径下的叠印残影。
     /// 若确要增量局部刷新（配合 `damage_rects`），改用 [`update_all_canvases_incremental`]。
     /// 返回回调实际访问到的 Canvas 数量。
-    pub fn update_all_canvases<F>(f: F) -> usize
+    pub(crate) fn update_all_canvases<F>(f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
@@ -604,7 +604,7 @@ impl WidgetFactory {
     /// **不**登记 `needs_full_render`，交由回调结束后的自动渲染走局部重画——配合
     /// [`Canvas::set_damage_rect`](crate::component::widget::canvas::Canvas::set_damage_rect)
     /// 把绘制裁剪收窄到脏子区，仅重绘变化区域。面向 Chart/ECG/框选等高频局部刷新场景。
-    pub fn update_all_canvases_incremental<F>(f: F) -> usize
+    pub(crate) fn update_all_canvases_incremental<F>(f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
@@ -613,7 +613,7 @@ impl WidgetFactory {
 
     /// [`update_all_canvases`] 的**限定视图**变体：仅在 `view_id` 对应视图的注册表内分发绘制，
     /// 不跨全部视图扫描。多视图并存（原地导航残留、多窗口）时避免误命中其它视图的同名/无 id 画布。
-    pub fn update_canvases_in_view<F>(view_id: ViewId, f: F) -> usize
+    pub(crate) fn update_canvases_in_view<F>(view_id: ViewId, f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
@@ -621,7 +621,7 @@ impl WidgetFactory {
     }
 
     /// [`update_canvases_in_view`] 的增量变体（不强制全量渲染）。
-    pub fn update_canvases_in_view_incremental<F>(view_id: ViewId, f: F) -> usize
+    pub(crate) fn update_canvases_in_view_incremental<F>(view_id: ViewId, f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::canvas::Canvas),
     {
@@ -678,7 +678,7 @@ impl WidgetFactory {
     /// 会作为副作用把整块画布标脏；而 `on_update` 在**每次**增量重绘后都会被回调（`on_dirty_update`），
     /// 于是「读一次尺寸 → 画布脏 → 下一次任意重绘（如鼠标移动）又全量重画画布 → on_update 再读 → 再脏 ……」
     /// 形成连锁无谓重绘，表现为持续掉帧、卡顿。纯读取请一律改用本方法。
-    pub fn read_canvas_by_id<R, F>(id: &str, f: F) -> Option<R>
+    pub(crate) fn read_canvas_by_id<R, F>(id: &str, f: F) -> Option<R>
     where
         F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
     {
@@ -687,7 +687,7 @@ impl WidgetFactory {
 
     /// [`read_canvas_by_id`] 的**限定视图**变体：只在 `view_id` 对应视图的注册表内按 id 命中，
     /// 避免跨全部视图取第一个同名 id 而读到别的（残留）视图里的同名画布。
-    pub fn read_canvas_by_id_in_view<R, F>(view_id: ViewId, id: &str, f: F) -> Option<R>
+    pub(crate) fn read_canvas_by_id_in_view<R, F>(view_id: ViewId, id: &str, f: F) -> Option<R>
     where
         F: FnMut(&crate::component::widget::canvas::Canvas) -> R,
     {
@@ -788,14 +788,14 @@ impl WidgetFactory {
 
     /// 向指定 `name` 的 RichEditor 在光标处内联插入一张图片（`path` 由原生文件选择器返回）。
     /// 便捷封装 [`richtext_hit_by_name`]，命中即插入并自动标脏重绘。返回是否命中该编辑器。
-    pub fn richtext_insert_image(name: &str, path: &str) -> bool {
+    pub(crate) fn richtext_insert_image(name: &str, path: &str) -> bool {
         Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
     }
 
     /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（如 expand_all / set_checked_synced），
     /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
     /// 供 View 在数据绑定同步完成后命令式初始化/刷新树状态。
-    pub fn with_tree_by_id<F>(id: &str, mut f: F) -> bool
+    pub(crate) fn with_tree_by_id<F>(id: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::tree::Tree),
     {
@@ -810,7 +810,7 @@ impl WidgetFactory {
 
     /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
     /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
-    pub fn with_list_by_id<F>(id: &str, mut f: F) -> bool
+    pub(crate) fn with_list_by_id<F>(id: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::list::List),
     {
@@ -834,7 +834,7 @@ impl WidgetFactory {
     ///     }
     /// });
     /// ```
-    pub fn with_menu_bar_by_id<F>(id: &str, mut f: F) -> bool
+    pub(crate) fn with_menu_bar_by_id<F>(id: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::menu_bar::MenuBar),
     {
@@ -848,7 +848,7 @@ impl WidgetFactory {
     }
 
     /// 按 `name` 命中一个 ContextMenu 并执行回调（动态改写菜单树 items），命中后自动标脏。
-    pub fn with_context_menu_by_name<F>(name: &str, mut f: F) -> bool
+    pub(crate) fn with_context_menu_by_name<F>(name: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::context_menu::ContextMenu),
     {
@@ -867,7 +867,7 @@ impl WidgetFactory {
     }
 
     /// 只读取指定 `name` 的 RichEditor 当前纯文本（不含样式标记），用于统计字数等。未找到返回 `None`。
-    pub fn richtext_get_plain(name: &str) -> Option<String> {
+    pub(crate) fn richtext_get_plain(name: &str) -> Option<String> {
         for widget_registry in Self::snapshot_widget_registries() {
             let reg = widget_registry.lock().unwrap();
             if let Some(plain) = reg.read_richtext_plain(name) {
@@ -885,7 +885,7 @@ impl WidgetFactory {
     /// 使回调结束后框架自动的 `render_dirty_window` 一次性干净重绘。`#[callback]` 回调
     /// **无需**再手动 `Application::get_instance().request_redraw()`。
     /// 返回回调实际访问到的 Surface 数量。
-    pub fn update_all_surfaces<F>(mut f: F) -> usize
+    pub(crate) fn update_all_surfaces<F>(mut f: F) -> usize
     where
         F: FnMut(&mut crate::component::widget::surface::Surface),
     {
@@ -926,7 +926,7 @@ impl WidgetFactory {
     ///
     /// 与 [`update_all_surfaces`] 不同：本方法**只读**，不 `mark_dirty`、不登记全量渲染，
     /// 因而可安全地每次渲染调用而不会形成「读→脏→重绘→再读」的连锁重绘循环。
-    pub fn any_surface_blank() -> bool {
+    pub(crate) fn any_surface_blank() -> bool {
         for widget_registry in Self::snapshot_widget_registries() {
             let reg = widget_registry.lock().unwrap();
             if reg.any_surface_blank() || reg.any_inner_surface_blank() {
@@ -939,7 +939,7 @@ impl WidgetFactory {
     /// 让视图中的 Video 加载并播放指定路径的视频文件（穿透主注册表与插槽 ScrollView 内部缓存）。
     /// 对每个命中的 Video 依次 `set_attr("src", path)` 载入源、`set_attr("play", "")` 开始播放。
     /// 返回实际命中并驱动的 Video 数量（片段未加载/无 Video 时为 0）。
-    pub fn video_load_and_play(path: &str) -> usize {
+    pub(crate) fn video_load_and_play(path: &str) -> usize {
         use crate::component::widget::video::Video;
         use crate::component::widget::widget_trait::Widget;
         let widget_registries = Self::snapshot_widget_registries();
@@ -972,7 +972,7 @@ impl WidgetFactory {
     }
 
     /// 向视图中的全部 Video 发送播放控制命令（`"play"`/`"pause"`/`"stop"`）。返回命中数量。
-    pub fn video_command(cmd: &str) -> usize {
+    pub(crate) fn video_command(cmd: &str) -> usize {
         use crate::component::widget::video::Video;
         use crate::component::widget::widget_trait::Widget;
         let widget_registries = Self::snapshot_widget_registries();
@@ -999,7 +999,7 @@ impl WidgetFactory {
 
     /// 校验当前视图的表单（仿 Element Form.validate()）：对每个字段执行规则校验，
     /// 写入/清除错误提示并标脏重绘；返回整体是否全部通过。供提交按钮回调调用。
-    pub fn validate_form_by_ui_name(_ui_name: &str) -> bool {
+    pub(crate) fn validate_form_by_ui_name(_ui_name: &str) -> bool {
         let mut all_ok = true;
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
@@ -1011,7 +1011,7 @@ impl WidgetFactory {
     }
 
     /// 重置当前视图表单的所有字段到初始值并清除错误（仿 Element Form.resetFields()）。
-    pub fn reset_form_fields_by_ui_name(_ui_name: &str) {
+    pub(crate) fn reset_form_fields_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             reg.reset_all_form_fields();
@@ -2197,7 +2197,7 @@ impl WidgetFactory {
         registry.unregister(view_id);
     }
 
-    pub fn check_ui_is_window_root(ui_name: &str) -> bool {
+    pub(crate) fn check_ui_is_window_root(ui_name: &str) -> bool {
         if let Some(view) = Self::create_view(ui_name) {
             let ui_content = view.get_ui_content();
             let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);

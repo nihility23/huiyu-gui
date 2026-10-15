@@ -196,7 +196,7 @@ impl Application {
     }
     
     /// 获取已初始化的应用单例实例（必须在 new() 之后调用）
-    pub fn get_instance() -> &'static mut Self{
+    pub(crate) fn get_instance() -> &'static mut Self{
         unsafe {
             APP.as_mut().unwrap()
         }
@@ -1031,7 +1031,7 @@ impl Application {
     ///
     /// 用途见 [`WidgetFactory::view_window_size`]：固定尺寸画布的应用在 `on_update` 里比对它与上次
     /// 快照，即可在窗口 resize（最大化/拖拽）导致整树重建清空画布后，精准触发一次重绘、消除白屏。
-    pub fn get_current_view_size() -> Option<(f32, f32)> {
+    pub(crate) fn get_current_view_size() -> Option<(f32, f32)> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         let view_id = windows.values().next()?.lock().unwrap().view_id;
         drop(windows);
@@ -1090,7 +1090,7 @@ impl Application {
     /// ```ignore
     /// App::notification("提示", "操作成功", MessageType::Success, 3000);
     /// ```
-    pub fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
+    pub(crate) fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::ShowNotification {
                 title: title.to_string(),

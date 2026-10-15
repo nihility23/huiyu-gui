@@ -18,13 +18,12 @@
 
 use tracing::debug;
 use huiyu_gui_common::{value, Value};
-use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::component::widget::surface::Surface;
 use huiyu_gui_core::component::widget::table::{register_table_span_method, SpanArgs};
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
-use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_macros::{SelectOption, view};
 
 /// 左侧分类导航项。字段名须为 `value`：List 模板 `$name` 取 `display_value()`，
@@ -496,7 +495,7 @@ impl AllComponents {
 
         // 编程式注册一条应用内全局快捷键：无论焦点在哪，按下 Ctrl+Alt+g 都会调用
         // 本视图的 on_global_prog 回调（与 DSL @globalkeydown 同效，无需在任何组件上声明事件）。
-        WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
+        global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
     }
 
     /// 每次脏渲染收尾：兼顾两条重绘触发路径。
@@ -507,7 +506,7 @@ impl AllComponents {
     ///    命中画布/曲面页时 paint_all 返回 true 才重绘并刷新尺寸快照；不在该页时 paint_all 返回 false，
     ///    不产生任何重绘，快照滞后也无妨（回到该页会经路径 1 重新绘制并刷新快照）。
     async fn on_update(&mut self) {
-        let win = Application::get_current_view_size();
+        let win = global_api::get_current_view_size();
 
         // 画布：片段就绪 或 窗口尺寸变化（resize 重建清空）→ 重绘
         let canvas_resize = win
@@ -518,7 +517,7 @@ impl AllComponents {
                 self.canvas_win_w = w;
                 self.canvas_win_h = h;
             }
-            Application::get_instance().request_redraw();
+            global_api::get_instance().request_redraw();
         }
 
         // 曲面：同理。额外并入「实际缓冲仍为空」的只读探测 any_surface_blank()：连续快速点击
@@ -527,13 +526,13 @@ impl AllComponents {
         // 而不再补绘（表现为波形空白、只有点按钮才重画）。只看实际缓冲状态即可无论消息多少都自愈。
         let surface_resize = win
             .map_or(false, |(w, h)| (w - self.surface_win_w).abs() > 0.5 || (h - self.surface_win_h).abs() > 0.5);
-        if (self.surface_dirty || surface_resize || WidgetFactory::any_surface_blank()) && AcSurface::paint_all() {
+        if (self.surface_dirty || surface_resize || global_api::any_surface_blank()) && AcSurface::paint_all() {
             self.surface_dirty = false;
             if let Some((w, h)) = win {
                 self.surface_win_w = w;
                 self.surface_win_h = h;
             }
-            Application::get_instance().request_redraw();
+            global_api::get_instance().request_redraw();
         }
     }
 
@@ -572,9 +571,9 @@ impl AllComponents {
             if index == SURFACE_PAGE_INDEX {
                 self.surface_dirty = true;
             }
-            Application::get_instance().update_region_from_view("content_slot", PAGES[index]);
+            global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
             // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
-            huiyu_gui_core::ui::widget_factory::WidgetFactory::with_list_by_id("ac_category_list", |list| {
+            global_api::with_list_by_id("ac_category_list", |list| {
                 list.set_selected_index(index);
             });
         }
@@ -586,7 +585,7 @@ impl AllComponents {
     async fn on_render(&mut self) {
         if !self.overview_booted {
             self.overview_booted = true;
-            huiyu_gui_core::ui::widget_factory::WidgetFactory::with_list_by_id("ac_category_list", |list| {
+            global_api::with_list_by_id("ac_category_list", |list| {
                 list.set_selected_index(0);
             });
         }
@@ -596,7 +595,7 @@ impl AllComponents {
     #[callback]
     pub async fn goto_examples_home(&mut self) {
         debug!("[AllComponents] Button[返回首页] @click -> goto_examples_home");
-        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）。
@@ -645,17 +644,17 @@ impl AllComponents {
         match k {
             "Ctrl+Enter" => {
                 self.key_status = "快捷键 Ctrl+Enter → 提交".to_string();
-                Application::notification("快捷键", "Ctrl+Enter 提交", 
+                global_api::notification("快捷键", "Ctrl+Enter 提交",
                     huiyu_gui_core::component::widget::common::MessageType::Success, 2000);
             }
             "Ctrl+Shift+d" => {
                 self.key_status = "三段组合键 Ctrl+Shift+D 触发".to_string();
-                Application::notification("快捷键", "Ctrl+Shift+D 三段组合键生效", 
+                global_api::notification("快捷键", "Ctrl+Shift+D 三段组合键生效",
                     huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
             }
             "F2" => {
                 self.key_status = "功能键快捷键 F2 触发".to_string();
-                Application::notification("快捷键", "F2 重命名快捷键", 
+                global_api::notification("快捷键", "F2 重命名快捷键",
                     huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
             }
             "Escape" => {
@@ -727,12 +726,12 @@ impl AllComponents {
         match k.as_str() {
             "Ctrl+Shift+g" => {
                 self.global_key_status = "命中全局快捷键 Ctrl+Shift+G（DSL @globalkeydown）".to_string();
-                Application::notification("全局快捷键", "Ctrl+Shift+G · 与焦点无关（DSL）",
+                global_api::notification("全局快捷键", "Ctrl+Shift+G · 与焦点无关（DSL）",
                     huiyu_gui_core::component::widget::common::MessageType::Success, 2200);
             }
             "Ctrl+Shift+p" => {
                 self.global_key_status = "命中全局快捷键 Ctrl+Shift+P（DSL @globalkeydown）".to_string();
-                Application::notification("全局快捷键", "Ctrl+Shift+P · 面板（DSL）",
+                global_api::notification("全局快捷键", "Ctrl+Shift+P · 面板（DSL）",
                     huiyu_gui_core::component::widget::common::MessageType::Info, 2200);
             }
             // 其余按键：全局回调不处理（仅由具体输入框的 @keydown 响应）
@@ -747,7 +746,7 @@ impl AllComponents {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
         debug!("[AllComponents] global shortcut (programmatic) -> key={:?}", k);
         self.global_key_status = "命中全局快捷键 Ctrl+Alt+G（编程式 register_global_shortcut）".to_string();
-        Application::notification("全局快捷键", "Ctrl+Alt+G · 与焦点无关（编程式 API）",
+        global_api::notification("全局快捷键", "Ctrl+Alt+G · 与焦点无关（编程式 API）",
             huiyu_gui_core::component::widget::common::MessageType::Warning, 2200);
     }
 
@@ -807,7 +806,7 @@ impl AllComponents {
     async fn on_tree_search(&mut self, event: &Event) {
         let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
         debug!("[AllComponents] Tree search keyword={:?}", kw);
-        WidgetFactory::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
+        global_api::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
     }
 
     // ===== Table 自定义列：操作列按钮 @click 回调 =====
@@ -817,7 +816,7 @@ impl AllComponents {
     async fn on_edit_row(&mut self, index: usize, _item_value: value::ItemValue<AcStyledData>) {
         let name = self.styled_data.get(index).map(|d| d.name.clone()).unwrap_or_default();
         debug!("[AllComponents] Table 操作列[编辑] clicked row={} name={}", index, name);
-        Application::notification("编辑", &format!("编辑第 {} 行：{}", index + 1, name),
+        global_api::notification("编辑", &format!("编辑第 {} 行：{}", index + 1, name),
             huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
     }
 
@@ -829,7 +828,7 @@ impl AllComponents {
             self.styled_data.remove(index);
         }
         debug!("[AllComponents] Table 操作列[删除] clicked row={} name={}", index, name);
-        Application::notification("删除", &format!("已删除：{}", name),
+        global_api::notification("删除", &format!("已删除：{}", name),
             huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
     }
 
@@ -842,7 +841,7 @@ impl AllComponents {
         use huiyu_gui_core::component::widget::menu_bar::MenuItem;
         self.menu_dyn_count += 1;
         let n = self.menu_dyn_count;
-        let added = WidgetFactory::with_menu_bar_by_id("main_menu", move |mb| {
+        let added = global_api::with_menu_bar_by_id("main_menu", move |mb| {
             if let Some(file) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
                 file.submenu.get_or_insert_with(Vec::new)
                     .push(MenuItem::new(&format!("动态项 #{}", n)).with_click_handler("on_menu_dyn"));
@@ -880,7 +879,7 @@ impl AllComponents {
     async fn on_label_ctxmenu(&mut self, event: &Event) {
         let pos = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
         self.ctx_status = format!("已触发 @contextmenu，右键坐标 ({})", pos);
-        Application::notification("右键菜单", &format!("右键位置: {}", pos),
+        global_api::notification("右键菜单", &format!("右键位置: {}", pos),
             huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
     }
 
@@ -901,12 +900,12 @@ impl AllComponents {
         // 使本次弹出的菜单末尾出现代码注入的条目（幂等，不随右键次数无限增长）。
         self.ctx_dyn_count += 1;
         let n = self.ctx_dyn_count;
-        WidgetFactory::with_context_menu_by_name("ctx_menu", move |cm| {
+        global_api::with_context_menu_by_name("ctx_menu", move |cm| {
             use huiyu_gui_core::component::widget::context_menu::ContextMenuItem;
             cm.items.retain(|it| !it.label.starts_with("动态项 #"));
             cm.items.push(ContextMenuItem::leaf(format!("动态项 #{}（代码注入）", n)).with_icon("◆"));
         });
-        let ok = WidgetFactory::show_context_menu("ctx_menu", x, y);
+        let ok = global_api::show_context_menu("ctx_menu", x, y);
         self.ctx_menu_status = if ok {
             format!("已在 ({:.0}, {:.0}) 弹出上下文菜单（含动态项 #{}）——请点菜单项", x, y, n)
         } else {
@@ -934,40 +933,40 @@ impl AllComponents {
             })
             .unwrap_or((0.0, 0.0));
         self.ctx_menu_status = format!("右键命中，坐标 ({:.0}, {:.0})", x, y);
-        Application::notification("右键回调", &format!("@contextmenu ({:.0},{:.0})", x, y),
+        global_api::notification("右键回调", &format!("@contextmenu ({:.0},{:.0})", x, y),
             huiyu_gui_core::component::widget::common::MessageType::Info, 1500);
     }
 
     // ===== 通知 =====
     #[callback]
     async fn notify_info(&mut self) {
-        Application::notification("Info", "这是一条信息通知",
+        global_api::notification("Info", "这是一条信息通知",
             huiyu_gui_core::component::widget::common::MessageType::Info, 3000);
     }
     #[callback]
     async fn notify_warning(&mut self) {
-        Application::notification("Warning", "这是一条警告通知",
+        global_api::notification("Warning", "这是一条警告通知",
             huiyu_gui_core::component::widget::common::MessageType::Warning, 3000);
     }
     #[callback]
     async fn notify_error(&mut self) {
-        Application::notification("Error", "这是一条错误通知",
+        global_api::notification("Error", "这是一条错误通知",
             huiyu_gui_core::component::widget::common::MessageType::Error, 5000);
     }
     #[callback]
     async fn notify_success(&mut self) {
-        Application::notification("Success", "这是一条成功通知",
+        global_api::notification("Success", "这是一条成功通知",
             huiyu_gui_core::component::widget::common::MessageType::Success, 2000);
     }
 
     // ===== 弹窗 =====
     #[callback]
     async fn show_dialog(&mut self) {
-        WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
+        global_api::show_dialog_by_ui_name(&self.ui_name);
     }
     #[callback]
     async fn show_popup(&mut self) {
-        WidgetFactory::show_popup_by_ui_name(&self.ui_name);
+        global_api::show_popup_by_ui_name(&self.ui_name);
     }
     /// Popup 点击面板内部（确定）→ 派发 @confirm
     #[callback]
@@ -1019,15 +1018,15 @@ impl AllComponents {
     }
     #[callback]
     async fn show_msg_box(&mut self) {
-        WidgetFactory::show_message_box_by_ui_name(&self.ui_name);
+        global_api::show_message_box_by_ui_name(&self.ui_name);
     }
     #[callback]
     async fn show_progress_dlg(&mut self) {
-        WidgetFactory::show_progress_dialog_by_ui_name(&self.ui_name);
+        global_api::show_progress_dialog_by_ui_name(&self.ui_name);
     }
     #[callback]
     async fn show_animal_dlg(&mut self) {
-        WidgetFactory::show_animal_dialog_by_ui_name(&self.ui_name);
+        global_api::show_animal_dialog_by_ui_name(&self.ui_name);
     }
 
     // ===== 专用对话框事件回调（浮层关闭时按组件类型派发） =====
@@ -1047,12 +1046,12 @@ impl AllComponents {
     // ===== 表单 =====
     #[callback]
     async fn on_form_submit(&mut self) {
-        let ok = WidgetFactory::validate_form_by_ui_name(&self.ui_name);
+        let ok = global_api::validate_form_by_ui_name(&self.ui_name);
         debug!("[AllComponents] Form validate: {}", ok);
     }
     #[callback]
     async fn on_form_reset(&mut self) {
-        WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
+        global_api::reset_form_fields_by_ui_name(&self.ui_name);
         debug!("[AllComponents] Form reset");
     }
 
@@ -1082,7 +1081,7 @@ impl AllComponents {
         .await;
         match picked {
             Some(path) => {
-                let hit = WidgetFactory::video_load_and_play(&path);
+                let hit = global_api::video_load_and_play(&path);
                 self.video_status = if hit > 0 {
                     format!("正在播放: {path}")
                 } else {
@@ -1097,13 +1096,13 @@ impl AllComponents {
     }
     #[callback]
     async fn video_pause(&mut self) {
-        WidgetFactory::video_command("pause");
+        global_api::video_command("pause");
         self.video_status = "已暂停".to_string();
         debug!("[AllComponents] Video pause triggered");
     }
     #[callback]
     async fn video_resume(&mut self) {
-        WidgetFactory::video_command("play");
+        global_api::video_command("play");
         self.video_status = "播放中".to_string();
         debug!("[AllComponents] Video resume triggered");
     }
@@ -1257,7 +1256,7 @@ impl AcCanvas {
     /// 返回三个示例画布是否全部命中并完成绘制。
     pub fn paint_all() -> bool {
         let mut hit = 0usize;
-        WidgetFactory::update_all_canvases(|canvas| match canvas.id.as_str() {
+        global_api::update_all_canvases(|canvas| match canvas.id.as_str() {
             "canvas_shapes" => { hit += 1; Self::paint_shapes(canvas); }
             "canvas_dots" => { hit += 1; Self::paint_dots(canvas); }
             "canvas_bars" => { hit += 1; Self::paint_bars(canvas); }
@@ -1363,7 +1362,7 @@ impl AcSurface {
     /// 返回两个示例曲面是否全部命中并完成提交。
     pub fn paint_all() -> bool {
         let mut hit = 0usize;
-        WidgetFactory::update_all_surfaces(|surface| match surface.id.as_str() {
+        global_api::update_all_surfaces(|surface| match surface.id.as_str() {
             "surface_wave" => { hit += 1; Self::paint_wave(surface); }
             "surface_scatter" => { hit += 1; Self::paint_scatter(surface); }
             _ => {}
@@ -1552,7 +1551,7 @@ impl AcKeyboard {}
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     /// 所有分类片段与宿主 shell 都应注册到视图工厂
     #[test]
@@ -1570,14 +1569,14 @@ mod tests {
             "ac/keyboard",
         ];
         for name in names {
-            assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);
+            assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);
         }
     }
 
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {
-        let shell = WidgetFactory::create_view("ac/all_components").unwrap();
+        let shell = global_api::create_view("ac/all_components").unwrap();
         let ui = shell.get_ui_content();
         assert!(ui.contains("content_slot"), "all_components missing content_slot");
         assert!(!ui.contains("StackedWidget"), "all_components shell should not use StackedWidget");
@@ -1586,7 +1585,7 @@ mod tests {
         assert!(ui.contains("on_overview_jump"), "overview not inlined into shell slot");
         assert!(ui.contains("基础组件"), "overview groups not inlined into shell slot");
         for name in ["ac/button", "ac/canvas", "ac/dialog"] {
-            let v = WidgetFactory::create_view(name).unwrap();
+            let v = global_api::create_view(name).unwrap();
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);
         }
     }

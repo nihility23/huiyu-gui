@@ -12,13 +12,13 @@
 //! 通过 `Application::navigate_to_view` 在当前窗口内原地替换内容实现切换，不会重复弹窗。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_macros::view;
 
 /// 导航到指定示例视图（当前窗口内原地替换）
 fn nav(ui_name: &str) {
     debug!("navigate to example view: {}", ui_name);
-    Application::get_instance().navigate_to_view(ui_name);
+    global_api::get_instance().navigate_to_view(ui_name);
 }
 
 /// 起始导航页视图模型

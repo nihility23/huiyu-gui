@@ -46,7 +46,7 @@ pub fn run() {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let proxy = Arc::new(event_loop.create_proxy());
 
-    let app = Application::get_instance();
+    let app = huiyu_gui_core::common::global_api::get_instance();
     app.event_loop_proxy = Some(proxy.clone());
 
     let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();

@@ -1518,6 +1518,39 @@ async fn notify_info(&mut self) {
 
 ### 8.5 动画组件
 
+#### 动画驱动模型（线程归属）
+
+**结论：动画的推进与渲染既不在 winit GUI 主线程、也不在任何独立「渲染线程」，而是由 tokio UI 消息循环（后台异步任务）以 33ms 定时器节拍驱动并就地完成重绘。**
+
+原生端（桌面 / Android）完整链路：
+
+```text
+33ms interval 任务（tokio worker 线程）
+  └─ 投递 UiMessage::LoadingTick（≈30fps，见 platform-desktop/src/lib.rs）
+       └─ UI 消息循环任务 handle_ui_message(LoadingTick)
+            ├─ registry.tick_loading_widgets()：推进 Loading / SpriteAnimation /
+            │   FrameAnimation / PropertyAnimation / ScrollView 内 Carousel 自动播放，
+            │   并把变化组件标脏（cursor 闪烁亦在此分支单独驱动）
+            ├─ FrameAnimation @triggered / PropertyAnimation @finished 产出的事件
+            │   经 trigger_event_with_callback() 回到 View 回调（同一任务内）
+            └─ render_dirty_window()：脏区增量合成 + present 上传（仍在该 tokio 任务内）
+```
+
+| 角色 | 所在线程 | 说明 |
+|------|----------|------|
+| 动画节拍（33ms LoadingTick 定时器） | tokio runtime worker | 常驻发送；空闲时由 `has_animation_widgets()` 快速跳过遍历 + `render_dirty_window` 无脏早退，空转开销极小 |
+| 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
+| 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
+| winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
+
+要点：
+
+- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
+- **想让动画跑就在动画组件视图里放即可**——`Loading` / `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation`、`Carousel autoplay`、聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
+- **更高帧率 / 外部逐帧动画**（如 ECG）不要挤占该 30fps 节拍，应走 `update_all_canvases_incremental` + 自建消息投递（见 §6.7）。
+
 #### SpriteAnimation（精灵 / 逐帧动画）
 
 ```qml

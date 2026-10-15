@@ -11,7 +11,7 @@
 //!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性。
 //!
 //! orphan rule 说明：`ApplicationHandler`（winit foreign trait）无法再为 core 的 `Application`
-//! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `Application::get_instance()`
+//! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `huiyu_gui_core::common::global_api::get_instance()`
 //! 访问；`self.<应用字段>` 一律改为 `app.<字段>`，`Self::<关联函数>` 改为 `Application::<关联函数>`。
 
 use crate::executor::Executor;
@@ -58,7 +58,7 @@ pub(crate) struct WebApp {
 /// 无 `ActiveEventLoop` 句柄，故此处**只注册不建窗**；建窗延迟到 `user_event` 回投。
 async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
     debug!("Attempting to create view '{}' (wasm startup)", ui_name);
-    let view = WidgetFactory::create_view(&ui_name)
+    let view = huiyu_gui_core::common::global_api::create_view(&ui_name)
         .unwrap_or_else(|| panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name));
     let ui_content = view.get_ui_content();
     let resolved_name = view.get_ui_name().to_string();
@@ -79,7 +79,7 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
 
     debug!("Registering view from box... (wasm)");
     let main_view_id = WidgetFactory::register_view_from_box(view).await;
-    Application::get_instance().main_view_id = Some(main_view_id);
+    huiyu_gui_core::common::global_api::get_instance().main_view_id = Some(main_view_id);
     WEB_MAIN_VIEW_ID.with(|c| *c.borrow_mut() = Some(main_view_id));
     debug!("Loading UI from View '{}' with {} windows, view_id: {}", resolved_name, multi_result.windows.len(), main_view_id);
 
@@ -203,7 +203,7 @@ impl WebApp {
             win_guard.draw();
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let windows = app.windows.clone();
         let ui_sender = app.ui_sender.clone();
         let arc_win2 = arc_win.clone();
@@ -242,7 +242,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
             return;
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let Some(ui_name) = app.start_view_name.take() else {
             warn!("start_view is required for wasm startup. Call app.set_start_view() before start().");
             return;
@@ -269,7 +269,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
             return;
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
                 if let Some(sender) = &app.ui_sender {
@@ -288,7 +288,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
 
     /// 窗口事件回调（Web 非阻塞版）：异步处经 spawn 回投，无 block_on / blocking_read。
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let wid: u64 = window_id.into();
         match event {
             WindowEvent::CloseRequested => {
@@ -490,7 +490,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
     /// 空闲等待回调：处理动态创建窗口的请求（Web 版，建窗走 create_window_wasm）。
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let pending_view_ids: Vec<u64> = {
-            let app = Application::get_instance();
+            let app = huiyu_gui_core::common::global_api::get_instance();
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()
         };
@@ -514,7 +514,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
     /// 应用退出回调：清理所有视图和窗口资源（Web 版经 spawn 异步执行）。
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting (wasm), calling on_destroy for all views");
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let windows = app.windows.clone();
         self.executor.spawn(async move {
             let view_ids: Vec<ViewId> = {

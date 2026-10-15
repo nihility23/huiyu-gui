@@ -26,7 +26,7 @@ use huiyu_gui_core::app::app::Application;
 use huiyu_gui_core::component::widget::canvas::Canvas;
 use huiyu_gui_core::event::Event;
 use huiyu_gui_core::theme::Color;
-use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_macros::view;
 
@@ -92,7 +92,7 @@ impl EvenOddMask {
     /// 一次全量渲染把图元可靠刷到屏幕（该重绘不再回调 `on_render`，无循环）。
     async fn on_render(&mut self) {
         self.repaint();
-        Application::get_instance().request_redraw();
+        global_api::get_instance().request_redraw();
     }
 
     /// 脏渲染收尾：画布尺寸较上次绘制发生变化时按新尺寸重排场景（resize / 首帧尺寸回填兜底）。
@@ -102,7 +102,7 @@ impl EvenOddMask {
         let (w, h) = self.canvas_wh();
         if w > 2.0 && h > 2.0 && ((w - self.painted_w).abs() > 0.5 || (h - self.painted_h).abs() > 0.5) {
             self.repaint();
-            Application::get_instance().request_redraw();
+            global_api::get_instance().request_redraw();
         }
     }
 
@@ -126,7 +126,7 @@ impl EvenOddMask {
     #[callback]
     async fn back_to_launcher(&mut self) {
         debug!("[EvenOddMask] back to launcher");
-        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     /// 画布 @mousedown：记录拖拽锚点、初始化零面积选区，开启一次框选（全量重绘确立干净基准帧）。
@@ -187,9 +187,9 @@ impl EvenOddMask {
         // 限定到当前视图的注册表按 id 命中，避免跨全部视图取第一个同名 "mask_canvas"
         // 而读到其它（原地导航后残留）视图里的同名画布尺寸。取不到当前 view 时回退全局作用域。
         let size = match Application::get_current_view_id() {
-            Some(view_id) => WidgetFactory::read_canvas_by_id_in_view(
+            Some(view_id) => global_api::read_canvas_by_id_in_view(
                 view_id, "mask_canvas", |canvas| (canvas.width, canvas.height)),
-            None => WidgetFactory::read_canvas_by_id(
+            None => global_api::read_canvas_by_id(
                 "mask_canvas", |canvas| (canvas.width, canvas.height)),
         };
         size.unwrap_or((0.0, 0.0))
@@ -213,8 +213,8 @@ impl EvenOddMask {
         };
         // 限定当前视图分发，避免误画其它视图的同名画布（详见 canvas_wh 同源注释）。
         match Application::get_current_view_id() {
-            Some(view_id) => WidgetFactory::update_canvases_in_view(view_id, f),
-            None => WidgetFactory::update_all_canvases(f),
+            Some(view_id) => global_api::update_canvases_in_view(view_id, f),
+            None => global_api::update_all_canvases(f),
         };
         self.painted_w = painted.0;
         self.painted_h = painted.1;
@@ -243,8 +243,8 @@ impl EvenOddMask {
         };
         // 限定当前视图分发（详见 canvas_wh 同源注释）。
         match Application::get_current_view_id() {
-            Some(view_id) => WidgetFactory::update_canvases_in_view_incremental(view_id, f),
-            None => WidgetFactory::update_all_canvases_incremental(f),
+            Some(view_id) => global_api::update_canvases_in_view_incremental(view_id, f),
+            None => global_api::update_all_canvases_incremental(f),
         };
     }
 
@@ -371,16 +371,16 @@ fn rect_contour(x: f32, y: f32, w: f32, h: f32) -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     #[test]
     fn evenodd_mask_view_is_registered_and_window_root() {
-        let v = WidgetFactory::create_view("ac/evenodd_mask")
+        let v = global_api::create_view("ac/evenodd_mask")
             .expect("view 'ac/evenodd_mask' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "evenodd_mask empty content");
         // 根为 Window，可经 navigate_to_view_in_place 原地进入
-        assert!(WidgetFactory::check_ui_is_window_root("ac/evenodd_mask"));
+        assert!(global_api::check_ui_is_window_root("ac/evenodd_mask"));
         // 画布与回调齐备
         assert!(ui.contains("mask_canvas"), "missing mask_canvas");
         assert!(ui.contains("next_spotlight"), "missing next_spotlight callback");

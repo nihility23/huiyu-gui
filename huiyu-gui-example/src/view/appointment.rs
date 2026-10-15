@@ -15,26 +15,26 @@
 //! 复用当前窗口返回；其余页面根为 `VLayout`，通过 `navigate_to_view` 原地替换内容。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::component::widget::common::MessageType;
 use huiyu_gui_macros::view;
 
 /// 导航到指定视图（目标为 VLayout 根时在当前窗口内原地替换）
 fn nav(ui_name: &str) {
     debug!("navigate to appointment view: {}", ui_name);
-    Application::get_instance().navigate_to_view(ui_name);
+    global_api::get_instance().navigate_to_view(ui_name);
 }
 
 /// 返回首页（目标为 Window 根，复用当前窗口不新建窗口）
 fn nav_home(ui_name: &str) {
     debug!("navigate in place to appointment home: {}", ui_name);
-    Application::get_instance().navigate_to_view_in_place(ui_name);
+    global_api::get_instance().navigate_to_view_in_place(ui_name);
 }
 
 /// 弹出"功能开发中"提示（用于尚未实现的菜单项）
 fn todo(title: &str) {
     debug!("appointment todo: {}", title);
-    Application::notification(title, "该功能模块为静态示例，暂未接入", MessageType::Info, 1800);
+    global_api::notification(title, "该功能模块为静态示例，暂未接入", MessageType::Info, 1800);
 }
 
 // ===================== 首页（Window 根） =====================
@@ -76,7 +76,7 @@ impl AppointmentDetail {
     #[callback]
     pub async fn save_detail(&mut self) {
         debug!("appointment detail: save");
-        Application::notification("挂号详情", "保存成功", MessageType::Success, 2000);
+        global_api::notification("挂号详情", "保存成功", MessageType::Success, 2000);
     }
 }
 
@@ -125,7 +125,7 @@ impl AppointmentScheduleDetail {
     #[callback]
     pub async fn close_reservation(&mut self) {
         debug!("schedule detail: close reservation");
-        Application::notification("关闭预约", "已关闭该医生当日预约", MessageType::Warning, 2000);
+        global_api::notification("关闭预约", "已关闭该医生当日预约", MessageType::Warning, 2000);
     }
 }
 
@@ -140,7 +140,7 @@ impl AppointmentScheduleSetting {
     #[callback]
     pub async fn save_setting(&mut self) {
         debug!("schedule setting: save");
-        Application::notification("排班设置", "保存成功", MessageType::Success, 2000);
+        global_api::notification("排班设置", "保存成功", MessageType::Success, 2000);
     }
 }
 
@@ -166,7 +166,7 @@ impl AppointmentDoctorForm {
     #[callback]
     pub async fn save_doctor(&mut self) {
         debug!("doctor form: save");
-        Application::notification("医生信息", "保存成功", MessageType::Success, 2000);
+        global_api::notification("医生信息", "保存成功", MessageType::Success, 2000);
     }
     #[callback] pub async fn cancel_doctor(&mut self) { nav("appointment/appointment_doctor_form"); }
 }
@@ -193,7 +193,7 @@ impl AppointmentDeptForm {
     #[callback]
     pub async fn save_dept(&mut self) {
         debug!("dept form: save");
-        Application::notification("科室信息", "保存成功", MessageType::Success, 2000);
+        global_api::notification("科室信息", "保存成功", MessageType::Success, 2000);
     }
     #[callback] pub async fn cancel_dept(&mut self) { nav("appointment/appointment_dept_form"); }
 }
@@ -221,14 +221,14 @@ impl AppointmentNoticeForm {
     #[callback]
     pub async fn save_notice(&mut self) {
         debug!("notice form: save");
-        Application::notification("消息公告", "发布成功", MessageType::Success, 2000);
+        global_api::notification("消息公告", "发布成功", MessageType::Success, 2000);
     }
     #[callback] pub async fn cancel_notice(&mut self) { nav("appointment/appointment_notice_form"); }
 }
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     #[test]
     fn appointment_views_are_registered() {
@@ -242,7 +242,7 @@ mod tests {
             "appointment/appointment_dept_form",
             "appointment/appointment_notice_form",
         ] {
-            let v = WidgetFactory::create_view(name)
+            let v = global_api::create_view(name)
                 .unwrap_or_else(|| panic!("view '{}' not registered", name));
             assert!(!v.get_ui_content().trim().is_empty(), "view '{}' empty content", name);
         }
@@ -251,9 +251,9 @@ mod tests {
     #[test]
     fn appointment_home_is_window_root() {
         // 首页根为 Window，可独立启动；其余页面根为 VLayout，原地替换。
-        assert!(WidgetFactory::check_ui_is_window_root("appointment/appointment_home"));
-        assert!(!WidgetFactory::check_ui_is_window_root("appointment/appointment_detail"));
-        assert!(!WidgetFactory::check_ui_is_window_root("appointment/appointment_schedule"));
-        assert!(!WidgetFactory::check_ui_is_window_root("appointment/appointment_notice_form"));
+        assert!(global_api::check_ui_is_window_root("appointment/appointment_home"));
+        assert!(!global_api::check_ui_is_window_root("appointment/appointment_detail"));
+        assert!(!global_api::check_ui_is_window_root("appointment/appointment_schedule"));
+        assert!(!global_api::check_ui_is_window_root("appointment/appointment_notice_form"));
     }
 }

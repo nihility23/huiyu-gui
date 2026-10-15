@@ -62,7 +62,7 @@ mod run_pub {
             .expect("wasm: EventLoop 构建失败");
         let proxy = Arc::new(event_loop.create_proxy());
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         app.event_loop_proxy = Some(proxy.clone());
 
         let (ui_sender, mut ui_receiver) = tokio::sync::mpsc::unbounded_channel::<UiMessage>();

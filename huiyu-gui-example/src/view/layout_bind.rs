@@ -19,7 +19,7 @@
 //! 颜色字段既作颜色绑定源又作展示文本。相邻 `weight:1` 弹性区随绑定盒变宽被压缩，体现“重排兄弟”。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_macros::view;
 
 /// 布局属性绑定演示视图模型
@@ -58,7 +58,7 @@ impl LayoutBindDemo {
     #[callback]
     async fn back_to_launcher(&mut self) {
         debug!("[LayoutBindDemo] back to launcher");
-        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     // ===== 布局类绑定：宽 / 高 / 内边距 =====
@@ -147,15 +147,15 @@ fn next_in<'a>(palette: &'a [&'a str], current: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     #[test]
     fn layout_bind_view_is_registered_and_window_root() {
-        let v = WidgetFactory::create_view("ac/layout_bind")
+        let v = global_api::create_view("ac/layout_bind")
             .expect("view 'ac/layout_bind' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "layout_bind empty content");
-        assert!(WidgetFactory::check_ui_is_window_root("ac/layout_bind"));
+        assert!(global_api::check_ui_is_window_root("ac/layout_bind"));
         // 布局绑定源字段以未加引号的整体插值出现在 width/height/padding 上
         assert!(ui.contains("width: {{box_w}}"), "missing width layout binding");
         assert!(ui.contains("height: {{box_h}}"), "missing height layout binding");

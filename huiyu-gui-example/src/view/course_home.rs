@@ -10,7 +10,7 @@
 //! 片段视图本身从不作为独立窗口渲染，仅用于提供 UI 文本内容。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::component::widget::common::MessageType;
 use huiyu_gui_macros::view;
 
@@ -24,7 +24,7 @@ impl CourseHome {
     #[callback]
     pub async fn nav_1(&mut self) {
         debug!("course home: nav_1 -> basic");
-        let app = Application::get_instance();
+        let app = global_api::get_instance();
         app.update_region_from_view("left_slot", "course/left_basic");
         app.update_region_from_view("center_slot", "course/center_basic");
     }
@@ -33,7 +33,7 @@ impl CourseHome {
     #[callback]
     pub async fn nav_2(&mut self) {
         debug!("course home: nav_2 -> advance");
-        let app = Application::get_instance();
+        let app = global_api::get_instance();
         app.update_region_from_view("left_slot", "course/left_advance");
         app.update_region_from_view("center_slot", "course/center_advance");
     }
@@ -42,7 +42,7 @@ impl CourseHome {
     #[callback]
     pub async fn cat_1(&mut self) {
         debug!("course home: cat_1");
-        let app = Application::get_instance();
+        let app = global_api::get_instance();
         app.update_region_from_view("left_slot", "course/left_cat1");
         app.update_region_from_view("center_slot", "course/center_cat1");
     }
@@ -51,7 +51,7 @@ impl CourseHome {
     #[callback]
     pub async fn cat_2(&mut self) {
         debug!("course home: cat_2");
-        let app = Application::get_instance();
+        let app = global_api::get_instance();
         app.update_region_from_view("left_slot", "course/left_cat2");
         app.update_region_from_view("center_slot", "course/center_cat2");
     }
@@ -60,7 +60,7 @@ impl CourseHome {
     #[callback]
     pub async fn cat_3(&mut self) {
         debug!("course home: cat_3");
-        let app = Application::get_instance();
+        let app = global_api::get_instance();
         app.update_region_from_view("left_slot", "course/left_cat3");
         app.update_region_from_view("center_slot", "course/center_cat3");
     }
@@ -69,14 +69,14 @@ impl CourseHome {
     #[callback]
     pub async fn open_course(&mut self) {
         debug!("course home: open_course");
-        Application::notification("课程中心", "已加入学习计划", MessageType::Success, 2500);
+        global_api::notification("课程中心", "已加入学习计划", MessageType::Success, 2500);
     }
 
     /// 返回首页（回到启动时的首页 ac/launcher，当前窗口内原地替换，不新建窗口）
     #[callback]
     pub async fn back_to_launcher(&mut self) {
         debug!("course home: back to launcher");
-        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 }
 
@@ -154,7 +154,7 @@ impl CenterCat3 {}
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api;
 
     #[test]
     fn course_views_are_registered() {
@@ -171,19 +171,19 @@ mod tests {
             "course/center_cat2",
             "course/center_cat3",
         ] {
-            assert!(WidgetFactory::create_view(name).is_some(), "view '{}' not registered", name);
+            assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);
         }
     }
 
     #[test]
     fn course_home_has_slots_and_snippets_parse() {
-        let home = WidgetFactory::create_view("course/course_home").unwrap();
+        let home = global_api::create_view("course/course_home").unwrap();
         let ui = home.get_ui_content();
         assert!(ui.contains("left_slot"), "course_home missing left_slot");
         assert!(ui.contains("center_slot"), "course_home missing center_slot");
         // 每个片段都应能取到非空 UI 内容
         for name in ["course/left_basic", "course/center_cat1"] {
-            let v = WidgetFactory::create_view(name).unwrap();
+            let v = global_api::create_view(name).unwrap();
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);
         }
     }
