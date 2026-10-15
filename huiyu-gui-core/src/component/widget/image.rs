@@ -12,7 +12,9 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::widget_trait::Widget;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use once_cell::sync::Lazy;
 
 /// 图像适配模式枚举
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,8 +66,11 @@ pub struct Image {
     /// 图像源路径（走方法型 setter `set_src`，需加载/解码位图，不参与字段宏）
     #[bind(skip)]
     pub src: Option<String>,
-    /// 解码后的图像数据
-    decoded: Option<DecodedImage>,
+    /// 解码后的图像数据。
+    ///
+    /// 用 `RefCell` 提供内部可变：后台解码线程完成并唤醒重绘后，只读的 `render(&self)`
+    /// 可经 `ensure_decoded_loaded` 从全局缓存回填本字段，无需 `&mut`。
+    decoded: RefCell<Option<DecodedImage>>,
     /// 图像加载是否出错
     #[bind(skip)]
     load_error: bool,
@@ -91,6 +96,65 @@ struct ScaledCache {
     data: Arc<Vec<u8>>,
 }
 
+/// 全局"缩放 + 预乘"位图缓存（仿 Qt 的 QPixmapCache）。
+///
+/// 控件树在导航 / resize 时经 update_region 整树重建，各 Image 的 per-widget
+/// `scaled_cache`（RefCell）随之丢失，导致每次进入含大图的页面都要对整幅源图
+/// 重新做一遍重采样（这是反复进出页面仍然卡顿的根源）。本缓存以
+/// `(源路径, 目标物理宽高)` 为键跨重建复用同一预乘位图，二次进入直接命中 →
+/// 近乎零开销。按像素总字节数预算做 FIFO 淘汰，避免长时间运行下无界增长。
+/// 与 DECODE_CACHE 同权衡：按源路径缓存，图片热替换不会自动失效。
+static SCALED_CACHE: Lazy<Mutex<ScaledCacheStore>> =
+    Lazy::new(|| Mutex::new(ScaledCacheStore::default()));
+
+/// 缓存字节预算：缩略图 / 图标按显示尺寸缓存，单张几十~几百 KB；48MB 足以
+/// 容纳大量不同 (路径,尺寸) 的位图，同时约束内存占用。
+const SCALED_CACHE_BUDGET: usize = 48 * 1024 * 1024;
+
+/// 全局缩放位图缓存的具体存储：map + FIFO 淘汰队列 + 当前占用字节数。
+#[derive(Default)]
+struct ScaledCacheStore {
+    map: HashMap<(String, u32, u32), Arc<Vec<u8>>>,
+    /// 插入顺序队列，用于超预算时从队首 FIFO 淘汰
+    order: VecDeque<(String, u32, u32)>,
+    /// 当前占用字节数（各缓存位图 len 之和）
+    total_bytes: usize,
+}
+
+impl ScaledCacheStore {
+    fn get(&self, key: &(String, u32, u32)) -> Option<Arc<Vec<u8>>> {
+        self.map.get(key).map(Arc::clone)
+    }
+
+    fn insert(&mut self, key: (String, u32, u32), data: Arc<Vec<u8>>) {
+        let bytes = data.len();
+        if let Some(old) = self.map.insert(key.clone(), Arc::clone(&data)) {
+            // 覆盖旧值：先扣回旧字节；order 中该键仍在（不重复入队）。
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        } else {
+            self.order.push_back(key);
+        }
+        self.total_bytes += bytes;
+        // 超预算则从队首淘汰，直至回到预算内或队列清空。
+        while self.total_bytes > SCALED_CACHE_BUDGET {
+            match self.order.pop_front() {
+                Some(k) => {
+                    if let Some(v) = self.map.remove(&k) {
+                        self.total_bytes = self.total_bytes.saturating_sub(v.len());
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+/// 正在后台解码的资源路径集合（去重用）：同一路径在解码完成前只起一个线程，
+/// 避免同一大图被页面上多个 `Image` 控件各自 spawn 一份重复解码。
+#[cfg(not(target_arch = "wasm32"))]
+static DECODE_INFLIGHT: Lazy<Mutex<std::collections::HashSet<String>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+
 impl Image {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -98,7 +162,7 @@ impl Image {
             fit: ImageFit::Fill,
             border_radius: 0.0,
             src: None,
-            decoded: None,
+            decoded: RefCell::new(None),
             load_error: false,
             background_color: None,
             border_color: None,
@@ -114,25 +178,47 @@ impl Image {
         self.border_radius = radius;
     }
 
-    /// 设置图片源路径并加载
+    /// 设置图片源路径并加载。
+    ///
+    /// 加载走「缓存 + 后台解码」：先查全局解码缓存，命中即同步可用；未命中则（非 Web）
+    /// 起后台线程解码、本帧先显示占位，解码完成后唤醒 UI 重绘由 `render` 拾取，避免在
+    /// UI 线程同步解码大图造成进入页面时卡一下。Web 无 `std::thread`，回退同步解码。
     pub fn set_src(&mut self, path: &str) {
         self.src = Some(path.to_string());
         self.load_error = false;
-        self.decoded = None;
+        *self.decoded.borrow_mut() = None;
         // 源图已换：必须一并清空「按显示尺寸缓存的缩放位图」。scaled_cache 的命中键只有
         // (dst_w, dst_h)，若 src 在两张图之间切换而显示尺寸不变（如 16×16 箭头），旧缓存会
         // 直接命中导致新图不显示。源一变即失效，下次 render 重新缩放。
         *self.scaled_cache.borrow_mut() = None;
-        self.load_image();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // 命中全局解码缓存：即时可用，无需后台线程。
+            if let Some(d) = crate::common::asset_image::peek_rgba(path) {
+                *self.decoded.borrow_mut() =
+                    Some(DecodedImage { data: d.data, width: d.width, height: d.height });
+                return;
+            }
+            // 未命中：后台解码（同一路径全局去重，只起一个线程），本帧先占位。
+            Self::spawn_background_decode(path.to_string());
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.load_image();
+        }
     }
 
-    /// 从资源加载图片（统一经 AssetProvider 取字节 + image 解码为 RGBA）
+    /// 从资源加载图片（统一经 AssetProvider 取字节 + image 解码为 RGBA）。
+    ///
+    /// 同步路径：Web（无后台线程）场景使用；命中全局解码缓存则仅克隆 Arc。
+    #[cfg(target_arch = "wasm32")]
     fn load_image(&mut self) {
         if let Some(ref path) = self.src {
             match crate::common::asset_image::load_rgba(path) {
                 Some(d) => {
                     tracing::debug!("Loaded image '{}': {}x{} pixels", path, d.width, d.height);
-                    self.decoded = Some(DecodedImage {
+                    *self.decoded.borrow_mut() = Some(DecodedImage {
                         data: d.data,
                         width: d.width,
                         height: d.height,
@@ -141,10 +227,50 @@ impl Image {
                 }
                 None => {
                     self.load_error = true;
-                    self.decoded = None;
+                    *self.decoded.borrow_mut() = None;
                 }
             }
         }
+    }
+
+    /// 渲染前从全局解码缓存非阻塞拾取后台解码结果（若本控件尚无解码数据且设了 src）。
+    ///
+    /// 后台线程解码完成 → 填充 DECODE_CACHE → 投递重绘；重绘走到这里即命中并回填 decoded，
+    /// 于是下一帧就能画出图片。借 `RefCell` 内部可变的 `&self` 完成回填。
+    fn ensure_decoded_loaded(&self) {
+        if self.decoded.borrow().is_some() {
+            return;
+        }
+        if let Some(path) = self.src.as_ref() {
+            if let Some(d) = crate::common::asset_image::peek_rgba(path) {
+                *self.decoded.borrow_mut() =
+                    Some(DecodedImage { data: d.data, width: d.width, height: d.height });
+            }
+        }
+    }
+
+    /// 起后台线程解码指定路径（同一进程内同一路径只起一个线程）。
+    ///
+    /// 线程内 `load_rgba` 完成文件读取 + 解码并写入全局 `DECODE_CACHE`（幂等），随后
+    /// 从去重集合移除并投递一次 `RenderRequest` 唤醒 UI 重绘。全程只碰本模块自己的互斥量
+    /// 与既有 UI 通道，不触碰控件树锁，无锁序风险。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_background_decode(path: String) {
+        // 去重：insert 返回 true 表示此前不在进行中 → 由本调用负责起线程；否则已有线程在解。
+        let spawned = DECODE_INFLIGHT.lock().unwrap().insert(path.clone());
+        if !spawned {
+            return;
+        }
+        std::thread::spawn(move || {
+            crate::common::asset_image::load_rgba(&path);
+            DECODE_INFLIGHT.lock().unwrap().remove(&path);
+            // 唤醒 UI：投递一次重绘，令 Image::render 经 ensure_decoded_loaded 拾取解码结果。
+            if let Some(sender) = crate::app::app::Application::get_ui_sender() {
+                if let Some(window_id) = crate::app::app::Application::get_current_window_id() {
+                    let _ = sender.send(crate::event::UiMessage::RenderRequest(window_id));
+                }
+            }
+        });
     }
 
     /// 从字节数据加载图片
@@ -155,7 +281,7 @@ impl Image {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 let (w, h) = (rgba.width(), rgba.height());
-                self.decoded = Some(DecodedImage {
+                *self.decoded.borrow_mut() = Some(DecodedImage {
                     data: Arc::new(rgba.into_raw()),
                     width: w,
                     height: h,
@@ -165,7 +291,7 @@ impl Image {
             Err(e) => {
                 tracing::warn!("Failed to decode image from bytes: {}", e);
                 self.load_error = true;
-                self.decoded = None;
+                *self.decoded.borrow_mut() = None;
             }
         }
     }
@@ -234,29 +360,84 @@ impl Image {
             }
         }
 
-        // 未命中：执行缩放重采样 + 预乘（仅在尺寸变化时发生，非常驻开销）
-        let src = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.data.as_ref().clone())?;
-        // 原图与目标尺寸一致时跳过重采样
-        let resized: image::RgbaImage = if decoded.width == tw && decoded.height == th {
-            src
-        } else {
-            image::imageops::resize(&src, tw, th, image::imageops::FilterType::Lanczos3)
-        };
+        // 全局缓存命中：跨整树重建复用同一 (源路径, 目标尺寸) 的预乘位图，
+        // 回填 per-widget 缓存后直接返回，避免每次进入页面重复重采样（仿 Qt QPixmapCache）。
+        if let Some(path) = self.src.as_ref() {
+            let key = (path.clone(), tw, th);
+            if let Some(data) = SCALED_CACHE.lock().unwrap().get(&key) {
+                *self.scaled_cache.borrow_mut() =
+                    Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
+                return Some(data);
+            }
+        }
 
-        let raw = resized.as_raw();
-        let mut premultiplied = Vec::with_capacity(raw.len());
-        for chunk in raw.chunks(4) {
-            let r = chunk[0] as u32;
-            let g = chunk[1] as u32;
-            let b = chunk[2] as u32;
-            let a = chunk[3] as u32;
-            premultiplied.push(((r * a + 128) / 255) as u8);
-            premultiplied.push(((g * a + 128) / 255) as u8);
-            premultiplied.push(((b * a + 128) / 255) as u8);
-            premultiplied.push(chunk[3]);
+        // 未命中：零拷贝重采样 + 预乘（仅在尺寸变化时发生，非常驻开销）。
+        // 直接借用 decoded.data（Arc<Vec<u8>>）像素切片做面积平均(box)重采样，并在
+        // 同一趟输出预乘 alpha —— 既省去旧实现 `decoded.data.as_ref().clone()` 对整幅
+        // 源图（大图可达数 MB）的堆拷贝，也省去单独的 premultiply 二次遍历；降采样时
+        // box 滤波按目标像素覆盖的源区面积加权平均，抗锯齿效果良好，进入页面多张缩略
+        // 图串行重采样不再卡顿。
+        let sw = decoded.width as usize;
+        let sh = decoded.height as usize;
+        let twu = tw as usize;
+        let thu = th as usize;
+        if sw == 0 || sh == 0 || twu == 0 || thu == 0 {
+            return None;
+        }
+        let spix: &[u8] = decoded.data.as_ref();
+        if spix.len() < sw * sh * 4 {
+            return None;
+        }
+        let mut premultiplied: Vec<u8> = vec![0u8; twu * thu * 4];
+        let fx_scale = sw as f32 / twu as f32;
+        let fy_scale = sh as f32 / thu as f32;
+        for dy in 0..thu {
+            let fy0 = dy as f32 * fy_scale;
+            let fy1 = fy0 + fy_scale;
+            let ys = fy0.floor().max(0.0) as usize;
+            let ye = (fy1.ceil() as usize).min(sh);
+            for dx in 0..twu {
+                let fx0 = dx as f32 * fx_scale;
+                let fx1 = fx0 + fx_scale;
+                let xs = fx0.floor().max(0.0) as usize;
+                let xe = (fx1.ceil() as usize).min(sw);
+                let (mut rs, mut gs, mut bs, mut asum, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for sy in ys..ye {
+                    let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
+                    if wy <= 0.0 {
+                        continue;
+                    }
+                    for sx in xs..xe {
+                        let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
+                        if wx <= 0.0 {
+                            continue;
+                        }
+                        let w = wx * wy;
+                        let idx = (sy * sw + sx) * 4;
+                        rs += spix[idx] as f32 * w;
+                        gs += spix[idx + 1] as f32 * w;
+                        bs += spix[idx + 2] as f32 * w;
+                        asum += spix[idx + 3] as f32 * w;
+                        wsum += w;
+                    }
+                }
+                let inv = 1.0 / wsum.max(f32::EPSILON);
+                let a = (asum * inv) as u8;
+                let af = a as f32 / 255.0;
+                let o = (dy * twu + dx) * 4;
+                // 面积平均得到直通 alpha 的 RGB，随即预乘 alpha（render 期望预乘格式）。
+                premultiplied[o] = ((rs * inv) * af) as u8;
+                premultiplied[o + 1] = ((gs * inv) * af) as u8;
+                premultiplied[o + 2] = ((bs * inv) * af) as u8;
+                premultiplied[o + 3] = a;
+            }
         }
         let data = Arc::new(premultiplied);
         *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
+        // 写入全局缓存：供整树重建后的新 Image 实例跨访问复用（仅对有源路径的加载生效）。
+        if let Some(path) = self.src.as_ref() {
+            SCALED_CACHE.lock().unwrap().insert((path.clone(), tw, th), Arc::clone(&data));
+        }
         Some(data)
     }
 
@@ -332,7 +513,10 @@ impl Widget for Image {
             .fill_attr(FillAttr::new().color_style(bg_style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
-        if let Some(ref decoded) = self.decoded {
+        // 渲染前尝试从全局解码缓存非阻塞拾取后台线程解码好的位图（异步解码路径）。
+        self.ensure_decoded_loaded();
+        let decoded_ref = self.decoded.borrow();
+        if let Some(decoded) = decoded_ref.as_ref() {
             // fit: none 特殊路径——原尺寸居中、超出裁剪。若把整张原图（可能数兆像素）
             // 交给渲染后端，draw_image_shape 每帧都会 `pixels.to_vec()` 整块拷贝并重建
             // Pixmap，滚动时逐帧放大为严重卡顿（且 DPI>1 时还会被 Lanczos 放大）。

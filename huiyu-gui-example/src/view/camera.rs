@@ -24,6 +24,15 @@ const CAM_ID: &str = "demo_cam";
 /// 预览曲面的 DSL 字符串 id（与 camera.ui 中 Surface { id: cam_surface } 一致）
 const SURFACE_ID: &str = "cam_surface";
 
+/// 临时诊断：GUI 子系统无控制台，写入 target/camera_diag.log
+fn diag(msg: &str) {
+    use std::io::Write;
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 /// 摄像头预览视图模型
 #[view("ac/camera.ui")]
 pub struct CameraView {
@@ -35,6 +44,7 @@ pub struct CameraView {
 impl CameraView {
     /// 视图创建：给出操作引导（此时尚未打开摄像头）
     async fn on_create(&mut self) {
+        diag("[DIAG camera] on_create");
         debug!("[CameraView] View created");
         self.status_label = "点击「打开摄像头」开始实时预览".to_string();
     }
@@ -42,6 +52,7 @@ impl CameraView {
     /// 「打开摄像头」：启动采集线程并绑定预览曲面
     #[callback]
     async fn open_camera(&mut self) {
+        diag("[DIAG camera] open_camera callback FIRED");
         if global_api::camera_is_open(CAM_ID) {
             self.status_label = "摄像头已处于打开状态".to_string();
             return;
@@ -63,6 +74,7 @@ impl CameraView {
     /// 「抓取一帧」：只读访问最新帧，汇报尺寸与帧号（不拷贝像素）
     #[callback]
     async fn capture_frame(&mut self) {
+        diag("[DIAG camera] capture_frame callback FIRED");
         match global_api::camera_read(CAM_ID, |frame| {
             (frame.width, frame.height, frame.rgba.len())
         }) {
@@ -80,7 +92,14 @@ impl CameraView {
     /// 「关闭摄像头」：停止采集线程并释放设备
     #[callback]
     async fn close_camera(&mut self) {
-        if global_api::camera_close(CAM_ID) {
+        let before = global_api::camera_is_open(CAM_ID);
+        let seq_before = global_api::camera_frame_seq(CAM_ID).unwrap_or(0);
+        let r = global_api::camera_close(CAM_ID);
+        let after = global_api::camera_is_open(CAM_ID);
+        diag(&format!(
+            "[DIAG camera] close: is_open_before={before} seq_before={seq_before} close_ret={r} is_open_after={after}"
+        ));
+        if r {
             self.status_label = "摄像头已关闭，设备已释放".to_string();
         } else {
             self.status_label = "当前没有打开中的摄像头".to_string();
@@ -90,8 +109,10 @@ impl CameraView {
     /// 返回首页：先释放摄像头设备，避免采集线程在离开页面后持续占用
     #[callback]
     async fn back_to_launcher(&mut self) {
+        diag("[DIAG camera] back_to_launcher callback FIRED");
         debug!("[CameraView] back to launcher");
         global_api::camera_close(CAM_ID);
+        diag("[DIAG camera] back: -> navigate ac/launcher (sent)");
         global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 }

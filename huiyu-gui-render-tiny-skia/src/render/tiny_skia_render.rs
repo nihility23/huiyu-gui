@@ -674,7 +674,9 @@ impl TinySkiaRender {
             &owned_premultiplied
         };
 
-        if let Some(src_pixmap) = Pixmap::from_vec(pixels.to_vec(), tiny_skia::IntSize::from_wh(img_data.width, img_data.height).unwrap()) {
+        // 零拷贝：直接从像素切片构造 PixmapRef（Pattern 只需借用其数据），避免每帧对
+        // 整幅（摄像头/大图可达数 MB）做 pixels.to_vec() 的无谓堆分配与内存拷贝。
+        if let Some(src_ref) = tiny_skia::PixmapRef::from_bytes(pixels, img_data.width, img_data.height) {
             if let Ok(mut pixmap) = self.pixmap.write() {
                 let sf = self.scale_factor;
                 let img_w = img_data.width as f32;
@@ -725,10 +727,20 @@ impl TinySkiaRender {
                     img_data.dst_w / img_w, 0.0, 0.0, img_data.dst_h / img_h,
                     img_data.dst_x, img_data.dst_y,
                 );
+                // 重采样档按目标物理像素面积自适应：大图（摄像头/视频连续帧、放大铺满的
+                // 预览）用 Bilinear——Bicubic 对数百万目标像素逐帧重采样是主要光栅开销，而大图
+                // 放大场景下 Bilinear 与 Bicubic 视觉差异极小；小图（图标/头像）仍用 Bicubic 保住
+                // 清晰度（其目标像素少，Bicubic 代价可忽略）。阈值 30 万物理像素（≈550×550）。
+                let dst_phys_area = (img_data.dst_w * sf) * (img_data.dst_h * sf);
+                let quality = if dst_phys_area >= 300_000.0 {
+                    tiny_skia::FilterQuality::Bilinear
+                } else {
+                    tiny_skia::FilterQuality::Bicubic
+                };
                 let pattern = tiny_skia::Pattern::new(
-                    src_pixmap.as_ref(),
+                    src_ref,
                     tiny_skia::SpreadMode::Pad,
-                    tiny_skia::FilterQuality::Bicubic,
+                    quality,
                     1.0,
                     pattern_transform,
                 );

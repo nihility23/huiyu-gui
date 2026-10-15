@@ -550,7 +550,9 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
+                        Self::ui_diag(&format!("[DIAG nav] ui_name={ui_name} actual_window_id={actual_window_id} current_view_id={current_view_id:?}"));
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
+                            Self::ui_diag(&format!("[DIAG nav] OK -> new_view_id={new_view_id} is_new_window={is_new_window}"));
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -600,6 +602,8 @@ impl Application {
                                     WidgetFactory::set_first_render_done(new_view_id);
                                 }
                             }
+                        } else {
+                            Self::ui_diag("[DIAG nav] navigate_to_view returned NONE (导航失败/目标不存在)");
                         }
                     }
                 }
@@ -636,6 +640,16 @@ impl Application {
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
             }
+        }
+    }
+
+    /// 临时诊断：GUI 子系统无控制台，写入 target/camera_diag.log
+    #[inline]
+    fn ui_diag(msg: &str) {
+        use std::io::Write;
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{msg}");
         }
     }
 
@@ -1245,6 +1259,13 @@ impl Application {
                                 };
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
+                                {
+                                    use std::io::Write;
+                                    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
+                                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                                        let _ = writeln!(f, "[DIAG click] window={window_id} pos=({},{}) events={}", pos.x, pos.y, widget_events.len());
+                                    }
+                                }
                             }
                         }
                         

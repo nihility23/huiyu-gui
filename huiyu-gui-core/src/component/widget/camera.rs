@@ -188,15 +188,23 @@ impl Camera {
         }
     }
 
-    /// 关闭摄像头：通知采集线程退出、等待其释放设备并移除实例。
+    /// 关闭摄像头：通知采集线程退出并**立即返回**，不阻塞调用线程。
     /// 返回是否实际关闭了一个实例。
+    ///
+    /// ⚠ 采集线程的回收（`handle.join()`）改交由**独立回收线程**执行，绝不能在调用
+    /// 线程（尤其桌面/Android/iOS 上唯一的 UI 消息循环线程）上同步 join：nokhwa 后端的
+    /// `frame()`/`stop_stream()` 可能长时间阻塞，若在事件循环线程里 join 等待采集线程退出，
+    /// 会冻结整条 UI 消息循环——所有点击/悬停事件排队无人处理，而 winit 主线程仍在重绘
+    /// 静态帧，表现为「打开摄像头后，关闭/返回按钮点了没反应」。此处先置 `stop` 令采集线程
+    /// 自行退出并释放设备，再把 JoinHandle 交给后台线程回收，调用方即时返回。
     pub fn close(id: &str) -> bool {
         let inst = CAMERAS.lock().unwrap().remove(id);
-        if let Some(mut inst) = inst {
+        if let Some(inst) = inst {
             inst.stop.store(true, Ordering::SeqCst);
-            if let Some(handle) = inst.handle.take() {
-                // 采集线程在下一个 frame() 返回后（或 50ms 错误重试间隔后）退出
-                let _ = handle.join();
+            if let Some(handle) = inst.handle {
+                std::thread::spawn(move || {
+                    let _ = handle.join();
+                });
             }
             true
         } else {
@@ -416,25 +424,36 @@ fn camera_worker(
         s.error = Some(msg);
     };
 
-    // 请求 RGBA 解码格式 + 该分辨率下最高帧率（MJPEG/YUYV 源帧在下方手工转 RGBA）
-    let requested = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::HighestResolution(
-        Resolution::new(width, height),
-    ));
-    let mut cam = match NokhwaCamera::new(CameraIndex::Index(index as u32), requested) {
-        Ok(c) => c,
-        Err(e) => {
-            fail(format!("打开摄像头失败: {e}"));
-            return;
+    // 请求 RGBA 解码格式 + 该分辨率下最高帧率（MJPEG/YUYV 源帧在下方手工转 RGBA）。
+    // 设备打开/开流有限次重试：`close` 改为异步回收后，紧随其后的重新 `open` 可能撞上
+    // 旧采集线程尚未 `stop_stream`/释放设备的短暂窗口（尤其 Windows MSMF 设备独占），
+    // 单次尝试会误报“打开失败”。每次退避 ~120ms、累计 ~1s；UI 侧 `open` 的同步等待
+    // 上限为 3s，足以覆盖本重试窗口。stop 置位则立即放弃（关闭正在进行的打开）。
+    let mut retries: u32 = 0;
+    let mut cam = loop {
+        let requested = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::HighestResolution(
+            Resolution::new(width, height),
+        ));
+        let opened = NokhwaCamera::new(CameraIndex::Index(index as u32), requested)
+            .and_then(|mut c| {
+                // 期望帧率微调：部分后端支持在开流前设置帧率，失败静默忽略
+                if fps > 0 {
+                    let _ = c.set_frame_rate(fps);
+                }
+                c.open_stream().map(|_| c)
+            });
+        match opened {
+            Ok(c) => break c,
+            Err(e) => {
+                retries += 1;
+                if stop.load(Ordering::SeqCst) || retries >= 9 {
+                    fail(format!("打开摄像头失败: {e}"));
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
         }
     };
-    // 期望帧率微调：部分后端支持在打开流前设置帧率，失败静默忽略
-    if fps > 0 {
-        let _ = cam.set_frame_rate(fps);
-    }
-    if let Err(e) = cam.open_stream() {
-        fail(format!("启动摄像头流失败: {e}"));
-        return;
-    }
     {
         let mut s = shared.lock().unwrap();
         s.open = true;
