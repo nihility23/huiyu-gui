@@ -65,3 +65,8 @@ mac = [
 web = ["dep:huiyu-gui-platform-web"]
 android = ["dep:huiyu-gui-platform-android"]
 ios = ["dep:huiyu-gui-platform-ios"]
+# 受限平台按需能力透传（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
+# audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。
+audio = ["huiyu-gui-core/sys-audio"]
+# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标；运行时失败自动回退 softbuffer）。
+gpu = ["huiyu-gui-core/gpu"]

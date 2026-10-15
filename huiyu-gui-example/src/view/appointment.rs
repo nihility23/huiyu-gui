@@ -15,9 +15,9 @@
 //! 复用当前窗口返回；其余页面根为 `VLayout`，通过 `navigate_to_view` 原地替换内容。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_core::component::widget::common::MessageType;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::common::MessageType;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 导航到指定视图（目标为 VLayout 根时在当前窗口内原地替换）
 fn nav(ui_name: &str) {
@@ -42,7 +42,7 @@ fn todo(title: &str) {
 #[view("appointment/appointment_home.ui")]
 pub struct AppointmentHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentHome {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn back_to_launcher(&mut self) { nav_home("ac/launcher"); }
@@ -60,7 +60,7 @@ impl AppointmentHome {
 #[view("appointment/appointment_detail.ui")]
 pub struct AppointmentDetail;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentDetail {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
@@ -85,7 +85,7 @@ impl AppointmentDetail {
 #[view("appointment/appointment_schedule.ui")]
 pub struct AppointmentSchedule;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentSchedule {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
@@ -118,7 +118,7 @@ impl AppointmentSchedule {
 #[view("appointment/appointment_schedule_detail.ui")]
 pub struct AppointmentScheduleDetail;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentScheduleDetail {
     #[callback] pub async fn goto_appointment_schedule(&mut self) { nav("appointment/appointment_schedule"); }
     #[callback] pub async fn goto_appointment_schedule_setting(&mut self) { nav("appointment/appointment_schedule_setting"); }
@@ -134,7 +134,7 @@ impl AppointmentScheduleDetail {
 #[view("appointment/appointment_schedule_setting.ui")]
 pub struct AppointmentScheduleSetting;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentScheduleSetting {
     #[callback] pub async fn goto_appointment_schedule(&mut self) { nav("appointment/appointment_schedule"); }
     #[callback]
@@ -149,7 +149,7 @@ impl AppointmentScheduleSetting {
 #[view("appointment/appointment_doctor_form.ui")]
 pub struct AppointmentDoctorForm;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentDoctorForm {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
@@ -176,7 +176,7 @@ impl AppointmentDoctorForm {
 #[view("appointment/appointment_dept_form.ui")]
 pub struct AppointmentDeptForm;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentDeptForm {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
@@ -203,7 +203,7 @@ impl AppointmentDeptForm {
 #[view("appointment/appointment_notice_form.ui")]
 pub struct AppointmentNoticeForm;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AppointmentNoticeForm {
     #[callback] pub async fn goto_appointment_home(&mut self) { nav_home("appointment/appointment_home"); }
     #[callback] pub async fn goto_appointment_detail(&mut self) { nav("appointment/appointment_detail"); }
@@ -228,7 +228,7 @@ impl AppointmentNoticeForm {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn appointment_views_are_registered() {

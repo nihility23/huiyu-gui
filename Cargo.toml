@@ -119,5 +119,11 @@ rust_h264 = "0.4"
 nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
+# GPU 呈现层（可选 feature "gpu"）：接管桌面窗口的 swapchain 提交，
+# 替代 softbuffer 的 GDI 整幅拷贝（softbuffer 实测 present p50≈100ms，预期降到个位 ms）。
+# 仅桌面目标编译（core 内 target-gated），默认关闭、零回归。
+wgpu = "30"
+# 同步驱动 request_adapter/request_device 的 async future（wgpu 原生后端首次 poll 即完成）。
+pollster = "0.4"
 # Web(wasm32) 入口所需：wasm-bindgen 提供 #[wasm_bindgen] JS 互操作与 start 导出。
 wasm-bindgen = "0.2"

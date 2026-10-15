@@ -10,15 +10,15 @@
 //! 片段视图本身从不作为独立窗口渲染，仅用于提供 UI 文本内容。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_core::component::widget::common::MessageType;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::common::MessageType;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 课程中心主界面（三区联动 shell）
 #[view("course/course_home.ui")]
 pub struct CourseHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CourseHome {
     /// header：切换到「基础课程」——联动刷新左侧栏与中央区，header 自身不刷新
     #[callback]
@@ -86,75 +86,75 @@ impl CourseHome {
 #[view("course/left_basic.ui")]
 pub struct LeftBasic;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LeftBasic {}
 
 /// 左侧栏片段 · 进阶课程分区
 #[view("course/left_advance.ui")]
 pub struct LeftAdvance;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LeftAdvance {}
 
 /// 左侧栏片段 · 分类1（高亮「编程开发」，供 cat_1 联动写回 left_slot）
 #[view("course/left_cat1.ui")]
 pub struct LeftCat1;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LeftCat1 {}
 
 /// 左侧栏片段 · 分类2（高亮「产品设计」，供 cat_2 联动写回 left_slot）
 #[view("course/left_cat2.ui")]
 pub struct LeftCat2;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LeftCat2 {}
 
 /// 左侧栏片段 · 分类3（高亮「数据科学」，供 cat_3 联动写回 left_slot）
 #[view("course/left_cat3.ui")]
 pub struct LeftCat3;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LeftCat3 {}
 
 /// 中央区片段 · 基础课程总览
 #[view("course/center_basic.ui")]
 pub struct CenterBasic;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CenterBasic {}
 
 /// 中央区片段 · 进阶课程总览
 #[view("course/center_advance.ui")]
 pub struct CenterAdvance;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CenterAdvance {}
 
 /// 中央区片段 · 分类 1
 #[view("course/center_cat1.ui")]
 pub struct CenterCat1;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CenterCat1 {}
 
 /// 中央区片段 · 分类 2
 #[view("course/center_cat2.ui")]
 pub struct CenterCat2;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CenterCat2 {}
 
 /// 中央区片段 · 分类 3
 #[view("course/center_cat3.ui")]
 pub struct CenterCat3;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CenterCat3 {}
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn course_views_are_registered() {

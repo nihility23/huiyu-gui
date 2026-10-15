@@ -22,12 +22,12 @@
 
 use tracing::debug;
 use std::cell::Cell;
-use huiyu_gui_core::component::widget::canvas::Canvas;
-use huiyu_gui_core::event::Event;
-use huiyu_gui_core::theme::Color;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_graphics::basic_shape::point::Point;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::component::widget::canvas::Canvas;
+use huiyu_gui::core::event::Event;
+use huiyu_gui::core::theme::Color;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::huiyu_gui_graphics::basic_shape::point::Point;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 演示页中「模拟数据卡片」的标题（数量与调色板一致，聚光灯目标按索引轮转）
 const CARDS: [&str; 6] = ["今日挂号", "在诊医生", "待检报告", "床位占用", "营收统计", "设备状态"];
@@ -76,7 +76,7 @@ pub struct EvenOddMask {
     pub painted_h: f32,
 }
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl EvenOddMask {
     /// 视图创建：初始化蒙版状态与文案（默认开启蒙版、高亮第 0 张卡片）
     async fn on_create(&mut self) {
@@ -370,7 +370,7 @@ fn rect_contour(x: f32, y: f32, w: f32, h: f32) -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn evenodd_mask_view_is_registered_and_window_root() {

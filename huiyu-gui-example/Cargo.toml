@@ -28,48 +28,46 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 name = "huiyu-gui-example"
 path = "src/main.rs"
 
-# 三端共用的基础依赖（均已在 wasm32 目标验证可编译）。
+[features]
+# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；运行时设备初始化
+# 失败自动回退 softbuffer）。验证用：`cargo run -p huiyu-gui-example --features gpu`。
+gpu = ["huiyu-gui/gpu"]
+
+# 三端共用的基础依赖：框架侧仅引用门面 huiyu-gui（子 crate 由其重导出，含 #[view] 宏生成路径
+# 所依赖的 core/common，见下各平台块）；tracing 为外部通用库。
 [dependencies]
-huiyu-gui-common = { workspace = true }
-huiyu-gui-graphics = { workspace = true }
-huiyu-gui-macros = { workspace = true }
 tracing = { workspace = true }
 
-# core 按目标分块声明（互斥 cfg，避免 Cargo 跨块并集 feature）：
-# - 桌面/原生：开默认特性（sys-audio/剪贴板/文件对话框/热重载），行为与改造前一致；
-# - Web(wasm32)：仅 tiny-skia，绕开 rodio/notify/rfd/arboard 等在浏览器不可编译的平台后端；
-# - Android：同 Web，最小特性集。
-# 事件循环接缝已拆出：各目标块同时引入对应的平台 backend 成员。
+# core 相关能力均由门面按平台 feature 转接（tiny-skia 底座常开，不再直依）：
+# - 桌面/原生：门面默认 windows/linux/mac（sys-audio/剪贴板/文件对话框/热重载）；
+# - Web(wasm32)：门面 default-features=false + web；
+# - Android：门面 android + audio（验证 rodio/cpal（AAudio）在 android 目标的编译通路 M2；
+#   剪贴板/文件选择经 platform-android 能力槽注入，无需 sys-*）；
+# - iOS：门面 ios（剪贴板经 platform-ios 能力槽注入）。
+# 事件循环接缝已拆出：门面据平台 feature 择一启用对应 backend 成员。
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
 huiyu-gui = { workspace = true }
-huiyu-gui-core = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Web：门面关默认、仅开 web feature（$crate::platform_web）；core 供 view 侧直接使用。
+# Web：门面关默认、仅开 web feature（$crate::platform_web）。
 # 需 default-features=false 故走显式 path（workspace 继承不允许覆盖 default-features）。
 huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["web"] }
-huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
 wasm-bindgen = { workspace = true }
 # console_error_panic_hook 已随 panic 装配移入 platform-web 的 start()。
 
 [target.'cfg(target_os = "android")'.dependencies]
-# Android：门面关默认、仅开 android feature（$crate::platform_android）；同 Web 走显式 path。
-huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android"] }
-# sys-audio：验证 rodio/cpal（AAudio）在 android 目标的编译通路（M2）；
-# 剪贴板/文件选择已改经 platform-android 能力槽注入，无需 sys-clipboard/sys-filedialog。
-huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia", "sys-audio"] }
+# Android：门面关默认、开 android + audio（$crate::platform_android）；同 Web 走显式 path。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio"] }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-# iOS：门面关默认、仅开 ios feature（$crate::platform_ios）；core 仅 tiny-skia 软渲底座。
-# 剪贴板经 platform-ios 能力槽注入（UIPasteboard），无需 sys-clipboard/sys-filedialog。
+# iOS：门面关默认、仅开 ios feature（$crate::platform_ios）。
 huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["ios"] }
-huiyu-gui-core = { path = "../huiyu-gui-core", default-features = false, features = ["tiny-skia"] }
 
 # huiyu-gui-build 工具配置：`cargo hygui android` 用内嵌模板脚手架生成 android/ 壳工程时，
 # 以此作 namespace / applicationId（缺省 `com.huiyu.<crate 下划线名>`；此处显式固定以保持既有应用身份）。

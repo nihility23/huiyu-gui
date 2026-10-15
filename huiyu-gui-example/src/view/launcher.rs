@@ -15,9 +15,9 @@
 //! 即使目标是 Window 根，也复用当前启动窗口原地替换，而非另开新弹窗。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_core::theme::set_theme_by_name;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::theme::set_theme_by_name;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 在当前窗口内原地进入目标 home 页（对 Window 根也不新建窗口）
 fn enter(ui_name: &str) {
@@ -39,7 +39,7 @@ fn switch_theme(name: &str) {
 #[view("ac/launcher.ui")]
 pub struct Launcher;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl Launcher {
     #[callback] pub async fn goto_ac_home(&mut self) { enter("ac/all_components"); }
     #[callback] pub async fn goto_course_home(&mut self) { enter("course/course_home"); }
@@ -60,7 +60,7 @@ impl Launcher {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn launcher_is_registered_and_window_root() {

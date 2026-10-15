@@ -83,7 +83,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// 事件循环恢复回调：加载 UI 并创建初始窗口
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let app = huiyu_gui_core::common::global_api::get_instance();
-        
+
         if app.main_view_id.is_none() {
             load_ui(app, &self.executor);
         }
@@ -214,8 +214,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
-            
+
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
             let scale_factor = arc_win.scale_factor() as f32;
@@ -223,9 +222,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
+            // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
             let win = Window {
                 winit_window: arc_win.clone(),
-                surface: Box::new(surface),
+                surface: huiyu_gui_core::window::window::create_present_surface(
+                    arc_win.clone(),
+                    physical_width,
+                    physical_height,
+                ),
                 window_attr,
                 scale_factor,
                 last_physical_size: (physical_width, physical_height),
@@ -872,8 +876,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
-                    
+
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
                     let scale_factor = arc_win.scale_factor() as f32;
@@ -881,9 +884,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let physical_width = physical_size.width;
                     let physical_height = physical_size.height;
                     
+                    // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
                     let win = Window {
                         winit_window: arc_win.clone(),
-                        surface: Box::new(surface),
+                        surface: huiyu_gui_core::window::window::create_present_surface(
+                            arc_win.clone(),
+                            physical_width,
+                            physical_height,
+                        ),
                         window_attr,
                         scale_factor,
                         last_physical_size: (physical_width, physical_height),

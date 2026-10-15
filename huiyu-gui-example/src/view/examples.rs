@@ -12,8 +12,8 @@
 //! 通过 `Application::navigate_to_view` 在当前窗口内原地替换内容实现切换，不会重复弹窗。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 导航到指定示例视图（当前窗口内原地替换）
 fn nav(ui_name: &str) {
@@ -25,7 +25,7 @@ fn nav(ui_name: &str) {
 #[view("ac/examples_home.ui")]
 pub struct ExamplesHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamplesHome {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
@@ -53,7 +53,7 @@ impl ExamplesHome {
 #[view("course/learning_home.ui")]
 pub struct LearningHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LearningHome {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
@@ -71,7 +71,7 @@ impl LearningHome {
 #[view("course/student_form.ui")]
 pub struct StudentForm;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl StudentForm {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
@@ -93,7 +93,7 @@ impl StudentForm {
 #[view("course/course_list.ui")]
 pub struct CourseList;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CourseList {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
@@ -113,7 +113,7 @@ impl CourseList {
 #[view("course/library.ui")]
 pub struct Library;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl Library {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }
@@ -133,7 +133,7 @@ impl Library {
 #[view("course/course_detail.ui")]
 pub struct CourseDetail;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CourseDetail {
     #[callback]
     pub async fn goto_learning_home(&mut self) { nav("course/learning_home"); }

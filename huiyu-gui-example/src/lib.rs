@@ -9,8 +9,8 @@
 
 pub mod view;
 
-use huiyu_gui_core::app::app::Application;
-use huiyu_gui_core::theme::{light_theme, register_theme, set_theme_by_type, Color, ThemeType};
+use huiyu_gui::core::app::app::Application;
+use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Color, ThemeType};
 
 /// 配置浅色主题、注册示例 "rose" 主题（三端共用；启动页已上提为 `app_main!` 参数）。
 ///

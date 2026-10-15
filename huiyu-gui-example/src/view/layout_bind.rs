@@ -19,8 +19,8 @@
 //! 颜色字段既作颜色绑定源又作展示文本。相邻 `weight:1` 弹性区随绑定盒变宽被压缩，体现“重排兄弟”。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 布局属性绑定演示视图模型
 #[view("ac/layout_bind.ui")]
@@ -42,7 +42,7 @@ const BG_PALETTE: [&str; 5] = ["#409EFF", "#67C23A", "#E6A23C", "#F56C6C", "#925
 /// 文字色调换调色板
 const FG_PALETTE: [&str; 4] = ["#ffffff", "#1f2329", "#409EFF", "#e91e63"];
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LayoutBindDemo {
     /// 视图创建：初始化各绑定字段（注册流程随后应用初值完成首帧重排）
     async fn on_create(&mut self) {
@@ -147,7 +147,7 @@ fn next_in<'a>(palette: &'a [&'a str], current: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn layout_bind_view_is_registered_and_window_root() {

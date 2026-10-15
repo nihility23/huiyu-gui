@@ -80,8 +80,9 @@ fn emit_embedded_assets() {
             abs = abs
         ));
     }
-    src.push_str("    ::huiyu_gui_common::asset::set_provider(::std::sync::Arc::new(\n");
-    src.push_str("        ::huiyu_gui_common::asset::EmbeddedAssetProvider::new(entries),\n");
+    // 经门面 huiyu-gui 的 common 重导出路径，应用侧无需直接依赖子 crate（与 #[view] 宏同一约定）。
+    src.push_str("    ::huiyu_gui::common::asset::set_provider(::std::sync::Arc::new(\n");
+    src.push_str("        ::huiyu_gui::common::asset::EmbeddedAssetProvider::new(entries),\n");
     src.push_str("    ));\n");
     src.push_str("}\n");
 

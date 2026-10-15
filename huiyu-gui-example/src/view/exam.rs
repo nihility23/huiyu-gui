@@ -20,9 +20,9 @@
 //! 通过 `navigate_to_view` 在当前窗口内原地替换内容。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_core::component::widget::common::MessageType;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::common::MessageType;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 导航到指定视图（目标为 VLayout 根时在当前窗口内原地替换）
 fn nav(ui_name: &str) {
@@ -42,7 +42,7 @@ fn nav_home(ui_name: &str) {
 #[view("exam/exam_home.ui")]
 pub struct ExamHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamHome {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn back_to_launcher(&mut self) { nav_home("ac/launcher"); }
@@ -66,7 +66,7 @@ impl ExamHome {
 #[view("exam/exam_appointment.ui")]
 pub struct ExamAppointment;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamAppointment {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -84,7 +84,7 @@ impl ExamAppointment {
 #[view("exam/exam_appointment_list.ui")]
 pub struct ExamAppointmentList;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamAppointmentList {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -97,7 +97,7 @@ impl ExamAppointmentList {
 #[view("exam/exam_schedule.ui")]
 pub struct ExamSchedule;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamSchedule {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -110,7 +110,7 @@ impl ExamSchedule {
 #[view("exam/exam_report.ui")]
 pub struct ExamReport;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamReport {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -131,7 +131,7 @@ impl ExamReport {
 #[view("exam/exam_settings.ui")]
 pub struct ExamSettings;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamSettings {
     #[callback] pub async fn goto_exam_home(&mut self) { nav_home("exam/exam_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -153,7 +153,7 @@ impl ExamSettings {
 #[view("exam/exam_guide_home.ui")]
 pub struct ExamGuideHome;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamGuideHome {
     #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -167,7 +167,7 @@ impl ExamGuideHome {
 #[view("exam/exam_personnel.ui")]
 pub struct ExamPersonnel;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamPersonnel {
     #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -193,7 +193,7 @@ impl ExamPersonnel {
 #[view("exam/exam_department.ui")]
 pub struct ExamDepartment;
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamDepartment {
     #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_home("exam/exam_guide_home"); }
     #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
@@ -210,7 +210,7 @@ impl ExamDepartment {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn exam_views_are_registered() {

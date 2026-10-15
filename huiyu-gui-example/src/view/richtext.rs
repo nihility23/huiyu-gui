@@ -17,10 +17,10 @@
 //! `#[view]` 宏仅支持基元/String 字段，故本视图只保留一个 `status_label` 绑定字段。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
-use huiyu_gui_core::event::Event;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
+use huiyu_gui::core::event::Event;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 富文本编辑器演示视图模型
 #[view("ac/richtext.ui")]
@@ -29,7 +29,7 @@ pub struct RichTextDemo {
     pub status_label: String,
 }
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl RichTextDemo {
     /// 视图创建：初始化状态文本
     async fn on_create(&mut self) {
@@ -105,7 +105,7 @@ impl RichTextDemo {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn richtext_view_is_registered_and_window_root() {

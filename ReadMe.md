@@ -32,7 +32,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用。
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用；
+  桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
 ---
 
@@ -181,6 +182,28 @@ impl ZooModel {
 - `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
+
+### 3.4 GPU 呈现层（`gpu` feature）
+
+默认窗口呈现走 softbuffer（CPU 软 blit）。开启桌面专属的 `gpu` feature 后，呈现层替换为
+wgpu swapchain（光栅仍由 tiny-skia 在 CPU 完成，只换“最后一帧上屏”）；GPU 初始化失败
+自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响。
+
+```powershell
+cargo run -p huiyu-gui-example --features gpu
+```
+
+自己移植的应用，在应用 crate 的 `Cargo.toml` 加一段转发即可：
+
+```toml
+[features]
+gpu = ["huiyu-gui/gpu"]
+```
+
+验证：日志（需 `RUST_LOG` 含 `huiyu_gui_core::window=debug`）出现
+`present surface: WgpuSurface (feature gpu)` 即生效；上屏耗时从 ~100ms 降到 ~5ms（
+分段计时见 `[PERF-wgpu]` DEBUG 日志）。注意它**不加速 tiny-skia 光栅本身**，
+每帧大图重采样（摄像头/视频）导致的帧率瓶颈需另行优化。
 
 ---
 

@@ -46,6 +46,10 @@ rfd = { workspace = true, optional = true }
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 nokhwa = { workspace = true }
+# GPU 呈现层（feature "gpu" 开启时参与编译）：WgpuSurface 实现 PresentSurface，
+# 接管窗口 swapchain 提交；非桌面目标不存在此 dep，feature 开启也为空操作。
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
 
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
@@ -71,3 +75,6 @@ sys-clipboard = ["dep:arboard"]
 sys-audio = ["dep:rodio"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
+# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；
+# 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）
+gpu = ["dep:wgpu", "dep:pollster"]

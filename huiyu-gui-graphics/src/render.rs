@@ -189,6 +189,16 @@ pub trait Render: Send + Sync {
         None
     }
 
+    /// GPU 呈现路径（wgpu 等）的 `render_to_buffer` 等价物：把缓冲图层图元光栅化进
+    /// 内部像素缓冲，随后**整幅**预乘 RGBA8 像素（stride = width*4）拷入 `dst`，并完成与
+    /// `render_to_buffer` 相同的脏区记账（末尾可用 [`take_present_damage`](Self::take_present_damage)
+    /// 取本帧提交矩形；`Some(空)` 表示画面无变化，呈现层应跳过本帧提交）。
+    ///
+    /// 返回物理像素尺寸 (宽, 高)；无 CPU 像素缓冲的实现默认 `None`（呈现层据此回退）。
+    fn render_to_rgba(&mut self, _dst: &mut Vec<u8>) -> Option<(u32, u32)> {
+        None
+    }
+
     /// 把一批已**预平移**到画布局部坐标（原点 (0,0)、尺寸 `logical_w×logical_h`）的矢量
     /// 图元离屏光栅化为一张物理像素位图（见 [`StaticBitmap`]），供 Canvas 静态层缓存复用。
     ///

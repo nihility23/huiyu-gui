@@ -17,19 +17,19 @@
 //! `Application::navigate_to_view("ac/all_components")` 在当前窗口内原地进入。
 
 use tracing::debug;
-use huiyu_gui_common::{value, Value};
-use huiyu_gui_core::component::widget::canvas::Canvas;
-use huiyu_gui_core::component::widget::surface::Surface;
-use huiyu_gui_core::component::widget::table::{register_table_span_method, SpanArgs};
-use huiyu_gui_core::event::Event;
-use huiyu_gui_core::theme::Color;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_macros::{SelectOption, view};
+use huiyu_gui::common::{value, Value};
+use huiyu_gui::core::component::widget::canvas::Canvas;
+use huiyu_gui::core::component::widget::surface::Surface;
+use huiyu_gui::core::component::widget::table::{register_table_span_method, SpanArgs};
+use huiyu_gui::core::event::Event;
+use huiyu_gui::core::theme::Color;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::huiyu_gui_macros::{SelectOption, view};
 
 /// 左侧分类导航项。字段名须为 `value`：List 模板 `$name` 取 `display_value()`，
 /// 而后者约定读取 `value` 字段（见 list.rs）。`icon` 供模板 `{{icon}}` 插值读取，
 /// 在每个分类名前渲染一枚图标。
-#[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct ComponentItem {
     pub value: String,
     pub icon: String,
@@ -55,7 +55,7 @@ impl AcOption {
 }
 
 /// 「列表与树」页的 List 演示数据（`$name` 读取 `value` 字段）
-#[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct AcListItem {
     pub value: String,
 }
@@ -66,7 +66,7 @@ impl AcListItem {
 }
 
 /// 「列表与树」页的 Tree 演示数据
-#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct AcTreeData {
     #[key]
     pub id: u64,
@@ -103,7 +103,7 @@ impl std::str::FromStr for AcTreeData {
 }
 
 /// 「级联选择」页的 Cascader 演示数据（children 属性递归级联，与 AcTreeData 同构）
-#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct AcCascadeData {
     #[key]
     pub id: u64,
@@ -132,7 +132,7 @@ impl std::str::FromStr for AcCascadeData {
 }
 
 /// 「表格」页的 Table 演示数据（列 field 对应结构体字段名）
-#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct AcTableData {
     pub name: String,
     pub age: u32,
@@ -147,7 +147,7 @@ impl AcTableData {
 
 /// 「表格」页自定义列样式演示数据：字段名对应 Column 单元格模板中的 `{{字段}}` 插值。
 /// `icon` 为日期列图标资源路径；`date`/`name`/`status` 为各列文本。操作列按钮无数据绑定。
-#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct AcStyledData {
     pub icon: String,
     pub date: String,
@@ -310,7 +310,7 @@ pub struct AllComponents {
     pub current_page: usize,
 }
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AllComponents {
     /// 视图创建：初始化分类项与各组件演示数据
     async fn on_create(&mut self) {
@@ -645,17 +645,17 @@ impl AllComponents {
             "Ctrl+Enter" => {
                 self.key_status = "快捷键 Ctrl+Enter → 提交".to_string();
                 global_api::notification("快捷键", "Ctrl+Enter 提交",
-                    huiyu_gui_core::component::widget::common::MessageType::Success, 2000);
+                    huiyu_gui::core::component::widget::common::MessageType::Success, 2000);
             }
             "Ctrl+Shift+d" => {
                 self.key_status = "三段组合键 Ctrl+Shift+D 触发".to_string();
                 global_api::notification("快捷键", "Ctrl+Shift+D 三段组合键生效",
-                    huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+                    huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
             }
             "F2" => {
                 self.key_status = "功能键快捷键 F2 触发".to_string();
                 global_api::notification("快捷键", "F2 重命名快捷键",
-                    huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
+                    huiyu_gui::core::component::widget::common::MessageType::Warning, 2000);
             }
             "Escape" => {
                 self.key_status = "Escape 已捕获（可在此做关闭/取消逻辑）".to_string();
@@ -727,12 +727,12 @@ impl AllComponents {
             "Ctrl+Shift+g" => {
                 self.global_key_status = "命中全局快捷键 Ctrl+Shift+G（DSL @globalkeydown）".to_string();
                 global_api::notification("全局快捷键", "Ctrl+Shift+G · 与焦点无关（DSL）",
-                    huiyu_gui_core::component::widget::common::MessageType::Success, 2200);
+                    huiyu_gui::core::component::widget::common::MessageType::Success, 2200);
             }
             "Ctrl+Shift+p" => {
                 self.global_key_status = "命中全局快捷键 Ctrl+Shift+P（DSL @globalkeydown）".to_string();
                 global_api::notification("全局快捷键", "Ctrl+Shift+P · 面板（DSL）",
-                    huiyu_gui_core::component::widget::common::MessageType::Info, 2200);
+                    huiyu_gui::core::component::widget::common::MessageType::Info, 2200);
             }
             // 其余按键：全局回调不处理（仅由具体输入框的 @keydown 响应）
             _ => {}
@@ -747,7 +747,7 @@ impl AllComponents {
         debug!("[AllComponents] global shortcut (programmatic) -> key={:?}", k);
         self.global_key_status = "命中全局快捷键 Ctrl+Alt+G（编程式 register_global_shortcut）".to_string();
         global_api::notification("全局快捷键", "Ctrl+Alt+G · 与焦点无关（编程式 API）",
-            huiyu_gui_core::component::widget::common::MessageType::Warning, 2200);
+            huiyu_gui::core::component::widget::common::MessageType::Warning, 2200);
     }
 
     #[callback]
@@ -817,7 +817,7 @@ impl AllComponents {
         let name = self.styled_data.get(index).map(|d| d.name.clone()).unwrap_or_default();
         debug!("[AllComponents] Table 操作列[编辑] clicked row={} name={}", index, name);
         global_api::notification("编辑", &format!("编辑第 {} 行：{}", index + 1, name),
-            huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
     /// 「删除」按钮：移除该行数据并请求重绘（演示列模板按钮可读写行数据）。
@@ -829,7 +829,7 @@ impl AllComponents {
         }
         debug!("[AllComponents] Table 操作列[删除] clicked row={} name={}", index, name);
         global_api::notification("删除", &format!("已删除：{}", name),
-            huiyu_gui_core::component::widget::common::MessageType::Warning, 2000);
+            huiyu_gui::core::component::widget::common::MessageType::Warning, 2000);
     }
 
     // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
@@ -838,7 +838,7 @@ impl AllComponents {
     /// 重新展开「文件」菜单即可看到新项（位于分割线/「退出」之后）。
     #[callback]
     async fn on_menu_new(&mut self) {
-        use huiyu_gui_core::component::widget::menu_bar::MenuItem;
+        use huiyu_gui::core::component::widget::menu_bar::MenuItem;
         self.menu_dyn_count += 1;
         let n = self.menu_dyn_count;
         let added = global_api::with_menu_bar_by_id("main_menu", move |mb| {
@@ -880,7 +880,7 @@ impl AllComponents {
         let pos = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
         self.ctx_status = format!("已触发 @contextmenu，右键坐标 ({})", pos);
         global_api::notification("右键菜单", &format!("右键位置: {}", pos),
-            huiyu_gui_core::component::widget::common::MessageType::Info, 2000);
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
     /// 右键菜单页：在光标处弹出真实上下文菜单（命名 ContextMenu "ctx_menu"）。
@@ -901,7 +901,7 @@ impl AllComponents {
         self.ctx_dyn_count += 1;
         let n = self.ctx_dyn_count;
         global_api::with_context_menu_by_name("ctx_menu", move |cm| {
-            use huiyu_gui_core::component::widget::context_menu::ContextMenuItem;
+            use huiyu_gui::core::component::widget::context_menu::ContextMenuItem;
             cm.items.retain(|it| !it.label.starts_with("动态项 #"));
             cm.items.push(ContextMenuItem::leaf(format!("动态项 #{}（代码注入）", n)).with_icon("◆"));
         });
@@ -934,29 +934,29 @@ impl AllComponents {
             .unwrap_or((0.0, 0.0));
         self.ctx_menu_status = format!("右键命中，坐标 ({:.0}, {:.0})", x, y);
         global_api::notification("右键回调", &format!("@contextmenu ({:.0},{:.0})", x, y),
-            huiyu_gui_core::component::widget::common::MessageType::Info, 1500);
+            huiyu_gui::core::component::widget::common::MessageType::Info, 1500);
     }
 
     // ===== 通知 =====
     #[callback]
     async fn notify_info(&mut self) {
         global_api::notification("Info", "这是一条信息通知",
-            huiyu_gui_core::component::widget::common::MessageType::Info, 3000);
+            huiyu_gui::core::component::widget::common::MessageType::Info, 3000);
     }
     #[callback]
     async fn notify_warning(&mut self) {
         global_api::notification("Warning", "这是一条警告通知",
-            huiyu_gui_core::component::widget::common::MessageType::Warning, 3000);
+            huiyu_gui::core::component::widget::common::MessageType::Warning, 3000);
     }
     #[callback]
     async fn notify_error(&mut self) {
         global_api::notification("Error", "这是一条错误通知",
-            huiyu_gui_core::component::widget::common::MessageType::Error, 5000);
+            huiyu_gui::core::component::widget::common::MessageType::Error, 5000);
     }
     #[callback]
     async fn notify_success(&mut self) {
         global_api::notification("Success", "这是一条成功通知",
-            huiyu_gui_core::component::widget::common::MessageType::Success, 2000);
+            huiyu_gui::core::component::widget::common::MessageType::Success, 2000);
     }
 
     // ===== 弹窗 =====
@@ -998,7 +998,7 @@ impl AllComponents {
     #[callback]
     async fn show_file_dlg(&mut self) {
         // 调起操作系统**原生**文件选择器（取代应用内自绘的假浮层），选中路径回填到界面显示
-        use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
+        use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
         let picked = open_native(
             &FileDialogMode::Open,
             "选择文件",
@@ -1072,7 +1072,7 @@ impl AllComponents {
     /// 内部缓存命中 update_region 片段创建的 Video）。
     #[callback]
     async fn video_pick_play(&mut self) {
-        use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
+        use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
         let picked = open_native(
             &FileDialogMode::Open,
             "选择视频文件",
@@ -1119,133 +1119,133 @@ impl AllComponents {
 /// 片段：总览
 #[view("ac/overview.ui")]
 pub struct AcOverview;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcOverview {}
 
 /// 片段：按钮
 #[view("ac/button.ui")]
 pub struct AcButton;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcButton {}
 
 /// 片段：标签
 #[view("ac/label.ui")]
 pub struct AcLabel;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcLabel {}
 
 /// 片段：链接
 #[view("ac/link.ui")]
 pub struct AcLink;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcLink {}
 
 /// 片段：输入框
 #[view("ac/input.ui")]
 pub struct AcInput;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcInput {}
 
 /// 片段：多行文本
 #[view("ac/textarea.ui")]
 pub struct AcTextarea;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTextarea {}
 
 /// 片段：选择控件 CheckBox/Switch/Radio
 #[view("ac/choice.ui")]
 pub struct AcChoice;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcChoice {}
 
 /// 片段：下拉选择
 #[view("ac/select.ui")]
 pub struct AcSelect;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSelect {}
 
 /// 片段：滑块
 #[view("ac/slider.ui")]
 pub struct AcSlider;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSlider {}
 
 /// 片段：进度与加载
 #[view("ac/progress.ui")]
 pub struct AcProgress;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcProgress {}
 
 /// 片段：图片
 #[view("ac/image.ui")]
 pub struct AcImage;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcImage {}
 
 /// 片段：二维码/条码
 #[view("ac/code.ui")]
 pub struct AcCode;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCode {}
 
 /// 片段：徽标
 #[view("ac/badge.ui")]
 pub struct AcBadge;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcBadge {}
 
 /// 片段：分隔/分栏
 #[view("ac/divider.ui")]
 pub struct AcDivider;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDivider {}
 
 /// 片段：折叠面板
 #[view("ac/collapse.ui")]
 pub struct AcCollapse;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCollapse {}
 
 /// 片段：列表/树形（Tree 行模板由外部 tree_item.ui 通过 Include 引入）
 #[view("ac/list_tree.ui")]
 pub struct AcListTree;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcListTree {}
 
 /// 片段：表格
 #[view("ac/table.ui")]
 pub struct AcTable;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTable {}
 
 /// 片段：标签页
 #[view("ac/tab.ui")]
 pub struct AcTab;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTab {}
 
 /// 片段：日期/日历
 #[view("ac/date.ui")]
 pub struct AcDate;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDate {}
 
 /// 片段：文字提示
 #[view("ac/tooltip.ui")]
 pub struct AcTooltip;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTooltip {}
 
 /// 片段：画布
 #[view("ac/canvas.ui")]
 pub struct AcCanvas;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCanvas {}
 
 /// 片段：图表
 #[view("ac/chart.ui")]
 pub struct AcChart;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcChart {}
 
 /// AcCanvas 片段的绘制逻辑：片段 View 实例不驻留（update_region 仅取 UI 文本），
@@ -1351,7 +1351,7 @@ impl AcCanvas {
 /// 片段：曲面 Surface
 #[view("ac/surface.ui")]
 pub struct AcSurface;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSurface {}
 
 /// AcSurface 片段的绘制逻辑：同 Canvas，片段 View 实例不驻留，
@@ -1450,108 +1450,108 @@ impl AcSurface {
 /// 片段：网格布局
 #[view("ac/grid.ui")]
 pub struct AcGrid;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcGrid {}
 
 /// 片段：弹窗与通知
 #[view("ac/dialog.ui")]
 pub struct AcDialog;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDialog {}
 
 /// 片段：轮播
 #[view("ac/carousel.ui")]
 pub struct AcCarousel;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCarousel {}
 
 /// 片段：表单
 #[view("ac/form.ui")]
 pub struct AcForm;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcForm {}
 
 /// 片段：嵌套滚动
 #[view("ac/nested_scrollview.ui")]
 pub struct AcNestedScrollview;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcNestedScrollview {}
 
 /// 片段：音视频
 #[view("ac/media.ui")]
 pub struct AcMedia;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMedia {}
 
 /// 片段：动画
 #[view("ac/animation.ui")]
 pub struct AcAnimation;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcAnimation {}
 
 /// 片段：导航与步骤 API
 #[view("ac/nav_api.ui")]
 pub struct AcNavApi;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcNavApi {}
 
 /// 片段：菜单栏 MenuBar / 工具栏 ToolBar API
 #[view("ac/menu_toolbar_api.ui")]
 pub struct AcMenuToolbarApi;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMenuToolbarApi {}
 
 /// 片段：上传 Upload API
 #[view("ac/data_api.ui")]
 pub struct AcDataApi;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDataApi {}
 
 /// 片段：专用对话框 API
 #[view("ac/dialog_api.ui")]
 pub struct AcDialogApi;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDialogApi {}
 
 /// 片段：遮罩
 #[view("ac/mask.ui")]
 pub struct AcMask;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMask {}
 
 /// 片段：分页 Pagination
 #[view("ac/pagination.ui")]
 pub struct AcPagination;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPagination {}
 
 /// 片段：颜色选择 ColorPicker
 #[view("ac/color_picker.ui")]
 pub struct AcColorPicker;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcColorPicker {}
 
 /// 片段：级联选择 Cascader
 #[view("ac/cascader.ui")]
 pub struct AcCascader;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCascader {}
 
 /// 片段：右键菜单 ContextMenu
 #[view("ac/context_menu.ui")]
 pub struct AcContextMenu;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcContextMenu {}
 
 /// 片段：键盘事件 Keyboard（组合键 / 快捷键）
 #[view("ac/keyboard.ui")]
 pub struct AcKeyboard;
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcKeyboard {}
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     /// 所有分类片段与宿主 shell 都应注册到视图工厂
     #[test]

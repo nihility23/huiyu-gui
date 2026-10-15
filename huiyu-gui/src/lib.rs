@@ -3,8 +3,10 @@
 //! 本模块作为 HuiYu GUI 框架的统一入口，重新导出所有子 crate 的公共 API，
 //! 包括通用基础库、核心库、图形库、过程宏、渲染引擎和 UI 组件库。
 
-pub use huiyu_gui_common;
 /// 通用基础库，提供值类型、错误处理、工具函数等公共基础设施
+/// （稳定别名 `common`：`#[view]` 宏与 build.rs 生成代码以 `::huiyu_gui::common::…` 全路径引用，
+/// 应用侧只需依赖本门面即可，无需直依 huiyu-gui-core/common 子 crate）。
+pub use huiyu_gui_common as common;
 pub use huiyu_gui_core;
 /// core 的稳定别名（`app_main!` 宏体以 `$crate::core::…` 全路径引用，应用侧也可用
 /// `huiyu_gui::core::…` 代替直接依赖 huiyu-gui-core）。

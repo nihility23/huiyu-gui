@@ -1,0 +1,465 @@
+//! wgpu GPU 呈现表面（feature "gpu"，仅桌面目标）。
+//!
+//! 替代 [`SoftbufferSurface`](crate::window::window::SoftbufferSurface) 的 CPU 提交路径：
+//! tiny-skia 仍负责离屏光栅化（UI 树 / Surface → 窗口 pixmap，**零改动**），本实现只接管
+//! 「pixmap → 屏幕」这一步——每帧把 RGBA 像素经 staging buffer 上传为 GPU 纹理，
+//! 用一个全屏三角形采样 shader 写入 swapchain 后 present，绕开 softbuffer 的
+//! GDI 整幅拷贝 + BitBlt（实测 2160×1440 @200% DPI 下 present p50≈100ms）。
+//!
+//! 设计约束（与 softbuffer 路径行为对齐）：
+//! - **字节级一致的颜色**：swapchain 优先选 `Bgra8Unorm`（非 sRGB，与 Windows DIB 的
+//!   0RGB 呈现语义相同），base 纹理用 `Rgba8Unorm` 直接承载 tiny-skia pixmap 字节，
+//!   RGBA→BGRA 换位由 fragment shader 完成，不经过任何色彩管理；
+//! - **脏区契约**：与 softbuffer 一致地经 `render_to_rgba` + `take_present_damage`
+//!   记账；`Some(空)`（画面无变化）时整帧跳过 GPU 提交；Phase 1 上传为整幅，
+//!   局部上传是后续优化（记账语义已就绪）；
+//! - **回退**：创建失败（无 GPU / 驱动异常 / RDP）由 [`create_present_surface`]
+//!   在运行时回退 SoftbufferSurface，不做热切换。
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use huiyu_gui_graphics::render::Render;
+use winit::window::Window as WinitWindow;
+
+use crate::window::window::PresentSurface;
+
+/// 窗口项类型别名（与 window.rs 一致）
+type WindowItem = Arc<WinitWindow>;
+
+/// 全屏三角形 blit shader：采样 base 纹理（RGBA8）输出到 BGRA swapchain。
+///
+/// uv 与 NDC 的对应：屏幕顶边 ndc.y=+1 对应 pixmap 第 0 行（uv.y=0），
+/// 三角形超幅出屏（(−1,−3)、(−1,1)、(3,1)），仅 3 个顶点、无顶点缓冲。
+const BLIT_SHADER: &str = r#"
+@group(0) @binding(0) var base_tex: texture_2d<f32>;
+@group(0) @binding(1) var base_samp: sampler;
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+    var pos = array<vec2f, 3>(vec2f(-1.0, -3.0), vec2f(-1.0, 1.0), vec2f(3.0, 1.0));
+    return vec4f(pos[idx], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
+    // ndc 空间 y=+1 在屏幕顶部 → uv.y = (1.0 - y/分辨率映射) 由插值后的
+    // frag_pos 直接换算：swapchain 输出坐标 (0,0) 左上、y 向下。
+    let dims = textureDimensions(base_tex);
+    let uv = vec2f(frag_pos.x + 0.5, frag_pos.y + 0.5) / vec2f(f32(dims.x), f32(dims.y));
+    let c = textureLoad(base_tex, vec2i(i32(uv.x), i32(uv.y)), 0);
+    // tiny-skia pixmap 是预乘 RGBA8；BGRA swapchain 需分量互换，alpha 置 1
+    //（softbuffer 0RGB 同样丢弃 alpha），输出值即最终显示字节，无色彩管理。
+    return vec4f(c.b, c.g, c.r, 1.0);
+}
+"#;
+
+/// `COPY_BYTES_PER_ROW_ALIGNMENT`（wgpu 对 buffer→texture 拷贝行跨距的对齐要求）。
+const BYTES_PER_ROW_ALIGNMENT: u32 = 256;
+
+/// wgpu GPU 呈现表面。
+pub struct WgpuSurface {
+    /// 窗口绑定 surface（'static：内部持有 Arc\<Window\> 句柄所有权）
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// swapchain 配置（resize / Outdated 重配置复用）
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// 底纹理：承载每帧窗口 pixmap（Rgba8Unorm），尺寸随窗口物理尺寸重建
+    base_texture: wgpu::Texture,
+    base_view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    /// staging buffer：CPU 像素 → GPU 的中转（行距 256 对齐）
+    staging: wgpu::Buffer,
+    /// 持久 CPU 像素暂存（render_to_rgba 目标，避免每帧分配）
+    cpu: Vec<u8>,
+    /// 行距对齐后的中转像素（紧凑行距 → 256 对齐行距的逐行拷贝目标，持久复用）
+    pad_scratch: Vec<u8>,
+    /// 当前物理尺寸（与 config 一致；0 已被钳位为 1）
+    width: u32,
+    height: u32,
+}
+
+impl WgpuSurface {
+    /// 创建并初始化 wgpu 呈现表面；任何一步失败返回 `Err(描述)`（调用方回退 softbuffer）。
+    ///
+    /// `width`/`height` 为窗口初始物理像素尺寸（>0）。
+    pub fn new(window: WindowItem, width: u32, height: u32) -> Result<Self, String> {
+        let (width, height) = (width.max(1), height.max(1));
+
+        let instance = wgpu::Instance::default();
+        // Arc<Window>: Has(Window|Display)Handle（rwh 0.6 blanket impl）→ owned 'static surface
+        let surface = instance
+            .create_surface(window)
+            .map_err(|e| format!("create_surface: {e}"))?;
+        let adapter = pollster::block_on(instance.request_adapter(
+            &wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            },
+        ))
+        .map_err(|e| format!("request_adapter: {e:?}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("huiyu-gui-present"),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("request_device: {e}"))?;
+
+        // swapchain 格式：优先 Bgra8Unorm（非 sRGB，字节级对齐 softbuffer 0RGB 语义）。
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| "surface has no supported format".to_string())?;
+        // 窗口内容不透明（透明窗口场景与 softbuffer 一致：alpha 丢弃）。
+        let alpha_mode = caps
+            .alpha_modes
+            .first()
+            .copied()
+            .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            // 30 新增：默认 Auto（sRGB 同旧语义），不做色彩管理，与 softbuffer 字节级一致。
+            color_space: Default::default(),
+        };
+        surface.configure(&device, &config);
+
+        // —— blit 管线（尺寸无关，只建一次）——
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("present-blit"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(BLIT_SHADER)),
+        });
+        let bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("present-bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                        count: None,
+                    },
+                ],
+            });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("present-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("present-layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            ..Default::default()
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("present-pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // —— 尺寸相关资源（base 纹理 / bind group / staging）——
+        let (base_texture, base_view, bind_group) =
+            Self::build_base(&device, width, height, &bind_group_layout, &sampler);
+        let staging = Self::build_staging(&device, width, height);
+        let cpu = vec![0u8; (width as usize) * (height as usize) * 4];
+        let pad_scratch = vec![0u8; Self::staging_size(width, height) as usize];
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            pipeline,
+            bind_group_layout,
+            sampler,
+            base_texture,
+            base_view,
+            bind_group,
+            staging,
+            cpu,
+            pad_scratch,
+            width,
+            height,
+        })
+    }
+
+    /// 行字节数对齐到 COPY_BYTES_PER_ROW_ALIGNMENT。
+    fn padded_row_bytes(width: u32) -> u32 {
+        let raw = width * 4;
+        (raw + BYTES_PER_ROW_ALIGNMENT - 1) / BYTES_PER_ROW_ALIGNMENT * BYTES_PER_ROW_ALIGNMENT
+    }
+
+    /// 创建底纹理 + 视图 + bind group。
+    fn build_base(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        bgl: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
+        let base_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("present-base"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let base_view = base_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present-bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&base_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        (base_texture, base_view, bind_group)
+    }
+
+    /// 创建 staging buffer（容量 = 对齐行距 × 高）。
+    fn build_staging(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("present-staging"),
+            size: Self::staging_size(width, height),
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// staging buffer 字节容量（行距 256 对齐，与 copy_buffer_to_texture layout 一致）。
+    fn staging_size(width: u32, height: u32) -> u64 {
+        Self::padded_row_bytes(width) as u64 * height as u64
+    }
+
+    /// 用当前 config 重新 configure（Outdated / 尺寸失配恢复）。
+    fn reconfigure(&self) {
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// 把 cpu 暂存的 RGBA 像素（紧凑行距）上传到 base 纹理：
+    /// 逐行重排到 256 对齐行距的 pad_scratch → write_buffer → copy_buffer_to_texture。
+    ///
+    /// Phase 1 恒整幅上传；脏矩形记账已由调用方消费（take_present_damage），
+    /// 局部上传（只写脏行段）留作后续优化。
+    fn upload_base(&mut self) {
+        let row = Self::padded_row_bytes(self.width) as usize;
+        let tight_row = (self.width as usize) * 4;
+        self.pad_scratch.clear();
+        self.pad_scratch.resize(row * self.height as usize, 0);
+        for y in 0..self.height as usize {
+            let src_start = y * tight_row;
+            let src_end = src_start + tight_row;
+            if src_end > self.cpu.len() {
+                break;
+            }
+            let dst = y * row;
+            self.pad_scratch[dst..dst + tight_row].copy_from_slice(&self.cpu[src_start..src_end]);
+        }
+        self.queue.write_buffer(&self.staging, 0, &self.pad_scratch);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.base_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+}
+
+impl PresentSurface for WgpuSurface {
+    fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+        if width == self.width && height == self.height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.config.width = width;
+        self.config.height = height;
+        // 不能在 get_current_texture 结果存活时 configure：present 内部不跨调用持有帧。
+        self.surface.configure(&self.device, &self.config);
+        let (base_texture, base_view, bind_group) = Self::build_base(
+            &self.device,
+            width,
+            height,
+            &self.bind_group_layout,
+            &self.sampler,
+        );
+        self.base_texture = base_texture;
+        self.base_view = base_view;
+        self.bind_group = bind_group;
+        self.staging = Self::build_staging(&self.device, width, height);
+        self.cpu = vec![0u8; (width as usize) * (height as usize) * 4];
+    }
+
+    fn present(&mut self, render: &mut dyn Render) {
+        let t0 = std::time::Instant::now();
+        // 1) 光栅化 + 拷出整幅 RGBA（脏区记账同步完成）
+        let (fw, fh) = match render.render_to_rgba(&mut self.cpu) {
+            Some(s) => s,
+            None => {
+                tracing::error!("WgpuSurface: 渲染器不支持 render_to_rgba，本帧跳过");
+                return;
+            }
+        };
+        let t_raster = t0.elapsed();
+        // 2) 消费并提交决策：Some(空) = 画面无变化，跳过 GPU 提交（屏幕保持上一帧）。
+        let damage = render.take_present_damage();
+        if let Some(rects) = &damage {
+            if rects.is_empty() {
+                return;
+            }
+        }
+
+        // 3) render 与 surface 尺寸失配的防御（正常时序下 resize_surface 已同步两者）。
+        if fw != self.width || fh != self.height {
+            let width = fw.max(1);
+            let height = fh.max(1);
+            self.resize(width, height);
+        }
+
+        // 4) 上传底纹理（Phase 1：整幅；含 write_buffer + copy_buffer_to_texture）
+        self.upload_base();
+        let t_upload = t0.elapsed() - t_raster;
+
+        // 5) 取 swapchain 帧；Outdated/Timeout 重配置重试一次，Occluded/Lost 丢帧。
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                self.reconfigure();
+                match self.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(t)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                    other => {
+                        tracing::warn!("WgpuSurface: 重配置后仍无法取帧（{other:?}），丢弃本帧");
+                        None
+                    }
+                }
+            }
+            other => {
+                // Occluded（最小化/遮挡）/ Lost：与 softbuffer 路径的跳过语义一致。
+                tracing::debug!("WgpuSurface: 窗口不可呈现（{other:?}），丢弃本帧");
+                None
+            }
+        };
+        let Some(frame) = frame else { return };
+        let t_acquire = t0.elapsed() - t_raster - t_upload;
+
+        // 6) 全屏三角形 blit 到 swapchain 视图。
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("present-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.queue.present(frame);
+        let t_draw = t0.elapsed() - t_raster - t_upload - t_acquire;
+        tracing::debug!(
+            "[PERF-wgpu] raster={:.1}ms upload={:.1}ms acquire={:.1}ms draw+present={:.1}ms total={:.1}ms",
+            t_raster.as_secs_f64() * 1e3,
+            t_upload.as_secs_f64() * 1e3,
+            t_acquire.as_secs_f64() * 1e3,
+            t_draw.as_secs_f64() * 1e3,
+            t0.elapsed().as_secs_f64() * 1e3,
+        );
+    }
+}

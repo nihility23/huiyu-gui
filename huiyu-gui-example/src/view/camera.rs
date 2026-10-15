@@ -15,8 +15,8 @@
 //! 仅原生桌面平台（Windows/macOS/Linux）支持；其余平台 open 返回 false 并给出错误提示。
 
 use tracing::debug;
-use huiyu_gui_core::common::global_api;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 本示例摄像头的逻辑 id（全局注册表键）
 const CAM_ID: &str = "demo_cam";
@@ -31,7 +31,7 @@ pub struct CameraView {
     pub status_label: String,
 }
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl CameraView {
     /// 视图创建：给出操作引导（此时尚未打开摄像头）
     async fn on_create(&mut self) {
@@ -98,7 +98,7 @@ impl CameraView {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::common::global_api;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn camera_view_is_registered_and_window_root() {
