@@ -442,14 +442,18 @@ fn camera_worker(
     }
 
     let mut consec_err: u32 = 0;
+    // 性能取证：每 30 帧采样一次采集侧实际帧率/帧尺寸/源格式（RUST_LOG=debug）。
+    let mut cam_frames: u64 = 0;
+    let mut t_last = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         match cam.frame() {
             Ok(buffer) => {
                 consec_err = 0;
                 let res = buffer.resolution();
+                let src_fmt = buffer.source_frame_format();
                 let mut fw = res.width();
                 let mut fh = res.height();
-                let mut rgba = match buffer_to_rgba(buffer.source_frame_format(), res, buffer.buffer()) {
+                let mut rgba = match buffer_to_rgba(src_fmt, res, buffer.buffer()) {
                     Some(v) => v,
                     None => continue, // 未知源格式：跳过该帧
                 };
@@ -462,6 +466,19 @@ fn camera_worker(
                     rgba = small;
                     fw = sw;
                     fh = sh;
+                }
+                cam_frames += 1;
+                if cam_frames % 30 == 0 {
+                    let el = t_last.elapsed();
+                    t_last = Instant::now();
+                    tracing::debug!(
+                        "[PERF-cam] 30 frames in {:.0}ms (~{:.1} fps), out {}x{}, src_fmt={:?}",
+                        el.as_secs_f64() * 1000.0,
+                        30.0 / el.as_secs_f64(),
+                        fw,
+                        fh,
+                        src_fmt
+                    );
                 }
                 let mut s = shared.lock().unwrap();
                 if s.open {
