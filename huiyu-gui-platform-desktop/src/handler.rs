@@ -2,7 +2,7 @@
 //!
 //! orphan rule 说明：`ApplicationHandler`（winit 的 foreign trait）无法再为 core 的
 //! `Application`（本 crate 的 foreign type）实现，故以本地壳 [`DesktopApp`] 实现并转发到
-//! `Application::get_instance()` 单例；回调体内 `self.<应用字段>` 一律改为 `app.<字段>`，
+//! `huiyu_gui_core::common::global_api::get_instance()` 单例；回调体内 `self.<应用字段>` 一律改为 `app.<字段>`，
 //! `Self::<关联函数>` 改为 `Application::<关联函数>`，其余逐行保持原样。
 //!
 //! ⚠ 与 huiyu-gui-platform-android 的 handler.rs 保持同步（两成员唯一差异：本文件对应
@@ -15,6 +15,7 @@ use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
 // 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
@@ -28,6 +29,10 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel};
 
+/// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
+/// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
+const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
+
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
@@ -38,7 +43,7 @@ pub(crate) struct DesktopApp {
 pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
     if let Some(ui_name) = app.start_view_name.take() {
         debug!("Attempting to create view '{}'", ui_name);
-        if let Some(view) = WidgetFactory::create_view(&ui_name) {
+        if let Some(view) = huiyu_gui_core::common::global_api::create_view(&ui_name) {
             debug!("View '{}' created successfully, ui_name: {}", ui_name, view.get_ui_name());
             let ui_content = view.get_ui_content();
             let ui_name = view.get_ui_name().to_string();
@@ -81,8 +86,8 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
 impl ApplicationHandler<UserEvent> for DesktopApp {
     /// 事件循环恢复回调：加载 UI 并创建初始窗口
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let app = Application::get_instance();
-        
+        let app = huiyu_gui_core::common::global_api::get_instance();
+
         if app.main_view_id.is_none() {
             load_ui(app, &self.executor);
         }
@@ -93,7 +98,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
         }
         
         let main_view_ref = if let Some(view_id) = app.main_view_id {
-            WidgetFactory::get_view_ref(view_id)
+            global_api::get_view_ref(view_id)
         } else {
             None
         };
@@ -213,8 +218,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
-            
+
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
             let scale_factor = arc_win.scale_factor() as f32;
@@ -222,9 +226,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
+            // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
             let win = Window {
                 winit_window: arc_win.clone(),
-                surface: Box::new(surface),
+                surface: huiyu_gui_core::window::window::create_present_surface(
+                    arc_win.clone(),
+                    physical_width,
+                    physical_height,
+                ),
                 window_attr,
                 scale_factor,
                 last_physical_size: (physical_width, physical_height),
@@ -251,7 +260,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             
             WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
             
-            let components = WidgetFactory::get_view_components(view_id);
+            let components = global_api::get_view_components(view_id);
             if let Some(components) = components {
                 tracing::debug!("Calculating layout for {} components", components.len());
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, logical_width as u32, logical_height as u32);
@@ -285,12 +294,12 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             }
             
             self.executor.block_on(async {
-                if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                if let Some(vr) = global_api::get_view_ref(view_id) {
                     let mut v = vr.lock().await;
                     v.on_render().await;
                 }
                 
-                WidgetFactory::set_first_render_done(view_id);
+                global_api::set_first_render_done(view_id);
             });
             
             self.executor.block_on(async {
@@ -308,7 +317,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 
     /// 用户自定义事件回调：处理从外部线程注入的事件
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
                 if let Some(sender) = &app.ui_sender {
@@ -327,7 +336,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、鼠标、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
@@ -594,13 +603,26 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         ElementState::Pressed => {
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MousePressedEvent(window_id.into(), mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseClickEvent(window_id.into(), mouse, pos.clone())));
-                            let now = time_util::get_current_time_millis();
-                            if let Some(last) = app.last_mouse_time {
-                                if now - last < 300 {
-                                    let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos)));
+                            // 双击判定（对齐 OS 语义）：仅【左键】、两次按下间隔 <300ms、且两次按下
+                            // 位置落在 DOUBLE_CLICK_MAX_DIST 小方块内才合成 MouseDbClickEvent。
+                            // 旧实现只判时长、不判键位与距离，300ms 内两次不同位置的独立单击
+                            // （甚至右键+左键）会把第二次误判为双击。非左键按下打断双击链。
+                            if matches!(mouse, Mouse::Left) {
+                                let now = time_util::get_current_time_millis();
+                                let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                    && app.last_click_pos.as_ref().is_some_and(|p| {
+                                        (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                            && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                    });
+                                if dbl {
+                                    let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseDbClickEvent(window_id.into(), mouse, pos.clone())));
                                 }
+                                app.last_mouse_time = Some(now);
+                                app.last_click_pos = Some(pos);
+                            } else {
+                                app.last_mouse_time = None;
+                                app.last_click_pos = None;
                             }
-                            app.last_mouse_time = Some(now);
                         }
                         ElementState::Released => {
                             let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::MouseReleaseEvent(window_id.into(), mouse, pos)));
@@ -679,13 +701,19 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                     });
                                 if tapped {
                                     let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                                    // 双击判定同 MouseInput 左键路径：时间窗 + 距离窗缺一不可，
+                                    // 两次不同位置的独立轻点不误判为双击。
                                     let now = time_util::get_current_time_millis();
-                                    if let Some(last) = app.last_mouse_time {
-                                        if now - last < 300 {
-                                            let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
-                                        }
+                                    let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                        && app.last_click_pos.as_ref().is_some_and(|p| {
+                                            (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                                && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                        });
+                                    if dbl {
+                                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos.clone())));
                                     }
                                     app.last_mouse_time = Some(now);
+                                    app.last_click_pos = Some(pos);
                                 }
                                 app.touch_id = None;
                                 app.touch_start = None;
@@ -759,7 +787,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             };
                             let mut widget_events = Vec::new();
                             if let Some(view_id) = view_id {
-                                if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
                                     let mut registry = widget_registry.lock().unwrap();
                                     widget_events = registry.handle_ime_commit(&text);
                                 }
@@ -789,7 +817,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             {
                                 let win = window.lock().unwrap();
                                 if let Some(view_id) = win.view_id {
-                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                    if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
                                         let mut registry = widget_registry.lock().unwrap();
                                         registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
                                     }
@@ -808,7 +836,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()
@@ -816,7 +844,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
         
         for view_id in pending_view_ids {
             tracing::debug!("Creating window for view_id={}", view_id);
-            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+            if let Some(components) = global_api::get_view_components(view_id) {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 
                 if let Some(window_config) = locate_result.window_config {
@@ -871,8 +899,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
-                    
+
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
                     let scale_factor = arc_win.scale_factor() as f32;
@@ -880,9 +907,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let physical_width = physical_size.width;
                     let physical_height = physical_size.height;
                     
+                    // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
                     let win = Window {
                         winit_window: arc_win.clone(),
-                        surface: Box::new(surface),
+                        surface: huiyu_gui_core::window::window::create_present_surface(
+                            arc_win.clone(),
+                            physical_width,
+                            physical_height,
+                        ),
                         window_attr,
                         scale_factor,
                         last_physical_size: (physical_width, physical_height),
@@ -914,7 +946,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             let logical_height = logical_size.height;
                             tracing::debug!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
                             WidgetFactory::set_view_window_size_and_dpi(vid, logical_width as u32, logical_height as u32, scale_factor);
-                            let components = WidgetFactory::get_view_components(vid);
+                            let components = global_api::get_view_components(vid);
                             if let Some(components) = components {
                                 tracing::debug!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
                                 let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
@@ -937,12 +969,12 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
                     
                     self.executor.block_on(async {
-                        if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+                        if let Some(vr) = global_api::get_view_ref(view_id) {
                             let mut v = vr.lock().await;
                             v.on_render().await;
                         }
                         
-                        WidgetFactory::set_first_render_done(view_id);
+                        global_api::set_first_render_done(view_id);
                     });
                 }
             }
@@ -952,7 +984,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// 应用退出回调：清理所有视图和窗口资源
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting, calling on_destroy for all views");
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         self.executor.block_on(async {
             let view_ids: Vec<ViewId> = {
                 let windows = app.windows.read().await;

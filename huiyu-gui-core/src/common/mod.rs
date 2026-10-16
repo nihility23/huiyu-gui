@@ -13,3 +13,6 @@ pub mod dpi;
 pub mod time_compat;
 /// 资源图片加载 helper（经 AssetProvider 取字节 + image 解码）
 pub mod asset_image;
+/// 全局静态 API 门面：收敛 WidgetFactory / Application 上无 self、操作进程级全局静态状态的
+/// 静态关联函数，对外提供统一的 `pub` 入口（原方法降级为 `pub(crate)`，内部实现保持不变）。
+pub mod global_api;

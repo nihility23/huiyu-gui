@@ -116,6 +116,10 @@ pub struct Application {
     pub last_mouse_pos: Option<Pos>,
     /// 上次鼠标事件时间戳（毫秒），用于双击检测。供平台 backend 使用
     pub last_mouse_time: Option<u128>,
+    /// 上次左键按下位置（逻辑像素），用于双击检测的**距离门槛**：OS 语义下双击要求
+    /// 两次按下既在时间窗内、又落在同一小方块内，仅判时长会把 300ms 内两次不同位置的
+    /// 独立单击误判为双击。与 last_mouse_time 同步更新/失效。供平台 backend 使用
+    pub last_click_pos: Option<Pos>,
     /// 当前主手指的触点 id（多指时只跟踪首个按下未抬起的手指），无触摸时为 None。供平台 backend 使用
     pub touch_id: Option<u64>,
     /// 本次触摸起点（逻辑像素），用于抬起时判定轻点（tap）与拖动。供平台 backend 使用
@@ -169,6 +173,7 @@ impl Application {
             event_loop_proxy: None,
             last_mouse_pos: None,
             last_mouse_time: None,
+            last_click_pos: None,
             touch_id: None,
             touch_start: None,
             touch_prev: None,
@@ -196,7 +201,7 @@ impl Application {
     }
     
     /// 获取已初始化的应用单例实例（必须在 new() 之后调用）
-    pub fn get_instance() -> &'static mut Self{
+    pub(crate) fn get_instance() -> &'static mut Self{
         unsafe {
             APP.as_mut().unwrap()
         }
@@ -391,9 +396,20 @@ impl Application {
                 }
             }
             UiMessage::LoadingTick => {
+                {
+                    use std::time::Instant;
+                    static TICK_T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                    let t0 = *TICK_T0.get_or_init(Instant::now);
+                    Self::ui_diag(&format!("[DIAG tick] t={}ms", t0.elapsed().as_millis()));
+                }
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
+
+                // 摄像头帧上屏驱动：窗循环外全局执行一次（多窗共持 painted_seq，
+                // 放入窗循环会重复消耗新帧序号）；命中的曲面已在内部标脏。
+                let camera_painted =
+                    crate::component::widget::camera::Camera::tick_paint_all();
 
                 for window_id in window_keys {
                     let view_id = {
@@ -425,7 +441,7 @@ impl Application {
                                     (hl, ev, cursor_changed)
                                 }
                             };
-                            if has_loading || cursor_changed {
+                            if has_loading || cursor_changed || camera_painted {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件
@@ -545,7 +561,9 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
+                        Self::ui_diag(&format!("[DIAG nav] ui_name={ui_name} actual_window_id={actual_window_id} current_view_id={current_view_id:?}"));
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
+                            Self::ui_diag(&format!("[DIAG nav] OK -> new_view_id={new_view_id} is_new_window={is_new_window}"));
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -595,6 +613,8 @@ impl Application {
                                     WidgetFactory::set_first_render_done(new_view_id);
                                 }
                             }
+                        } else {
+                            Self::ui_diag("[DIAG nav] navigate_to_view returned NONE (导航失败/目标不存在)");
                         }
                     }
                 }
@@ -631,6 +651,16 @@ impl Application {
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
             }
+        }
+    }
+
+    /// 临时诊断：GUI 子系统无控制台，写入 target/camera_diag.log
+    #[inline]
+    fn ui_diag(msg: &str) {
+        use std::io::Write;
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{msg}");
         }
     }
 
@@ -920,7 +950,7 @@ impl Application {
     /// 经 `view_id → window_id`（[`Application::get_window_id_by_view_id`]）定位，只向该视图当前
     /// 挂载的窗口投递 `RenderRequest`。多窗口 / 原地导航后残留视图并存时，用它替代无上下文的
     /// [`Application::request_redraw`]，根治「重绘打到别的窗口、目标窗口没刷新」的错位。
-    pub fn request_redraw_for_view(view_id: ViewId) {
+    pub(crate) fn request_redraw_for_view(view_id: ViewId) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
@@ -930,7 +960,7 @@ impl Application {
 
     /// 精确请求**指定视图所属窗口**执行一次增量（脏区）重绘（[`Application::request_redraw_for_view`]
     /// 的增量版，投递 `RenderDirtyRequest`）。
-    pub fn request_redraw_dirty_for_view(view_id: ViewId) {
+    pub(crate) fn request_redraw_dirty_for_view(view_id: ViewId) {
         if let Some(sender) = Self::get_ui_sender() {
             if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
@@ -1013,7 +1043,7 @@ impl Application {
     /// 遵循本仓锁序规范：**先持 `windows` 读锁 `cloned()` 出窗口句柄并立即 drop 读锁，再 `lock()`**，
     /// 避免持读锁期间锁窗口 Mutex 与 draw/resize 路径构成 ABBA 死锁。窗口表被写锁占用（导航中）
     /// 或窗口无绑定视图时返回 `None`，调用方据此回退到全局作用域即可。
-    pub fn get_current_view_id() -> Option<ViewId> {
+    pub(crate) fn get_current_view_id() -> Option<ViewId> {
         let window_id = Self::get_current_window_id()?;
         let window = {
             let windows = Self::get_instance().windows.try_read().ok()?;
@@ -1031,7 +1061,7 @@ impl Application {
     ///
     /// 用途见 [`WidgetFactory::view_window_size`]：固定尺寸画布的应用在 `on_update` 里比对它与上次
     /// 快照，即可在窗口 resize（最大化/拖拽）导致整树重建清空画布后，精准触发一次重绘、消除白屏。
-    pub fn get_current_view_size() -> Option<(f32, f32)> {
+    pub(crate) fn get_current_view_size() -> Option<(f32, f32)> {
         let windows = Self::get_instance().windows.try_read().ok()?;
         let view_id = windows.values().next()?.lock().unwrap().view_id;
         drop(windows);
@@ -1044,7 +1074,7 @@ impl Application {
     /// **先在持 `windows` 读锁时把 `Arc<Mutex<Window>>` 句柄克隆出来并立即 drop 读锁，
     /// 再逐个 `lock()` 读取 view_id**。若在持有读锁期间对窗口 Mutex 加锁，会与「持窗口锁、
     /// 等 windows 写锁」的线程（draw / resize 路径）构成 ABBA 死锁。
-    pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+    pub(crate) fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
         let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
             let windows = Self::get_instance().windows.try_read().ok()?;
             windows.iter().map(|(id, w)| (*id, w.clone())).collect()
@@ -1060,7 +1090,7 @@ impl Application {
     }
 
     /// 获取所有窗口 ID 的列表
-    pub fn get_all_window_ids() -> Vec<u64> {
+    pub(crate) fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
             Ok(windows) => windows.keys().copied().collect(),
             Err(_) => Vec::new(),
@@ -1090,7 +1120,7 @@ impl Application {
     /// ```ignore
     /// App::notification("提示", "操作成功", MessageType::Success, 3000);
     /// ```
-    pub fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
+    pub(crate) fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::ShowNotification {
                 title: title.to_string(),

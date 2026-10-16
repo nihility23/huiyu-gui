@@ -35,11 +35,11 @@ VLayout {
                     Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                 }
             }
-            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_home" }
-            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_appointment" }
-            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
-            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
-            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_appointment" }
+            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_schedule" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_settings" }
         }
 
         # 右侧内容
@@ -49,7 +49,7 @@ VLayout {
                 HLayout { width: match_parent height: 40px space: 16px v-align: center
                     Label { text: "预约列表" font-size: 20px font-weight: bold color: #303133 width: wrap_content height: match_parent v-align: center }
                     BoxLayout { width: 0 height: match_parent weight: 1 h-align: end v-align: center
-                        Button { text: "返回周视图" width: 100px height: 34px font-size: 13px color: #409EFF background-color: #ffffff border: 1px solid #409EFF border-radius: 6px :hover { background-color: #ecf5ff; } @click: "goto_exam_appointment" }
+                        Button { text: "返回周视图" width: 100px height: 34px font-size: 13px color: #409EFF background-color: #ffffff border: 1px solid #409EFF border-radius: 6px :hover { background-color: #ecf5ff } @click: "goto_exam_appointment" }
                     }
                 }
 

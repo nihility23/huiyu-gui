@@ -11,7 +11,7 @@
 //!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性。
 //!
 //! orphan rule 说明：`ApplicationHandler`（winit foreign trait）无法再为 core 的 `Application`
-//! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `Application::get_instance()`
+//! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `huiyu_gui_core::common::global_api::get_instance()`
 //! 访问；`self.<应用字段>` 一律改为 `app.<字段>`，`Self::<关联函数>` 改为 `Application::<关联函数>`。
 
 use crate::executor::Executor;
@@ -21,6 +21,7 @@ use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
+use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
 // 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
 // 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
@@ -47,6 +48,10 @@ thread_local! {
 /// 防重入：`resumed` 在 wasm 上可能被多次触发，仅首次启动异步注册。
 static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
 
+/// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
+/// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
+const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
+
 /// Web ApplicationHandler 壳：仅持有非阻塞执行器；应用状态全在 core 单例。
 pub(crate) struct WebApp {
     pub(crate) executor: Executor,
@@ -58,7 +63,7 @@ pub(crate) struct WebApp {
 /// 无 `ActiveEventLoop` 句柄，故此处**只注册不建窗**；建窗延迟到 `user_event` 回投。
 async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
     debug!("Attempting to create view '{}' (wasm startup)", ui_name);
-    let view = WidgetFactory::create_view(&ui_name)
+    let view = huiyu_gui_core::common::global_api::create_view(&ui_name)
         .unwrap_or_else(|| panic!("View '{}' not found. Make sure it's registered with #[view_impl] macro.", ui_name));
     let ui_content = view.get_ui_content();
     let resolved_name = view.get_ui_name().to_string();
@@ -79,11 +84,11 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
 
     debug!("Registering view from box... (wasm)");
     let main_view_id = WidgetFactory::register_view_from_box(view).await;
-    Application::get_instance().main_view_id = Some(main_view_id);
+    huiyu_gui_core::common::global_api::get_instance().main_view_id = Some(main_view_id);
     WEB_MAIN_VIEW_ID.with(|c| *c.borrow_mut() = Some(main_view_id));
     debug!("Loading UI from View '{}' with {} windows, view_id: {}", resolved_name, multi_result.windows.len(), main_view_id);
 
-    let main_view_ref = WidgetFactory::get_view_ref(main_view_id);
+    let main_view_ref = global_api::get_view_ref(main_view_id);
 
     // 清理启动路径产生的孤儿视图（与原生 resumed 同源说明）：register_view_from_box 建的完整
     // 组件树并非任何窗口实际渲染的视图，下面为每个 window_def 另建共享同一模型的视图并绑窗。
@@ -191,7 +196,7 @@ impl WebApp {
         }
 
         WidgetFactory::set_view_window_size_and_dpi(view_id, lw as u32, lh as u32, scale_factor);
-        if let Some(components) = WidgetFactory::get_view_components(view_id) {
+        if let Some(components) = global_api::get_view_components(view_id) {
             let locate_result =
                 huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw as u32, lh as u32);
             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
@@ -203,7 +208,7 @@ impl WebApp {
             win_guard.draw();
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let windows = app.windows.clone();
         let ui_sender = app.ui_sender.clone();
         let arc_win2 = arc_win.clone();
@@ -225,11 +230,11 @@ impl WebApp {
             if let Some(sender) = &ui_sender {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
             }
-            if let Some(vr) = WidgetFactory::get_view_ref(view_id) {
+            if let Some(vr) = global_api::get_view_ref(view_id) {
                 let mut v = vr.lock().await;
                 v.on_render().await;
             }
-            WidgetFactory::set_first_render_done(view_id);
+            global_api::set_first_render_done(view_id);
         });
     }
 }
@@ -242,7 +247,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
             return;
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let Some(ui_name) = app.start_view_name.take() else {
             warn!("start_view is required for wasm startup. Call app.set_start_view() before start().");
             return;
@@ -269,7 +274,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
             return;
         }
 
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
                 if let Some(sender) = &app.ui_sender {
@@ -288,7 +293,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
 
     /// 窗口事件回调（Web 非阻塞版）：异步处经 spawn 回投，无 block_on / blocking_read。
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let wid: u64 = window_id.into();
         match event {
             WindowEvent::CloseRequested => {
@@ -402,13 +407,26 @@ impl ApplicationHandler<UserEvent> for WebApp {
                         ElementState::Pressed => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
-                            let now = time_util::get_current_time_millis();
-                            if let Some(last) = app.last_mouse_time {
-                                if now - last < 300 {
-                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                            // 双击判定（对齐 OS 语义）：仅【左键】、两次按下间隔 <300ms、且两次按下
+                            // 位置落在 DOUBLE_CLICK_MAX_DIST 小方块内才合成 MouseDbClickEvent。
+                            // 旧实现只判时长、不判键位与距离，300ms 内两次不同位置的独立单击
+                            // （甚至右键+左键）会把第二次误判为双击。非左键按下打断双击链。
+                            if matches!(mouse, Mouse::Left) {
+                                let now = time_util::get_current_time_millis();
+                                let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                    && app.last_click_pos.as_ref().is_some_and(|p| {
+                                        (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                            && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                    });
+                                if dbl {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos.clone())));
                                 }
+                                app.last_mouse_time = Some(now);
+                                app.last_click_pos = Some(pos);
+                            } else {
+                                app.last_mouse_time = None;
+                                app.last_click_pos = None;
                             }
-                            app.last_mouse_time = Some(now);
                         }
                         ElementState::Released => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
@@ -436,13 +454,18 @@ impl ApplicationHandler<UserEvent> for WebApp {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                            // 双击判定同桌面侧：时间窗 + 距离窗缺一不可，两次不同位置的独立轻点不误判。
                             let now = time_util::get_current_time_millis();
-                            if let Some(last) = app.last_mouse_time {
-                                if now - last < 300 {
-                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
-                                }
+                            let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                && app.last_click_pos.as_ref().is_some_and(|p| {
+                                    (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                        && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                });
+                            if dbl {
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos.clone())));
                             }
                             app.last_mouse_time = Some(now);
+                            app.last_click_pos = Some(pos);
                         }
                         TouchPhase::Moved => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));
@@ -490,14 +513,14 @@ impl ApplicationHandler<UserEvent> for WebApp {
     /// 空闲等待回调：处理动态创建窗口的请求（Web 版，建窗走 create_window_wasm）。
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let pending_view_ids: Vec<u64> = {
-            let app = Application::get_instance();
+            let app = huiyu_gui_core::common::global_api::get_instance();
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()
         };
 
         for view_id in pending_view_ids {
             debug!("Creating window for view_id={} (wasm dynamic)", view_id);
-            if let Some(components) = WidgetFactory::get_view_components(view_id) {
+            if let Some(components) = global_api::get_view_components(view_id) {
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config(&components);
                 if let Some(window_config) = locate_result.window_config {
                     let window_def = WindowDefinition {
@@ -514,7 +537,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
     /// 应用退出回调：清理所有视图和窗口资源（Web 版经 spawn 异步执行）。
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         warn!("Application exiting (wasm), calling on_destroy for all views");
-        let app = Application::get_instance();
+        let app = huiyu_gui_core::common::global_api::get_instance();
         let windows = app.windows.clone();
         self.executor.spawn(async move {
             let view_ids: Vec<ViewId> = {

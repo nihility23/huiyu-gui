@@ -298,14 +298,33 @@ impl Button {
         };
 
         // ===== 内容排布：图标 + 文本（任一或两者），整体水平垂直居中 =====
+        // 指定宽度可能小于内容宽度：预留左右内边距后按可用宽裁剪文本，超出以省略号截断，
+        // 保证文字不越出按钮边界（宽度自适应 wrap_content 时可用宽 >= 文本宽，不触发截断）。
         let has_icon = self.icon_data.is_some();
         let label_empty = self.label.is_empty();
-        let text_w = if label_empty { 0.0 } else { render.get_text_width(&self.label, self.font_size) };
         let gap = if has_icon && !label_empty { 6.0 } else { 0.0 };
         let icon_w = self.icon_width;
         let icon_h = self.icon_height;
-        let group_w = if has_icon { icon_w + gap } else { 0.0 } + text_w;
-        let start_x = self.x + (self.width - group_w) / 2.0;
+        // 单侧内缩：边框 + 呼吸间距，使文本/图标不贴边、不越过圆角与边框。
+        let inner_pad = actual_border_width + 8.0;
+        let avail_w = (self.width - inner_pad * 2.0).max(0.0);
+        let icon_part = if has_icon { icon_w + gap } else { 0.0 };
+        let text_avail = (avail_w - icon_part).max(0.0);
+        // 文本按需截断（仅指定宽度不足时生效），并以裁剪后宽度参与居中。
+        let (draw_label, text_w) = if label_empty {
+            (String::new(), 0.0)
+        } else {
+            let natural = render.get_text_width(&self.label, self.font_size);
+            if natural > text_avail {
+                let truncated = truncate_text_to_width(render, &self.label, self.font_size, text_avail);
+                let tw = render.get_text_width(&truncated, self.font_size);
+                (truncated, tw)
+            } else {
+                (self.label.clone(), natural)
+            }
+        };
+        let group_w = icon_part + text_w;
+        let start_x = self.x + inner_pad + (avail_w - group_w) / 2.0;
 
         // 图标（无文本时独占居中；有文本时置于文字左侧）
         if let Some(ref data) = self.icon_data {
@@ -315,15 +334,37 @@ impl Button {
         }
 
         // 文本
-        if !label_empty {
-            let text_x = start_x + if has_icon { icon_w + gap } else { 0.0 };
+        if !draw_label.is_empty() {
+            let text_x = start_x + icon_part;
             let text_y = self.y + (self.height - self.font_size) / 2.0;
-            let text = Text::new(text_x as i32, text_y as i32, self.label.clone())
+            let text = Text::new(text_x as i32, text_y as i32, draw_label)
                 .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
     }
+}
+
+/// 将文本按可用宽度裁剪：超出则以省略号（...）截断，保证测量宽度不超过 `max_w`。
+/// 采用与居中排布一致的 `get_text_width` 度量，从末尾逐字回退直至放得下。
+fn truncate_text_to_width(render: &dyn Render, text: &str, font_size: f32, max_w: f32) -> String {
+    const ELLIPSIS: &str = "...";
+    let ellipsis_w = render.get_text_width(ELLIPSIS, font_size);
+    // 连省略号都放不下：不显示文本
+    if max_w <= ellipsis_w {
+        return String::new();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let mut candidate: String = chars.iter().collect();
+        candidate.push_str(ELLIPSIS);
+        if render.get_text_width(&candidate, font_size) <= max_w {
+            return candidate;
+        }
+    }
+    // 至少保证省略号可容纳（入口已确认 max_w > ellipsis_w）
+    ELLIPSIS.to_string()
 }
 
 impl Widget for Button {

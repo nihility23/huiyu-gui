@@ -17,11 +17,10 @@
 //! `#[view]` 宏仅支持基元/String 字段，故本视图只保留一个 `status_label` 绑定字段。
 
 use tracing::debug;
-use huiyu_gui_core::app::app::Application;
-use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
-use huiyu_gui_core::event::Event;
-use huiyu_gui_core::ui::widget_factory::WidgetFactory;
-use huiyu_gui_macros::view;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
+use huiyu_gui::core::event::Event;
+use huiyu_gui::huiyu_gui_macros::view;
 
 /// 富文本编辑器演示视图模型
 #[view("ac/richtext.ui")]
@@ -30,7 +29,7 @@ pub struct RichTextDemo {
     pub status_label: String,
 }
 
-#[huiyu_gui_macros::view_impl]
+#[huiyu_gui::huiyu_gui_macros::view_impl]
 impl RichTextDemo {
     /// 视图创建：初始化状态文本
     async fn on_create(&mut self) {
@@ -42,7 +41,7 @@ impl RichTextDemo {
     #[callback]
     async fn back_to_launcher(&mut self) {
         debug!("[RichTextDemo] back to launcher");
-        Application::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     /// 工具栏「图片」按钮触发 `@image`：调起原生文件选择器，选中后经 WidgetFactory 回插到编辑器。
@@ -66,7 +65,7 @@ impl RichTextDemo {
 
         match picked {
             Some(path) => {
-                let ok = WidgetFactory::richtext_insert_image(&editor_name, &path);
+                let ok = global_api::richtext_insert_image(&editor_name, &path);
                 debug!("[RichTextDemo] insert image '{}' -> hit={}", path, ok);
                 self.refresh_count();
             }
@@ -93,7 +92,7 @@ impl RichTextDemo {
 /// 非回调逻辑：从编辑器读回纯文本并刷新字数状态。
 impl RichTextDemo {
     fn refresh_count(&mut self) {
-        if let Some(plain) = WidgetFactory::richtext_get_plain("editor") {
+        if let Some(plain) = global_api::richtext_get_plain("editor") {
             let count = plain.chars().count();
             self.status_label = if count == 0 {
                 "尚未输入内容".to_string()
@@ -106,16 +105,16 @@ impl RichTextDemo {
 
 #[cfg(test)]
 mod tests {
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui::core::common::global_api;
 
     #[test]
     fn richtext_view_is_registered_and_window_root() {
-        let v = WidgetFactory::create_view("ac/richtext")
+        let v = global_api::create_view("ac/richtext")
             .expect("view 'ac/richtext' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "richtext empty content");
         // 根为 Window，可经 navigate_to_view_in_place 原地进入
-        assert!(WidgetFactory::check_ui_is_window_root("ac/richtext"));
+        assert!(global_api::check_ui_is_window_root("ac/richtext"));
         // 编辑器与回调齐备
         assert!(ui.contains("RichEditor"), "missing RichEditor");
         assert!(ui.contains("editor"), "missing editor name");

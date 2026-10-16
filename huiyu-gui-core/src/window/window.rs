@@ -92,6 +92,39 @@ impl PresentSurface for SoftbufferSurface {
     }
 }
 
+/// 创建窗口的呈现表面（各平台建窗处的唯一入口）。
+///
+/// feature `gpu`（仅桌面目标）：优先尝试 WgpuSurface（wgpu swapchain 提交，避开
+/// softbuffer 的 GDI 整幅拷贝）；设备/surface 创建失败（无 GPU、驱动异常、远程会话）
+/// 运行时回退 [`SoftbufferSurface`]，行为与未开启 feature 完全一致。
+/// iOS 不走此入口（由 platform-ios 提供 Metal 实现）；android/web/无 feature 桌面恒为
+/// SoftbufferSurface。
+pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Box<dyn PresentSurface> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (window, width, height);
+        panic!("ios 的呈现表面由 platform-ios 提供，不走 core 工厂");
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // feature "gpu" 关闭时宽高不参与创建（softbuffer 自行感知尺寸），避免未用警告。
+        let _ = (width, height);
+        #[cfg(all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            match crate::window::wgpu_surface::WgpuSurface::new(window.clone(), width, height) {
+                Ok(surface) => {
+                    tracing::debug!("present surface: WgpuSurface (feature gpu)");
+                    return Box::new(surface);
+                }
+                Err(e) => tracing::warn!("WgpuSurface 初始化失败（{e}），回退 softbuffer"),
+            }
+        }
+        Box::new(
+            SoftbufferSurface::new(window).expect("SoftbufferSurface 创建失败"),
+        )
+    }
+}
+
 /// 窗口属性结构体
 /// 定义了窗口的各种配置属性
 pub struct WindowAttr{

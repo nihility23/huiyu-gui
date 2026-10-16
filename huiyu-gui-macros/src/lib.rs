@@ -109,14 +109,14 @@ pub fn select_option(item: TokenStream) -> TokenStream {
     
     let expanded = quote! {
         impl #struct_name {
-            pub fn to_select_option(&self) -> ::huiyu_gui_core::component::widget::select::SelectOption {
-                ::huiyu_gui_core::component::widget::select::SelectOption::new(
+            pub fn to_select_option(&self) -> ::huiyu_gui::core::component::widget::select::SelectOption {
+                ::huiyu_gui::core::component::widget::select::SelectOption::new(
                     &::std::format!("{}", self.#label_field),
                     &::std::format!("{}", self.#key_field)
                 )
             }
             
-            pub fn to_select_options(items: &[Self]) -> Vec<::huiyu_gui_core::component::widget::select::SelectOption> {
+            pub fn to_select_options(items: &[Self]) -> Vec<::huiyu_gui::core::component::widget::select::SelectOption> {
                 items.iter()
                     .map(|item| item.to_select_option())
                     .collect()
@@ -233,23 +233,23 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
         });
 
         let (_variant, extract_expr, wrap_expr) = match ty_str.as_str() {
-            "bool" => ("Bool", quote! { if let ::huiyu_gui_common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Bool(self.#field_ident) }),
-            "i8" => ("I8", quote! { if let ::huiyu_gui_common::Value::I8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I8(self.#field_ident) }),
-            "i16" => ("I16", quote! { if let ::huiyu_gui_common::Value::I16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I16(self.#field_ident) }),
-            "i32" => ("I32", quote! { if let ::huiyu_gui_common::Value::I32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I32(self.#field_ident) }),
-            "i64" => ("I64", quote! { if let ::huiyu_gui_common::Value::I64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I64(self.#field_ident) }),
-            "i128" => ("I128", quote! { if let ::huiyu_gui_common::Value::I128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::I128(self.#field_ident) }),
-            "isize" => ("ISize", quote! { if let ::huiyu_gui_common::Value::ISize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::ISize(self.#field_ident) }),
-            "u8" => ("U8", quote! { if let ::huiyu_gui_common::Value::U8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U8(self.#field_ident) }),
-            "u16" => ("U16", quote! { if let ::huiyu_gui_common::Value::U16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U16(self.#field_ident) }),
-            "u32" => ("U32", quote! { if let ::huiyu_gui_common::Value::U32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U32(self.#field_ident) }),
-            "u64" => ("U64", quote! { if let ::huiyu_gui_common::Value::U64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U64(self.#field_ident) }),
-            "u128" => ("U128", quote! { if let ::huiyu_gui_common::Value::U128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::U128(self.#field_ident) }),
-            "usize" => ("USize", quote! { if let ::huiyu_gui_common::Value::USize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::USize(self.#field_ident) }),
-            "f32" => ("F32", quote! { if let ::huiyu_gui_common::Value::F32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F32(self.#field_ident) }),
-            "f64" => ("F64", quote! { if let ::huiyu_gui_common::Value::F64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::F64(self.#field_ident) }),
-            "char" => ("Char", quote! { if let ::huiyu_gui_common::Value::Char(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::Char(self.#field_ident) }),
-            "String" => ("String", quote! { if let ::huiyu_gui_common::Value::String(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui_common::Value::String(self.#field_ident.clone()) }),
+            "bool" => ("Bool", quote! { if let ::huiyu_gui::common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::Bool(self.#field_ident) }),
+            "i8" => ("I8", quote! { if let ::huiyu_gui::common::Value::I8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::I8(self.#field_ident) }),
+            "i16" => ("I16", quote! { if let ::huiyu_gui::common::Value::I16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::I16(self.#field_ident) }),
+            "i32" => ("I32", quote! { if let ::huiyu_gui::common::Value::I32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::I32(self.#field_ident) }),
+            "i64" => ("I64", quote! { if let ::huiyu_gui::common::Value::I64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::I64(self.#field_ident) }),
+            "i128" => ("I128", quote! { if let ::huiyu_gui::common::Value::I128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::I128(self.#field_ident) }),
+            "isize" => ("ISize", quote! { if let ::huiyu_gui::common::Value::ISize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::ISize(self.#field_ident) }),
+            "u8" => ("U8", quote! { if let ::huiyu_gui::common::Value::U8(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::U8(self.#field_ident) }),
+            "u16" => ("U16", quote! { if let ::huiyu_gui::common::Value::U16(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::U16(self.#field_ident) }),
+            "u32" => ("U32", quote! { if let ::huiyu_gui::common::Value::U32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::U32(self.#field_ident) }),
+            "u64" => ("U64", quote! { if let ::huiyu_gui::common::Value::U64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::U64(self.#field_ident) }),
+            "u128" => ("U128", quote! { if let ::huiyu_gui::common::Value::U128(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::U128(self.#field_ident) }),
+            "usize" => ("USize", quote! { if let ::huiyu_gui::common::Value::USize(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::USize(self.#field_ident) }),
+            "f32" => ("F32", quote! { if let ::huiyu_gui::common::Value::F32(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::F32(self.#field_ident) }),
+            "f64" => ("F64", quote! { if let ::huiyu_gui::common::Value::F64(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::F64(self.#field_ident) }),
+            "char" => ("Char", quote! { if let ::huiyu_gui::common::Value::Char(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::Char(self.#field_ident) }),
+            "String" => ("String", quote! { if let ::huiyu_gui::common::Value::String(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::String(self.#field_ident.clone()) }),
             _ => continue,
         };
 
@@ -284,14 +284,14 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
 
     let expanded = quote! {
         impl #struct_name {
-            pub fn set_field(&mut self, name: &str, value: ::huiyu_gui_common::Value) {
+            pub fn set_field(&mut self, name: &str, value: ::huiyu_gui::common::Value) {
                 match name {
                     #(#set_arms)*
                     _ => {}
                 }
             }
 
-            pub fn get_field(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+            pub fn get_field(&self, name: &str) -> Option<::huiyu_gui::common::Value> {
                 match name {
                     #(#get_arms)*
                     _ => None,
@@ -302,64 +302,64 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
 
             /// 将自身转换为 TreeItemData（如果类型支持）
             /// 用于 #[view] 宏生成的 get_field_as_tree_items 方法
-            pub fn as_tree_item_data(&self) -> Option<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>> {
-                Some(Box::new(self.clone()) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+            pub fn as_tree_item_data(&self) -> Option<Box<dyn ::huiyu_gui::core::component::widget::tree::TreeItemData>> {
+                Some(Box::new(self.clone()) as Box<dyn ::huiyu_gui::core::component::widget::tree::TreeItemData>)
             }
         }
 
-        #[::huiyu_gui_core::ctor::ctor(unsafe, crate_path = ::huiyu_gui_core::ctor)]
+        #[::huiyu_gui::core::ctor::ctor(unsafe, crate_path = ::huiyu_gui::core::ctor)]
         fn #converter_fn_name() {
-            ::huiyu_gui_core::component::widget::tree::register_tree_item_converter::<#struct_name>(
+            ::huiyu_gui::core::component::widget::tree::register_tree_item_converter::<#struct_name>(
                 |any: Box<dyn ::std::any::Any + Send + Sync>| {
                     if let Ok(concrete) = any.downcast::<#struct_name>() {
-                        Some(Box::new(*concrete) as Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>)
+                        Some(Box::new(*concrete) as Box<dyn ::huiyu_gui::core::component::widget::tree::TreeItemData>)
                     } else {
                         None
                     }
                 }
             );
             // 注册字段读取函数（用于 AnyTreeItemData 的 key/display_value）
-            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_readers::<#struct_name>(
+            ::huiyu_gui::core::component::widget::tree::register_tree_item_field_readers::<#struct_name>(
                 |any: &dyn ::std::any::Any| {
                     if let Some(concrete) = any.downcast_ref::<#struct_name>() {
-                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::key(concrete))
+                        Some(::huiyu_gui::core::component::widget::tree::TreeItemData::key(concrete))
                     } else {
                         None
                     }
                 },
                 |any: &dyn ::std::any::Any| {
                     if let Some(concrete) = any.downcast_ref::<#struct_name>() {
-                        Some(::huiyu_gui_core::component::widget::tree::TreeItemData::display_value(concrete))
+                        Some(::huiyu_gui::core::component::widget::tree::TreeItemData::display_value(concrete))
                     } else {
                         None
                     }
                 }
             );
             // 注册通用字段读取函数（用于模板 {{field_name}} 插值）
-            ::huiyu_gui_core::component::widget::tree::register_tree_item_field_getter::<#struct_name>(
+            ::huiyu_gui::core::component::widget::tree::register_tree_item_field_getter::<#struct_name>(
                 |any: &dyn ::std::any::Any, field_name: &str| {
                     if let Some(concrete) = any.downcast_ref::<#struct_name>() {
-                        ::huiyu_gui_core::component::widget::tree::TreeItemData::get_value(concrete, field_name)
+                        ::huiyu_gui::core::component::widget::tree::TreeItemData::get_value(concrete, field_name)
                     } else {
                         None
                     }
                 }
             );
             // 注册克隆函数（用于 AnyTreeItemData::clone_any 返回实际类型，而非 ArcAnyWrapper）
-            ::huiyu_gui_core::component::widget::tree::register_tree_item_clone_fn::<#struct_name>();
+            ::huiyu_gui::core::component::widget::tree::register_tree_item_clone_fn::<#struct_name>();
             // 注册 Table 组件的字段读取函数和克隆函数
-            ::huiyu_gui_core::component::widget::table::register_table_item_field_getter::<#struct_name>(
+            ::huiyu_gui::core::component::widget::table::register_table_item_field_getter::<#struct_name>(
                 |any: &dyn ::std::any::Any, field_name: &str| {
                     if let Some(concrete) = any.downcast_ref::<#struct_name>() {
-                        ::huiyu_gui_core::component::widget::table::TableItemData::get_value(concrete, field_name)
+                        ::huiyu_gui::core::component::widget::table::TableItemData::get_value(concrete, field_name)
                     } else { None }
                 }
             );
-            ::huiyu_gui_core::component::widget::table::register_table_item_clone_fn::<#struct_name>();
+            ::huiyu_gui::core::component::widget::table::register_table_item_clone_fn::<#struct_name>();
         }
 
-        impl ::huiyu_gui_core::component::widget::list::FieldGettable for #struct_name {
-            fn get_field_value(&self, name: &str) -> Option<::huiyu_gui_common::Value> {
+        impl ::huiyu_gui::core::component::widget::list::FieldGettable for #struct_name {
+            fn get_field_value(&self, name: &str) -> Option<::huiyu_gui::common::Value> {
                 self.get_field(name)
             }
 
@@ -716,7 +716,7 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
         "Option<usize>" => return quote! { __event.item_index },
         "Option<String>" => return quote! { __event.item_data.clone() },
         "Value" => return quote! {
-            __event.value.clone().unwrap_or_else(|| ::huiyu_gui_common::value::Value::String(__event.item_data.clone().unwrap_or_default()))
+            __event.value.clone().unwrap_or_else(|| ::huiyu_gui::common::value::Value::String(__event.item_data.clone().unwrap_or_default()))
         },
         _ => {}
     }
@@ -734,8 +734,8 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
                         );
                         if is_primitive {
                             return quote! {
-                                ::huiyu_gui_common::value::ItemValue::Value(
-                                    ::huiyu_gui_common::value::Value::String(
+                                ::huiyu_gui::common::value::ItemValue::Value(
+                                    ::huiyu_gui::common::value::Value::String(
                                         __event.item_data.clone().unwrap_or_default()
                                     )
                                 )
@@ -743,7 +743,7 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
                         } else {
                             // 结构体类型：直接使用 AST 中的 inner_ty（保留完整路径信息）
                             return quote! {
-                                ::huiyu_gui_common::value::ItemValue::Struct(
+                                ::huiyu_gui::common::value::ItemValue::Struct(
                                     __event.item_data_any.as_ref()
                                         .and_then(|any| any.downcast_ref::<#inner_ty>())
                                         .map(|v| v.clone())
@@ -961,9 +961,9 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         {
             quote! {
                 #field_name_str => {
-                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                    let opts: Vec<::huiyu_gui::core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .enumerate()
-                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
+                        .map(|(i, item)| ::huiyu_gui::core::component::widget::select::SelectOption::new(item, &i.to_string()))
                         .collect();
                     Some(opts)
                 }
@@ -971,7 +971,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         } else if is_select_option_type {
             quote! {
                 #field_name_str => {
-                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                    let opts: Vec<::huiyu_gui::core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .map(|item| item.to_select_option())
                         .collect();
                     Some(opts)
@@ -1142,9 +1142,9 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         {
             quote! {
                 #field_name_str => {
-                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                    let opts: Vec<::huiyu_gui::core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .enumerate()
-                        .map(|(i, item)| ::huiyu_gui_core::component::widget::select::SelectOption::new(item, &i.to_string()))
+                        .map(|(i, item)| ::huiyu_gui::core::component::widget::select::SelectOption::new(item, &i.to_string()))
                         .collect();
                     Some(opts)
                 }
@@ -1152,7 +1152,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         } else if is_select_option_type {
             quote! {
                 #field_name_str => {
-                    let opts: Vec<::huiyu_gui_core::component::widget::select::SelectOption> = self.#field_name.iter()
+                    let opts: Vec<::huiyu_gui::core::component::widget::select::SelectOption> = self.#field_name.iter()
                         .map(|item| item.to_select_option())
                         .collect();
                     Some(opts)
@@ -1190,7 +1190,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
             quote! {
-                #field_name_str => Some(self.#field_name.iter().cloned().map(|item| Box::new(item) as Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>).collect()),
+                #field_name_str => Some(self.#field_name.iter().cloned().map(|item| Box::new(item) as Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>).collect()),
             }
         } else {
             quote! {
@@ -1214,7 +1214,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         quote! {
             #field_name_str => {
                 if let Some(any_val) = self.get_field_any(#field_name_str) {
-                    if let Some(items) = ::huiyu_gui_core::component::widget::tree::try_any_to_tree_items(any_val) {
+                    if let Some(items) = ::huiyu_gui::core::component::widget::tree::try_any_to_tree_items(any_val) {
                         return Some(items);
                     }
                 }
@@ -1250,14 +1250,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         } else if ty_str.contains("Vec <") || ty_str.contains("Vec<") {
             quote! {
                 #field_name_str => Some(self.#field_name.iter().cloned()
-                    .map(|item| Box::new(item) as Box<dyn ::huiyu_gui_core::component::widget::table::TableItemData>)
+                    .map(|item| Box::new(item) as Box<dyn ::huiyu_gui::core::component::widget::table::TableItemData>)
                     .collect()),
             }
         } else {
             quote! {
                 #field_name_str => {
                     if let Some(any_val) = self.get_field_any(#field_name_str) {
-                        if let Some(items) = ::huiyu_gui_core::component::widget::table::try_any_to_table_items(any_val) {
+                        if let Some(items) = ::huiyu_gui::core::component::widget::table::try_any_to_table_items(any_val) {
                             return Some(items);
                         }
                     }
@@ -1367,9 +1367,9 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let callback_handler_impl = if callback_methods.is_empty() {
         quote! {
-            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui_core::async_trait::async_trait(?Send))]
-            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui_core::async_trait::async_trait)]
-            impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {}
+            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui::core::async_trait::async_trait(?Send))]
+            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui::core::async_trait::async_trait)]
+            impl ::huiyu_gui::core::event::callback::CallbackHandler for #struct_name {}
         }
     } else {
         let fallback = quote! {
@@ -1378,10 +1378,10 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
         quote! {
-            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui_core::async_trait::async_trait(?Send))]
-            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui_core::async_trait::async_trait)]
-            impl ::huiyu_gui_core::event::callback::CallbackHandler for #struct_name {
-                async fn handle_callback(&mut self, handler_name: &str, __event: &::huiyu_gui_core::event::Event) {
+            #[cfg_attr(target_arch = "wasm32", ::huiyu_gui::core::async_trait::async_trait(?Send))]
+            #[cfg_attr(not(target_arch = "wasm32"), ::huiyu_gui::core::async_trait::async_trait)]
+            impl ::huiyu_gui::core::event::callback::CallbackHandler for #struct_name {
+                async fn handle_callback(&mut self, handler_name: &str, __event: &::huiyu_gui::core::event::Event) {
                     match handler_name {
                         #(#match_arms)*
                         #fallback
@@ -1418,8 +1418,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let view_impl = quote! {
-        #[::huiyu_gui_core::async_trait::async_trait]
-        impl ::huiyu_gui_core::ui::view::View for #struct_name {
+        #[::huiyu_gui::core::async_trait::async_trait]
+        impl ::huiyu_gui::core::ui::view::View for #struct_name {
             fn get_ui_content(&self) -> &str {
                 &self.ui_str
             }
@@ -1439,7 +1439,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                         .parent()
                         .unwrap_or(::std::path::Path::new("."))
                         .to_path_buf();
-                    self.ui_str = ::huiyu_gui_core::ui::expand_ui_includes(&content, &base)
+                    self.ui_str = ::huiyu_gui::core::ui::expand_ui_includes(&content, &base)
                         .unwrap_or(content);
                     true
                 } else {
@@ -1455,14 +1455,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 self.get_field_inner(name)
             }
             
-            fn get_select_options(&self, name: &str) -> Option<Vec<::huiyu_gui_core::component::widget::select::SelectOption>> {
+            fn get_select_options(&self, name: &str) -> Option<Vec<::huiyu_gui::core::component::widget::select::SelectOption>> {
                 match name {
                     #(#get_select_options_arms)*
                     _ => None,
                 }
             }
 
-            fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::list::ListItemData>>> {
+            fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>>> {
                 match name {
                     #(#get_any_vec_arms)*
                     _ => None,
@@ -1476,14 +1476,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::tree::TreeItemData>>> {
+            fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui::core::component::widget::tree::TreeItemData>>> {
                 match name {
                     #(#get_tree_items_arms)*
                     _ => None,
                 }
             }
 
-            fn get_field_as_table_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui_core::component::widget::table::TableItemData>>> {
+            fn get_field_as_table_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui::core::component::widget::table::TableItemData>>> {
                 match name {
                     #(#get_table_items_arms)*
                     _ => None,
@@ -1504,9 +1504,9 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     );
 
     let register_block = quote! {
-        #[::huiyu_gui_core::ctor::ctor(unsafe, crate_path = ::huiyu_gui_core::ctor)]
+        #[::huiyu_gui::core::ctor::ctor(unsafe, crate_path = ::huiyu_gui::core::ctor)]
         fn #register_fn_name() {
-            ::huiyu_gui_core::ui::widget_factory::WidgetFactory::register_view_factory(
+            ::huiyu_gui::core::common::global_api::register_view_factory(
                 &#ui_name_value,
                 || Box::new(#struct_name::default())
             );

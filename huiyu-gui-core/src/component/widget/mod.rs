@@ -7,6 +7,7 @@ pub mod button;
 pub mod link;
 pub mod form;
 pub mod canvas;
+pub mod mouse_area;
 pub mod surface;
 pub mod mask;
 pub mod chart;
@@ -67,6 +68,9 @@ pub mod mp4_demux;
 pub mod video_player;
 pub mod video;
 pub mod audio;
+// 摄像头采集门面（非 DSL 组件）：无 widget 实例，按逻辑 id 全局管理 nokhwa 采集线程，
+// 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
+pub mod camera;
 
 /// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};

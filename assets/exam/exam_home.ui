@@ -34,7 +34,7 @@ Window {
                 height: match_parent
                 space: 0
                 v-align: center
-                Button { text: "← 返回首页" width: wrap_content height: 34px margin-right: 16px font-size: 14px color: #ffffff background-color: #6b6bb0 border-width: 0 border-radius: 6px :hover { background-color: #7a7ac0; } @click: "back_to_launcher" }
+                Button { text: "← 返回首页" width: wrap_content height: 34px margin-right: 16px font-size: 14px color: #ffffff background-color: #6b6bb0 border-width: 0 border-radius: 6px :hover { background-color: #7a7ac0 } @click: "back_to_launcher" }
                 Label { text: "内科 ▾" font-size: 14px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
                 Label { text: "    🔔" font-size: 16px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
             }
@@ -72,11 +72,11 @@ Window {
                     }
                 }
 
-                Button { text: "首页" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_home" }
-                Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_appointment" }
-                Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
-                Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
-                Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+                Button { text: "首页" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_home" }
+                Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_appointment" }
+                Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_schedule" }
+                Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_report" }
+                Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_settings" }
             }
 
             # 右侧内容区
@@ -157,8 +157,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -174,8 +174,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -191,8 +191,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -208,8 +208,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                     }
@@ -232,8 +232,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -249,8 +249,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -266,8 +266,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                         VLayout { width: 0 height: match_parent weight: 1 space: 8px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding: 14px
@@ -283,8 +283,8 @@ Window {
                                 Label { text: "···" font-size: 18px color: #c0c4cc width: 20px height: match_parent v-align: top h-align: center }
                             }
                             HLayout { width: match_parent height: 0 weight: 1 space: 8px v-align: bottom
-                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb; } @click: "fill_report" }
-                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "call_number" }
+                                Button { text: "填写报告" width: 0 height: 32px weight: 1 font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 0 border-radius: 6px :hover { background-color: #e9e9eb } @click: "fill_report" }
+                                Button { text: "叫号" width: 0 height: 32px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "call_number" }
                             }
                         }
                     }

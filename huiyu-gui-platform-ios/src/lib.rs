@@ -54,7 +54,7 @@ mod run_pub {
             .expect("ios: EventLoop 构建失败");
         let proxy = Arc::new(event_loop.create_proxy());
 
-        let application = Application::get_instance();
+        let application = huiyu_gui_core::common::global_api::get_instance();
         application.event_loop_proxy = Some(proxy.clone());
 
         let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
@@ -70,20 +70,33 @@ mod run_pub {
 
         let executor = Executor::new();
 
-        executor.spawn(async move {
-            let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
-            loop {
-                let msg = match pending.pop_front() {
-                    Some(m) => m,
-                    None => match ui_receiver.recv().await {
-                        Some(m) => m,
-                        None => break,
-                    },
-                };
-                let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
-                Application::handle_ui_message(&windows, msg).await;
-            }
-        });
+        // UI 消息循环：钉死在专用线程上以 block_on 驱动，**不可**改回 executor.spawn。
+        // 多线程 Runtime 下 spawn 的任务在 recv().await 让出后可能被其它 worker 窃取
+        // 续跑而迁移线程；而 core（scrollview/rich_text）与示例视图（evenodd_mask/
+        // mouse_area_demo）的交互态都存于 thread_local!，前提是「所有回调在同一 UI 线程
+        // 顺序执行」。任务漂移会使 thread_local 在 worker 间分裂：拖拽松开后小球回弹到
+        // 拖动前位置、滚轮时两个位置交替跳动、悬停高亮一闪即没。Runtime::block_on 驱动
+        // 的未来永不迁移线程，专用线程即恢复该单线程契约；定时器类任务无状态、仍可 spawn。
+        let rt = executor.runtime();
+        std::thread::Builder::new()
+            .name("huiyu-ui-loop".to_string())
+            .spawn(move || {
+                rt.block_on(async move {
+                    let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+                    loop {
+                        let msg = match pending.pop_front() {
+                            Some(m) => m,
+                            None => match ui_receiver.recv().await {
+                                Some(m) => m,
+                                None => break,
+                            },
+                        };
+                        let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                        Application::handle_ui_message(&windows, msg).await;
+                    }
+                });
+            })
+            .expect("failed to spawn UI loop thread");
 
         // 通知更新定时器（100ms）
         let notification_timer_sender = ui_sender.clone();

@@ -674,7 +674,9 @@ impl TinySkiaRender {
             &owned_premultiplied
         };
 
-        if let Some(src_pixmap) = Pixmap::from_vec(pixels.to_vec(), tiny_skia::IntSize::from_wh(img_data.width, img_data.height).unwrap()) {
+        // 零拷贝：直接从像素切片构造 PixmapRef（Pattern 只需借用其数据），避免每帧对
+        // 整幅（摄像头/大图可达数 MB）做 pixels.to_vec() 的无谓堆分配与内存拷贝。
+        if let Some(src_ref) = tiny_skia::PixmapRef::from_bytes(pixels, img_data.width, img_data.height) {
             if let Ok(mut pixmap) = self.pixmap.write() {
                 let sf = self.scale_factor;
                 let img_w = img_data.width as f32;
@@ -725,10 +727,20 @@ impl TinySkiaRender {
                     img_data.dst_w / img_w, 0.0, 0.0, img_data.dst_h / img_h,
                     img_data.dst_x, img_data.dst_y,
                 );
+                // 重采样档按目标物理像素面积自适应：大图（摄像头/视频连续帧、放大铺满的
+                // 预览）用 Bilinear——Bicubic 对数百万目标像素逐帧重采样是主要光栅开销，而大图
+                // 放大场景下 Bilinear 与 Bicubic 视觉差异极小；小图（图标/头像）仍用 Bicubic 保住
+                // 清晰度（其目标像素少，Bicubic 代价可忽略）。阈值 30 万物理像素（≈550×550）。
+                let dst_phys_area = (img_data.dst_w * sf) * (img_data.dst_h * sf);
+                let quality = if dst_phys_area >= 300_000.0 {
+                    tiny_skia::FilterQuality::Bilinear
+                } else {
+                    tiny_skia::FilterQuality::Bicubic
+                };
                 let pattern = tiny_skia::Pattern::new(
-                    src_pixmap.as_ref(),
+                    src_ref,
                     tiny_skia::SpreadMode::Pad,
-                    tiny_skia::FilterQuality::Bicubic,
+                    quality,
                     1.0,
                     pattern_transform,
                 );
@@ -1878,6 +1890,91 @@ impl Render for TinySkiaRender {
         // （此前采用前后缓冲交换：交换后绘制目标里是"上上一帧"，上一帧中变化但本帧未重绘的
         // 组件会隔帧回退，表现为滚动/悬停状态闪烁，且每帧多一次整幅拷贝。）
         self.frame_reusable = true;
+    }
+
+    /// GPU 呈现路径（见 `Render::render_to_rgba`）：与 `render_to_buffer` 同构的
+    /// 「光栅化 + 脏区记账」，但不写 softbuffer 的 u32 缓冲，而是把 pixmap 整幅预乘
+    /// RGBA8 拷入 dst 供 wgpu staging 上传。字节内容 = 同一张 pixmap，仅无 RGBA→0RGB
+    /// 重排（颜色换位交给呈现层的 shader，保证与 softbuffer 路径字节级一致）。
+    fn render_to_rgba(&mut self, dst: &mut Vec<u8>) -> Option<(u32, u32)> {
+        // 与 render_to_buffer 相同的图元光栅化 dispatch（写入同一持久 pixmap）。
+        {
+            if let Ok(layers) = self.layers.read() {
+                for layer in layers.iter() {
+                    for shape in layer.shapes.iter() {
+                        match shape {
+                            Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                            Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                            Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
+                            Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                            Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                            Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                            Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                            Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                            Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                            Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                            Shape::Image(img_data) => self.draw_image_shape(img_data),
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
+        }
+
+        // 脏区记账与 render_to_buffer 完全同策略：无变化 → Some(空)（呈现层跳过提交）；
+        // 整幅/超 60% → None（全量）；否则 Some(rects)（局部）。
+        let full = self.full_damage.swap(false, Ordering::Relaxed);
+        let rects: Vec<(i32, i32, i32, i32)> = {
+            let mut d = self.damage.lock().unwrap();
+            std::mem::take(&mut *d)
+        };
+        let pw = self.width as usize;
+        let ph = self.height as usize;
+
+        if rects.is_empty() && !full && self.frame_reusable {
+            *self.present_rects.lock().unwrap() = Some(Vec::new());
+            return Some((self.width, self.height));
+        }
+
+        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
+
+        // Phase 1：无论局部/全量，dst 始终整幅拷满（呈现层据此整幅上传）；
+        // present_rects 仍按脏区语义记账，供呈现层做提交决策与后续局部上传优化。
+        if let Ok(pix) = self.pixmap.read() {
+            dst.clear();
+            dst.extend_from_slice(pix.data());
+            if use_full {
+                *self.present_rects.lock().unwrap() = None;
+            } else {
+                let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+                for &(rx, ry, rw, rh) in &rects {
+                    let rx = rx.max(0) as usize;
+                    let ry = ry.max(0) as usize;
+                    let rw = (rw.max(0) as usize).min(pw.saturating_sub(rx));
+                    let rh = (rh.max(0) as usize).min(ph.saturating_sub(ry));
+                    if rw == 0 || rh == 0 {
+                        continue;
+                    }
+                    if (ry + rh - 1) * pw + rw > pw * ph {
+                        continue;
+                    }
+                    out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
+                }
+                *self.present_rects.lock().unwrap() = if out.is_empty() { None } else { Some(out) };
+            }
+        } else {
+            tracing::error!("render_to_rgba: 读取 pixmap 失败");
+            return None;
+        }
+
+        self.frame_reusable = true;
+        Some((self.width, self.height))
     }
 
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {

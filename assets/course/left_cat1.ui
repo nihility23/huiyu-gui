@@ -1,7 +1,0 @@
-# 左侧栏片段 · 分类1（cat_1 联动写入 left_slot，高亮「编程开发」）
-# 复用 cat_1/cat_2/cat_3 处理器，点击分类同时联动左侧栏高亮与中央区内容。
-Label { text: "课程分类" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 44px padding-left: 16px v-align: center }
-Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #ebeef5 thickness: 1px }
-Button { text: "编程开发" width: match_parent height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px margin-top: 8px :hover { background-color: #66b1ff; } @click: "cat_1" }
-Button { text: "产品设计" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_2" }
-Button { text: "数据科学" width: match_parent height: 38px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px margin-top: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "cat_3" }

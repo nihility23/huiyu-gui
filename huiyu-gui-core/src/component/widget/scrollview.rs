@@ -1116,6 +1116,22 @@ impl ScrollView {
             let up_delta = -delta;
             let mut inner_scrolled = false;
             if let Ok(mut w) = widget_ptr.lock() {
+                // MouseArea 滚轮（QML onWheel）：命中区域即冒泡 @wheel（值 "x,y,delta"，
+                // delta 正值=向上，与顶层一致）。不消费滚动，外层仍照常滚动（与顶层互不影响）。
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                    if area.enabled
+                        && mx >= area.x && mx <= area.x + area.width
+                        && adjusted_y >= area.y && adjusted_y <= area.y + area.height
+                    {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let lx = mx - area.x;
+                        let ly = adjusted_y - area.y;
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Wheel, tid)
+                                .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, up_delta)),
+                        );
+                    }
+                }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.scroll_by(up_delta);
                     inner_scrolled = true;
@@ -1382,6 +1398,21 @@ impl ScrollView {
                     *self.dragging_canvas.borrow_mut() = Some((tid, widget_ptr.clone()));
                     *self.canvas_drag_last_at.borrow_mut() = None;
                     return Some(String::new());
+                }
+                // MouseArea：命中区域矩形 → 派发 @mousedown（区域局部坐标），登记为拖拽目标
+                //（复用 dragging_canvas 槽位），使随后移动经 handle_content_drag 转 @mousedrag、
+                // 抬起经 handle_mouse_release 转 @mouseup + @click。与顶层 MouseArea 语义一致。
+                if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                    if let Some((lx, ly)) = area.try_press(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::MouseDown, tid)
+                                .with_value(format!("{:.1},{:.1}", lx, ly)),
+                        );
+                        *self.dragging_canvas.borrow_mut() = Some((tid, widget_ptr.clone()));
+                        *self.canvas_drag_last_at.borrow_mut() = None;
+                        return Some(String::new());
+                    }
                 }
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::clickable::Clickable;
@@ -2312,10 +2343,15 @@ impl ScrollView {
         if let Some((tid, widget)) = dragging_canvas {
             any_dragging = true;
             let (ox, oy, throttle) = match widget.lock() {
-                Ok(w) => match w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
-                    Some(c) => (c.x, c.y, c.event_throttle_ms),
-                    None => (0.0, 0.0, 0),
-                },
+                Ok(w) => {
+                    if let Some(c) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                        (c.x, c.y, c.event_throttle_ms)
+                    } else if let Some(a) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                        (a.x, a.y, a.event_throttle_ms)
+                    } else {
+                        (0.0, 0.0, 0)
+                    }
+                }
                 Err(_) => (0.0, 0.0, 0),
             };
             let lx = mx - ox;
@@ -2421,9 +2457,21 @@ impl ScrollView {
         if let Some((tid, widget)) = dragging_canvas {
             let adjusted_y = my + self.scroll_offset;
             let mx = mx + self.scroll_offset_x;
+            let mut is_mouse_area = false;
+            let mut inside = false;
             let (ox, oy) = match widget.lock() {
-                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
-                    .map(|c| (c.x, c.y)).unwrap_or((0.0, 0.0)),
+                Ok(mut w) => {
+                    if let Some(a) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                        is_mouse_area = true;
+                        inside = a.is_inside(mx, adjusted_y);
+                        a.is_pressed = false;
+                        (a.x, a.y)
+                    } else if let Some(c) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                        (c.x, c.y)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                }
                 Err(_) => (0.0, 0.0),
             };
             let lx = mx - ox;
@@ -2432,6 +2480,13 @@ impl ScrollView {
                 crate::event::event::Event::new(crate::event::event::EventType::MouseUp, tid)
                     .with_value(format!("{:.1},{:.1}", lx, ly)),
             );
+            // MouseArea：抬起点在区域内 → 依 QML onClicked 语义补发 @click
+            if is_mouse_area && inside {
+                self.pending_events.borrow_mut().push(
+                    crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                        .with_value(format!("{:.1},{:.1}", lx, ly)),
+                );
+            }
             *self.dragging_canvas.borrow_mut() = None;
             *self.canvas_drag_last_at.borrow_mut() = None;
             any_released = true;
@@ -2569,13 +2624,26 @@ impl ScrollView {
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().find(|c| {
-                c.tag == "Table"
+                (c.tag == "Table" || c.tag == "MouseArea")
                     && mx >= c.x && mx <= c.x + c.width
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
         if let Some(widget_ptr) = matched {
             if let Ok(mut w) = widget_ptr.lock() {
+                // MouseArea 双击（QML onDoubleClicked）：命中区域 → 冒泡 @doubleclick（局部坐标）
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                    if area.enabled && area.accepts_left_press() {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let lx = mx - area.x;
+                        let ly = adjusted_y - area.y;
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::DoubleClick, tid)
+                                .with_value(format!("{:.1},{:.1}", lx, ly)),
+                        );
+                        return true;
+                    }
+                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.handle_mouse_dbclick(mx, adjusted_y);
                     self.mark_child_dirty(&widget_ptr);

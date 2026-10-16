@@ -32,7 +32,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用。
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用；
+  桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
 ---
 
@@ -82,6 +83,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
 | 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
 | 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
+| 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | 见 [MouseArea](#mousearea鼠标交互覆盖层)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
 | 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
@@ -181,6 +183,28 @@ impl ZooModel {
 - `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
+
+### 3.4 GPU 呈现层（`gpu` feature）
+
+默认窗口呈现走 softbuffer（CPU 软 blit）。开启桌面专属的 `gpu` feature 后，呈现层替换为
+wgpu swapchain（光栅仍由 tiny-skia 在 CPU 完成，只换“最后一帧上屏”）；GPU 初始化失败
+自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响。
+
+```powershell
+cargo run -p huiyu-gui-example --features gpu
+```
+
+自己移植的应用，在应用 crate 的 `Cargo.toml` 加一段转发即可：
+
+```toml
+[features]
+gpu = ["huiyu-gui/gpu"]
+```
+
+验证：日志（需 `RUST_LOG` 含 `huiyu_gui_core::window=debug`）出现
+`present surface: WgpuSurface (feature gpu)` 即生效；上屏耗时从 ~100ms 降到 ~5ms（
+分段计时见 `[PERF-wgpu]` DEBUG 日志）。注意它**不加速 tiny-skia 光栅本身**，
+每帧大图重采样（摄像头/视频）导致的帧率瓶颈需另行优化。
 
 ---
 
@@ -400,6 +424,14 @@ pub struct ZooTreeData {
 | `close` | `Close` | Dialog / Popup / Notification |
 | `validate` | `Validate` | FormItem 校验结果 |
 | `contextmenu` | `ContextMenu` | 任意组件右键，`value="x,y"` 窗口坐标（供在光标处弹上下文菜单） |
+| `mousedown` | `MouseDown` | Canvas / MouseArea 左键按下，`value="x,y"` 区域局部坐标 |
+| `mousedrag` | `MouseDrag` | Canvas / MouseArea 按下后拖动，`value="x,y"` 局部坐标（受 `event-throttle` 节流） |
+| `mouseup` | `MouseUp` | Canvas / MouseArea 抬起，`value="x,y"` 局部坐标 |
+| `mousemove` | `MouseMove` | Canvas / MouseArea 悬停移动（未按下划过），`value="x,y"` 局部坐标 |
+| `mouseenter` / `entered` | `MouseEnter` | MouseArea 光标进入区域（需 `hover-enabled`），`value="x,y"` |
+| `mouseleave` / `exited` | `MouseLeave` | MouseArea 光标离开区域（需 `hover-enabled`），`value="x,y"` |
+| `doubleclick` / `dblclick` | `DoubleClick` | MouseArea / Table 双击，`value="x,y"` 局部坐标 |
+| `wheel` | `Wheel` | MouseArea 滚轮（`onWheel`），`value="x,y,delta"`（delta 正=向上） |
 | `keydown` | `KeyDown` | Input / TextArea / RichEditor（**仅聚焦时**按键，`value`=组合编码，见 §6.10） |
 | `keyup` | `KeyUp` | 同上，松键时触发 |
 | `globalkeydown` | `GlobalKeyDown` | **应用内全局**按键（与焦点无关，见 §6.10） |
@@ -1441,6 +1473,77 @@ Carousel {
 
 自绘组件，内容不随数据绑定自动更新，重绘时机 / 路径 / resize 复原由宿主视图在 `on_update` 里按契约实现。完整属性与范式见 [§2.3 自绘组件重绘契约](#23-自绘组件重绘契约-canvas--surface) 与 [canvas.md](huiyu-gui/documents/canvas.md)。
 
+#### MouseArea（鼠标交互覆盖层）
+
+仿 QML `MouseArea`：一个**本身不可见**（可选调试底色/边框）的矩形区域，专门**捕获并转发鼠标交互信号**，不承担绘制职责。典型用法是叠加在 `Canvas` / 内容之上（放进 `BoxLayout`——堆叠布局，两子件均 `match_parent` 即叠于同一矩形，`MouseArea` 声明在后 z 序更高、透明但拦截鼠标），由应用层 `#[callback]` 据信号维护交互状态。
+
+与 `Canvas` 复用同一套「区域 → 局部坐标」鼠标派发机制：`@mousedown`/`@mousedrag`/`@mouseup`/`@mousemove` 的 `value` 统一为**区域左上角局部坐标** `"x,y"`（`@wheel` 额外携带增量 `"x,y,delta"`，delta 正=向上；`@click` 在抬起仍位于区域内时补发；`@doubleclick` 命中区域即触发）。`MouseArea` 结构体近似无状态，仅记录按下态与 `containsMouse` 供事件序列判定。
+
+```qml
+# BoxLayout 为堆叠布局：Canvas 打底绘制，MouseArea 透明覆盖其上捕获全部鼠标事件
+BoxLayout {
+    width: match_parent
+    height: 0
+    weight: 1
+
+    Canvas { id: "ma_canvas" width: match_parent height: match_parent background-color: #eef3fb }
+
+    MouseArea {
+        id: "ma_overlay"
+        width: match_parent
+        height: match_parent
+        hover-enabled: "true"       # 开启 @mouseenter/@mouseleave/@mousemove
+        accepted-buttons: "left"    # left / right / all（决定按下/点击/拖拽/抬起信号）
+        event-throttle: "16"        # @mousedrag/@mousemove 前缘节流（毫秒，0=不节流）
+        @mousedown:   "on_area_down"
+        @mousedrag:   "on_area_drag"
+        @mouseup:     "on_area_up"
+        @click:       "on_area_click"
+        @doubleclick: "on_area_double"   # 别名 @dblclick
+        @wheel:       "on_area_wheel"
+        @mouseenter:  "on_area_enter"    # 别名 @entered
+        @mouseleave:  "on_area_leave"    # 别名 @exited
+        @mousemove:   "on_area_move"
+    }
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `x` / `y` / `width` / `height` | 布局给定 | 区域矩形（局部坐标基准；命中判定 `is_inside` 以此为准） |
+| `enabled` | `true` | 为 `false` 时不派发任何按下/拖拽/抬起/点击/双击/滚轮/悬停信号（QML `enabled`） |
+| `hover-enabled` | `false` | 是否开启悬停信号 `@mousemove`/`@mouseenter`/`@mouseleave`（QML `hoverEnabled`） |
+| `accepted-buttons` | `"left"` | 接受的鼠标按键 `"left"` / `"right"` / `"all"`（仅决定按下/点击/拖拽/抬起；右键恒经 `@contextmenu` 全局派发） |
+| `event-throttle` | `0` | 高频 `@mousedrag`/`@mousemove` 前缘节流间隔（毫秒，`0`=不节流） |
+| `background-color` / `border-*` | 空（透明） | 可选调试底色/边框，用于可视化命中区域；默认完全不可见 |
+
+- 事件（QML 信号对齐）：`@mousedown`(pressed)、`@mousedrag`(positionChanged·拖拽)、`@mouseup`(released)、`@click`(clicked)、`@doubleclick`/`@dblclick`(doubleClicked)、`@wheel`(wheel)、`@mouseenter`/`@entered`(entered)、`@mouseleave`/`@exited`(exited)、`@mousemove`(positionChanged·悬停)、`@contextmenu`(右键)。
+- `containsMouse`（QML 同名）：进入/离开时分别触发 `@mouseenter`/`@mouseleave`，应用侧可据此维护高亮态。
+
+**可运行示例**：启动中心「MouseArea 鼠标交互」卡片（`assets/ac/mouse_area.ui` + `huiyu-gui-example/src/view/mouse_area_demo.rs`）演示了**覆盖层拖拽**（把小球拖到光标处）、滚轮缩放半径、双击复位居中、悬停进入/离开高亮描边与实时光标坐标回报。回调中解析局部坐标的范式：
+
+```rust
+// 从 "x,y" 局部坐标字符串解析
+fn parse_xy(event: &Event) -> Option<(f32, f32)> {
+    let s = event.value.as_ref().and_then(|v| v.as_str())?;
+    let (a, b) = s.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+// @mousedrag：拖拽态下把绘制目标跟随到当前光标局部坐标，重绘 Canvas
+#[callback]
+async fn on_area_drag(&mut self, event: &Event) {
+    if let Some((lx, ly)) = parse_xy(event) {
+        // 交互态（小球位置 / 半径 / 是否拖拽）受 #[view] 字段类型限制，用 thread_local 承载
+        BALL.with(|b| b.set((lx, ly)));
+        self.status_label = format!("拖拽中 @ ({:.0}, {:.0})", lx, ly);
+        self.repaint();   // WidgetFactory::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
+    }
+}
+```
+
+> 与 `Canvas` 鼠标交互的区别：`Canvas` 既绘制又接收鼠标；`MouseArea` **只接收鼠标、不绘制**，适合把「交互层」与「可视内容」解耦（如覆盖在任意组件树 / 图片 / 表格上方做框选、拖放、手势热区）。改 `.ui` 资源后需 `cargo clean -p huiyu-gui-example` 强制重烤。
+
 ### 8.4 浮层组件
 
 #### Dialog（对话框）
@@ -1517,6 +1620,39 @@ async fn notify_info(&mut self) {
 - 事件：`@close`；按钮可 `@click`。
 
 ### 8.5 动画组件
+
+#### 动画驱动模型（线程归属）
+
+**结论：动画的推进与渲染既不在 winit GUI 主线程、也不在任何独立「渲染线程」，而是由 tokio UI 消息循环（后台异步任务）以 33ms 定时器节拍驱动并就地完成重绘。**
+
+原生端（桌面 / Android）完整链路：
+
+```text
+33ms interval 任务（tokio worker 线程）
+  └─ 投递 UiMessage::LoadingTick（≈30fps，见 platform-desktop/src/lib.rs）
+       └─ UI 消息循环任务 handle_ui_message(LoadingTick)
+            ├─ registry.tick_loading_widgets()：推进 Loading / SpriteAnimation /
+            │   FrameAnimation / PropertyAnimation / ScrollView 内 Carousel 自动播放，
+            │   并把变化组件标脏（cursor 闪烁亦在此分支单独驱动）
+            ├─ FrameAnimation @triggered / PropertyAnimation @finished 产出的事件
+            │   经 trigger_event_with_callback() 回到 View 回调（同一任务内）
+            └─ render_dirty_window()：脏区增量合成 + present 上传（仍在该 tokio 任务内）
+```
+
+| 角色 | 所在线程 | 说明 |
+|------|----------|------|
+| 动画节拍（33ms LoadingTick 定时器） | tokio runtime worker | 常驻发送；空闲时由 `has_animation_widgets()` 快速跳过遍历 + `render_dirty_window` 无脏早退，空转开销极小 |
+| 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
+| 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
+| winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
+
+要点：
+
+- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
+- **想让动画跑就在动画组件视图里放即可**——`Loading` / `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation`、`Carousel autoplay`、聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
+- **更高帧率 / 外部逐帧动画**（如 ECG）不要挤占该 30fps 节拍，应走 `update_all_canvases_incremental` + 自建消息投递（见 §6.7）。
 
 #### SpriteAnimation（精灵 / 逐帧动画）
 
@@ -1597,6 +1733,7 @@ PropertyAnimation {
 4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
 5. **弹窗 / 通知**：`Dialog` / `Popup` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name`；通知用 `Application::notification(...)`。
 6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片 / 精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
+7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `assets/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [MouseArea](#mousearea鼠标交互覆盖层)）。
 
 ---
 

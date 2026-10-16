@@ -346,6 +346,10 @@ pub struct WidgetRegistry {
     /// 配合 [`crate::component::widget::canvas::Canvas::event_throttle_ms`] 实现前缘节流：距上次派发
     /// 不足节流间隔的采样点被丢弃。时间戳置于注册表而非 Canvas，保持 Canvas 组件无状态约定。
     canvas_event_last_at: HashMap<u64, crate::common::time_compat::Instant>,
+    /// 当前被光标悬停命中的 MouseArea widget id（QML containsMouse 状态机）。
+    /// 用于在纯光标移动时比较前后命中区域，派发 @mouseenter/@mouseleave（进入/离开）
+    /// 与 @mousemove（位置变化）。仅 hover-enabled 的 MouseArea 参与。
+    mouse_area_hover: Option<u64>,
     /// 声明了 `@globalkeydown` 的组件 id（通常是 shell/根容器）：无论焦点在哪个组件，
     /// 只要窗口在前台收到按键，都会向这些 id 派发 `GlobalKeyDown`（value=组合编码），
     /// 由回调内部自行 match 关心的组合键。
@@ -386,6 +390,7 @@ impl WidgetRegistry {
             form_item_ids: Vec::new(),
             form_initial_values: HashMap::new(),
             canvas_event_last_at: HashMap::new(),
+            mouse_area_hover: None,
             global_keydown_widgets: HashSet::new(),
             global_keyup_widgets: HashSet::new(),
             global_shortcuts: Vec::new(),
@@ -416,6 +421,17 @@ impl WidgetRegistry {
         }
         // 组件集合变化，鼠标处理缓存失效
         self.mouse_ids = std::cell::RefCell::new(None);
+        // 悬停/拖拽目标若已被销毁，重置状态机，避免残留 id 引用已失效组件
+        if let Some(h) = self.mouse_area_hover {
+            if !self.widgets.contains_key(&h) {
+                self.mouse_area_hover = None;
+            }
+        }
+        if let Some(d) = self.dragging_widget_id {
+            if !self.widgets.contains_key(&d) {
+                self.dragging_widget_id = None;
+            }
+        }
     }
 
     pub fn set_window_size(&mut self, w: f32, h: f32) {
@@ -459,6 +475,8 @@ impl WidgetRegistry {
         self.reverse_bindings.clear();
         self.overlay_entries.clear();
         self.mouse_ids = RefCell::new(None);
+        self.mouse_area_hover = None;
+        self.dragging_widget_id = None;
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -2799,26 +2817,51 @@ impl WidgetRegistry {
             self.unregister_overlay(sid);
         }
 
-        // Canvas 通用鼠标交互：命中画布矩形即派发 @mousedown（值为画布局部坐标 "x,y"），
-        // 并把该画布登记为拖拽目标，使随后移动经 handle_mouse_drag 转为 @mousedrag、
-        // 抬起经 handle_mouse_release 转为 @mouseup。框选/平行尺等交互语义完全由应用层
-        // 回调据此坐标自行实现，Canvas 组件本身保持无状态。
-        for (id, widget) in self.widgets.iter() {
-            let hit = if let Ok(w) = widget.lock() {
-                w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
-                    .filter(|c| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height)
-                    .map(|c| (x - c.x, y - c.y))
-            } else {
-                None
-            };
-            if let Some((lx, ly)) = hit {
-                self.dragging_widget_id = Some(*id);
-                events.push(Event::new(EventType::MouseDown, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
-                break;
+        // MouseArea（仿 QML MouseArea）通用鼠标交互：**优先于 Canvas** 判定按下。MouseArea 是
+        // 专职拦截鼠标的透明交互覆盖层，与底层 Canvas 叠于同一矩形时应由它先捕获（正是 QML 把
+        // MouseArea 叠加在内容之上做手势热区的用法）。命中区域矩形即派发 @mousedown（值为区域
+        // 局部坐标 "x,y"），并登记为拖拽目标，随后移动经 handle_mouse_drag 转 @mousedrag、抬起经
+        // handle_mouse_release 转 @mouseup + @click。区域自身保持近似无状态（仅记录按下态）。
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                let hit = if let Ok(mut w) = widget.lock() {
+                    w.as_any_mut()
+                        .downcast_mut::<crate::component::widget::mouse_area::MouseArea>()
+                        .and_then(|a| a.try_press(x, y))
+                } else {
+                    None
+                };
+                if let Some((lx, ly)) = hit {
+                    self.dragging_widget_id = Some(*id);
+                    events.push(Event::new(EventType::MouseDown, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                    break;
+                }
+            }
+        }
+
+        // Canvas 通用鼠标交互：仅当上面的 MouseArea 未抢占按下（dragging_widget_id 仍为空）时，
+        // 命中画布矩形才派发 @mousedown（值为画布局部坐标 "x,y"）并登记为拖拽目标。二者重叠时优先
+        // MouseArea（见上），纯 Canvas 页面（无 MouseArea）行为不变。框选/平行尺等交互语义完全由
+        // 应用层回调据此坐标自行实现，Canvas 组件本身保持无状态。
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                let hit = if let Ok(w) = widget.lock() {
+                    w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>()
+                        .filter(|c| x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height)
+                        .map(|c| (x - c.x, y - c.y))
+                } else {
+                    None
+                };
+                if let Some((lx, ly)) = hit {
+                    self.dragging_widget_id = Some(*id);
+                    events.push(Event::new(EventType::MouseDown, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                    break;
+                }
             }
         }
 
         events
+
     }
 
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
@@ -2832,6 +2875,21 @@ impl WidgetRegistry {
                         let lx = x - canvas.x;
                         let ly = y - canvas.y;
                         events.push(Event::new(EventType::MouseUp, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        self.dragging_widget_id = None;
+                    }
+                }
+                // MouseArea：抬起若为该区域拖拽目标 → 派发 @mouseup（局部坐标），
+                // 并按 QML onClicked 语义在「抬起点仍在区域内」时补发 @click。复位按下态、清除目标。
+                if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                    if self.dragging_widget_id == Some(*id) {
+                        let lx = x - area.x;
+                        let ly = y - area.y;
+                        let inside = area.is_inside(x, y);
+                        area.is_pressed = false;
+                        events.push(Event::new(EventType::MouseUp, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        if inside {
+                            events.push(Event::new(EventType::Click, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        }
                         self.dragging_widget_id = None;
                     }
                 }
@@ -3153,6 +3211,27 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
                         }
                     }
+                    // MouseArea 拖拽：拖拽目标为区域 → 派发 @mousedrag（区域局部坐标），
+                    // 前缘节流（复用 canvas_event_last_at 时间戳表，按 id 区分），拖拽态恒保持至抬起。
+                    if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                        any_dragging = true;
+                        let throttle = area.event_throttle_ms;
+                        let lx = x - area.x;
+                        let ly = y - area.y;
+                        let dispatch = if throttle == 0 {
+                            true
+                        } else {
+                            let now = crate::common::time_compat::Instant::now();
+                            match self.canvas_event_last_at.get(&drag_id) {
+                                Some(prev) => now.duration_since(*prev).as_millis() as u64 >= throttle,
+                                None => true,
+                            }
+                        };
+                        if dispatch {
+                            self.canvas_event_last_at.insert(drag_id, crate::common::time_compat::Instant::now());
+                            events.push(Event::new(EventType::MouseDrag, drag_id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        }
+                    }
                 }
             }
             // 如果拖拽已结束，清除缓存
@@ -3353,6 +3432,53 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::MouseMove, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
                     break;
+                }
+            }
+
+            // MouseArea hover（仿 QML containsMouse 状态机）：纯光标移动时，找出当前命中的
+            // hover-enabled 区域，据此派发 @mouseenter/@mouseleave（进入/离开转换）与
+            // @mousemove（位置变化，前缘节流）。无命中则对上一区域补发 @mouseleave。
+            let mut now_hover: Option<u64> = None;
+            let mut now_local: Option<(f32, f32)> = None;
+            let mut now_throttle: u64 = 0;
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                        if !area.hover_active() {
+                            continue;
+                        }
+                        if let Some((lx, ly)) = area.try_hover(x, y) {
+                            now_hover = Some(*id);
+                            now_local = Some((lx, ly));
+                            now_throttle = area.event_throttle_ms;
+                        } else {
+                            area.contains_mouse = false;
+                        }
+                    }
+                }
+            }
+            if now_hover != self.mouse_area_hover {
+                if let Some(prev) = self.mouse_area_hover {
+                    events.push(Event::new(EventType::MouseLeave, prev));
+                }
+                if let Some(cur) = now_hover {
+                    events.push(Event::new(EventType::MouseEnter, cur));
+                }
+                self.mouse_area_hover = now_hover;
+            }
+            if let (Some(cur), Some((lx, ly))) = (now_hover, now_local) {
+                let dispatch = if now_throttle == 0 {
+                    true
+                } else {
+                    let now = crate::common::time_compat::Instant::now();
+                    match self.canvas_event_last_at.get(&cur) {
+                        Some(prev) => now.duration_since(*prev).as_millis() as u64 >= now_throttle,
+                        None => true,
+                    }
+                };
+                if dispatch {
+                    self.canvas_event_last_at.insert(cur, crate::common::time_compat::Instant::now());
+                    events.push(Event::new(EventType::MouseMove, cur).with_value(format!("{:.1},{:.1}", lx, ly)));
                 }
             }
         }
@@ -4583,6 +4709,16 @@ impl WidgetRegistry {
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                // MouseArea 滚轮（QML onWheel）：命中区域矩形即派发 @wheel，值 "x,y,delta"
+                // （局部坐标 + 已缩放滚动增量，正值=向上）。与 List/Table 等滚动消费互不影响。
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                    if area.enabled && area.is_inside(x, y) {
+                        let lx = x - area.x;
+                        let ly = y - area.y;
+                        events.push(Event::new(EventType::Wheel, *id)
+                            .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, delta_y)));
+                    }
+                }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     let (wx, wy) = (list.x, list.y);
                     let (ww, wh) = (list.width, list.height);
@@ -4664,6 +4800,15 @@ impl WidgetRegistry {
         let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                // MouseArea 双击（QML onDoubleClicked）：命中区域即派发 @doubleclick（局部坐标）
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                    if area.enabled && area.accepts_left_press() && area.is_inside(x, y) {
+                        let lx = x - area.x;
+                        let ly = y - area.y;
+                        events.push(Event::new(EventType::DoubleClick, *id)
+                            .with_value(format!("{:.1},{:.1}", lx, ly)));
+                    }
+                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if x >= table.x && x <= table.x + table.width && y >= table.y && y <= table.y + table.height {
                         table.handle_mouse_dbclick(x, y);
@@ -5965,6 +6110,46 @@ impl WidgetRegistry {
                 }
             }
             self.mark_dirty(scroll_id);
+        }
+        count
+    }
+
+    /// [`with_all_inner_surfaces_mut`] 的**谓词增量**变体：逐个回调内部缓存 Surface，仅当回调
+    /// 返回 `true`（实际绘制）才标脏其宿主 ScrollView。供连续帧源（如 Camera 帧上屏）配合
+    /// [`WidgetFactory::paint_surfaces_matching`] 走增量重绘，避免每帧无差别标脏全部宿主。
+    /// 返回命中（回调返回 true）的 Surface 数量。
+    pub fn paint_all_inner_surfaces_matching<F>(&mut self, mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface) -> bool,
+    {
+        let mut found: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let is_surface = match inner.lock() {
+                            Ok(iw) => iw.as_any().downcast_ref::<crate::component::widget::surface::Surface>().is_some(),
+                            Err(_) => false,
+                        };
+                        if is_surface {
+                            found.push((*sid, inner));
+                        }
+                    }
+                }
+            }
+        }
+        let mut count = 0usize;
+        for (scroll_id, surface_ptr) in found {
+            let mut hit = false;
+            if let Ok(mut w) = surface_ptr.lock() {
+                if let Some(surface) = w.as_any_mut().downcast_mut::<crate::component::widget::surface::Surface>() {
+                    hit = f(surface);
+                }
+            }
+            if hit {
+                self.mark_dirty(scroll_id);
+                count += 1;
+            }
         }
         count
     }
@@ -8870,6 +9055,41 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Canvas at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
+        }
+        "MouseArea" => {
+            let mut area = crate::component::widget::mouse_area::MouseArea::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(id) = get_attr_string(component, "id") {
+                area.id = id;
+            }
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                area.background_color = Some(bg_color);
+            }
+            if let Some(border_color) = get_attr_color_style(component, "border-color") {
+                area.border_color = Some(border_color);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                area.border_width = Some(border_width);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                area.border_radius = border_radius;
+            }
+            if let Some(enabled) = get_attr_bool(component, "enabled") {
+                area.enabled = enabled;
+            }
+            if let Some(hover) = get_attr_bool(component, "hover-enabled") {
+                area.hover_enabled = hover;
+            }
+            if let Some(btns) = get_attr_string(component, "accepted-buttons") {
+                area.accepted_buttons = btns;
+            }
+            if let Some(throttle) = get_attr_float(component, "event-throttle") {
+                area.event_throttle_ms = throttle.max(0.0) as u64;
+            }
+            tracing::debug!("Created MouseArea at ({}, {}) size ({}, {}), enabled={}, hover={}",
+                layout.x, layout.y, layout.width, layout.height, area.enabled, area.hover_enabled);
+            Some(Arc::new(Mutex::new(Box::new(area) as Box<dyn Widget>)))
         }
         "Surface" => {
             let mut surface = crate::component::widget::surface::Surface::new(
