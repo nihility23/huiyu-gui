@@ -723,6 +723,9 @@ impl Application {
                         let t0 = crate::common::time_compat::Instant::now();
                         let mut win = window.lock().unwrap();
                         win.render.clear_saved_background();
+                        // 全量清空前同步主题底色，使未绘制区域（透明 padding 环/剩余区）
+                        // 以主题背景色而非渲染器硬编码近黑深灰铺底（同 draw() 路径）。
+                        win.sync_theme_clear_color();
                         win.render.clear();
                         // 全量重绘同样要先同步聚焦输入组件的滚动偏移，否则该帧沿用上一帧的 scroll_y：
                         // TextArea 末尾回车新增行后光标行号已越出可视区，但未随光标下滚 → 光标被顶到
@@ -777,6 +780,8 @@ impl Application {
                             }
                             win.present();
                         } else {
+                            // 同全量分支：清空前同步主题底色，避免回退全量重绘帧露出近黑铺底。
+                            win.sync_theme_clear_color();
                             win.render.clear();
                             {
                                 let registry = widget_registry.lock().unwrap();

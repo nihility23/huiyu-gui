@@ -73,6 +73,10 @@ pub struct TinySkiaRender {
     damage: Mutex<Vec<(i32, i32, i32, i32)>>,
     /// 强制本帧全量拷贝+全量提交：首帧 / resize / clear / restore_background 置位。
     full_damage: AtomicBool,
+    /// `clear()`/`clear_rect()` 铺底所用的底色 RGBA。默认近黑深灰；上层每帧同步为
+    /// 主题窗口背景色（见 Render::set_clear_color），使未绘制区域（透明 padding 环、
+    /// 根视图未铺满的剩余区）不再在浅色主题下呈现黑底。
+    clear_rgba: [u8; 4],
     /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
     /// Some(vec)=局部提交，None=全量提交。
     present_rects: Mutex<Option<Vec<DamageRect>>>,
@@ -215,6 +219,7 @@ impl TinySkiaRender {
             frame_reusable: false,
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
+            clear_rgba: [30, 30, 35, 255],
             present_rects: Mutex::new(None),
         }
     }
@@ -1558,6 +1563,42 @@ impl Render for TinySkiaRender {
         self.text_width_cache.lock().unwrap().clear();
     }
 
+    fn resize_preserving(&mut self, width: u32, height: u32) {
+        if self.width == width && self.height == height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        if let Ok(mut pixmap) = self.pixmap.write() {
+            if let Some(mut next) = Pixmap::new(width, height) {
+                // 新面先整幅铺底色，再把新旧重叠区逐行拷回：旧内容原位保留，
+                // 新暴露的右/下条带是主题底色而非未初始化的黑（最大化过渡黑边修复）。
+                let [r, g, b, a] = self.clear_rgba;
+                next.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
+                let cw = (pixmap.width().min(width)) as usize;
+                let ch = (pixmap.height().min(height)) as usize;
+                if cw > 0 && ch > 0 {
+                    let src_stride = pixmap.width() as usize * 4;
+                    let dst_stride = width as usize * 4;
+                    let row_bytes = cw * 4;
+                    let src = pixmap.data();
+                    let dst = next.data_mut();
+                    for row in 0..ch {
+                        let s = row * src_stride;
+                        let d = row * dst_stride;
+                        dst[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
+                    }
+                }
+                *pixmap = next;
+            }
+        }
+        // buffer 被重建，本帧需整幅拷贝 + 全量提交；画面像素虽仍有效（旧内容+底色），
+        // 但保守标记不可复用，待本次提交后恢复。文本缓存不失效（缩放因子未变）。
+        self.frame_reusable = false;
+        self.full_damage.store(true, Ordering::Relaxed);
+        *self.clip_mask.lock().unwrap() = None;
+    }
+
     fn set_scale_factor(&mut self, scale_factor: f32) {
         let changed = (self.scale_factor - scale_factor).abs() > 1e-6;
         self.scale_factor = scale_factor;
@@ -1568,6 +1609,16 @@ impl Render for TinySkiaRender {
         }
     }
 
+    fn set_clear_color(&mut self, r: u8, g: u8, b: u8, a: u8) {
+        let next = [r, g, b, a];
+        if self.clear_rgba != next {
+            self.clear_rgba = next;
+            // 底色变更（典型：运行时切换主题）：此前 clear/clear_rect 铺过的
+            // 底色像素已过时，本帧整幅提交，让未绘制区域立即以新底色重铺。
+            self.full_damage.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn clear(&mut self) {
         if let Ok(mut layers) = self.layers.write() {
             for layer in layers.iter_mut() {
@@ -1575,7 +1626,8 @@ impl Render for TinySkiaRender {
             }
         }
         if let Ok(mut pixmap) = self.pixmap.write() {
-            pixmap.fill(tiny_skia::Color::from_rgba8(30, 30, 35, 255));
+            let [r, g, b, a] = self.clear_rgba;
+            pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
         }
         // 整幅清空后上一帧画面不存在，直到下次呈现前都不可复用
         self.frame_reusable = false;
@@ -1639,8 +1691,11 @@ impl Render for TinySkiaRender {
             if sx >= col_end || sy >= row_end {
                 return;
             }
-            // 背景色 BGRA: (30, 30, 35, 255) → little-endian u32: 0xFF231E1E
-            let bg_pixel: u32 = 0xFF231E1E;
+            // 底色 RGBA → little-endian u32（与 pixmap 每像素 R,G,B,A 字节序一致），
+            // 取自 set_clear_color 同步的主题底色（默认仍为近黑深灰 0xFF231E1E）。
+            let [cr, cg, cb, ca] = self.clear_rgba;
+            let bg_pixel: u32 =
+                (ca as u32) << 24 | (cb as u32) << 16 | (cg as u32) << 8 | cr as u32;
             let bpp = 4; // bytes per pixel
             // 先凑出一行背景像素，再逐行整块拷贝：相比逐像素写 4 字节，
             // 大面积清除（如 ScrollView 全量重绘前清空内容区）开销降低一个量级。

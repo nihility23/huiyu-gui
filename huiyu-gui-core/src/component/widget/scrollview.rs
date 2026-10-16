@@ -727,8 +727,18 @@ impl ScrollView {
                 positions.push((x, y, width, height, template.id));
             }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
-            for (child_x, child_w, child_h, child) in child_positions {
-                self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
+            let mut max_bottom = y;
+            for (child_x, child_w, child_h, child) in &child_positions {
+                let cb = y + *child_h;
+                if cb > max_bottom {
+                    max_bottom = cb;
+                }
+                self.collect_layout_positions(child, *child_x, y, *child_w, *child_h, positions);
+            }
+            // 透明容器尾随 padding-bottom 无人承载：补零高度标记计入 extent（详见 VLayout 分支注释）。
+            if !self.container_has_visual(template) {
+                let pb = self.get_container_padding(template).3;
+                positions.push((x, max_bottom + pb, width, 0.0, template.id));
             }
         } else if template.tag == "VLayout" {
             // 与 collect_all_widgets 同源：带背景/边框的容器自身矩形先入列（先绘制作底），再子组件。
@@ -771,6 +781,15 @@ impl ScrollView {
                 self.collect_layout_positions(child, content_x, child_y, child_w, child_h, positions);
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
+            // 透明容器（无 background/border）不建自身矩形，最后一个叶子底边之后的
+            // padding-bottom 就没有任何条目承载，prepare_layout 聚合的内容 extent 会丢失
+            // 尾随 padding（表现为去掉背景色后 padding-bottom 滚动区域变 0）。补一个
+            // 零高度标记矩形仅参与 extent 统计：它无对应 widget，绘制按 cached_widget_map
+            // id 未命中自然跳过、命中同步同理；有视觉容器禁用此标记——其真实矩形已入列，
+            // 同 id 零高度条目会在 sync_hit_geometry 的 HashMap 中覆盖它、压扁命中区。
+            if !self.container_has_visual(template) {
+                positions.push((x, child_y + pb, width, 0.0, template.id));
+            }
         } else if template.tag == "GridLayout" {
             // 与 collect_all_widgets 一致：容器自身矩形先入列（背在子组件之下先绘制），再子组件网格位
             positions.push((x, y, width, height, template.id));
@@ -779,8 +798,8 @@ impl ScrollView {
                 self.collect_layout_positions(child, cx, cy, cw, ch, positions);
             }
         } else if template.tag == "Form" {
-            // 与 collect_all_widgets 同源：Form 透明，逐 FormItem 行落位，字段子控件排入内容区。
-            let (pl, pt, pr, _pb) = self.get_container_padding(template);
+            // 与 collect_all_widgets 同源：Form 透明（本身无 widget），逐 FormItem 行落位，字段子控件排入内容区。
+            let (pl, pt, pr, pb) = self.get_container_padding(template);
             let content_x = x + pl;
             let content_w = (width - pl - pr).max(0.0);
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
@@ -800,6 +819,8 @@ impl ScrollView {
                     child_y += ch + if i + 1 < n { space } else { 0.0 };
                 }
             }
+            // Form 恒透明无自身 widget，尾随 padding-bottom 用零高度标记计入 extent（同 VLayout）。
+            positions.push((x, child_y + pb, width, 0.0, template.id));
         } else {
             // 叶子组件
             positions.push((x, y, width, height, template.id));
