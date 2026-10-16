@@ -47,6 +47,7 @@ async fn show_dialog(&mut self) {
 | content | 内容文本 | string | — | — |
 | modal | 是否模态（阻塞底层交互） | boolean | true / false | true |
 | visible | 是否可见 | boolean | true / false | false |
+| show-buttons | 是否显示内置「确定/取消」按钮；`false` 时内容区铺满（做成全自定义） | boolean | true / false | true |
 
 ## Dialog Events
 
@@ -92,6 +93,66 @@ async fn on_dialog_close(&mut self) {
 ::: tip
 - `@confirm` / `@cancel` / `@close` 三者互斥，一次关闭只会触发其中之一；它们与 `@click` **同时**派发，可按需选用（用 `@click` + `value` 一个回调处理，或用三个语义化回调分别处理）。
 - 关闭后如使用 `visible` 双向绑定，需在回调里把绑定的 `show` 字段置为 `false` 以同步模型状态。
+:::
+
+## 自定义内容（对话框内放表单）
+
+除纯文本 `content` 外，`Dialog` 支持在 DSL 中声明**子组件**作为可交互内容区（如对话框内嵌表单）。子组件由 Dialog 内部布局并持有，在 Overlay 层内随面板渲染，点击 / 键盘 / 输入法事件从主注册表下钻转发进 Dialog 内容子件。
+
+### 用法
+
+在 `Dialog { }` 内声明一个容器（单子容器直接采用，多个子节点隐式按竖向堆叠排布），容器内放交互子件：
+
+```qml
+Dialog {
+    title: "新增用户"
+    width: 40%
+    height: 46%
+    modal: true
+    visible: {{dlg_visible}}
+    show-buttons: true
+    @confirm: "on_dialog_confirm"
+    @cancel:  "on_dialog_cancel"
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 10px
+        padding: 4px
+        Label    { text: "姓名：" }
+        Input    { placeholder: "请输入姓名" text: {{dlg_name}} }
+        CheckBox { text: "启用" checked: {{dlg_enabled}} }
+        Button   { text: "内部提交" @click: "on_dlg_inner_submit" }
+    }
+}
+```
+
+```rust
+// 内容子件的 {{}} 双向绑定会回写到模型；内部 Button 的 @click 走事件 value 冒泡命中本回调
+#[callback]
+async fn on_dlg_inner_submit(&mut self) {
+    info!("提交 name={:?} enabled={}", self.dlg_name, self.dlg_enabled);
+}
+```
+
+### 支持的内容子组件（v1）
+
+- 交互型：`Input`、`TextArea`、`Button`、`CheckBox`、`Switch`、`Radio`、`Slider`
+- 展示型：`Label`、`Image`
+- 容器型：`VLayout`、`HLayout`、`Box`（复用竖 / 横堆叠布局）
+
+### 事件与数据绑定
+
+| 内容子件 | 事件 | 派发方式 |
+|----------|------|----------|
+| Button | `@click` | 以 DSL 声明的 handler 名作为事件 `value` 冒泡，命中对应回调 |
+| CheckBox / Switch / Radio / Slider | `@change` | 按子件 `component.id` 注册回调 |
+| Input / TextArea | `@input` | 按子件 `component.id` 注册回调 |
+| `{{}}` 绑定 | text / checked 等 | 与主注册表内组件一致：模型→视图经 `set_widget_attr` 下钻写入；视图→模型经输入绑定回写 |
+
+::: warning v1 限制
+- Dialog 内**不支持**再嵌套自绘 Overlay 组件（`Select` / `DatePicker` / `ColorPicker` / `Cascader` / `TreeSelect` / `ContextMenu` 等），存在 overlay-on-overlay 的坐标 / 层级风险，后续版本再议。
+- 内容子件不进入主 `WidgetRegistry`，故依赖全局遍历的编排（如表单校验 `register_form_item`）对其静默不生效。
+- 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
 :::
 
 ## 相关组件

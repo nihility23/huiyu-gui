@@ -1201,6 +1201,17 @@ impl WidgetFactory {
                                 continue;
                             }
                         }
+                        // Cascader 失败：尝试 TreeSelect（目标 widget 是 TreeSelect 才成功，数据按 children 递归展开为可勾选树）
+                        {
+                            let ts_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
+                                .map(|item| item.clone_any())
+                                .collect();
+                            let mut reg_ts = widget_registry.lock().unwrap();
+                            if reg_ts.set_tree_select_data(*widget_id, ts_items) {
+                                tracing::debug!("SYNC: field='{}' tree_select data ({} roots) synced for widget={}", field_name, item_count, widget_id);
+                                continue;
+                            }
+                        }
                         // Cascader 失败：尝试 Tree（从 Vec 数据转换）
                         let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree.iter()
                             .map(|item| item.clone_any())
@@ -1460,15 +1471,23 @@ impl WidgetFactory {
                             .map(|item| item.clone_any())
                             .collect();
                         if !reg.set_cascader_data(*widget_id, cascader_items) {
-                            // Cascader 也失败，尝试 Tree（从 Vec 数据转换）
-                            let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
-                            let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
+                            // Cascader 也失败，尝试 TreeSelect（目标 widget 是 TreeSelect 才成功）
+                            let ts_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                                .unwrap_or_default()
                                 .into_iter()
                                 .map(|item| item.clone_any())
                                 .collect();
-                            drop(reg);
-                            let mut reg2 = widget_registry.lock().unwrap();
-                            reg2.set_tree_data_any(*widget_id, tree_items);
+                            if !reg.set_tree_select_data(*widget_id, ts_items) {
+                                // TreeSelect 也失败，尝试 Tree（从 Vec 数据转换）
+                                let items_for_tree = v.get_field_as_any_vec(field_name).unwrap_or_default();
+                                let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = items_for_tree
+                                    .into_iter()
+                                    .map(|item| item.clone_any())
+                                    .collect();
+                                drop(reg);
+                                let mut reg2 = widget_registry.lock().unwrap();
+                                reg2.set_tree_data_any(*widget_id, tree_items);
+                            }
                         }
                     }
                     tracing::debug!("Synced data for field '{}' to widget id={} in register_view_with_components_and_view_ref", field_name, widget_id);
@@ -1558,6 +1577,8 @@ impl WidgetFactory {
             let tree_states = widget_registry.get_all_tree_states();
             // Cascader 级联数据与选中路径同样需在重建前抓出：重建后新实例无数据
             let cascader_data = widget_registry.get_all_cascader_data();
+            // TreeSelect 树数据与已勾选叶子集合同样需在重建前抓出：重建后新实例无数据
+            let tree_select_data = widget_registry.get_all_tree_select_data();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -1618,8 +1639,18 @@ impl WidgetFactory {
                                     .collect();
                                 if widget_registry.set_cascader_data(*widget_id, cascader_items) {
                                     tracing::debug!("RE-SYNC: field='{}' got {} Cascader items for widget={}", field_name, count, widget_id);
+                                } else if {
+                                    // Cascader 也失败，尝试 TreeSelect（目标 widget 是 TreeSelect 才成功）
+                                    let ts_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .map(|item| item.clone_any())
+                                        .collect();
+                                    widget_registry.set_tree_select_data(*widget_id, ts_items)
+                                } {
+                                    tracing::debug!("RE-SYNC: field='{}' got {} TreeSelect items for widget={}", field_name, count, widget_id);
                                 } else {
-                                    // Cascader 也失败，尝试 Tree（从 Vec 数据转换）
+                                    // TreeSelect 也失败，尝试 Tree（从 Vec 数据转换）
                                     let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
                                         .unwrap_or_default()
                                         .into_iter()
@@ -1667,6 +1698,14 @@ impl WidgetFactory {
             for (widget_id, nodes, confirmed) in cascader_data {
                 if widget_registry.set_cascader_nodes(widget_id, nodes, confirmed) {
                     tracing::debug!("Restored cascader data for widget id={}", widget_id);
+                }
+            }
+
+            // 2.6 恢复 TreeSelect 树数据与已勾选叶子集合（view_ref 重读失败时的兜底；
+            //     重读成功时 set_tree_select_data 只覆盖 nodes 不清勾选，重复回注幂等）
+            for (widget_id, nodes, checked) in tree_select_data {
+                if widget_registry.set_tree_select_nodes(widget_id, nodes, checked) {
+                    tracing::debug!("Restored tree_select data for widget id={}", widget_id);
                 }
             }
 
@@ -2659,6 +2698,13 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
+            } else if component.tag == "Dialog" {
+                // Dialog 是浮层组件：内容子组件由 Dialog 内部创建并持有（不进主 registry、不走主递归），
+                // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
+                // 供事件下钻/绑定回推经 Dialog 的 set_inner_widget_attr / find_widget_by_id 命中。
+                if !component.children.is_empty() {
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
             }
@@ -2779,6 +2825,64 @@ impl WidgetFactory {
             // 递归处理子组件
             if !component.children.is_empty() {
                 Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+            }
+        }
+    }
+
+    /// 递归注册 Dialog 内部内容子组件的绑定信息。
+    /// Dialog 是浮层组件，其内容子组件由 `create_widget("Dialog")` 内部经 `build_content_children`
+    /// 创建并由 Dialog 自身持有（不进主 WidgetRegistry、不参与主布局/递归）。它们的
+    /// `@change`/`@input`/`@select` 等回调按子组件 component.id 注册到 callback_handlers，
+    /// `{{}}`/反引号数据绑定登记到 bindings/attr_bindings/options_bindings（以 component.id 为目标），
+    /// 供事件下钻（Dialog.handle_* 冒泡的 pending_events）与绑定回推（经 set_widget_attr 兜底
+    /// 穿透到 Dialog.set_inner_widget_attr）命中。`@click` 不在此注册——内部 Button 点击以
+    /// handler 名作为事件 value 冒泡，走 trigger_event_with_callback 的 value 兜底路由（同 ScrollView）。
+    fn register_dialog_inner_bindings(
+        components: &[Component],
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut Vec<(String, u64)>,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            // 跳过纯数据模板标签（其本身不是可交互/可绑定控件）
+            if component.tag == "Option" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
+                continue;
+            }
+
+            for (attr_name, attr_value) in &component.attributes {
+                // @event 回调（@click 除外：走 value 冒泡兜底路由）
+                if let Some(event_name) = attr_name.strip_prefix('@') {
+                    if event_name != "click" {
+                        if let AttrValue::String(handler) = attr_value {
+                            if event_name == "filter-method" {
+                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                            } else if let Some(event_type) = EventType::from_str(event_name) {
+                                callback_handlers.insert((component.id, event_type), handler.clone());
+                            }
+                        }
+                    }
+                }
+                if let AttrValue::Interpolation(field_name) = attr_value {
+                    if attr_name == "options" || attr_name == "data" {
+                        options_bindings.push((field_name.clone(), component.id));
+                    } else if !Self::is_layout_attr(attr_name) {
+                        bindings.insert(field_name.clone(), component.id);
+                        reverse_bindings.insert(component.id, field_name.clone());
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                    }
+                }
+                if let AttrValue::Template(tmpl) = attr_value {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && !Self::is_layout_attr(attr_name) {
+                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                    }
+                }
+            }
+
+            // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记
+            if !component.children.is_empty() {
+                Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
             }
         }
     }

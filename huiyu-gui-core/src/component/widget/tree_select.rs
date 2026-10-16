@@ -1,0 +1,853 @@
+//! 下拉树选择器组件（TreeSelect）
+//! 提供触发框按钮 + 弹出式「可勾选树」面板（Overlay 层自绘）：
+//! - 点击触发框展开/收起面板；面板内以缩进 + 复选框 + 展开箭头绘制一棵树
+//! - 勾选叶子即时切换选中集；点击父节点整子树全选/全不选；点击箭头切换该父节点展开态
+//! - 每次勾选变化都保持面板展开并派发 @change（值为选中叶子 value 以 "," 连接）
+//! - 点击面板外 / 再次点击触发框收起
+//!
+//! 数据经 `data: {{...}}` 绑定注入（与 Cascader/Tree 同构：TreeItemData 递归，
+//! label=display_value / value=key），复用 [`crate::component::widget::tree::TreeItemData`]。
+//!
+//! 实现整体镜像 [`super::cascader::Cascader`]：同样的 overlay 自绘 + `Arc<Mutex<Visual>>`
+//! 共享视觉态 + ClickAction 枚举驱动 registry / ScrollView 的 Overlay 注册与事件派发。
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
+use crate::component::widget::widget_trait::{Clickable, OverlayEntry, Widget};
+
+/// 树节点数据（label 显示文本 / value 提交值 / children 子节点，递归级联）
+#[derive(Clone, Debug, Default)]
+pub struct TreeSelectNode {
+    /// 显示文本
+    pub label: String,
+    /// 节点值（@change 按 value 连接）
+    pub value: String,
+    /// 子节点列表（为空表示叶子节点，可勾选）
+    pub children: Vec<TreeSelectNode>,
+}
+
+impl TreeSelectNode {
+    pub fn new(label: &str, value: &str) -> Self {
+        Self { label: label.to_string(), value: value.to_string(), children: Vec::new() }
+    }
+
+    pub fn with_children(mut self, children: Vec<TreeSelectNode>) -> Self {
+        self.children = children;
+        self
+    }
+
+    /// 是否为叶子节点
+    pub fn is_leaf(&self) -> bool {
+        self.children.is_empty()
+    }
+}
+
+/// 面板扁平可见行（按 expanded 深度优先展开后的结果行）
+#[derive(Clone, Debug, Default)]
+pub struct TreeSelectRow {
+    /// 缩进层级（根为 0）
+    pub depth: usize,
+    /// 显示文本
+    pub label: String,
+    /// 节点值
+    pub value: String,
+    /// 是否含子节点（决定是否画展开箭头）
+    pub has_children: bool,
+    /// 当前是否展开（仅对含子节点有意义）
+    pub expanded: bool,
+    /// 是否勾选（父节点为「全部后代叶子选中」）
+    pub checked: bool,
+    /// 半选（父节点部分后代叶子选中）
+    pub indeterminate: bool,
+}
+
+/// 与 Overlay render_fn 共享的面板视觉状态（勾选/展开变化仅需 overlay_dirty 重绘，无需重注册）
+#[derive(Clone, Default)]
+pub struct TreeSelectVisual {
+    /// 当前扁平可见行
+    pub rows: Vec<TreeSelectRow>,
+    /// 悬停行索引
+    pub hover: Option<usize>,
+}
+
+/// TreeSelect 点击处理结果（供 registry / ScrollView 决定 Overlay 注册与事件派发）
+pub enum TreeSelectClickAction {
+    /// 未命中组件，无需处理
+    Ignored,
+    /// 面板刚展开（或展开/收起行数变化需以新 bounds 重注册），需注册 Overlay
+    Open(Option<OverlayEntry>),
+    /// 面板保持展开：Some(csv) 表示勾选变化需派发 @change（值为选中叶子 value 以 "," 连接）；
+    /// None 表示仅视觉变化（调用方标记 overlay_dirty 重绘面板即可）
+    Change(Option<String>),
+    /// 面板已收起，需注销 Overlay + 全量重绘（不派发事件）
+    Close,
+}
+
+/// 下拉树选择器组件
+#[derive(huiyu_gui_macros::BindableWidget)]
+pub struct TreeSelect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// 根节点数据
+    pub nodes: Vec<TreeSelectNode>,
+    /// 占位文本（未选择时显示）
+    pub placeholder: String,
+    /// DSL value 属性指定的初始选中集（"," 连接的叶子 value；数据未绑定时挂起）
+    #[bind(skip)]
+    pending_value: Option<String>,
+    /// 已勾选叶子 value 集合
+    #[bind(skip)]
+    checked: HashSet<String>,
+    /// 展开的父节点 value 集合
+    #[bind(skip)]
+    expanded: HashSet<String>,
+    /// 面板扁平可见行（hit-test 用，随 checked/expanded/nodes 重建）
+    #[bind(skip)]
+    cur_rows: Vec<TreeSelectRow>,
+    /// 是否展开面板（命名对齐 Cascader）
+    #[bind(skip)]
+    pub is_expanded: bool,
+    /// 触发框 hover 状态
+    #[bind(skip)]
+    pub is_hovered: bool,
+    /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击/移动时写入）。Overlay 以屏幕坐标
+    /// 渲染/命中，面板 y 需减去该偏移；顶层 TreeSelect 该值为 0。
+    #[bind(skip)]
+    pub scroll_offset: f32,
+    /// 与 overlay render_fn 共享的视觉状态
+    visual: Arc<Mutex<TreeSelectVisual>>,
+    /// 面板内部纵向滚动偏移（像素，内容超过 MAX_PANEL_ROWS 时启用）
+    #[bind(skip)]
+    panel_scroll: f32,
+    /// panel_scroll 的共享原子镜像（存储值 = 偏移×100），供 Overlay render_fn 每帧读取，
+    /// 滚动时无需重注册 Overlay（镜像 Select::dropdown_scroll_shared）
+    panel_scroll_shared: Arc<AtomicI32>,
+    /// 边框圆角
+    pub border_radius: f32,
+}
+
+impl TreeSelect {
+    /// 单行高度
+    const ROW_H: f32 = 28.0;
+    /// 面板内边距
+    const PAD: f32 = 8.0;
+    /// 每级缩进宽度
+    const INDENT: f32 = 16.0;
+    /// 展开箭头区域宽度
+    const ARROW_W: f32 = 16.0;
+    /// 复选框区域宽度（框 + 右侧留白）
+    const CHECK_W: f32 = 22.0;
+    /// 触发框与面板的间距
+    const GAP: f32 = 4.0;
+    /// 面板最小宽度
+    const MIN_PANEL_W: f32 = 240.0;
+    /// 面板最大可见行数：超过则固定面板高度并启用内部纵向滚动（镜像 Select::MAX_DROPDOWN_ROWS）
+    const MAX_PANEL_ROWS: usize = 10;
+
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x, y, width, height,
+            nodes: Vec::new(),
+            placeholder: "请选择".to_string(),
+            pending_value: None,
+            checked: HashSet::new(),
+            expanded: HashSet::new(),
+            cur_rows: Vec::new(),
+            is_expanded: false,
+            is_hovered: false,
+            scroll_offset: 0.0,
+            visual: Arc::new(Mutex::new(TreeSelectVisual::default())),
+            panel_scroll: 0.0,
+            panel_scroll_shared: Arc::new(AtomicI32::new(0)),
+            border_radius: 4.0,
+        }
+    }
+
+    /// 设置树数据：默认展开全部含子节点的父级；应用挂起的 DSL value 初始选中集
+    pub fn set_nodes(&mut self, nodes: Vec<TreeSelectNode>) {
+        self.nodes = nodes;
+        // 默认展开全部父节点（诊断树层级浅，全展开更直观）
+        self.expanded.clear();
+        fn expand_all(list: &[TreeSelectNode], out: &mut HashSet<String>) {
+            for n in list {
+                if !n.children.is_empty() {
+                    out.insert(n.value.clone());
+                    expand_all(&n.children, out);
+                }
+            }
+        }
+        expand_all(&self.nodes, &mut self.expanded);
+        // 裁剪已勾选集合到新数据中仍存在的叶子
+        let valid = self.leaf_value_set();
+        self.checked.retain(|v| valid.contains(v));
+        // 数据到达后应用挂起的 DSL value 初始选中集
+        if let Some(p) = self.pending_value.take() {
+            self.set_value_csv(&p);
+            return;
+        }
+        self.rebuild_rows();
+        self.sync_visual();
+    }
+
+    /// 恢复已勾选叶子集合（resize 重建后状态回注用）
+    pub fn set_checked_values(&mut self, values: Vec<String>) {
+        let csv = values.join(",");
+        self.set_value_csv(&csv);
+    }
+
+    /// 收集所有叶子 value 集合
+    fn leaf_value_set(&self) -> HashSet<String> {
+        let mut set = HashSet::new();
+        fn walk(list: &[TreeSelectNode], out: &mut HashSet<String>) {
+            for n in list {
+                if n.children.is_empty() {
+                    out.insert(n.value.clone());
+                } else {
+                    walk(&n.children, out);
+                }
+            }
+        }
+        walk(&self.nodes, &mut set);
+        set
+    }
+
+    /// 某节点后代叶子 value 列表（按树序）
+    fn descendant_leaves(&self, value: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(node) = Self::find_node(&self.nodes, value) {
+            Self::collect_leaves(node, &mut out);
+        }
+        out
+    }
+
+    fn collect_leaves(node: &TreeSelectNode, out: &mut Vec<String>) {
+        if node.children.is_empty() {
+            out.push(node.value.clone());
+        } else {
+            for c in &node.children {
+                Self::collect_leaves(c, out);
+            }
+        }
+    }
+
+    fn find_node<'a>(list: &'a [TreeSelectNode], value: &str) -> Option<&'a TreeSelectNode> {
+        for n in list {
+            if n.value == value {
+                return Some(n);
+            }
+            if let Some(f) = Self::find_node(&n.children, value) {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// 按树序收集已勾选叶子 value（"," 连接，@change 值）
+    pub fn value_csv(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        fn walk(list: &[TreeSelectNode], checked: &HashSet<String>, out: &mut Vec<String>) {
+            for n in list {
+                if n.children.is_empty() {
+                    if checked.contains(&n.value) {
+                        out.push(n.value.clone());
+                    }
+                } else {
+                    walk(&n.children, checked, out);
+                }
+            }
+        }
+        walk(&self.nodes, &self.checked, &mut out);
+        out.join(",")
+    }
+
+    /// 按树序收集已勾选叶子 label（触发框显示，"、" 连接）
+    pub fn display_text(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        fn walk(list: &[TreeSelectNode], checked: &HashSet<String>, out: &mut Vec<String>) {
+            for n in list {
+                if n.children.is_empty() {
+                    if checked.contains(&n.value) {
+                        out.push(n.label.clone());
+                    }
+                } else {
+                    walk(&n.children, checked, out);
+                }
+            }
+        }
+        walk(&self.nodes, &self.checked, &mut out);
+        out.join("、")
+    }
+
+    /// 按 value 集合（"," 连接）设置勾选，非叶子/不存在的 value 忽略
+    pub fn set_value_csv(&mut self, csv: &str) {
+        let valid = self.leaf_value_set();
+        self.checked.clear();
+        for seg in csv.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if valid.contains(seg) {
+                self.checked.insert(seg.to_string());
+            }
+        }
+        self.rebuild_rows();
+        self.sync_visual();
+    }
+
+    /// 计算某节点子树的 (叶子总数, 已勾选数)
+    fn subtree_stats(&self, node: &TreeSelectNode) -> (usize, usize) {
+        if node.children.is_empty() {
+            return (1, if self.checked.contains(&node.value) { 1 } else { 0 });
+        }
+        let mut total = 0;
+        let mut ch = 0;
+        for c in &node.children {
+            let (t, k) = self.subtree_stats(c);
+            total += t;
+            ch += k;
+        }
+        (total, ch)
+    }
+
+    /// 按 nodes + expanded + checked 深度优先扁平化可见行
+    fn rebuild_rows(&mut self) {
+        let mut rows: Vec<TreeSelectRow> = Vec::new();
+        for node in &self.nodes {
+            self.flatten(node, 0, &mut rows);
+        }
+        self.cur_rows = rows;
+        // 行数变化后重算可滚动上限，把当前偏移夹回合法区间
+        self.clamp_panel_scroll();
+    }
+
+    fn flatten(&self, node: &TreeSelectNode, depth: usize, rows: &mut Vec<TreeSelectRow>) {
+        let has_children = !node.children.is_empty();
+        let expanded = has_children && self.expanded.contains(&node.value);
+        let (total, ch) = self.subtree_stats(node);
+        rows.push(TreeSelectRow {
+            depth,
+            label: node.label.clone(),
+            value: node.value.clone(),
+            has_children,
+            expanded,
+            checked: total > 0 && ch == total,
+            indeterminate: ch > 0 && ch < total,
+        });
+        if expanded {
+            for c in &node.children {
+                self.flatten(c, depth + 1, rows);
+            }
+        }
+    }
+
+    /// 同步共享视觉状态（供 overlay render_fn 读取）
+    fn sync_visual(&self) {
+        if let Ok(mut vis) = self.visual.lock() {
+            vis.rows = self.cur_rows.clone();
+        }
+    }
+
+    /// 面板几何（内容空间）
+    fn panel_geom(&self) -> (f32, f32) {
+        (self.x, self.y + self.height + Self::GAP)
+    }
+
+    /// 面板宽度（不小于 MIN_PANEL_W）
+    fn panel_w(&self) -> f32 {
+        self.width.max(Self::MIN_PANEL_W)
+    }
+
+    /// 面板行内容区可视高度：完整行区高与 MAX_PANEL_ROWS 上限取小（超出即启用内部滚动）
+    fn panel_view_h(&self) -> f32 {
+        let cap = (Self::MAX_PANEL_ROWS as f32) * Self::ROW_H;
+        ((self.cur_rows.len() as f32) * Self::ROW_H).min(cap)
+    }
+
+    /// 面板实际高度（可视行区 + 上下内边距）——Overlay bounds / 命中裁剪用
+    fn panel_h(&self) -> f32 {
+        self.panel_view_h() + Self::PAD * 2.0
+    }
+
+    /// 最大可滚动偏移（完整行区高 - 可视行区高）
+    fn panel_scroll_max(&self) -> f32 {
+        ((self.cur_rows.len() as f32) * Self::ROW_H - self.panel_view_h()).max(0.0)
+    }
+
+    /// 把 panel_scroll 夹到 [0, max] 并同步共享原子（供 render_fn 读取）
+    fn clamp_panel_scroll(&mut self) {
+        let max = self.panel_scroll_max();
+        self.panel_scroll = self.panel_scroll.clamp(0.0, max);
+        self.panel_scroll_shared.store((self.panel_scroll * 100.0) as i32, Ordering::Relaxed);
+    }
+
+    /// 滚动面板：`delta>0` 向下（查看更靠后的行）。返回是否发生位移。
+    pub fn scroll_panel_by(&mut self, delta: f32) -> bool {
+        let max = self.panel_scroll_max();
+        if max <= 0.0 {
+            if self.panel_scroll != 0.0 {
+                self.panel_scroll = 0.0;
+                self.panel_scroll_shared.store(0, Ordering::Relaxed);
+            }
+            return false;
+        }
+        let before = self.panel_scroll;
+        self.panel_scroll = (self.panel_scroll + delta).clamp(0.0, max);
+        self.panel_scroll_shared.store((self.panel_scroll * 100.0) as i32, Ordering::Relaxed);
+        (self.panel_scroll - before).abs() > 0.01
+    }
+
+    /// 重置面板滚动到顶部（展开时调用）
+    fn reset_panel_scroll(&mut self) {
+        self.panel_scroll = 0.0;
+        self.panel_scroll_shared.store(0, Ordering::Relaxed);
+    }
+
+    /// 滚轮处理：面板展开且光标落在其可视区时，滚动面板自身并返回 true（消费事件），
+    /// 阻止滚轮穿透到父级 ScrollView（否则面板屏幕快照与宿主随父滚动错位）。
+    /// `sx/sy` 为屏幕坐标；`delta` 为正=向上滚（查看更靠前的行）。
+    pub fn handle_mouse_wheel(&mut self, sx: f32, sy: f32, delta: f32) -> bool {
+        if !self.is_expanded {
+            return false;
+        }
+        // 屏幕坐标 → 内容坐标（内部 TreeSelect 需加回父滚动偏移）
+        let cy = sy + self.scroll_offset;
+        let (px, py) = self.panel_geom();
+        let pw = self.panel_w();
+        let vh = self.panel_h();
+        if sx >= px && sx <= px + pw && cy >= py && cy <= py + vh {
+            return self.scroll_panel_by(-delta);
+        }
+        false
+    }
+
+    /// 处理点击，返回 Overlay 动作与事件信息。
+    ///
+    /// 注意：`mx/my` 为内容空间坐标（与组件 x/y 同坐标系）；
+    /// Overlay 命中路径传入的是屏幕坐标，调用方需先加回 scroll_offset。
+    /// `source_id` 为组件在 registry 中的 id（展开时用于创建 Overlay 条目）。
+    pub fn handle_click(&mut self, mx: f32, my: f32, source_id: u64) -> TreeSelectClickAction {
+        // 点击触发框：切换展开/收起
+        if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
+            if self.is_expanded {
+                self.is_expanded = false;
+                return TreeSelectClickAction::Close;
+            }
+            self.is_expanded = true;
+            self.rebuild_rows();
+            self.reset_panel_scroll();
+            self.sync_visual();
+            return TreeSelectClickAction::Open(Some(self.create_overlay_entry(source_id)));
+        }
+
+        if !self.is_expanded {
+            return TreeSelectClickAction::Ignored;
+        }
+
+        // 面板几何（内容空间）
+        let (panel_x, panel_y) = self.panel_geom();
+        let panel_w = self.panel_w();
+        let panel_h = self.panel_h();
+        let in_panel = mx >= panel_x && mx <= panel_x + panel_w
+            && my >= panel_y && my <= panel_y + panel_h;
+        if !in_panel {
+            // 点击面板外：收起（不派发事件）
+            self.is_expanded = false;
+            return TreeSelectClickAction::Close;
+        }
+
+        // 命中面板行（行坐标按 panel_scroll 折算：滚动后屏幕行对应内容行索引右移）
+        let scroll = self.panel_scroll;
+        let row_f = ((my - panel_y - Self::PAD + scroll) / Self::ROW_H).floor();
+        if row_f < 0.0 {
+            return TreeSelectClickAction::Change(None);
+        }
+        let row_idx = row_f as usize;
+        if row_idx >= self.cur_rows.len() {
+            return TreeSelectClickAction::Change(None);
+        }
+
+        // 行内水平命中：展开箭头区 / 复选框·标签区
+        let row = &self.cur_rows[row_idx];
+        let row_y = panel_y + Self::PAD + (row_idx as f32) * Self::ROW_H - scroll;
+        let indent_x = panel_x + Self::PAD + (row.depth as f32) * Self::INDENT;
+        let arrow_hit = row.has_children
+            && mx >= indent_x && mx <= indent_x + Self::ARROW_W
+            && my >= row_y && my <= row_y + Self::ROW_H;
+
+        if arrow_hit {
+            // 切换展开/收起
+            if self.expanded.contains(&row.value) {
+                self.expanded.remove(&row.value);
+            } else {
+                self.expanded.insert(row.value.clone());
+            }
+            self.rebuild_rows();
+            self.sync_visual();
+            self.is_expanded = true;
+            // 行数变化 → 面板高度变化，需以新 bounds 重注册 Overlay
+            return TreeSelectClickAction::Open(Some(self.create_overlay_entry(source_id)));
+        }
+
+        // 复选框 / 标签区 → 切换勾选（叶子单切、父节点整子树全切/全不切）
+        let leaves = self.descendant_leaves(&row.value);
+        let all_checked = !leaves.is_empty()
+            && leaves.iter().all(|v| self.checked.contains(v));
+        if all_checked {
+            for v in &leaves {
+                self.checked.remove(v);
+            }
+        } else {
+            for v in &leaves {
+                self.checked.insert(v.clone());
+            }
+        }
+        self.rebuild_rows();
+        self.sync_visual();
+        TreeSelectClickAction::Change(Some(self.value_csv()))
+    }
+
+    /// 处理鼠标移动（`mx/my` 为屏幕坐标），返回 (触发框状态变化, 面板重绘需求)
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) -> (bool, bool) {
+        let screen_y = self.y - self.scroll_offset;
+        let was_hovered = self.is_hovered;
+        self.is_hovered = mx >= self.x && mx <= self.x + self.width
+            && my >= screen_y && my <= screen_y + self.height;
+
+        let mut panel_changed = false;
+        if self.is_expanded {
+            let old_hover = match self.visual.lock() {
+                Ok(g) => g.hover,
+                Err(_) => None,
+            };
+            let mut new_hover: Option<usize> = None;
+            let panel_x = self.x;
+            let panel_y = screen_y + self.height + Self::GAP;
+            let panel_w = self.panel_w();
+            let panel_h = self.panel_h();
+            let scroll = self.panel_scroll;
+            if mx >= panel_x && mx <= panel_x + panel_w
+                && my >= panel_y && my <= panel_y + panel_h {
+                let row_f = ((my - panel_y - Self::PAD + scroll) / Self::ROW_H).floor();
+                if row_f >= 0.0 {
+                    let r = row_f as usize;
+                    if r < self.cur_rows.len() {
+                        new_hover = Some(r);
+                    }
+                }
+            }
+            if new_hover != old_hover {
+                if let Ok(mut vis) = self.visual.lock() {
+                    vis.hover = new_hover;
+                }
+                panel_changed = true;
+            }
+        }
+        (was_hovered != self.is_hovered, panel_changed)
+    }
+
+    /// 清除悬停态（鼠标移出组件区域时由 registry / ScrollView 调用）
+    pub fn clear_hover(&mut self) -> bool {
+        let mut changed = false;
+        if self.is_hovered {
+            self.is_hovered = false;
+            changed = true;
+        }
+        if let Ok(mut vis) = self.visual.lock() {
+            if vis.hover.is_some() {
+                vis.hover = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 收起面板（外部点击/滚动时由 registry / ScrollView 调用），不派发事件
+    pub fn close_expanded(&mut self) {
+        if self.is_expanded {
+            self.is_expanded = false;
+        }
+    }
+
+    /// 创建面板 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id。
+    /// bounds 覆盖触发框与面板；勾选变化不改 bounds（仅重绘），展开/收起行数变化时以新 bounds 重注册。
+    pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
+        let screen_y = self.y - self.scroll_offset;
+        let panel_x = self.x;
+        let panel_y = screen_y + self.height + Self::GAP;
+        let panel_w = self.panel_w();
+        let panel_h = self.panel_h();
+
+        // bounds 覆盖触发框与面板，保证两者区域内的点击都由 Overlay 接管
+        let bounds = (panel_x, screen_y, panel_w.max(self.width), self.height + Self::GAP + panel_h);
+
+        // 渲染所需状态：行数据/悬停通过共享视觉态动态读取（勾选变化无需重注册）；
+        // 滚动偏移经共享原子每帧读取（滚动无需重注册，仅需 overlay-dirty 重绘）
+        let visual = Arc::clone(&self.visual);
+        let scroll_shared = Arc::clone(&self.panel_scroll_shared);
+
+        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
+            Box::new(move |render: &mut dyn Render| {
+                let vis = match visual.lock() {
+                    Ok(g) => g.clone(),
+                    Err(_) => TreeSelectVisual::default(),
+                };
+                // 每帧从共享原子读取滚动偏移（存储值=偏移×100），夹到 [0, 完整行区高-可视行区高]
+                let content_h = (vis.rows.len() as f32) * Self::ROW_H;
+                let view_h = (panel_h - Self::PAD * 2.0).max(0.0);
+                let scroll_max = (content_h - view_h).max(0.0);
+                let scroll = (scroll_shared.load(Ordering::Relaxed) as f32 / 100.0).clamp(0.0, scroll_max);
+                TreeSelect::render_panel(render, panel_x, panel_y, panel_w, panel_h, scroll, &vis);
+            });
+
+        let (sx, sw, sh) = (self.x, self.width, self.height);
+        let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
+            Box::new(move |mx: f32, my: f32| -> bool {
+                let in_trigger = mx >= sx && mx <= sx + sw && my >= screen_y && my <= screen_y + sh;
+                let in_panel = mx >= panel_x && mx <= panel_x + panel_w
+                    && my >= panel_y && my <= panel_y + panel_h;
+                in_trigger || in_panel
+            });
+
+        OverlayEntry { source_id, render_fn, click_fn, bounds }
+    }
+
+    /// 渲染可勾选树面板（Overlay 层，坐标为屏幕坐标）
+    /// `panel_h` 为钳制后的可视高度；`scroll` 为当前内部滚动偏移（行区随其上移）
+    fn render_panel(
+        render: &mut dyn Render,
+        panel_x: f32,
+        panel_y: f32,
+        panel_w: f32,
+        panel_h: f32,
+        scroll: f32,
+        vis: &TreeSelectVisual,
+    ) {
+        let theme = crate::theme::get_theme();
+
+        // 面板背景 + 边框
+        let panel_rect = Rectangle::new_with_radius(
+            panel_x as i32, panel_y as i32, panel_w as i32, panel_h as i32,
+            Radius::new_with_same(Unit::Px(6)),
+        );
+        render.draw_shape(Shape::Rectangle(ShapeAttr(panel_rect,
+            DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)))
+                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.border_color))))));
+
+        let font = Font::new(theme.font_family.clone(), 12.0);
+        let hover_bg = Color::rgb(245, 246, 248);
+        let check_color = Color::rgb(22, 119, 255);
+        let box_border = Color::rgb(180, 182, 188);
+        let text_color = theme.on_surface_color;
+
+        // 行内容可视窗口（面板背景内部去掉上下内边距）：裁剪绘制，行随 scroll 上移，
+        // 超出窗口部分不绘制 → 配合滚动条与滚轮实现内部纵向滚动
+        let view_y = panel_y + Self::PAD;
+        let view_h = (panel_h - Self::PAD * 2.0).max(0.0);
+        render.push_clip(panel_x as i32, view_y as i32, panel_w as u32, view_h as u32);
+
+        for (idx, row) in vis.rows.iter().enumerate() {
+            let row_y = panel_y + Self::PAD + (idx as f32) * Self::ROW_H - scroll;
+            // 跳过完全不在可视窗口内的行（上下各留一行余量，减少无谓绘制）
+            if row_y + Self::ROW_H < view_y || row_y > view_y + view_h {
+                continue;
+            }
+
+            // 悬停行高亮
+            if vis.hover == Some(idx) {
+                let bg = Rectangle::new_with_radius(
+                    (panel_x + 4.0) as i32, row_y as i32,
+                    (panel_w - 8.0) as i32, Self::ROW_H as i32,
+                    Radius::new_with_same(Unit::Px(4)),
+                );
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bg,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(hover_bg))))));
+            }
+
+            let indent_x = panel_x + Self::PAD + (row.depth as f32) * Self::INDENT;
+
+            // 展开箭头（仅含子节点的行绘制）
+            let mut content_x = indent_x;
+            if row.has_children {
+                let arrow_txt = if row.expanded { "▾" } else { "▸" };
+                let arrow = Text::new(
+                    indent_x as i32,
+                    (row_y + (Self::ROW_H - 12.0) / 2.0) as i32,
+                    arrow_txt.to_string(),
+                ).with_font(font.clone());
+                render.draw_shape(Shape::Text(ShapeAttr(arrow,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 120)))))));
+            }
+            // 无条件预留箭头列宽：叶子虽无箭头也占位，否则叶子复选框会与父复选框同列对齐、
+            // 逐层缩进被「吞掉」（因 INDENT == ARROW_W，深度偏移恰被抵消）
+            content_x += Self::ARROW_W;
+
+            // 复选框（方框 + 勾选/半选标记）
+            let box_size = 14.0;
+            let box_x = content_x;
+            let box_y = row_y + (Self::ROW_H - box_size) / 2.0;
+            let box_rect = Rectangle::new_with_radius(
+                box_x as i32, box_y as i32, box_size as i32, box_size as i32,
+                Radius::new_with_same(Unit::Px(3)),
+            );
+            if row.checked || row.indeterminate {
+                render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(check_color))))));
+                // 标记（对号 / 半选横线）：按字形实测宽度在 14×14 方框内水平+垂直居中，
+                // 避免固定左上偏移导致（尤其窄横线）视觉偏左偏上
+                let mark = if row.checked { "✓" } else { "–" };
+                let mw = render.get_text_width(mark, 12.0);
+                let mk_x = box_x + (box_size - mw) / 2.0;
+                let mk_y = box_y + (box_size - 12.0) / 2.0;
+                let mk = Text::new(
+                    mk_x.max(box_x) as i32,
+                    mk_y as i32,
+                    mark.to_string(),
+                ).with_font(font.clone());
+                render.draw_shape(Shape::Text(ShapeAttr(mk,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255)))))));
+            } else {
+                render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect,
+                    DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(box_border))))));
+            }
+
+            // 标签文本（超宽截断省略号）
+            let label_x = box_x + Self::CHECK_W;
+            let reserve = label_x - panel_x;
+            let mut text = row.label.clone();
+            let max_w = panel_w - reserve - 12.0;
+            if max_w > 10.0 && render.get_text_width(&text, 12.0) > max_w {
+                while text.chars().count() > 1 && render.get_text_width(&format!("{}…", text), 12.0) > max_w {
+                    text.pop();
+                }
+                text.push('…');
+            }
+            let tshape = Text::new(
+                label_x as i32,
+                (row_y + (Self::ROW_H - 12.0) / 2.0) as i32,
+                text,
+            ).with_font(font.clone());
+            render.draw_shape(Shape::Text(ShapeAttr(tshape,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+        }
+        render.pop_clip();
+
+        // 滚动条：仅当内容超过可视高度时绘制（提示可滚动，与 Select/List 浅色滚动条一致）
+        let content_h = (vis.rows.len() as f32) * Self::ROW_H;
+        if content_h > view_h && view_h > 0.0 {
+            let scroll_max = content_h - view_h;
+            let sb_w = 6.0;
+            let sb_x = panel_x + panel_w - sb_w - 3.0;
+            let thumb_h = (view_h * (view_h / content_h)).max(16.0);
+            let thumb_y = view_y + (scroll / scroll_max) * (view_h - thumb_h);
+            let thumb = Rectangle::new_with_radius(
+                sb_x as i32, thumb_y as i32, sb_w as i32, thumb_h as i32,
+                Radius::new_with_same(Unit::Px(3)),
+            );
+            render.draw_shape(Shape::Rectangle(ShapeAttr(thumb,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color))))));
+        }
+    }
+}
+
+impl Clickable for TreeSelect {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+impl Widget for TreeSelect {
+    fn render(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+
+        // 触发框（可勾选树面板由 Overlay 层绘制，保证悬浮于兄弟节点之上）
+        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+        let border_color = if self.is_expanded {
+            theme.input_border_focused
+        } else if self.is_hovered {
+            theme.input_border_hover
+        } else {
+            theme.input_border_normal
+        };
+
+        let rect = Rectangle::new_with_radius(
+            self.x as i32, self.y as i32, self.width as i32, self.height as i32,
+            Radius::new_with_same(Unit::Px(radius as i32)),
+        );
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_bg_normal)))
+                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_color))))));
+
+        // 显示文本（已选摘要 / 占位符）
+        let display = self.display_text();
+        let (text, text_color) = if display.is_empty() {
+            (self.placeholder.clone(), Color::rgb(150, 150, 150))
+        } else {
+            (display, theme.on_surface_color)
+        };
+        let font = Font::new(theme.font_family.clone(), 12.0);
+        let max_w = self.width - 32.0;
+        let mut text = text;
+        if max_w > 10.0 && render.get_text_width(&text, 12.0) > max_w {
+            while text.chars().count() > 1 && render.get_text_width(&format!("{}…", text), 12.0) > max_w {
+                text.pop();
+            }
+            text.push('…');
+        }
+        let tshape = Text::new(
+            (self.x + 10.0) as i32,
+            (self.y + (self.height - 12.0) / 2.0) as i32,
+            text,
+        ).with_font(font.clone());
+        render.draw_shape(Shape::Text(ShapeAttr(tshape,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+
+        // 右侧下拉箭头
+        let arrow = Text::new(
+            (self.x + self.width - 20.0) as i32,
+            (self.y + (self.height - 12.0) / 2.0) as i32,
+            "⌄".to_string(),
+        ).with_font(font);
+        render.draw_shape(Shape::Text(ShapeAttr(arrow,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150)))))));
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
+    fn set_size(&mut self, width: f32, height: f32) { self.width = width; self.height = height; }
+    fn get_position(&self) -> (f32, f32) { (self.x, self.y) }
+    fn get_size(&self) -> (f32, f32) { (self.width, self.height) }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        Some(self)
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // value 需按选中集合解析、且与数据到达顺序相关（可能挂起），手动处理
+        if attr_name == "value" {
+            if self.nodes.is_empty() {
+                // 数据绑定尚未到达：挂起，set_nodes 后应用
+                self.pending_value = Some(value.to_string());
+            } else {
+                self.set_value_csv(value);
+            }
+            return;
+        }
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}

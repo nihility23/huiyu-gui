@@ -871,7 +871,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "Tab" | "Tooltip" |
+            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
@@ -989,7 +989,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "Tooltip")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -1029,6 +1029,14 @@ impl ScrollView {
                 if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
                     if ca.is_expanded {
                         ca.close_expanded();
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
+                }
+                // 内部 TreeSelect：滚动时收起下拉树面板（Overlay 定锚屏幕坐标，不随内容滚动）
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_expanded {
+                        ts.close_expanded();
                         should_unregister = true;
                         visual_changed = true;
                     }
@@ -1889,6 +1897,39 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
+                // 内部 TreeSelect：点击输入框弹出/收起下拉树面板，面板 Overlay 冒泡给 registry 处理。
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    ts.scroll_offset = self.scroll_offset;
+                    let tid = self.template_id_of(&widget_ptr);
+                    let action = ts.handle_click(mx, adjusted_y, tid);
+                    let handled = !matches!(action, crate::component::widget::tree_select::TreeSelectClickAction::Ignored);
+                    match action {
+                        crate::component::widget::tree_select::TreeSelectClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(e));
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Close => {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Change(csv) => {
+                            // 勾选变化：冒泡 @change（值为选中叶子 value 以 "," 连接）
+                            if let Some(cv) = csv {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(cv),
+                                );
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Ignored => {}
+                    }
+                    if handled {
+                        return Some(String::new());
+                    }
+                }
                 // 内部 MenuBar：点击顶级菜单展开/收起下拉，下拉 Overlay 冒泡给 registry；
                 // 选中的子项通过其 @click handler 冒泡 Click 事件（以 MenuBar 组件 id 为源、
                 // value=handler 名，走事件 value 兜底分发）。
@@ -2113,6 +2154,13 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        // 移出 TreeSelect：清除输入框悬停态
+                        if ts.is_hovered && !ts.is_expanded {
+                            ts.is_hovered = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     } else if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
                         // 移出 ToolBar：清除按钮悬停态
                         if tool_bar.buttons.iter().any(|b| b.is_hovered) {
@@ -2227,6 +2275,14 @@ impl ScrollView {
                     // 内部 Cascader：输入框 hover（面板内交互经 Overlay 命中路径处理）
                     ca.scroll_offset = self.scroll_offset;
                     let (base_changed, _panel_changed) = ca.handle_mouse_move(mx, my);
+                    if base_changed {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    // 内部 TreeSelect：输入框 hover（面板内交互经 Overlay 命中路径处理）
+                    ts.scroll_offset = self.scroll_offset;
+                    let (base_changed, _panel_changed) = ts.handle_mouse_move(mx, my);
                     if base_changed {
                         changed = true;
                         self.mark_child_dirty(m);
@@ -3189,6 +3245,9 @@ impl ScrollView {
                 }
                 if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
                     if ca.is_hovered && !ca.is_expanded { ca.is_hovered = false; changed = true; }
+                }
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_hovered && !ts.is_expanded { ts.is_hovered = false; changed = true; }
                 }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_hovered { button.is_hovered = false; changed = true; }

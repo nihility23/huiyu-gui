@@ -170,6 +170,12 @@ pub struct Theme {
     pub radio_border_focused: Color,
     /// 单选框文字颜色
     pub radio_text_color: Color,
+
+    // ====== Dialog / Popup 浮层 ======
+    /// 对话框 / 弹出面板的默认背景色（未显式设置 background-color 时使用的「底色」）
+    pub dialog_bg_color: Color,
+    /// 模态遮罩（半透明蒙版）颜色
+    pub dialog_mask_color: Color,
 }
 
 /// 默认主题实现，使用深灰色主题作为默认值
@@ -255,6 +261,9 @@ pub fn light_theme() -> Theme {
         radio_border_normal: Color::rgb(200, 200, 200),
         radio_border_focused: Color::rgb(66, 133, 244),
         radio_text_color: Color::rgb(33, 33, 33),
+
+        dialog_bg_color: Color::rgb(245, 245, 245),
+        dialog_mask_color: Color::rgba(128, 128, 128, 80),
     }
 }
 
@@ -332,6 +341,9 @@ pub fn gray_theme() -> Theme {
         radio_border_normal: Color::rgb(162, 162, 172),
         radio_border_focused: Color::rgb(80, 130, 220),
         radio_text_color: Color::rgb(40, 40, 45),
+
+        dialog_bg_color: Color::rgb(220, 220, 225),
+        dialog_mask_color: Color::rgba(128, 128, 128, 80),
     }
 }
 
@@ -409,6 +421,9 @@ pub fn dark_gray_theme() -> Theme {
         radio_border_normal: Color::rgb(100, 100, 110),
         radio_border_focused: Color::rgb(64, 158, 255),
         radio_text_color: Color::rgb(220, 220, 220),
+
+        dialog_bg_color: Color::rgb(60, 60, 68),
+        dialog_mask_color: Color::rgba(128, 128, 128, 80),
     }
 }
 
@@ -550,6 +565,7 @@ pub fn theme_from_component(
         checkbox_bg_disabled, checkbox_border_disabled, checkbox_text_disabled,
         radio_selected_dot, radio_unselected_bg, radio_border_normal, radio_border_focused,
         radio_text_color,
+        dialog_bg_color, dialog_mask_color,
     );
 
     Some((name, theme, active))

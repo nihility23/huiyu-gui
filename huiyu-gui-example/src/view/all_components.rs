@@ -188,7 +188,7 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
 }
 
 /// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 38 页）
-const PAGES: [&str; 40] = [
+const PAGES: [&str; 41] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -229,6 +229,7 @@ const PAGES: [&str; 40] = [
     "ac/cascader",
     "ac/context_menu",
     "ac/keyboard",
+    "ac/tree_select",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -258,6 +259,10 @@ pub struct AllComponents {
     pub styled_data: Vec<AcStyledData>,
     /// Cascader 级联演示数据（children 递归）
     pub cascade_data: Vec<AcCascadeData>,
+    /// TreeSelect 下拉树演示数据（复用 AcTreeData 结构，children 递归）
+    pub dept_tree: Vec<AcTreeData>,
+    /// TreeSelect @change 状态回显（`{{tree_select_status}}` 绑定）
+    pub tree_select_status: String,
     /// Badge 徽标计数（`{{badge_count}}` 绑定）
     pub badge_count: String,
     /// 切到「画布」页后置位；片段重建、Canvas 就绪并完成绘制后复位
@@ -279,6 +284,10 @@ pub struct AllComponents {
     pub frame_count: u64,
     /// FileDialog 原生文件选择结果（`{{file_status}}` 绑定）
     pub file_status: String,
+    /// Dialog 自定义内容：姓名输入（`{{dlg_name}}` 双向绑定，演示对话框内表单输入）
+    pub dlg_name: String,
+    /// Dialog 自定义内容：是否启用（`{{dlg_enabled}}` 双向绑定，演示 CheckBox 状态回写）
+    pub dlg_enabled: bool,
     /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{menu_toolbar_status}}` 绑定）
     pub menu_toolbar_status: String,
     /// MenuBar 动态编辑演示计数（点「新建」次数）：作为代码注入子菜单项的编号
@@ -319,7 +328,7 @@ impl AllComponents {
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
 
-        // 分类项顺序 == PAGES 顺序（共 40 页）；每项带一枚图标（assets/image 下的图片），
+        // 分类项顺序 == PAGES 顺序（共 41 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
             ("assets/image/总览.png", "总览 Overview"),
@@ -362,6 +371,7 @@ impl AllComponents {
             ("assets/image/级联选择.png", "级联选择 Cascader"),
             ("assets/image/右键菜单.png", "右键菜单 ContextMenu"),
             ("assets/image/有线键盘.png", "键盘事件 Keyboard"),
+            ("assets/image/级联选择.png", "下拉树选择 TreeSelect"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -453,6 +463,26 @@ impl AllComponents {
                 ]),
         ];
 
+        // TreeSelect 演示数据：公司 → 部门 → 小组（可勾选树，勾选叶子即时生效；复用 AcTreeData 结构）
+        self.dept_tree = vec![
+            AcTreeData::new(1, "总公司")
+                .with_children(vec![
+                    AcTreeData::new(11, "技术部")
+                        .with_children(vec![
+                            AcTreeData::new(111, "前端组"),
+                            AcTreeData::new(112, "后端组"),
+                            AcTreeData::new(113, "测试组"),
+                        ]),
+                    AcTreeData::new(12, "市场部")
+                        .with_children(vec![
+                            AcTreeData::new(121, "华东区"),
+                            AcTreeData::new(122, "华南区"),
+                        ]),
+                    AcTreeData::new(13, "行政部"),
+                ]),
+        ];
+        self.tree_select_status = "（尚未选择）".to_string();
+
         // Table 演示数据
         self.table_data.push(AcTableData::new("张三", 28, "北京", "在职"));
         self.table_data.push(AcTableData::new("李四", 35, "北京", "在职"));
@@ -482,6 +512,8 @@ impl AllComponents {
         self.video_status = "尚未选择视频".to_string();
         self.frame_count = 0;
         self.file_status = "尚未选择文件".to_string();
+        self.dlg_name = String::new();
+        self.dlg_enabled = false;
         self.menu_toolbar_status = "未触发".to_string();
         self.menu_dyn_count = 0;
         self.ctx_dyn_count = 0;
@@ -759,6 +791,18 @@ impl AllComponents {
     #[callback]
     async fn on_select_change(&mut self, _event: &Event) { debug!("[AllComponents] Select changed"); }
 
+    /// TreeSelect 勾选变化 → `@change`（event.value=选中叶子 id 以逗号连接）：回显到状态标签。
+    #[callback]
+    async fn on_tree_select_change(&mut self, event: &Event) {
+        let v = event.value.as_ref().and_then(|x| x.as_str()).unwrap_or("").to_string();
+        debug!("[AllComponents] TreeSelect @change -> {:?}", v);
+        self.tree_select_status = if v.is_empty() {
+            "（尚未选择）".to_string()
+        } else {
+            format!("已选 id: {v}")
+        };
+    }
+
     /// Tab 卡片式标签页：点击 × 关闭（组件已内置删除该页）→ 携带 item_index=被删索引、item_data=原标题
     #[callback]
     async fn on_tab_close(&mut self, event: &Event) {
@@ -992,6 +1036,15 @@ impl AllComponents {
     async fn on_dialog_action(&mut self, event: &Event) {
         let r = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
         debug!("[AllComponents] Dialog @click -> result={}", r);
+    }
+    /// Dialog 自定义内容：内部 Button「内部提交」@click（经事件 value 冒泡命中本回调）。
+    /// 读取对话框内 `{{dlg_name}}` / `{{dlg_enabled}}` 双向绑定回写的模型值，演示内容子件交互。
+    #[callback]
+    async fn on_dlg_inner_submit(&mut self) {
+        debug!("[AllComponents] Dialog 内部提交 -> name={:?} enabled={}", self.dlg_name, self.dlg_enabled);
+        global_api::notification("Dialog 内部提交",
+            &format!("姓名: {}  启用: {}", if self.dlg_name.is_empty() { "(空)" } else { &self.dlg_name }, self.dlg_enabled),
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
@@ -1549,6 +1602,12 @@ pub struct AcKeyboard;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcKeyboard {}
 
+/// 片段：下拉树选择 TreeSelect
+#[view("ac/tree_select.ui")]
+pub struct AcTreeSelect;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcTreeSelect {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui::core::common::global_api;
@@ -1567,6 +1626,7 @@ mod tests {
             "ac/surface", "ac/mask", "ac/pagination", "ac/color_picker", "ac/cascader",
             "ac/context_menu",
             "ac/keyboard",
+            "ac/tree_select",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

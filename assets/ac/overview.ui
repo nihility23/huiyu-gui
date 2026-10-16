@@ -113,5 +113,6 @@ VLayout {
         width: match_parent height: wrap_content space: 10px
         Button { text: "上传 Upload" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
         Button { text: "键盘事件 Keyboard" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
+        Button { text: "下拉树选择 TreeSelect" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
     }
 }

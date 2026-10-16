@@ -441,9 +441,16 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         let (fx, fy) = match get_position_str(component) {
             Some(pos) => compute_floating_pos(&pos, fw, fh, context),
             None => {
-                let x = get_attr_as_float(component, "x", 0.0);
-                let y = get_attr_as_float(component, "y", 0.0);
-                (x, y)
+                // Dialog / Popup 未显式设 position 时默认居中弹出（除非显式给了 x/y 绝对坐标）；
+                // 其余浮层（如 ContextMenu 于光标处弹出）沿用 x/y 属性
+                let has_xy = component.attributes.contains_key("x") || component.attributes.contains_key("y");
+                if !has_xy && matches!(component.tag.as_str(), "Dialog" | "Popup") {
+                    compute_floating_pos("center", fw, fh, context)
+                } else {
+                    let x = get_attr_as_float(component, "x", 0.0);
+                    let y = get_attr_as_float(component, "y", 0.0);
+                    (x, y)
+                }
             }
         };
 
@@ -716,21 +723,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     for (i, child) in parent.children.iter().enumerate() {
         // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庡竷灞€鍋忕Щ
         if is_floating_component(&child.tag) {
-            let fx = get_attr_as_float(child, "x", 0.0);
-            let fy = get_attr_as_float(child, "y", 0.0);
-            let fw = get_attr_as_float(child, "width", 200.0);
-            let fh = get_attr_as_float(child, "height", 150.0);
-
-            let child_result = LayoutResult {
-                id: child.id,
-                name: child.tag.clone(),
-                x: fx,
-                y: fy,
-                width: fw,
-                height: fh,
-                children: Vec::new(),
-            };
-            results.push(child_result);
+            // 浮层子组件委托 locate_component：统一走 position 九宫格 + 百分比宽高逻辑，
+            // 否则在 VLayout/HLayout/Box 容器内会退化为 x/y=0（左上角）且忽略百分比尺寸
+            results.push(locate_component(child, context, i, depth));
             continue;
         }
         
@@ -1080,21 +1075,9 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     for (i, child) in parent.children.iter().enumerate() {
         // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍?
         if is_floating_component(&child.tag) {
-            let fx = get_attr_as_float(child, "x", 0.0);
-            let fy = get_attr_as_float(child, "y", 0.0);
-            let fw = get_attr_as_float(child, "width", 200.0);
-            let fh = get_attr_as_float(child, "height", 150.0);
-
-            let child_result = LayoutResult {
-                id: child.id,
-                name: child.tag.clone(),
-                x: fx,
-                y: fy,
-                width: fw,
-                height: fh,
-                children: Vec::new(),
-            };
-            results.push(child_result);
+            // 浮层子组件委托 locate_component：统一走 position 九宫格 + 百分比宽高逻辑，
+            // 否则在 VLayout/HLayout/Box 容器内会退化为 x/y=0（左上角）且忽略百分比尺寸
+            results.push(locate_component(child, context, i, depth));
             continue;
         }
 
@@ -1195,21 +1178,9 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     let mut grid_index = 0usize;
 
     for child in &parent.children {
-        // Floating component: use its own x/y as absolute coordinates.
+        // Floating component: delegate to locate_component (position + percent size).
         if is_floating_component(&child.tag) {
-            let fx = get_attr_as_float(child, "x", 0.0);
-            let fy = get_attr_as_float(child, "y", 0.0);
-            let fw = get_attr_as_float(child, "width", 200.0);
-            let fh = get_attr_as_float(child, "height", 150.0);
-            results.push(LayoutResult {
-                id: child.id,
-                name: child.tag.clone(),
-                x: fx,
-                y: fy,
-                width: fw,
-                height: fh,
-                children: Vec::new(),
-            });
+            results.push(locate_component(child, context, 0, depth));
             continue;
         }
 

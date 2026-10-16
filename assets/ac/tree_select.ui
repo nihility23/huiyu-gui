@@ -1,0 +1,26 @@
+// 下拉树选择器 TreeSelect 示例（数据绑定：children 属性递归级联，可勾选树）
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 16px
+    padding: 28px
+    Label { text: "TreeSelect 下拉树选择器" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "点击输入框弹出可勾选的树形面板：以缩进展示层级，父节点复选框整子树全选/全不选，点击箭头展开/折叠子节点，勾选叶子即时生效并派发 @change。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+
+    Label { text: "【数据绑定】data: {{dept_tree}} —— 结构体经 children 属性递归级联（与 Tree / Cascader 数据绑定同构：#[key] id + name + children）" font-size: 14px color: #909399 width: match_parent height: 26px }
+
+    Label { text: "【基础用法】点击输入框展开树面板，勾选任意叶子后输入框显示已选名称（顿号连接），每次勾选变化派发 @change（value=选中叶子 id 以逗号连接）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        space: 12px
+        TreeSelect { width: 300px height: 36px placeholder: "请选择部门" data: {{dept_tree}} @change: "on_tree_select_change" }
+        Label { text: "{{tree_select_status}}" font-size: 13px color: #909399 width: wrap_content height: 36px }
+    }
+
+    Label { text: "【整子树勾选】点击父节点复选框会全选/全不选其整棵子树的叶子；父节点复选框在部分后代选中时显示半选（横杠）态" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        space: 12px
+        TreeSelect { width: 300px height: 36px placeholder: "展开后勾选技术部试试" data: {{dept_tree}} }
+    }
+
+    Label { text: "交互：点输入框开合面板；面板中行悬停高亮、点箭头折叠/展开、点复选框或标签勾选；点面板外区域直接收起（不改变已选值）" font-size: 13px color: #909399 width: match_parent height: 26px }
+}

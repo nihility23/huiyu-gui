@@ -133,7 +133,8 @@ impl Popup {
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 60)))))));
             }
             let popup_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.surface_color));
+            // 默认底色取主题的浮层底色（灰），未显式设置 background-color 时生效
+            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.dialog_bg_color));
             render.draw_shape(Shape::Rectangle(ShapeAttr(popup_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
 
