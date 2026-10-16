@@ -28,12 +28,14 @@ pub use huiyu_gui_platform_web as platform_web;
 #[cfg(feature = "ios")]
 pub use huiyu_gui_platform_ios as platform_ios;
 // 入口伴生外部 crate 重导出（应用侧据此免直依，各自仅一个 feature 启用）：
-// - Web：`use huiyu_gui::wasm_bindgen::prelude::*;` 取正常命名空间；属性宏因路径解析
-//   限制需写全路径并显式传 crate 路径参数：
-//   `#[huiyu_gui::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = ::huiyu_gui::wasm_bindgen)]`
-//   （生成的码中 wasm_bindgen 路径可由该参数覆盖；js_sys/wasm_bindgen_futures 仅异步
-//   或 JsValue 签名函数才引用，普通 start 入口不生成）。
-// - Android：`use huiyu_gui::android_activity::AndroidApp;` 即可，no_mangle 导出无宏约束。
+// - Web：$crate 不能用作 #[...] 属性路径的起始段（E0433），app_main! 内部在
+//   __huiyu_web_entry 模块中先写 `use $crate::wasm_bindgen;`，属性宏再以裸名
+//   `#[wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]`
+//   展开；args 里的 wasm_bindgen = 参数控制生成码的 crate 运行时路径。
+//   手写入口若不用 app_main!，可写全路径：
+//   `#[huiyu_gui::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = ::huiyu_gui::wasm_bindgen)]`。
+// - Android：$crate 在类型路径合法，app_main! 内
+//   `pub fn android_main(app: $crate::android_activity::AndroidApp)` 直接展开即可。
 #[cfg(feature = "web")]
 pub use wasm_bindgen;
 #[cfg(feature = "android")]
@@ -74,12 +76,9 @@ pub use android_activity;
 ///   `platform_android::run(app)` 阻塞运行。
 ///
 /// 使用约束（Rust 机制硬性要求，无法由门面代受）：
-/// 1. 本宏体以 `::wasm_bindgen` / `::android_activity` crate 根全路径引用入口伴生 crate，
-///    该形式只能经 extern prelude 解析（重导出不进 crate 根），故 **使用本宏的应用仍需
-///    wasm32 目标直依 `wasm-bindgen`、android 目标直依 `android-activity`**。改用手写
-///    平台入口的应用可免直依：门面 web/android feature 已重导出两 crate，属性宏经显式
-///    crate 路径参数即可（见门面 lib.rs 顶部重导出注释；本宏如需同样免直依，可在宏体
-///    属性参数中透传应用侧路径，后续按需演进）；
+/// 1. 宏体已改用 `$crate::wasm_bindgen` / `$crate::android_activity` 经门面重导出，
+///    **应用侧无需直依 `wasm-bindgen` / `android-activity`**：只需 huiyu-gui 开对应
+///    feature（web/android），`app_main!` 展开即可直接运行；
 /// 2. 参数顺序固定，除 `start_view` 外均可省略；`configure`/`desktop_setup`
 ///    必须写 `crate::` 全路径（web/android 入口展开在嵌套 mod 内，裸名不可见）；
 /// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；
@@ -113,7 +112,10 @@ macro_rules! app_main {
         #[cfg(target_arch = "wasm32")]
         #[doc(hidden)]
         pub mod __huiyu_web_entry {
-            #[::wasm_bindgen::prelude::wasm_bindgen(start)]
+            // $crate 不能用于属性宏路径的 :: 段；将重导出引入模块作用域后以裸名引用即可。
+            #[allow(unused_imports)]
+            use $crate::wasm_bindgen;
+            #[wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]
             pub fn __huiyu_start() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有；否则桌面式回退不生效）。
                 #[cfg(hygui_embedded_assets)]
@@ -131,7 +133,7 @@ macro_rules! app_main {
         #[doc(hidden)]
         pub mod __huiyu_android_entry {
             #[unsafe(no_mangle)]
-            pub fn android_main(app: ::android_activity::AndroidApp) {
+            pub fn android_main(app: $crate::android_activity::AndroidApp) {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
                 #[cfg(hygui_embedded_assets)]
                 crate::__hygui_install_embedded_assets();

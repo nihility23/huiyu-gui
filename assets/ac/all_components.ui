@@ -120,10 +120,9 @@ VLayout {
 
     # ===== 浮层（Overlay 层渲染，供「弹窗与通知」页按钮触发）=====
     Popup {
-        x: 360
-        y: 200
-        width: 280
-        height: 160
+        position: center
+        width: 30%
+        height: 25%
         content: "这是一个 Popup 弹出面板，点击外部区域关闭。"
         shadow: true
         close-on-click-outside: true
@@ -158,10 +157,9 @@ VLayout {
         @select: "on_ctx_menu_select"
     }
     Dialog {
-        x: 360
-        y: 220
-        width: 380
-        height: 240
+        position: center
+        width: 40%
+        height: 35%
         title: "Dialog 对话框"
         content: "这是一个模态对话框示例。"
         modal: true

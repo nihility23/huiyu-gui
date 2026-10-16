@@ -17,6 +17,18 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
     }
 }
 
+/// 解析尺寸类 Number 值（width / height）为像素：
+/// - 单位为 `%`（如 `width: 30%`）→ 按父级可用空间 `available * value / 100` 换算（对齐 CSS 百分比语义，
+///   基准为父容器内容区，即已扣除 padding/border/margin 后的 available）；
+/// - 其它单位/无单位 → 走 [`convert_to_px`]（px/dp/pt/hx）。
+fn resolve_number_px(value: f32, unit: Option<&str>, available: f32) -> f32 {
+    if unit == Some("%") {
+        available * (value / 100.0)
+    } else {
+        convert_to_px(value, unit)
+    }
+}
+
 /// 鍒ゆ柇缁勪欢鏄惁涓烘诞鍔ㄧ粍浠讹紙涓嶅弬涓庡竷灞€璁＄畻锛屽彧鍦?Overlay 灞傚畾浣嶅睍绀猴級
 fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
@@ -421,10 +433,19 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
 fn locate_component(component: &Component, context: &LayoutContext, _index: usize, depth: usize) -> LayoutResult {
     // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
-        let fx = get_attr_as_float(component, "x", 0.0);
-        let fy = get_attr_as_float(component, "y", 0.0);
-        let fw = get_attr_as_float(component, "width", 200.0);
-        let fh = get_attr_as_float(component, "height", 150.0);
+        // 百分比宽度/高度支持：若单位是 %，按父容器（窗口）对应方向尺寸换算
+        let fw = get_floating_dimension(component, "width", 200.0, context.parent_width);
+        let fh = get_floating_dimension(component, "height", 150.0, context.parent_height);
+
+        // position 九宫格定位：设定则自动计算 x/y（覆盖显式 x/y）；未设定走原有 x/y 属性
+        let (fx, fy) = match get_position_str(component) {
+            Some(pos) => compute_floating_pos(&pos, fw, fh, context),
+            None => {
+                let x = get_attr_as_float(component, "x", 0.0);
+                let y = get_attr_as_float(component, "y", 0.0);
+                (x, y)
+            }
+        };
 
         return LayoutResult {
             id: component.id,
@@ -557,7 +578,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 total_weight_x += w;
             }
             Some(AttrValue::Number(v, unit)) => {
-                let px_value = convert_to_px(*v, unit.as_deref());
+                let px_value = resolve_number_px(*v, unit.as_deref(), available_width);
                 if px_value.abs() > 0.0001 {
                     fixed_width += px_value;
                 } else {
@@ -591,7 +612,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 debug!("DEBUG [{}] Child {}: height=Weight({}), added to total_weight_y", depth, child.tag, w);
             }
             Some(AttrValue::Number(v, unit)) => {
-                let px_value = convert_to_px(*v, unit.as_deref());
+                let px_value = resolve_number_px(*v, unit.as_deref(), available_height);
                 if px_value.abs() > 0.0001 {
                     fixed_height += px_value;
                     debug!("DEBUG [{}] Child {}: height=Number({}), added to fixed_height", depth, child.tag, v);
@@ -728,7 +749,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 }
             }
             Some(AttrValue::Number(v, unit)) => {
-                let px_value = convert_to_px(*v, unit.as_deref());
+                let px_value = resolve_number_px(*v, unit.as_deref(), available_width);
                 if px_value.abs() > 0.0001 {
                     px_value
                 } else if total_weight_x > 0 {
@@ -766,7 +787,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             Some(AttrValue::Number(v, unit)) => {
-                let px_value = convert_to_px(*v, unit.as_deref());
+                let px_value = resolve_number_px(*v, unit.as_deref(), available_height);
                 let h = if px_value.abs() > 0.0001 {
                     px_value
                 } else if total_weight_y > 0 {
@@ -1267,7 +1288,9 @@ fn calculate_position_and_size(component: &Component, context: &LayoutContext) -
 fn get_dimension(component: &Component, attr_name: &str, available_width: f32, available_height: f32) -> f32 {
     match component.attributes.get(attr_name) {
         Some(AttrValue::Number(value, unit)) => {
-            convert_to_px(*value, unit.as_deref())
+            // 支持百分比：width% 依父可用宽、height% 依父可用高换算（见 resolve_number_px）
+            let available = if attr_name == "width" { available_width } else { available_height };
+            resolve_number_px(*value, unit.as_deref(), available)
         }
         Some(AttrValue::Weight(_)) => {
             if attr_name == "width" {
@@ -1383,6 +1406,50 @@ fn get_attr_as_float(component: &Component, attr_name: &str, default: f32) -> f3
         }
         _ => default,
     }
+}
+
+/// 浮层组件尺寸解析：支持百分比（`width: 50%` → parent_size * 0.5）与普通像素值。
+fn get_floating_dimension(component: &Component, attr_name: &str, default: f32, parent_size: f32) -> f32 {
+    match component.attributes.get(attr_name) {
+        Some(AttrValue::Number(value, unit)) => {
+            resolve_number_px(*value, unit.as_deref(), parent_size)
+        }
+        _ => default,
+    }
+}
+
+/// 从浮层组件中提取 position 属性字符串（标识符在 parser 中被存为 AttrValue::String）。
+fn get_position_str(component: &Component) -> Option<String> {
+    match component.attributes.get("position") {
+        Some(AttrValue::String(s)) => Some(s.to_lowercase().replace('_', "-")),
+        _ => None,
+    }
+}
+
+/// 根据 position 九宫格关键词 + 组件尺寸 + 父（窗口）上下文，计算 x/y 坐标。
+/// 支持值：center / top-left / top-center / top-right / center-left / center-right
+///         / bottom-left / bottom-center / bottom-right
+/// 未识别值退化为 center。
+fn compute_floating_pos(pos: &str, w: f32, h: f32, ctx: &LayoutContext) -> (f32, f32) {
+    let pw = ctx.parent_width;
+    let ph = ctx.parent_height;
+
+    let (x_frac, y_frac) = match pos {
+        "center"        => (0.5, 0.5),
+        "top-left"      => (0.0, 0.0),
+        "top-center"    => (0.5, 0.0),
+        "top-right"     => (1.0, 0.0),
+        "center-left"   => (0.0, 0.5),
+        "center-right"  => (1.0, 0.5),
+        "bottom-left"   => (0.0, 1.0),
+        "bottom-center" => (0.5, 1.0),
+        "bottom-right"  => (1.0, 1.0),
+        _               => (0.5, 0.5), // 未识别默认居中
+    };
+
+    let x = x_frac * (pw - w);
+    let y = y_frac * (ph - h);
+    (x.max(0.0), y.max(0.0))
 }
 
 fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
@@ -1567,4 +1634,62 @@ fn count_tree_nodes(component: &Component) -> usize {
         count += 1 + count_tree_nodes(child);
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+
+    fn approx_eq(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    /// 普通组件：width/height 百分比应以父（窗口）内容区为基准换算为像素。
+    #[test]
+    fn percent_dimension_resolves_against_parent() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Box {
+        width: 50%
+        height: 25%
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        let layouts = locate(&tree);
+        let window = &layouts[0];
+        assert_eq!(window.name, "Window");
+        let box_layout = &window.children[0];
+        assert!(approx_eq(box_layout.width, 400.0), "expected 400 got {}", box_layout.width);
+        assert!(approx_eq(box_layout.height, 150.0), "expected 150 got {}", box_layout.height);
+    }
+
+    /// 浮层组件：百分比尺寸 + position 九宫格居中，坐标按 (父尺寸 - 子尺寸) / 2 计算。
+    #[test]
+    fn floating_percent_size_and_center_position() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Popup {
+        position: center
+        width: 50%
+        height: 30%
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        let layouts = locate(&tree);
+        let window = &layouts[0];
+        let popup = &window.children[0];
+        assert_eq!(popup.name, "Popup");
+        assert!(approx_eq(popup.width, 400.0), "expected 400 got {}", popup.width);
+        assert!(approx_eq(popup.height, 180.0), "expected 180 got {}", popup.height);
+        // center: x = (800-400)*0.5 = 200, y = (600-180)*0.5 = 210
+        assert!(approx_eq(popup.x, 200.0), "expected x 200 got {}", popup.x);
+        assert!(approx_eq(popup.y, 210.0), "expected y 210 got {}", popup.y);
+    }
 }

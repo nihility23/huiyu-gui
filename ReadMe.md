@@ -188,7 +188,7 @@ impl ZooModel {
 
 默认窗口呈现走 softbuffer（CPU 软 blit）。开启桌面专属的 `gpu` feature 后，呈现层替换为
 wgpu swapchain（光栅仍由 tiny-skia 在 CPU 完成，只换“最后一帧上屏”）；GPU 初始化失败
-自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响。
+自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响（各端呈现路径全览见 [§3.5](#35-分端渲染路径总览呈现层)）。
 
 ```powershell
 cargo run -p huiyu-gui-example --features gpu
@@ -205,6 +205,47 @@ gpu = ["huiyu-gui/gpu"]
 `present surface: WgpuSurface (feature gpu)` 即生效；上屏耗时从 ~100ms 降到 ~5ms（
 分段计时见 `[PERF-wgpu]` DEBUG 日志）。注意它**不加速 tiny-skia 光栅本身**，
 每帧大图重采样（摄像头/视频）导致的帧率瓶颈需另行优化。
+
+### 3.5 分端渲染路径总览（呈现层）
+
+所有平台的**光栅化完全相同**——tiny-skia 在 CPU 上把组件树画成一帧 `&[u32]` 像素；
+平台差异只在「**最后一帧怎么上屏**」。呈现层由 core 的 `PresentSurface` trait 抽象
+（`Window.surface: Box<dyn PresentSurface>`），除 iOS 由 platform-ios 直接注入
+`MetalSurface` 外，其余端经 `create_present_surface()` 工厂按 feature/目标择一实现：
+
+```mermaid
+flowchart TD
+    EVT["事件 / 动画 / 回调触发重绘"] --> RDW["render_dirty_window() 或 draw()<br/>脏区增量 或 全量整树重建"]
+    RDW --> TINY["tiny-skia CPU 光栅化<br/>（所有端一致，无 GPU 渲染管线）"]
+    TINY --> PIX["Window pixmap：一帧 &amp;[u32] 像素"]
+    PIX --> SEL{"呈现表面选择<br/>create_present_surface()<br/>（iOS 由 platform-ios 注入，不走工厂）"}
+    SEL -->|"桌面 win/mac/linux<br/>gpu feature 关（默认）"| SB1["SoftbufferSurface<br/>GDI / CoreGraphics / X11 CPU 拷贝<br/>present p50 ≈ 100ms"]
+    SEL -->|"桌面<br/>gpu feature 开"| WGPU["WgpuSurface<br/>wgpu swapchain 纹理拷贝提交 ≈ 5ms"]
+    WGPU -.->|"GPU 初始化失败<br/>运行时自动回退"| SB1
+    SEL -->|"Android"| SB2["SoftbufferSurface<br/>ANativeWindow 队列 buffer 提交"]
+    SEL -->|"Web wasm32"| SB3["SoftbufferSurface<br/>canvas 2D ImageData 提交<br/>浏览器合成器上屏"]
+    SEL -->|"iOS"| METAL["MetalSurface（platform-ios 实现）<br/>CAMetalLayer：memcpy 进 drawable 纹理后 present<br/>（softbuffer 0.4.8 无 iOS 后端）"]
+```
+
+| 端 | 呈现表面 | 上屏方式 | 备注 |
+|------|----------|----------|------|
+| 桌面（默认） | `SoftbufferSurface` | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
+| 桌面（`--features gpu`） | `WgpuSurface` | wgpu swapchain 纹理拷贝提交 | 仅换「上屏」一步；运行时失败回退 softbuffer |
+| Android | `SoftbufferSurface` | `ANativeWindow` 队列 buffer 提交 | 无 GPU 呈现路径 |
+| Web (wasm32) | `SoftbufferSurface` | canvas 2D `ImageData`，浏览器合成器负责合成 | 无 GPU 呈现路径 |
+| iOS | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 纹理 memcpy 后 present | softbuffer 无 iOS 后端，故自研实现 |
+
+> **为什么 `gpu` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），限制在
+> 本项目的接线范围：`WgpuSurface` 的 cfg 门控为
+> `all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux"))`
+> （`huiyu-gui-core/src/window/window.rs`），且该 feature 只解决桌面 softbuffer 的
+> GDI 整幅拷贝痛点。移动端/Web 各有独立呈现路径且无等价瓶颈，若要接入需分别处理
+> SurfaceTexture 生命周期 / CAMetalLayer / WebGPU canvas，属独立的移植任务。
+>
+> 源码锚点：`PresentSurface` / `SoftbufferSurface` / `create_present_surface` 见
+> `huiyu-gui-core/src/window/window.rs`；`WgpuSurface` 见
+> `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
+> `huiyu-gui-platform-ios/src/metal_surface.rs`。
 
 ---
 
@@ -230,16 +271,70 @@ Window {
 | 写法 | 含义 |
 |------|------|
 | `100px` / `100` | 固定像素（单位 `px` 可省略；`dp` / `pt` / `hx` 亦被解析换算） |
-| `match_parent` | 填满父容器对应方向 |
+| `50%` | **百分比**：按父容器对应方向「内容区」尺寸的 50% 换算为像素（详见下） |
+| `match_parent` | 填满父容器对应方向（等价于 `100%`） |
 | `wrap_content` | 按内容自适应（布局容器常用） |
 | `0` + `weight` | 配合 `weight` 在布局中按比例分配剩余空间 |
+
+#### 百分比尺寸 `width: 50%` / `height: 30%`
+
+`width` / `height` 支持百分比单位 `%`，**基准为父容器内容区**（已扣除父级 `padding` / `border` / 子件 `margin` 后的可用空间），语义对齐 CSS：
+
+```qml
+VLayout {
+    width: match_parent
+    height: match_parent          # 父容器铺满窗口
+    Box {
+        width: 60%                # 占父容器宽度的 60%
+        height: 25%               # 占父容器高度的 25%
+    }
+    Box {
+        width: 100%               # 等价于 match_parent
+        weight: 1                 # 剩余高度由 weight 分配
+    }
+}
+```
+
+**换算与边界规则**（实现见 `huiyu-gui-ui::tree::locate` 的 [`resolve_number_px`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/locate.rs)）：
+
+| 场景 | 行为 |
+|------|------|
+| 父容器尺寸**确定**（`px` / `match_parent` / 上层已解析出的百分比） | 子件 `50%` = 父内容区 × 0.5，逐层嵌套各自换算 |
+| 百分比与 `weight` **混用**（HLayout / VLayout） | 百分比子件按「确定尺寸」计入已用空间，`weight` 子件再分配剩余空间 |
+| `100%` | 等价 `match_parent`；`>100%` 不报错，按实际比例溢出父区 |
+| 父容器为 `wrap_content`（自身尺寸待定） | 退化按运行时可用空间估算，非精确；建议此方向改用固定值或 `weight` |
+
+> 词法器已把 `%` **原生识别为 `Unit` token**（`50%` → `AttrValue::Number(50.0, Some("%"))`），与 `px`/`dp` 等单位同路径进入解析，无需特殊语法。
+
+#### 浮层组件的百分比与 `position`
+
+`Popup` / `Dialog` / `MessageBox` / `ProgressDialog` / `FileDialog` / `AnimalDialog` / `ContextMenu` 等**浮层组件**不参与父容器排布，其 `width` / `height` 同样支持百分比（基准为**窗口**尺寸）。此外浮层专属支持 `position` 九宫格定位，自动计算居中/贴边坐标：
+
+```qml
+Dialog {
+    position: center          # 九宫格：使 x/y 自动按 (窗口 - 自身) 比例定位
+    width: 40%                # 窗口宽度的 40%
+    height: 35%               # 窗口高度的 35%
+    title: "提示"
+    modal: true
+}
+```
+
+| `position` 取值 | 说明 |
+|-----------------|------|
+| `center` | 水平垂直居中（默认，未识别值亦退化为居中） |
+| `top-left` / `top-center` / `top-right` | 顶部三档 |
+| `center-left` / `center-right` | 垂直居中、左右贴边 |
+| `bottom-left` / `bottom-center` / `bottom-right` | 底部三档 |
+
+> 未设置 `position` 时，浮层沿用显式 `x` / `y` 属性定位；设置 `position` 则覆盖 `x` / `y` 自动计算。坐标公式 `x = x_frac × (窗口宽 − 自身宽)`（见 [`compute_floating_pos`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/locate.rs)）。
 
 ### 4.2 通用属性（由 `Widget` trait 统一解析）
 
 | 属性 | 说明 |
 |------|------|
 | `x` / `y` | 绝对坐标（在 Box / 绝对布局中生效） |
-| `width` / `height` | 尺寸，支持 `px` / `match_parent` / `wrap_content` |
+| `width` / `height` | 尺寸，支持 `px` / `50%`（百分比）/ `match_parent` / `wrap_content`（详见 [§4.1](#41-尺寸与单位)） |
 | `margin` | 外边距（像素） |
 | `padding` | 内边距（像素，容器类生效） |
 | `space` | 布局容器内子组件间距（像素） |
