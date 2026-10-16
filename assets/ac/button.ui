@@ -19,7 +19,7 @@ VLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "圆角" width: 120px height: 40px border-width: 1 border-color: #409EFF border-radius: 20px background-color: #ffffff color: #409EFF :hover { background-color: #ecf5ff; } @click: "on_button_click" }
+        Button { text: "圆角" width: 120px height: 40px border-width: 1 border-color: #409EFF border-radius: 20px background-color: #ffffff color: #409EFF :hover { background-color: #ecf5ff } @click: "on_button_click" }
         Button { text: "朴素" width: 120px height: 40px border-width: 1 border-color: #dcdfe6 background-color: #ffffff color: #606266 @click: "on_button_click" }
     }
     Label { text: "仅图标 / 图标+文字：" font-size: 14px color: #909393 width: match_parent height: 26px }

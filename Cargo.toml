@@ -127,3 +127,6 @@ wgpu = "30"
 pollster = "0.4"
 # Web(wasm32) 入口所需：wasm-bindgen 提供 #[wasm_bindgen] JS 互操作与 start 导出。
 wasm-bindgen = "0.2"
+# Android native-activity 入口：与 winit 0.30.13 依赖的 android-activity 同主版本（0.6），
+# feature 合并后才能将 AndroidApp 直接传入 platfoerm-android::run。
+android-activity = { version = "0.6", features = ["native-activity"] }

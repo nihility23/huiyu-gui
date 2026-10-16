@@ -35,12 +35,12 @@ VLayout {
                     Label { text: "王" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                 }
             }
-            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_guide_home" }
-            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_appointment" }
-            Button { text: "人员" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_personnel" }
-            Button { text: "科室" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_department" }
-            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
-            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_guide_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_appointment" }
+            Button { text: "人员" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_personnel" }
+            Button { text: "科室" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_department" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_settings" }
         }
 
         # 右侧内容
@@ -156,7 +156,7 @@ VLayout {
                         }
                     }
                     BoxLayout { width: match_parent height: 44px h-align: end v-align: center
-                        Button { text: "确定" width: 90px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "confirm_dispatch" }
+                        Button { text: "确定" width: 90px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "confirm_dispatch" }
                     }
                 }
             }

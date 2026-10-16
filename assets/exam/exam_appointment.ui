@@ -35,11 +35,11 @@ VLayout {
                     Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                 }
             }
-            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_home" }
-            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_appointment" }
-            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
-            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
-            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_appointment" }
+            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_schedule" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_settings" }
         }
 
         # 右侧内容
@@ -51,12 +51,12 @@ VLayout {
 
                 # 视图切换标签 + 周翻页
                 HLayout { width: match_parent height: 44px space: 24px v-align: center
-                    Button { text: "天" width: 60px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "switch_day" }
-                    Button { text: "周" width: 60px height: 36px font-size: 14px font-weight: bold color: #409EFF background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "switch_week" }
-                    Button { text: "预约列表" width: 90px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF; } @click: "goto_exam_appointment_list" }
+                    Button { text: "天" width: 60px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF } @click: "switch_day" }
+                    Button { text: "周" width: 60px height: 36px font-size: 14px font-weight: bold color: #409EFF background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF } @click: "switch_week" }
+                    Button { text: "预约列表" width: 90px height: 36px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { color: #409EFF } @click: "goto_exam_appointment_list" }
                     BoxLayout { width: 0 height: match_parent weight: 1 h-align: end v-align: center
-                        Button { text: "上一周" width: 80px height: 34px font-size: 13px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF; border-color: #409EFF; } @click: "prev_week" }
-                        Button { text: "下一周" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "next_week" }
+                        Button { text: "上一周" width: 80px height: 34px font-size: 13px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF border-color: #409EFF } @click: "prev_week" }
+                        Button { text: "下一周" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "next_week" }
                     }
                 }
 

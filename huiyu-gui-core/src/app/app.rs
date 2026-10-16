@@ -116,6 +116,10 @@ pub struct Application {
     pub last_mouse_pos: Option<Pos>,
     /// 上次鼠标事件时间戳（毫秒），用于双击检测。供平台 backend 使用
     pub last_mouse_time: Option<u128>,
+    /// 上次左键按下位置（逻辑像素），用于双击检测的**距离门槛**：OS 语义下双击要求
+    /// 两次按下既在时间窗内、又落在同一小方块内，仅判时长会把 300ms 内两次不同位置的
+    /// 独立单击误判为双击。与 last_mouse_time 同步更新/失效。供平台 backend 使用
+    pub last_click_pos: Option<Pos>,
     /// 当前主手指的触点 id（多指时只跟踪首个按下未抬起的手指），无触摸时为 None。供平台 backend 使用
     pub touch_id: Option<u64>,
     /// 本次触摸起点（逻辑像素），用于抬起时判定轻点（tap）与拖动。供平台 backend 使用
@@ -169,6 +173,7 @@ impl Application {
             event_loop_proxy: None,
             last_mouse_pos: None,
             last_mouse_time: None,
+            last_click_pos: None,
             touch_id: None,
             touch_start: None,
             touch_prev: None,
@@ -1265,13 +1270,6 @@ impl Application {
                                 };
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
-                                {
-                                    use std::io::Write;
-                                    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
-                                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-                                        let _ = writeln!(f, "[DIAG click] window={window_id} pos=({},{}) events={}", pos.x, pos.y, widget_events.len());
-                                    }
-                                }
                             }
                         }
                         

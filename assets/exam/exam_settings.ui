@@ -35,11 +35,11 @@ VLayout {
                     Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                 }
             }
-            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_home" }
-            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_appointment" }
-            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
-            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_report" }
-            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_settings" }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_appointment" }
+            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_schedule" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_settings" }
         }
 
         # 右侧内容
@@ -53,15 +53,15 @@ VLayout {
                     BoxLayout { width: 24px height: 24px background-color: #409EFF border-radius: 6px h-align: center v-align: center
                         Label { text: "人" font-size: 13px color: #ffffff width: wrap_content height: wrap_content }
                     }
-                    Button { text: "个人信息" width: 90px height: 34px font-size: 14px font-weight: bold color: #409EFF background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; } @click: "goto_exam_settings" }
+                    Button { text: "个人信息" width: 90px height: 34px font-size: 14px font-weight: bold color: #409EFF background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff } @click: "goto_exam_settings" }
                     BoxLayout { width: 24px height: 24px background-color: #e6a23c border-radius: 6px h-align: center v-align: center
                         Label { text: "密" font-size: 13px color: #ffffff width: wrap_content height: wrap_content }
                     }
-                    Button { text: "修改密码" width: 90px height: 34px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #fdf6ec; color: #e6a23c; } @click: "goto_password" }
+                    Button { text: "修改密码" width: 90px height: 34px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #fdf6ec color: #e6a23c } @click: "goto_password" }
                     BoxLayout { width: 24px height: 24px background-color: #f56c6c border-radius: 6px h-align: center v-align: center
                         Label { text: "退" font-size: 13px color: #ffffff width: wrap_content height: wrap_content }
                     }
-                    Button { text: "退出登陆" width: 90px height: 34px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #fef0f0; color: #f56c6c; } @click: "goto_logout" }
+                    Button { text: "退出登陆" width: 90px height: 34px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #fef0f0 color: #f56c6c } @click: "goto_logout" }
                 }
 
                 # 个人信息卡片
@@ -108,7 +108,7 @@ VLayout {
                     }
 
                     BoxLayout { width: match_parent height: 60px h-align: end v-align: center padding-right: 40px
-                        Button { text: "保存" width: 100px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "save_profile" }
+                        Button { text: "保存" width: 100px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "save_profile" }
                     }
                 }
             }

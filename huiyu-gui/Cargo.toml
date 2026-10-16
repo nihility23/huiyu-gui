@@ -33,6 +33,12 @@ huiyu-gui-platform-android = { workspace = true, optional = true }
 huiyu-gui-platform-web = { workspace = true, optional = true }
 huiyu-gui-platform-ios = { workspace = true, optional = true }
 
+# 入口伴生外部 crate（应用侧不再直依，由下方平台 feature 择一开启并经门面重导出）：
+# wasm-bindgen 的 #[wasm_bindgen] 属性宏可经显式路径参数（wasm_bindgen = 路径）在重导出
+# 下正常展开；android-activity 仅需类型 AndroidApp 可达。非匹配目标下 optional 不启用，零开销。
+wasm-bindgen = { workspace = true, optional = true }
+android-activity = { workspace = true, optional = true }
+
 [features]
 # 对外仅暴露六个平台开关（不再透出 sys-* 细粒度能力 feature）。
 # 桌面三平台映射同一组系统能力（文件对话框/剪贴板/音频/热重载），在任一
@@ -62,8 +68,8 @@ mac = [
     "dep:huiyu-gui-platform-desktop",
 ]
 # 受限平台：无系统对话框/剪贴板/音频后端与文件监听，仅保留软渲底座 + 对应 backend 成员。
-web = ["dep:huiyu-gui-platform-web"]
-android = ["dep:huiyu-gui-platform-android"]
+web = ["dep:huiyu-gui-platform-web", "dep:wasm-bindgen"]
+android = ["dep:huiyu-gui-platform-android", "dep:android-activity"]
 ios = ["dep:huiyu-gui-platform-ios"]
 # 受限平台按需能力透传（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
 # audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。

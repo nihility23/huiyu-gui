@@ -26,7 +26,7 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "back_to_launcher" }
+            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
             Label { text: "Camera · 摄像头实时预览（Camera 采集 + Surface 上屏）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -45,9 +45,9 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "打开摄像头" width: 116px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "open_camera" }
-            Button { text: "抓取一帧" width: 106px height: 38px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "capture_frame" }
-            Button { text: "关闭摄像头" width: 116px height: 38px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989; } @click: "close_camera" }
+            Button { text: "打开摄像头" width: 116px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "open_camera" }
+            Button { text: "抓取一帧" width: 106px height: 38px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "capture_frame" }
+            Button { text: "关闭摄像头" width: 116px height: 38px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "close_camera" }
             Label { text: {{status_label}} font-size: 14px color: #606266 width: wrap_content height: wrap_content }
         }
     }

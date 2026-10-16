@@ -25,7 +25,7 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "back_to_launcher" }
+            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
             Label { text: "RichEditor · 富文本编辑器" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }

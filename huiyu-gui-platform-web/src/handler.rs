@@ -48,6 +48,10 @@ thread_local! {
 /// 防重入：`resumed` 在 wasm 上可能被多次触发，仅首次启动异步注册。
 static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
 
+/// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
+/// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
+const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
+
 /// Web ApplicationHandler 壳：仅持有非阻塞执行器；应用状态全在 core 单例。
 pub(crate) struct WebApp {
     pub(crate) executor: Executor,
@@ -403,13 +407,26 @@ impl ApplicationHandler<UserEvent> for WebApp {
                         ElementState::Pressed => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
-                            let now = time_util::get_current_time_millis();
-                            if let Some(last) = app.last_mouse_time {
-                                if now - last < 300 {
-                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
+                            // 双击判定（对齐 OS 语义）：仅【左键】、两次按下间隔 <300ms、且两次按下
+                            // 位置落在 DOUBLE_CLICK_MAX_DIST 小方块内才合成 MouseDbClickEvent。
+                            // 旧实现只判时长、不判键位与距离，300ms 内两次不同位置的独立单击
+                            // （甚至右键+左键）会把第二次误判为双击。非左键按下打断双击链。
+                            if matches!(mouse, Mouse::Left) {
+                                let now = time_util::get_current_time_millis();
+                                let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                    && app.last_click_pos.as_ref().is_some_and(|p| {
+                                        (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                            && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                    });
+                                if dbl {
+                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos.clone())));
                                 }
+                                app.last_mouse_time = Some(now);
+                                app.last_click_pos = Some(pos);
+                            } else {
+                                app.last_mouse_time = None;
+                                app.last_click_pos = None;
                             }
-                            app.last_mouse_time = Some(now);
                         }
                         ElementState::Released => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
@@ -437,13 +454,18 @@ impl ApplicationHandler<UserEvent> for WebApp {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
+                            // 双击判定同桌面侧：时间窗 + 距离窗缺一不可，两次不同位置的独立轻点不误判。
                             let now = time_util::get_current_time_millis();
-                            if let Some(last) = app.last_mouse_time {
-                                if now - last < 300 {
-                                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos)));
-                                }
+                            let dbl = app.last_mouse_time.is_some_and(|last| now - last < 300)
+                                && app.last_click_pos.as_ref().is_some_and(|p| {
+                                    (pos.x - p.x).abs() < DOUBLE_CLICK_MAX_DIST
+                                        && (pos.y - p.y).abs() < DOUBLE_CLICK_MAX_DIST
+                                });
+                            if dbl {
+                                let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseDbClickEvent(wid, mouse, pos.clone())));
                             }
                             app.last_mouse_time = Some(now);
+                            app.last_click_pos = Some(pos);
                         }
                         TouchPhase::Moved => {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));

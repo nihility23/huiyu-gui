@@ -35,11 +35,11 @@ VLayout {
                     Label { text: "张" font-size: 22px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
                 }
             }
-            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_home" }
-            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_appointment" }
-            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_schedule" }
-            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0; } @click: "goto_exam_report" }
-            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff; color: #409EFF; } @click: "goto_exam_settings" }
+            Button { text: "首页" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_home" }
+            Button { text: "预约" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_appointment" }
+            Button { text: "排班" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_schedule" }
+            Button { text: "报告" width: 76px height: 40px font-size: 14px color: #ffffff background-color: #5a5a9e border-width: 0 border-radius: 6px :hover { background-color: #6b6bb0 } @click: "goto_exam_report" }
+            Button { text: "设置" width: 76px height: 40px font-size: 14px color: #606266 background-color: #ffffff border-width: 0 border-radius: 6px :hover { background-color: #ecf5ff color: #409EFF } @click: "goto_exam_settings" }
         }
 
         # 右侧内容
@@ -50,9 +50,9 @@ VLayout {
 
                 # 过滤标签
                 HLayout { width: match_parent height: 40px space: 16px v-align: center
-                    Button { text: "全部" width: 70px height: 34px font-size: 14px font-weight: bold color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "filter_all" }
-                    Button { text: "已完成" width: 80px height: 34px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF; border-color: #409EFF; } @click: "filter_done" }
-                    Button { text: "未完成" width: 80px height: 34px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF; border-color: #409EFF; } @click: "filter_undone" }
+                    Button { text: "全部" width: 70px height: 34px font-size: 14px font-weight: bold color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "filter_all" }
+                    Button { text: "已完成" width: 80px height: 34px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF border-color: #409EFF } @click: "filter_done" }
+                    Button { text: "未完成" width: 80px height: 34px font-size: 14px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF border-color: #409EFF } @click: "filter_undone" }
                 }
 
                 # 报告卡片列表
@@ -68,28 +68,28 @@ VLayout {
                         Label { text: "李雷 · 深度体检套餐" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
                         Label { text: "体检日期：2019-11-12" font-size: 12px color: #909399 width: match_parent height: 18px }
                     }
-                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "view_report" }
+                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "view_report" }
                 }
                 HLayout { width: match_parent height: 68px space: 16px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding-left: 20px padding-right: 20px v-align: center
                     VLayout { width: 0 height: match_parent weight: 1 space: 4px v-align: center
                         Label { text: "韩梅梅 · 基础套餐" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
                         Label { text: "体检日期：2019-11-13" font-size: 12px color: #909399 width: match_parent height: 18px }
                     }
-                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "view_report" }
+                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "view_report" }
                 }
                 HLayout { width: match_parent height: 68px space: 16px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding-left: 20px padding-right: 20px v-align: center
                     VLayout { width: 0 height: match_parent weight: 1 space: 4px v-align: center
                         Label { text: "张伟 · 入职体检套餐" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
                         Label { text: "体检日期：2019-11-14" font-size: 12px color: #909399 width: match_parent height: 18px }
                     }
-                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "view_report" }
+                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "view_report" }
                 }
                 HLayout { width: match_parent height: 68px space: 16px background-color: #ffffff border: 1px solid #e4e7ed border-radius: 10px padding-left: 20px padding-right: 20px v-align: center
                     VLayout { width: 0 height: match_parent weight: 1 space: 4px v-align: center
                         Label { text: "刘芳 · 标准综合检查套餐" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
                         Label { text: "体检日期：2019-11-15" font-size: 12px color: #909399 width: match_parent height: 18px }
                     }
-                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "view_report" }
+                    Button { text: "查看" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "view_report" }
                 }
             }
         }

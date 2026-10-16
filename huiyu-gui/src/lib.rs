@@ -27,6 +27,17 @@ pub use huiyu_gui_platform_android as platform_android;
 pub use huiyu_gui_platform_web as platform_web;
 #[cfg(feature = "ios")]
 pub use huiyu_gui_platform_ios as platform_ios;
+// 入口伴生外部 crate 重导出（应用侧据此免直依，各自仅一个 feature 启用）：
+// - Web：`use huiyu_gui::wasm_bindgen::prelude::*;` 取正常命名空间；属性宏因路径解析
+//   限制需写全路径并显式传 crate 路径参数：
+//   `#[huiyu_gui::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = ::huiyu_gui::wasm_bindgen)]`
+//   （生成的码中 wasm_bindgen 路径可由该参数覆盖；js_sys/wasm_bindgen_futures 仅异步
+//   或 JsValue 签名函数才引用，普通 start 入口不生成）。
+// - Android：`use huiyu_gui::android_activity::AndroidApp;` 即可，no_mangle 导出无宏约束。
+#[cfg(feature = "web")]
+pub use wasm_bindgen;
+#[cfg(feature = "android")]
+pub use android_activity;
 
 /// 三端统一入口宏：一次调用生成桌面 / Web(WASM) / Android 全部启动接线。
 ///
@@ -63,8 +74,12 @@ pub use huiyu_gui_platform_ios as platform_ios;
 ///   `platform_android::run(app)` 阻塞运行。
 ///
 /// 使用约束（Rust 机制硬性要求，无法由门面代受）：
-/// 1. 属性宏/导出符号引用 extern crate 名，故 **wasm32 目标需直接依赖 `wasm-bindgen`、
-///    android 目标需直接依赖 `android-activity`**（与各自 cdylib 入口天然伴生，非新增负担）；
+/// 1. 本宏体以 `::wasm_bindgen` / `::android_activity` crate 根全路径引用入口伴生 crate，
+///    该形式只能经 extern prelude 解析（重导出不进 crate 根），故 **使用本宏的应用仍需
+///    wasm32 目标直依 `wasm-bindgen`、android 目标直依 `android-activity`**。改用手写
+///    平台入口的应用可免直依：门面 web/android feature 已重导出两 crate，属性宏经显式
+///    crate 路径参数即可（见门面 lib.rs 顶部重导出注释；本宏如需同样免直依，可在宏体
+///    属性参数中透传应用侧路径，后续按需演进）；
 /// 2. 参数顺序固定，除 `start_view` 外均可省略；`configure`/`desktop_setup`
 ///    必须写 `crate::` 全路径（web/android 入口展开在嵌套 mod 内，裸名不可见）；
 /// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；

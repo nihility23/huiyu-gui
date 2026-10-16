@@ -7,6 +7,7 @@ pub mod button;
 pub mod link;
 pub mod form;
 pub mod canvas;
+pub mod mouse_area;
 pub mod surface;
 pub mod mask;
 pub mod chart;

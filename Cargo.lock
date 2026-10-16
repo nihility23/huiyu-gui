@@ -1658,6 +1658,7 @@ dependencies = [
 name = "huiyu-gui"
 version = "0.1.0"
 dependencies = [
+ "android-activity",
  "huiyu-gui-common",
  "huiyu-gui-core",
  "huiyu-gui-graphics",
@@ -1668,6 +1669,7 @@ dependencies = [
  "huiyu-gui-platform-web",
  "huiyu-gui-render-tiny-skia",
  "huiyu-gui-ui",
+ "wasm-bindgen",
 ]
 
 [[package]]

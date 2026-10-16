@@ -35,6 +35,17 @@
 
 ---
 
+## M6 · 平台与渲染扩展（P2）
+
+> 触发来源：用户诉求（2026-10）
+
+- [ ] iOS 适配（重新纳入待办）：`huiyu-gui-platform-ios` 后端在既有两段式打包（Windows 编译 staticlib + Mac XcodeGen 组装）基础上补齐真机运行与交互事件接通，达可交付验收
+- [ ] 通过 wgpu 支持 3D 渲染：在 `gpu` feature 下引入 wgpu 后端承载 3D 图元/场景；**3D 能力为 `gpu` feature 门控的硬前提**——未开启 `feature/gpu` 时 3D 组件不可用（编译期剔除、运行期拒绝），2D 仍走既有 tiny-skia 软渲通路
+
+**验收**：iOS 项以真机安装运行 + 鼠标/触摸联动为准；3D 项以 `cargo run --features gpu` 渲染 3D 示例通过为准，且关闭 `gpu` 时示例明确失败提示需开启该 feature。
+
+---
+
 ## 维护规则
 
 1. 完成项移入「已完成基线」表并附依据（实测/链接）；

@@ -113,6 +113,14 @@ pub enum EventType {
     MouseUp,
     /// 鼠标悬停移动事件（未经按下拖拽、光标划过 Canvas 时触发，携带画布局部坐标 "x,y"）
     MouseMove,
+    /// 鼠标进入事件（MouseArea：光标进入区域时触发，QML onEntered）
+    MouseEnter,
+    /// 鼠标离开事件（MouseArea：光标离开区域时触发，QML onExited）
+    MouseLeave,
+    /// 鼠标双击事件（MouseArea onDoubleClicked / Table 双击编辑等，携带局部坐标 "x,y"）
+    DoubleClick,
+    /// 鼠标滚轮事件（MouseArea onWheel，携带 "x,y,delta" 局部坐标与滚动增量）
+    Wheel,
     /// 获得焦点事件
     Focus,
     /// 失去焦点事件
@@ -180,6 +188,10 @@ impl EventType {
             "mousedrag" => Some(EventType::MouseDrag),
             "mouseup" => Some(EventType::MouseUp),
             "mousemove" => Some(EventType::MouseMove),
+            "mouseenter" | "entered" => Some(EventType::MouseEnter),
+            "mouseleave" | "exited" => Some(EventType::MouseLeave),
+            "doubleclick" | "dblclick" => Some(EventType::DoubleClick),
+            "wheel" => Some(EventType::Wheel),
             "focus" => Some(EventType::Focus),
             "blur" => Some(EventType::Blur),
             "change" => Some(EventType::Change),

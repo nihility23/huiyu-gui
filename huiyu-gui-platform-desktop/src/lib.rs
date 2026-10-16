@@ -60,23 +60,36 @@ pub fn run() {
 
     let executor = Executor::new();
 
-    executor.spawn(async move {
-        let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
-        loop {
-            let msg = match pending.pop_front() {
-                Some(m) => m,
-                None => match ui_receiver.recv().await {
-                    Some(m) => m,
-                    None => break,
-                },
-            };
-            // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
-            // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
-            // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
-            let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
-            Application::handle_ui_message(&windows, msg).await;
-        }
-    });
+    // UI 消息循环：钉死在专用线程上以 block_on 驱动，**不可**改回 executor.spawn。
+    // 多线程 Runtime 下 spawn 的任务在 recv().await 让出后可能被其它 worker 窃取
+    // 续跑而迁移线程；而 core（scrollview/rich_text）与示例视图（evenodd_mask/
+    // mouse_area_demo）的交互态都存于 thread_local!，前提是「所有回调在同一 UI 线程
+    // 顺序执行」。任务漂移会使 thread_local 在 worker 间分裂：拖拽松开后小球回弹到
+    // 拖动前位置、滚轮时两个位置交替跳动、悬停高亮一闪即没。Runtime::block_on 驱动
+    // 的未来永不迁移线程，专用线程即恢复该单线程契约；定时器类任务无状态、仍可 spawn。
+    let rt = executor.runtime();
+    std::thread::Builder::new()
+        .name("huiyu-ui-loop".to_string())
+        .spawn(move || {
+            rt.block_on(async move {
+                let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+                loop {
+                    let msg = match pending.pop_front() {
+                        Some(m) => m,
+                        None => match ui_receiver.recv().await {
+                            Some(m) => m,
+                            None => break,
+                        },
+                    };
+                    // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
+                    // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
+                    // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
+                    let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                    Application::handle_ui_message(&windows, msg).await;
+                }
+            });
+        })
+        .expect("failed to spawn UI loop thread");
 
     // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
     // 只在有通知时激活，避免空转影响性能

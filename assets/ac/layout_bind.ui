@@ -28,7 +28,7 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "← 返回首页" width: 116px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "back_to_launcher" }
+            Button { text: "← 返回首页" width: 116px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
             Label { text: "布局属性绑定 · width / height / padding / 颜色 随模型实时生效" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -43,12 +43,12 @@ Window {
             v-align: center
             background-color: #ffffff
             Label { text: "尺寸/内边距：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
-            Button { text: "宽 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "narrow" }
-            Button { text: "宽 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "widen" }
-            Button { text: "高 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "shorter" }
-            Button { text: "高 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff; } @click: "taller" }
-            Button { text: "内边距 −" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "less_pad" }
-            Button { text: "内边距 +" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61; } @click: "more_pad" }
+            Button { text: "宽 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "narrow" }
+            Button { text: "宽 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "widen" }
+            Button { text: "高 −" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "shorter" }
+            Button { text: "高 +" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "taller" }
+            Button { text: "内边距 −" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "less_pad" }
+            Button { text: "内边距 +" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "more_pad" }
         }
         # ===== 控制条 2：颜色（普通属性绑定）+ 重置 =====
         HLayout {
@@ -60,9 +60,9 @@ Window {
             v-align: center
             background-color: #ffffff
             Label { text: "颜色：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
-            Button { text: "切换背景色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563; } @click: "cycle_bg" }
-            Button { text: "切换文字色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8; } @click: "cycle_fg" }
-            Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad; } @click: "reset" }
+            Button { text: "切换背景色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "cycle_bg" }
+            Button { text: "切换文字色" width: 110px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "cycle_fg" }
+            Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reset" }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
