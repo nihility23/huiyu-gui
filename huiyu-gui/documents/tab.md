@@ -99,6 +99,15 @@ Tab {
 
 > 字符串属性值需加引号（`tab-style: "line"`）。下划线风格同样支持 `closable` / `addable`（以纯文字 × / + 呈现）；因无外框，`border-*` 属性在该风格下不作用于标签条。
 
+## 标签条溢出横向滚动
+
+标签卡片总宽（按标题字符数估算，`closable` 时每枚再预留 × 区）超出 `Tab` 宽度时，标签条自动进入溢出态，无需任何开关：
+
+- **叠加式横向滚动条**：在条带底缘叠画一条 4px 细滚动条（不占用布局高度），轨道底为 `theme.on_surface_color` 半透明、滑块取 `theme.list_scrollbar_color`；滑块可拖拽，点击轨道可直接跳到该位置。
+- **`+` 按钮钉在右缘**：`addable` 时，溢出后的 `+` 不再排在内容末尾（会被滚出视口），而是固定在条带右缘，不随标签滚动——与 Table 锁定列同一语义；标签可视区相应让出按钮宽度，滚出的卡片不会滑到按钮下方。未溢出时 `+` 仍紧跟最后一张标签。
+- **滚轮归属**：光标落在标签条带内（高度 `tab-height`）且已溢出时，滚轮**独占给标签条**做横向推动（下滚=右移，触控板横向增量优先），即使已到左右边界也不穿透；光标在内容区时滚轮仍交回外层 `ScrollView`。
+- **自动滚入视口**：点选标签、`add_page` / 点击 `+` 新增标签时，若目标卡片在视口外则以最小滚动量对齐左/右缘；删除标签后滚动偏移会回收至新的可滚范围，避免尾部空白。
+
 ## Tab Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -129,7 +138,9 @@ Tab {
 | `select_page(index)` | 选中指定页 | — |
 | `get_page_count()` | 页数量 | `usize` |
 | `get_selected_title()` | 当前选中标题 | `Option<String>` |
-| `handle_mouse_pressed(mx, my)` | 点击标签条：命中主体选中 / × 删除 / + 追加 | `TabStripAction`（`Selected`/`Closed`/`Added`/`Ignored`） |
+| `handle_mouse_pressed(mx, my)` | 点击标签条：命中主体选中 / × 删除 / + 追加 / 拖动溢出滚动条滑块 | `TabStripAction`（`Selected`/`Closed`/`Added`/`StripThumb`/`Ignored`） |
+| `strip_scroll_by(delta)` | 按偏移推动标签条（正值=右移），钳制后返回是否变化 | `bool` |
+| `strip_can_hscroll()` | 标签条是否已溢出可横向滚动 | `bool` |
 
 ## Tab Events
 
@@ -139,11 +150,11 @@ Tab 通过标签条交互派发以下 DSL 事件（`@change` / `@close` / `@add`
 |------|----------|----------|
 | `@change` | 点击标签主体切换选中页 | `item_index`=新选中索引，`item_data`=标题 |
 | `@close` | `closable` 下点击某标签的 × | `item_index`=被删索引，`item_data`=原标题 |
-| `@add` | `addable` 下点击末尾 + | `item_index`=新页索引，`item_data`=新标题 |
+| `@add` | `addable` 下点击 + （未溢出时末尾、溢出时钉在条带右缘） | `item_index`=新页索引，`item_data`=新标题 |
 
 ::: warning 注意
 - 标签宽度按标题字符数估算（`20 + 标题字节长度 × 9`），`closable` 时每枚再右侧预留 × 区宽度；从左到右依次排布。
-- 仅标签条区域（高度 `tab-height`）响应切页 / 关闭 / 添加点击；页内组件的交互由 Tab 转发。
+- 仅标签条区域（高度 `tab-height`）响应切页 / 关闭 / 添加点击；页内组件的交互由 Tab 转发。条带底部 4px 为溢出滚动条命中带（含 1px 上容差），其优先级高于标签卡片。
 - 点击 × 会真实删除该页、点击 + 会真实追加页（默认标题「标签 N」）；应用可据 `@close`/`@add` 回调同步自身数据模型。
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::

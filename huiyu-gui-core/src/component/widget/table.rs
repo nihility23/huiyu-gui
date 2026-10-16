@@ -310,6 +310,17 @@ struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
 // ======================== 2. 列定义 ========================
 
+/// 列锁定方式（DSL `fixed` 属性）：锁定列不随表格横向滚动，滚动时叠在可滚列之上。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FixedColumn {
+    /// 不锁定（参与横向滚动）
+    None,
+    /// 锁定在表格左侧（选择列 gutter 之后）
+    Left,
+    /// 锁定在表格右侧
+    Right,
+}
+
 /// 表格列定义
 #[derive(Clone)]
 pub struct TableColumn {
@@ -326,6 +337,8 @@ pub struct TableColumn {
     /// 单元格自定义模板（来自 DSL 中 `Column { ... }` 的子节点，如 Label/Button/Image）。
     /// 非空时该列每格按模板横向布局渲染，取代默认的纯文本单元格。
     pub cell_template: Vec<Component>,
+    /// 列锁定方式（默认不锁定）：横向滚动时该列固定在左/右缘不动。
+    pub fixed: FixedColumn,
 }
 
 impl TableColumn {
@@ -337,6 +350,7 @@ impl TableColumn {
             align: Alignment::Start,
             editable: false,
             cell_template: Vec::new(),
+            fixed: FixedColumn::None,
         }
     }
 
@@ -353,6 +367,12 @@ impl TableColumn {
     /// 设置单元格自定义模板（Column 子节点集合）
     pub fn with_template(mut self, template: Vec<Component>) -> Self {
         self.cell_template = template;
+        self
+    }
+
+    /// 设置列锁定方式（fixed: left/right）
+    pub fn with_fixed(mut self, fixed: FixedColumn) -> Self {
+        self.fixed = fixed;
         self
     }
 }
@@ -730,6 +750,25 @@ impl Table {
         );
     }
 
+    /// 添加列定义（含锁定列属性与可选单元格模板）：DSL 解析统一走此入口，
+    /// fixed 为 FixedColumn::None 时行为与旧 add_column_full/add_column_with_template 一致。
+    pub fn add_column_fixed(
+        &mut self,
+        field: &str,
+        title: &str,
+        width: f32,
+        editable: bool,
+        fixed: FixedColumn,
+        template: Vec<Component>,
+    ) {
+        self.columns.push(
+            TableColumn::new(field, title, width)
+                .with_editable(editable)
+                .with_template(template)
+                .with_fixed(fixed),
+        );
+    }
+
     /// 设置行布局模板（从 UI 文件的 TableRowLayout 解析而来）
     pub fn set_row_layout_template(&mut self, template: Component) {
         self.row_layout_template = Some(template);
@@ -799,11 +838,6 @@ impl Table {
         self.data.len()
     }
 
-    /// 计算所有列的总宽度（含选择列 gutter，与渲染起点 first_col_x 保持一致）
-    fn total_content_width(&self) -> f32 {
-        self.gutter() + self.columns.iter().map(|c| c.width).sum::<f32>()
-    }
-
     /// 列宽自适应填充：当各列固定宽度之和小于表格可用宽度时，按比例把剩余宽度分摊到每一列，
     /// 使列恰好铺满表格容器，避免右侧留出一大片空白（数据看起来「位置不对」）。
     /// 仅在不会触发横向滚动（列总宽 < 表宽）时拉伸；列总宽 >= 表宽时保持原样，交由横向滚动处理。
@@ -835,26 +869,40 @@ impl Table {
         }
     }
 
-    /// 最大水平滚动偏移量
-    #[allow(dead_code)]
-    fn get_max_scroll_offset_x(&self) -> f32 {
-        let total_width = self.total_content_width();
-        if total_width > self.width {
-            total_width - self.width
-        } else {
-            0.0
-        }
-    }
-
     /// 滚动指定像素量（垂直）
     pub fn scroll_by(&mut self, delta_y: f32) {
         let max_offset = self.get_max_scroll_offset_y();
         self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
     }
 
+    /// 横向滚动指定像素量（触控板横向手势 / Shift+滚轮 / 外部宿主驱动）。
+    /// 正值向右推进内容。返回 true 表示偏移确实发生变化（调用方据此标脏重绘）。
+    /// 无横向溢出（未出现滚动条）时恒返回 false，滚动容器可让事件继续外抛。
+    pub fn scroll_x_by(&mut self, delta_x: f32) -> bool {
+        let max_offset = self.max_scroll_x();
+        if max_offset <= 0.0 || delta_x.abs() < 0.5 {
+            return false;
+        }
+        let old = self.scroll_offset_x;
+        self.scroll_offset_x = (self.scroll_offset_x + delta_x).max(0.0).min(max_offset);
+        (self.scroll_offset_x - old).abs() >= 0.5
+    }
+
     /// 重建（resize/reload）后恢复垂直滚动位置：按新行高/行数与高度下的可滚范围钳制。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
         self.scroll_offset_y = offset.clamp(0.0, self.get_max_scroll_offset_y());
+    }
+
+    /// 重建（resize/reload）后恢复横向滚动位置：按新表宽下的可滚范围钳制。
+    ///
+    /// 与纵向同理必须在新实例数据回填、列宽重算之后调用：`max_scroll_x` 由
+    /// 「可滚列总宽 - 中部视口宽」得出，窗口拉宽后溢出量变小，越界部分自动截掉。
+    /// 缺了这一步则最大化/还原一次窗口，刚滚到的第 N 列会弹回第 1 列。
+    pub fn restore_scroll_offset_x(&mut self, offset: f32) {
+        if offset <= 0.0 {
+            return;
+        }
+        self.scroll_offset_x = offset.clamp(0.0, self.max_scroll_x());
     }
 
     // ========== 排序 ==========
@@ -1353,16 +1401,24 @@ impl Table {
             self.commit_edit();
         }
 
-        // 检查是否点击了垂直滚动条
+        // 检查是否点击了垂直滚动条（命中带为整条轨道，见 is_point_on_scrollbar_y）
         if self.is_point_on_scrollbar_y(mx, my) {
+            // 点在滑块之外的空轨道：滑块中心先跳到光标处，再以此为起点接力拖拽
+            if !self.thumb_y_hit(mx, my) {
+                self.jump_scroll_y_to(my);
+            }
             self.is_dragging_scrollbar_y = true;
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset_y = self.scroll_offset_y;
             return None;
         }
 
-        // 检查是否点击了水平滚动条
+        // 检查是否点击了水平滚动条（命中带为整条轨道，见 is_point_on_scrollbar_x）
         if self.is_point_on_scrollbar_x(mx, my) {
+            // 同上：点空轨道即跳页，点滑块则保持抓取偏移（拖拽按增量计算，不会跳手）
+            if !self.thumb_x_hit(mx, my) {
+                self.jump_scroll_x_to(mx);
+            }
             self.is_dragging_scrollbar_x = true;
             self.scrollbar_drag_start_x = mx;
             self.scrollbar_drag_start_offset_x = self.scroll_offset_x;
@@ -1388,20 +1444,16 @@ impl Table {
             return None;
         }
 
-        // 检查是否点击了表头
+        // 检查是否点击了表头（hit_col 同时覆盖锁定列带与可滚带）
         if my >= self.y && my <= self.y + self.header_height {
-            let mut x_offset = self.first_col_x();
-            for (i, col) in self.columns.iter().enumerate() {
-                if mx >= x_offset && mx <= x_offset + col.width {
-                    self.sort_by_column(i);
-                    return Some(TableClickInfo {
-                        row_index: 0,
-                        col_index: i,
-                        key: String::new(),
-                        child_handler: None,
-                    });
-                }
-                x_offset += col.width;
+            if let Some(i) = self.hit_col(mx) {
+                self.sort_by_column(i);
+                return Some(TableClickInfo {
+                    row_index: 0,
+                    col_index: i,
+                    key: String::new(),
+                    child_handler: None,
+                });
             }
             return None;
         }
@@ -1414,16 +1466,8 @@ impl Table {
             return None;
         }
 
-        // 计算点击的列索引
-        let mut col_index = 0usize;
-        let mut x_offset = self.first_col_x();
-        for (i, col) in self.columns.iter().enumerate() {
-            if mx >= x_offset && mx <= x_offset + col.width {
-                col_index = i;
-                break;
-            }
-            x_offset += col.width;
-        }
+        // 计算点击的列索引（锁定列优先，可滚列按视口内可见部分命中）
+        let mut col_index = self.hit_col(mx).unwrap_or(0);
 
         // span-method：命中被覆盖格时，归并到覆盖它的锚点列
         if let Some(f) = self.span_fn() {
@@ -1487,16 +1531,8 @@ impl Table {
             return;
         }
 
-        // 计算列索引
-        let mut col_index = 0usize;
-        let mut x_offset = self.first_col_x();
-        for (i, col) in self.columns.iter().enumerate() {
-            if mx >= x_offset && mx <= x_offset + col.width {
-                col_index = i;
-                break;
-            }
-            x_offset += col.width;
-        }
+        // 计算列索引（锁定列优先）
+        let col_index = self.hit_col(mx).unwrap_or(0);
 
         // 检查该列是否可编辑
         // span-method：命中被覆盖格 → 归并到其锚点；锚点/普通格 → 直接编辑该格
@@ -1607,10 +1643,24 @@ impl Table {
         self.editing_row.is_some()
     }
 
-    /// 计算某列在指定单元格 x 起点（考虑水平滚动偏移）
+    /// 计算某列的屏幕起点 x（锁定列按其固定带定位，可滚列考虑水平滚动偏移）。
     fn col_x(&self, col_idx: usize) -> f32 {
-        let mut x = self.first_col_x();
-        for i in 0..col_idx.min(self.columns.len()) {
+        if col_idx >= self.columns.len() {
+            // 越界语义：col_x(c+cs) 用于合并区宽度计算——按可滚组尾缘计算
+            let mut x = self.group_origin_x(FixedColumn::None);
+            for c in &self.columns {
+                if c.fixed == FixedColumn::None {
+                    x += c.width;
+                }
+            }
+            return x;
+        }
+        let side = self.columns[col_idx].fixed;
+        let mut x = self.group_origin_x(side);
+        for i in self.cols_in_group(side) {
+            if i == col_idx {
+                break;
+            }
             x += self.columns[i].width;
         }
         x
@@ -1783,9 +1833,80 @@ impl Table {
         if self.selectable { self.checkbox_width } else { 0.0 }
     }
 
-    /// 第一数据列的左边缘 x（已计入选择列 gutter 与横向滚动偏移）。
-    fn first_col_x(&self) -> f32 {
-        self.x + self.gutter() - self.scroll_offset_x
+    // ========== 锁定列（fixed column）几何 ==========
+
+    /// 左侧锁定列总宽（不含选择列 gutter）。
+    fn fixed_left_width(&self) -> f32 {
+        self.columns.iter().filter(|c| c.fixed == FixedColumn::Left).map(|c| c.width).sum()
+    }
+
+    /// 右侧锁定列总宽。
+    fn fixed_right_width(&self) -> f32 {
+        self.columns.iter().filter(|c| c.fixed == FixedColumn::Right).map(|c| c.width).sum()
+    }
+
+    /// 可横向滚动列的内容总宽（不含 gutter 与锁定列）。
+    fn scrollable_content_width(&self) -> f32 {
+        self.columns.iter().filter(|c| c.fixed == FixedColumn::None).map(|c| c.width).sum()
+    }
+
+    /// 中部滚动区视口左缘（gutter + 左锁定列之后）。
+    fn mid_x0(&self) -> f32 {
+        self.x + self.gutter() + self.fixed_left_width()
+    }
+
+    /// 中部滚动区视口宽度。
+    fn mid_width(&self) -> f32 {
+        (self.width - self.gutter() - self.fixed_left_width() - self.fixed_right_width()).max(0.0)
+    }
+
+    /// 最大横向滚动偏移：可滚列总宽超出中部视口的部分。
+    fn max_scroll_x(&self) -> f32 {
+        (self.scrollable_content_width() - self.mid_width()).max(0.0)
+    }
+
+    /// 某锁定分组的列下标（保持 DSL 声明顺序）：side=None 即可滚组。
+    fn cols_in_group(&self, side: FixedColumn) -> Vec<usize> {
+        self.columns.iter().enumerate()
+            .filter(|(_, c)| c.fixed == side)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 某分组首列的屏幕起点 x：左锁组紧接 gutter，右锁组贴右缘，
+    /// 可滚组从中部视口左缘出发并随 scroll_offset_x 左移。
+    fn group_origin_x(&self, side: FixedColumn) -> f32 {
+        match side {
+            FixedColumn::Left => self.x + self.gutter(),
+            FixedColumn::Right => self.x + self.width - self.fixed_right_width(),
+            FixedColumn::None => self.mid_x0() - self.scroll_offset_x,
+        }
+    }
+
+    /// 命中测试屏幕 x 落在哪一列：左锁带 → 右锁带 → 可滚带（仅取中部视口内
+    /// 可见部分）。无锁定列时可滚带即整内容区，与旧的逐列累加循环等价。
+    fn hit_col(&self, mx: f32) -> Option<usize> {
+        for side in [FixedColumn::Left, FixedColumn::Right] {
+            let mut x = self.group_origin_x(side);
+            for &i in &self.cols_in_group(side) {
+                let w = self.columns[i].width;
+                if mx >= x && mx <= x + w {
+                    return Some(i);
+                }
+                x += w;
+            }
+        }
+        let mid0 = self.mid_x0();
+        let mid_end = mid0 + self.mid_width();
+        let mut x = self.group_origin_x(FixedColumn::None);
+        for &i in &self.cols_in_group(FixedColumn::None) {
+            let w = self.columns[i].width;
+            if mx >= x.max(mid0) && mx <= (x + w).min(mid_end) {
+                return Some(i);
+            }
+            x += w;
+        }
+        None
     }
 
     /// 某行的 y 区间内复选框方块的绘制位置：返回 (box_left_x, box_top_y, box_size)。
@@ -2011,6 +2132,14 @@ impl Table {
         self.is_dragging_scrollbar_x = false;
     }
 
+    /// 是否正在拖拽自身的滚动条。
+    ///
+    /// 宿主（顶层 registry / 外层 ScrollView）据此判定「本次鼠标移动该不该喂给表格」：
+    /// 表格不是自述拖拽态的公开字段，宿主需要这个只读判定来保持拖拽目标、驱动增量重绘。
+    pub fn is_scrollbar_dragging(&self) -> bool {
+        self.is_dragging_scrollbar_y || self.is_dragging_scrollbar_x
+    }
+
     /// 供外层滚动容器转发的悬停处理：更新悬停行/列，
     /// 返回视觉是否发生变化（true 时调用方需登记该子件为脏并重绘）。
     pub fn handle_mouse_move_changed(&mut self, mx: f32, my: f32) -> bool {
@@ -2020,8 +2149,10 @@ impl Table {
         old_row != self.hovered_row || old_col != self.hovered_col
     }
 
-    /// 处理滚动条拖拽
-    pub fn handle_mouse_drag(&mut self, mx: f32, my: f32) {
+    /// 处理滚动条拖拽；返回滚动偏移是否真的变了（调用方据此标脏重绘）
+    pub fn handle_mouse_drag(&mut self, mx: f32, my: f32) -> bool {
+        let old_offset_x = self.scroll_offset_x;
+        let old_offset_y = self.scroll_offset_y;
         // 垂直滚动条拖拽
         if self.is_dragging_scrollbar_y {
             let total_height = self.data.len() as f32 * self.row_height;
@@ -2038,36 +2169,87 @@ impl Table {
             }
         }
 
-        // 水平滚动条拖拽
+        // 水平滚动条拖拽：轨道为中部可滚视口（锁定列/选择列 gutter 不参与），
+        // 内容宽度为可滚列总宽
         if self.is_dragging_scrollbar_x {
-            let total_width = self.total_content_width();
-            if total_width > self.width && total_width > 0.0 {
-                let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
-                let scrollable_range = self.width - scrollbar_width;
+            let content = self.scrollable_content_width();
+            let track_w = self.mid_width().max(1.0);
+            let max_offset = self.max_scroll_x();
+            if content > track_w && content > 0.0 && max_offset > 0.0 {
+                let scrollbar_width = (track_w * (track_w / content)).max(10.0);
+                let scrollable_range = track_w - scrollbar_width;
                 if scrollable_range > 0.0 {
-                    let max_offset = total_width - self.width;
                     let delta_pixels = mx - self.scrollbar_drag_start_x;
                     let delta_scroll = (delta_pixels / scrollable_range) * max_offset;
                     self.scroll_offset_x = (self.scrollbar_drag_start_offset_x + delta_scroll).max(0.0).min(max_offset);
                 }
             }
         }
+        (self.scroll_offset_x - old_offset_x).abs() >= 0.5 || (self.scroll_offset_y - old_offset_y).abs() >= 0.5
     }
 
+    /// 垂直滚动条命中带：整条轨道（表头以下的右侧竖带）而非仅滑块。
+    /// 滑块只有 6px 宽，按滑块几何判定命中会让用户「明明看见条却点不动」，
+    /// 故放宽到 10px 竖带（与叠加条带同宽）；轨道纵向覆盖整个数据区，点空处跳转、点滑块拖动。
+    /// 代价：右侧 10px 内的单元格不再响应选中——那条带本来就被滚动条盖住。
     fn is_point_on_scrollbar_y(&self, mx: f32, my: f32) -> bool {
-        if let Some((sx, sy, sh)) = self.scrollbar_y_rect() {
-            mx >= sx && mx <= sx + 6.0 && my >= sy && my <= sy + sh
-        } else {
-            false
+        if self.scrollbar_y_rect().is_none() {
+            return false;
         }
+        mx >= self.x + self.width - 10.0 && mx <= self.x + self.width
+            && my >= self.y + self.header_height && my <= self.y + self.height
     }
 
+    /// 横向滚动条命中带：整条轨道（中部可滚视口宽、锁定列与选择列不参与）。
+    /// 同理不按 6px 滑块几何判定，纵向取叠加条带自身的 8px 高度。
     fn is_point_on_scrollbar_x(&self, mx: f32, my: f32) -> bool {
-        if let Some((sx, sy, sw)) = self.scrollbar_x_rect() {
-            mx >= sx && mx <= sx + sw && my >= sy && my <= sy + 6.0
-        } else {
-            false
+        if self.scrollbar_x_rect().is_none() {
+            return false;
         }
+        mx >= self.mid_x0() && mx <= self.mid_x0() + self.mid_width()
+            && my >= self.y + self.height - 8.0 && my <= self.y + self.height
+    }
+
+    /// 按下点是否落在横向滑块本体上（落在其上则保持抓取偏移、不做跳页）
+    fn thumb_x_hit(&self, mx: f32, my: f32) -> bool {
+        self.scrollbar_x_rect()
+            .map(|(tx, ty, tw)| mx >= tx && mx <= tx + tw && my >= ty && my <= ty + 6.0)
+            .unwrap_or(false)
+    }
+
+    /// 按下点是否落在纵向滑块本体上
+    fn thumb_y_hit(&self, mx: f32, my: f32) -> bool {
+        self.scrollbar_y_rect()
+            .map(|(tx, ty, th)| mx >= tx && mx <= tx + 6.0 && my >= ty && my <= ty + th)
+            .unwrap_or(false)
+    }
+
+    /// 点击横向空轨道：滑块中心跳到光标处（轨道比例反算为滚动偏移）
+    fn jump_scroll_x_to(&mut self, mx: f32) {
+        let content = self.scrollable_content_width();
+        let track_w = self.mid_width();
+        let max_offset = self.max_scroll_x();
+        if content <= track_w || max_offset <= 0.0 {
+            return;
+        }
+        let thumb_w = (track_w * (track_w / content)).max(10.0);
+        let usable = (track_w - thumb_w).max(1.0);
+        let ratio = ((mx - self.mid_x0() - thumb_w / 2.0) / usable).clamp(0.0, 1.0);
+        self.scroll_offset_x = ratio * max_offset;
+    }
+
+    /// 点击纵向空轨道：滑块中心跳到光标处
+    fn jump_scroll_y_to(&mut self, my: f32) {
+        let total_height = self.data.len() as f32 * self.row_height;
+        let available_height = self.height - self.header_height;
+        if total_height <= available_height || total_height <= 0.0 {
+            return;
+        }
+        let max_offset = total_height - available_height;
+        let thumb_h = (available_height * (available_height / total_height)).max(10.0);
+        let usable = (available_height - thumb_h).max(1.0);
+        let ratio = ((my - self.y - self.header_height - thumb_h / 2.0) / usable).clamp(0.0, 1.0);
+        self.scroll_offset_y = ratio * max_offset;
     }
 
     fn scrollbar_y_rect(&self) -> Option<(f32, f32, f32)> {
@@ -2084,11 +2266,16 @@ impl Table {
     }
 
     fn scrollbar_x_rect(&self) -> Option<(f32, f32, f32)> {
-        let total_width = self.total_content_width();
-        if total_width > self.width && total_width > 0.0 {
-            let max_scroll = total_width - self.width;
-            let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
-            let scrollbar_x = self.x + (self.scroll_offset_x / max_scroll) * (self.width - scrollbar_width);
+        let content = self.scrollable_content_width();
+        let track_w = self.mid_width();
+        if content > track_w && content > 0.0 {
+            let max_scroll = self.max_scroll_x();
+            let scrollbar_width = (track_w * (track_w / content)).max(10.0);
+            let scrollbar_x = self.mid_x0() + if max_scroll > 0.0 {
+                (self.scroll_offset_x / max_scroll) * (track_w - scrollbar_width)
+            } else {
+                0.0
+            };
             Some((scrollbar_x, self.y + self.height - 8.0, scrollbar_width))
         } else {
             None
@@ -2227,12 +2414,16 @@ impl Table {
     /// 绘制水平滚动条
     fn draw_scrollbar_x(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
-        let total_width = self.total_content_width();
-        if total_width > self.width && total_width > 0.0 {
-            let max_scroll = total_width - self.width;
-            let scrollbar_width = (self.width * (self.width / total_width)).max(10.0);
-            let scrollbar_x = self.x + (self.scroll_offset_x / max_scroll) * (self.width - scrollbar_width);
-            let rect = Rectangle::new(scrollbar_x as i32, (self.y + self.height - 8.0) as i32, scrollbar_width as i32, 6);
+        if let Some((scrollbar_x, sy, scrollbar_width)) = self.scrollbar_x_rect() {
+            // 轨道底：整条中部视口宽叠一层浅底，明示「可点可拖的范围」——只有孤零零一根
+            // 6px 滑块时，用户既看不出这里能拖、也点不准（命中带比滑块宽，需视觉对齐）。
+            let track_w = self.mid_width().max(0.0);
+            if track_w > 0.0 {
+                let track = Rectangle::new(self.mid_x0() as i32, sy as i32, track_w as i32, 6);
+                let track_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 30))));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(track, track_attr)));
+            }
+            let rect = Rectangle::new(scrollbar_x as i32, sy as i32, scrollbar_width as i32, 6);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
@@ -2256,45 +2447,44 @@ impl Table {
             self.draw_checkbox(render, bx, by, size, self.header_check_state());
         }
 
-        let mut x_offset = self.first_col_x();
-        for (i, col) in self.columns.iter().enumerate() {
-            // 排序列高亮
-            if Some(i) == self.sort_column {
-                let sort_color = Color::rgba(
-                    theme.primary_color.red,
-                    theme.primary_color.green,
-                    theme.primary_color.blue,
-                    40,
-                );
-                let sort_rect = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
+        // 三分带渲染（锁定列感知）：先画可滚列（裁剪到中部视口），再叠画左/右
+        // 锁定带并以不透明表头底色铺底，遮挡滚到其下方的可滚列。无锁定列时可滚带
+        // 覆盖全部列、锁定带为空，与旧的逐列累加循环等价。
+        render.push_clip(self.mid_x0() as i32, self.y as i32, self.mid_width().max(0.0) as u32, self.header_height as u32);
+        let mut x_offset = self.group_origin_x(FixedColumn::None);
+        for i in self.cols_in_group(FixedColumn::None) {
+            self.render_header_cell(render, i, x_offset);
+            x_offset += self.columns[i].width;
+        }
+        render.pop_clip();
+
+        let flw = self.fixed_left_width();
+        if flw > 0.0 {
+            let x0 = self.x + self.gutter();
+            render.push_clip(x0 as i32, self.y as i32, flw as u32, self.header_height as u32);
+            let bg = Rectangle::new(x0 as i32, self.y as i32, flw as i32, self.header_height as i32);
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
+            let mut x = x0;
+            for i in self.cols_in_group(FixedColumn::Left) {
+                self.render_header_cell(render, i, x);
+                x += self.columns[i].width;
             }
-
-            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
-            if self.show_column_line {
-                self.draw_column_line_at(render, x_offset + col.width, self.y, self.header_height);
+            render.pop_clip();
+        }
+        let frw = self.fixed_right_width();
+        if frw > 0.0 {
+            let x0 = self.x + self.width - frw;
+            render.push_clip(x0 as i32, self.y as i32, frw as u32, self.header_height as u32);
+            let bg = Rectangle::new(x0 as i32, self.y as i32, frw as i32, self.header_height as i32);
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
+            let mut x = x0;
+            for i in self.cols_in_group(FixedColumn::Right) {
+                self.render_header_cell(render, i, x);
+                x += self.columns[i].width;
             }
-
-            // 标题文本（含排序指示器）
-            let title_with_sort = if Some(i) == self.sort_column {
-                format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
-            } else {
-                col.title.clone()
-            };
-            let text_color = theme.on_surface_color;
-            let font_size = 13.0;
-            // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
-            let avail_w = (col.width - 20.0).max(0.0);
-            let display_title = self.fit_text(&*render, &title_with_sort, font_size, avail_w);
-            let text_x = x_offset + 10.0;
-            let text_y = self.y + (self.header_height - font_size) / 2.0;
-            let text = Text::new(text_x as i32, text_y as i32, display_title)
-                .with_font(Font::new(theme.font_family.clone(), font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-
-            x_offset += col.width;
+            render.pop_clip();
         }
 
         // 表头底线：作为表头与首行之间的行分隔线（默认开启，受 `row-line` 控制）
@@ -2303,15 +2493,59 @@ impl Table {
         }
     }
 
+    /// 渲染单个表头单元格（排序高亮 / 列分隔线 / 标题文本）；x_offset 为该列左缘屏幕 x。
+    fn render_header_cell(&self, render: &mut dyn Render, i: usize, x_offset: f32) {
+        let theme = crate::theme::get_theme();
+        let col = &self.columns[i];
+
+        // 排序列高亮
+        if Some(i) == self.sort_column {
+            let sort_color = Color::rgba(
+                theme.primary_color.red,
+                theme.primary_color.green,
+                theme.primary_color.blue,
+                40,
+            );
+            let sort_rect = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
+        }
+
+        // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
+        if self.show_column_line {
+            self.draw_column_line_at(render, x_offset + col.width, self.y, self.header_height);
+        }
+
+        // 标题文本（含排序指示器）
+        let title_with_sort = if Some(i) == self.sort_column {
+            format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
+        } else {
+            col.title.clone()
+        };
+        let text_color = theme.on_surface_color;
+        let font_size = 13.0;
+        // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
+        let avail_w = (col.width - 20.0).max(0.0);
+        let display_title = self.fit_text(&*render, &title_with_sort, font_size, avail_w);
+        let text_x = x_offset + 10.0;
+        let text_y = self.y + (self.header_height - font_size) / 2.0;
+        let text = Text::new(text_x as i32, text_y as i32, display_title)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+    }
+
     // ========== 数据行渲染 ==========
 
-    /// 使用默认样式渲染数据行（无模板时使用）
+    /// 使用默认样式渲染数据行（无模板时使用）。
+    /// 三分带渲染（锁定列感知）：先画可滚列（裁剪到中部视口），再叠画左/右锁定带；
+    /// 锁定带先以裁剪内的行背景（含悬停/选中态）铺底不透明再画格，遮挡滚到其下方的
+    /// 可滚列。无锁定列时可滚带覆盖全部列、锁定带为空，与旧的整行循环等价。
     fn render_row_default(&self, render: &mut dyn Render, row_idx: usize, y: f32, grid: Option<&Vec<Vec<CellSpan>>>) {
-        let theme = crate::theme::get_theme();
         let is_hovered = self.hovered_row == Some(row_idx);
         let is_selected = self.selected_row == Some(row_idx);
 
-        // 行背景
+        // 行背景（整宽）
         self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
 
         // 选择列行复选框（固定于左缘 gutter，不随横向滚动）
@@ -2321,108 +2555,149 @@ impl Table {
             self.draw_checkbox(render, bx, by, size, st);
         }
 
-        let row_data = &self.data[row_idx];
-        let mut x_offset = self.first_col_x();
+        // 可滚带：随 scroll_offset_x 平移，裁剪到中部视口
+        render.push_clip(self.mid_x0() as i32, y as i32, self.mid_width().max(0.0) as u32, self.row_height as u32);
+        let mut x_offset = self.group_origin_x(FixedColumn::None);
+        for col_idx in self.cols_in_group(FixedColumn::None) {
+            self.render_row_cell(render, row_idx, col_idx, x_offset, y, grid);
+            x_offset += self.columns[col_idx].width;
+        }
+        render.pop_clip();
 
-        for (col_idx, col) in self.columns.iter().enumerate() {
-            // span-method：覆盖格与合并锚点均跳过（锚点留待 pass 2 置顶绘制）
-            if let Some(g) = grid {
-                if let Some(cell) = g.get(row_idx).and_then(|rowg| rowg.get(col_idx)) {
-                    if !matches!(cell, CellSpan::Plain) {
-                        x_offset += col.width;
-                        continue;
-                    }
+        // 左锁定带：紧接 gutter，不随滚动
+        let flw = self.fixed_left_width();
+        if flw > 0.0 {
+            let x0 = self.x + self.gutter();
+            render.push_clip(x0 as i32, y as i32, flw as u32, self.row_height as u32);
+            self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+            let mut x = x0;
+            for col_idx in self.cols_in_group(FixedColumn::Left) {
+                self.render_row_cell(render, row_idx, col_idx, x, y, grid);
+                x += self.columns[col_idx].width;
+            }
+            render.pop_clip();
+        }
+
+        // 右锁定带：贴表格右缘，不随滚动
+        let frw = self.fixed_right_width();
+        if frw > 0.0 {
+            let x0 = self.x + self.width - frw;
+            render.push_clip(x0 as i32, y as i32, frw as u32, self.row_height as u32);
+            self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+            let mut x = x0;
+            for col_idx in self.cols_in_group(FixedColumn::Right) {
+                self.render_row_cell(render, row_idx, col_idx, x, y, grid);
+                x += self.columns[col_idx].width;
+            }
+            render.pop_clip();
+        }
+    }
+
+    /// 渲染行的单个数据单元格（编辑框 / 自定义模板 / 纯文本 + 列分隔线）；
+    /// x_offset 为该列左缘屏幕 x。span-method 非 Plain 格直接返回（宽度累加由调用方）。
+    fn render_row_cell(&self, render: &mut dyn Render, row_idx: usize, col_idx: usize, x_offset: f32, y: f32, grid: Option<&Vec<Vec<CellSpan>>>) {
+        let theme = crate::theme::get_theme();
+        let col = &self.columns[col_idx];
+
+        // span-method：覆盖格与合并锚点均跳过（锚点留待 pass 2 置顶绘制）
+        if let Some(g) = grid {
+            if let Some(cell) = g.get(row_idx).and_then(|rowg| rowg.get(col_idx)) {
+                if !matches!(cell, CellSpan::Plain) {
+                    return;
                 }
             }
-            // 检查是否正在编辑此单元格
-            let is_editing = self.editing_row == Some(row_idx) && self.editing_col == Some(col_idx);
+        }
 
-            if is_editing {
-                // 渲染编辑框
-                let edit_bg = Color::rgb(255, 255, 255);
-                let edit_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, self.row_height as i32);
-                let edit_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(edit_bg)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(edit_rect, edit_draw_attr)));
+        let row_data = &self.data[row_idx];
+        let is_hovered = self.hovered_row == Some(row_idx);
+        let is_selected = self.selected_row == Some(row_idx);
 
-                // 编辑框边框
-                let border_color = theme.primary_color;
-                let border_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, 2);
-                let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+        // 检查是否正在编辑此单元格
+        let is_editing = self.editing_row == Some(row_idx) && self.editing_col == Some(col_idx);
 
-                // 编辑文本 + 光标
-                let font_size = 13.0;
-                let text_x = x_offset + 6.0;
-                let text_y = y + (self.row_height - font_size) / 2.0;
-                let text_color = Color::rgb(0, 0, 0);
-                let text = Text::new(text_x as i32, text_y as i32, self.editing_text.clone())
-                    .with_font(Font::new(theme.font_family.clone(), font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        if is_editing {
+            // 渲染编辑框
+            let edit_bg = Color::rgb(255, 255, 255);
+            let edit_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, self.row_height as i32);
+            let edit_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(edit_bg)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(edit_rect, edit_draw_attr)));
 
-                // 自由文本编辑：绘制光标
-                let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
-                let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
-                let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
-            } else if !col.cell_template.is_empty() {
-                // 列自定义模板：按模板横向排布渲染该格（图标 / 标签 / 按钮等），取代默认纯文本
-                let key = row_data.key();
-                let display = row_data.display_value();
-                self.render_cell_template(
-                    render,
-                    &col.cell_template,
-                    x_offset,
-                    y,
-                    col.width,
-                    self.row_height,
-                    row_idx,
-                    &key,
-                    &display,
-                    is_hovered,
-                    &**row_data,
-                );
+            // 编辑框边框
+            let border_color = theme.primary_color;
+            let border_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, 2);
+            let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
+
+            // 编辑文本 + 光标
+            let font_size = 13.0;
+            let text_x = x_offset + 6.0;
+            let text_y = y + (self.row_height - font_size) / 2.0;
+            let text_color = Color::rgb(0, 0, 0);
+            let text = Text::new(text_x as i32, text_y as i32, self.editing_text.clone())
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+            // 自由文本编辑：绘制光标
+            let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+            let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
+            let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
+        } else if !col.cell_template.is_empty() {
+            // 列自定义模板：按模板横向排布渲染该格（图标 / 标签 / 按钮等），取代默认纯文本
+            let key = row_data.key();
+            let display = row_data.display_value();
+            self.render_cell_template(
+                render,
+                &col.cell_template,
+                x_offset,
+                y,
+                col.width,
+                self.row_height,
+                row_idx,
+                &key,
+                &display,
+                is_hovered,
+                &**row_data,
+            );
+        } else {
+            // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
+            let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
+
+            let font_size = 13.0;
+            let left_pad = 10.0;
+            let right_pad = 10.0;
+            // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
+            let avail_w = (col.width - left_pad - right_pad).max(0.0);
+            let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
+            let text_w = self.measure_width(&*render, &display_text, font_size);
+
+            // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
+            let text_x = match col.align {
+                Alignment::Start => x_offset + left_pad,
+                Alignment::Center => x_offset + (col.width - text_w) / 2.0,
+                Alignment::End => x_offset + col.width - right_pad - text_w,
+                Alignment::Stretch => x_offset + left_pad,
+            };
+
+            // 文本垂直居中
+            let text_y = y + (self.row_height - font_size) / 2.0;
+
+            let text_color = if is_selected {
+                theme.on_surface_color
             } else {
-                // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
-                let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
+                theme.list_item_text_color
+            };
 
-                let font_size = 13.0;
-                let left_pad = 10.0;
-                let right_pad = 10.0;
-                // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
-                let avail_w = (col.width - left_pad - right_pad).max(0.0);
-                let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
-                let text_w = self.measure_width(&*render, &display_text, font_size);
+            let text = Text::new(text_x as i32, text_y as i32, display_text)
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
 
-                // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
-                let text_x = match col.align {
-                    Alignment::Start => x_offset + left_pad,
-                    Alignment::Center => x_offset + (col.width - text_w) / 2.0,
-                    Alignment::End => x_offset + col.width - right_pad - text_w,
-                    Alignment::Stretch => x_offset + left_pad,
-                };
-
-                // 文本垂直居中
-                let text_y = y + (self.row_height - font_size) / 2.0;
-
-                let text_color = if is_selected {
-                    theme.on_surface_color
-                } else {
-                    theme.list_item_text_color
-                };
-
-                let text = Text::new(text_x as i32, text_y as i32, display_text)
-                    .with_font(Font::new(theme.font_family.clone(), font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-            }
-
-            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
-            if self.show_column_line {
-                self.draw_column_line_at(render, x_offset + col.width, y, self.row_height);
-            }
-
-            x_offset += col.width;
+        // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
+        if self.show_column_line {
+            self.draw_column_line_at(render, x_offset + col.width, y, self.row_height);
         }
     }
 
@@ -2674,20 +2949,8 @@ impl Hoverable for Table {
         if row_index < self.data.len() {
             self.hovered_row = Some(row_index);
 
-            // 计算悬停的列索引
-            let mut x_offset = self.first_col_x();
-            let mut found_col = false;
-            for (i, col) in self.columns.iter().enumerate() {
-                if mx >= x_offset && mx <= x_offset + col.width {
-                    self.hovered_col = Some(i);
-                    found_col = true;
-                    break;
-                }
-                x_offset += col.width;
-            }
-            if !found_col {
-                self.hovered_col = None;
-            }
+            // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
+            self.hovered_col = self.hit_col(mx);
         } else {
             self.hovered_row = None;
             self.hovered_col = None;

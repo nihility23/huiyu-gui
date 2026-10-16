@@ -281,20 +281,22 @@ impl Dialog {
                 return true;
             }
             // CheckBox：切换勾选并冒泡 @change
+            // 事件 value 用 bool（与顶层 CheckBox 点击路径一致），不能用 "true"/"" 字符串：
+            // 字符串会被 trigger_event_with_callback 的「handler 名兜底」当成处理函数名，
+            // 进而在按下时立即触发 apply_attr_bindings，把尚未回写（MouseRelease 才 sync）的
+            // 陈旧模型值 checked:{{...}} 推回组件，导致勾选被复位、表现为「点不中」。
             if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                 checkbox.toggle();
                 self.pending_events.push(
-                    Event::new(EventType::Change, cid)
-                        .with_value(if checkbox.checked { "true".to_string() } else { String::new() }),
+                    Event::new(EventType::Change, cid).with_value(checkbox.checked),
                 );
                 return true;
             }
-            // Switch：切换并冒泡 @change
+            // Switch：切换并冒泡 @change（同上，value 用 bool 避免按下即被陈旧模型回推复位）
             if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
                 switch.toggle();
                 self.pending_events.push(
-                    Event::new(EventType::Change, cid)
-                        .with_value(if switch.checked { "true".to_string() } else { String::new() }),
+                    Event::new(EventType::Change, cid).with_value(switch.checked),
                 );
                 return true;
             }

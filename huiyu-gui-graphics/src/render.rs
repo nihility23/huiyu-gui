@@ -49,8 +49,27 @@ pub trait Render: Send + Sync {
     /// 调整渲染区域尺寸
     fn resize(&mut self, width: u32, height: u32);
 
+    /// 调整到新尺寸并**保留**已光栅化的像素（旧内容原位保留，新暴露条带以
+    /// [`set_clear_color`](Self::set_clear_color) 底色填充）。
+    ///
+    /// 用于最大化/拖拽 resize 动画期间的廉价「过渡帧」：OS 每帧都在放大窗口，
+    /// 而昂贵的整树重建要等去抖后的重绘请求；期间表面若小于窗口，旧表面未覆盖
+    /// 区域在合成时呈现纯黑。与 `resize` 不同，本方法不丢弃旧画面。默认委托
+    /// `resize`（不支持保留内容的后端保持既有行为）。
+    fn resize_preserving(&mut self, width: u32, height: u32) {
+        self.resize(width, height);
+    }
+
     /// 设置缩放因子（用于高 DPI 适配等场景）
     fn set_scale_factor(&mut self, scale_factor: f32);
+
+    /// 设置 `clear()`/`clear_rect()` 铺底所用的底色（RGBA 0-255）。
+    ///
+    /// 未被绘制的像素（容器透明 padding 环、wrap_content 根未铺满窗口的剩余区等）
+    /// 以此色填充：应跟随上层主题的窗口背景色，而非固定深色，否则浅色主题下
+    /// 这些区域呈现近黑、表现为「间断黑色背景」。默认 no-op：不支持可配置底色的
+    /// 渲染器保持既有行为。
+    fn set_clear_color(&mut self, _r: u8, _g: u8, _b: u8, _a: u8) {}
 
     /// 清除渲染内容
     fn clear(&mut self);

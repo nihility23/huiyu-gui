@@ -152,6 +152,40 @@ Table {
 - 读取勾选结果用运行时方法 `get_checked_keys()`（返回 `Vec<String>`，元素为被勾选行的 `#[key]`）或 `checked_row_indices()`（返回行下标）。
 - 与 `span-method`、`editable` 可共存：选择列 gutter 会一并计入列宽自适应与横向滚动范围。
 
+### 横向滚动与锁定列
+
+列宽合计超出 `Table` 自身宽度时，条带底缘**自动叠加**一条横向滚动条（不占用额外行高），表头随单元格同步平移；行高不足以容纳全部数据行时，右缘同样叠加纵向滚动条。
+
+```qml
+Table {
+    width: match_parent
+    height: 240px
+    data: {{wide_data}}
+    // 姓名钉在左缘、状态钉在右缘，中间各列随滚动条平移
+    Column { field: "name" title: "姓名" width: 120 fixed: "left" }
+    Column { field: "email" title: "邮箱" width: 200 }
+    Column { field: "status" title: "状态" width: 100 fixed: "right" }
+}
+```
+
+::: warning
+`Table` 宽度请写 `match_parent`，不要写成固定像素。它自身已处理列溢出，若又被包在 `ScrollView` 内且表宽超出外层视口，
+会同时出现**外层容器横条 + 表格横条**两条，而表格那条的一部分被外层裁掉——观感就是“横向滚动条拖不动 / 不好使”。
+:::
+
+滚动条交互（横纵两轴一致）：
+
+- **拖滑块**平移内容；**点轨道空白处**滑块中心直接跳到光标处，随后继续拖动即接力（命中带为整条轨道，不必精确点中 6px 细条）。
+- 触控板**横向手势**（以及鼠标滚轮的横向增量 `delta_x`）可直接推动表格横向滚动；纵向滚轮仍用于滚动数据行，两轴互不干扰。
+- 颜色取主题键 `list_scrollbar_color`（与 List / Tree / Select / Tab 共用）。
+- 轨道横向跨度为**中部可滚视口**：选择列 gutter 与左右锁定列不参与，锁定列永远贴合表格左右缘。
+- 滚动位置（纵、横两轴）在**整树重建（窗口最大化 / resize / 热重载）后仍保留**：重建前采集 `(id, 纵向偏移, 横向偏移)`、数据回填后按新表宽重算的 `max_scroll_x()` 钳制回注（`restore_scroll_offset_x`）。
+
+::: warning
+声明了 `fixed` 列时，表头与数据行走「三分带」渲染（左锁带 / 可滚带 / 右锁带），可滚带需裁剪到中部视口：
+此时列自定义单元格子件模板（`Column` 内的 `Image` / `Label` / `Button`）与 `span-method` **不生效**。
+:::
+
 ## Table Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -179,6 +213,7 @@ Table {
 | width | 列宽 | number (px) | — | 100 |
 | editable | 单元格是否可编辑 | boolean | true / false | false |
 | options | 列级下拉枚举选项（编辑时以下拉形式选择），逗号分隔字符串 | string | `"在职,离职,休假"` | — |
+| fixed | 锁定该列于表格左/右缘，不随横向滚动条移动（见「横向滚动与锁定列」） | string | `"left"` / `"right"` / 不写 | — |
 
 ## Table Events
 
@@ -206,6 +241,7 @@ Table {
 | `get_checked_keys()` / `checked_row_indices()` | 读取已勾选行的 `#[key]` 列表 / 行下标列表（需 `selectable`） |
 | `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
 | `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |
+| `scroll_by(delta_y)` / `scroll_x_by(delta_x) -> bool` | 命令式滚动：纵/横轴推进指定像素（钳制到可滚范围）；横向返回是否真的动了 |
 
 ## 相关组件
 

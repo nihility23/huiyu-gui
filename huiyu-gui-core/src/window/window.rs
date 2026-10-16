@@ -300,6 +300,7 @@ impl Window {
         if self.winit_window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
             return;
         }
+        self.sync_theme_clear_color();
         self.resize_surface();
         self.render.clear();
         if let Some(view_id) = self.view_id {
@@ -341,6 +342,45 @@ impl Window {
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
     }
     
+    /// 把渲染器铺底底色同步为当前主题的窗口背景色（见 `Render::set_clear_color`）。
+    ///
+    /// 未绘制像素（无背景容器（如根 VLayout）的透明 padding 环、wrap_content 根
+    /// 未铺满窗口的剩余区）以此色填充：渲染器默认硬编码近黑深灰，与浅色主题设计
+    /// 格格不入，最大化/新增区域暴露时表现为「间断黑色背景」。每次全量绘制/重建
+    /// 表面前同步一次，运行时切换主题（rose/light/dark）也能随下一帧自动跟随。
+    pub fn sync_theme_clear_color(&mut self) {
+        let bg = crate::theme::get_theme().background_color;
+        self.render.set_clear_color(bg.red, bg.green, bg.blue, bg.alpha);
+    }
+
+    /// 最大化/拖拽 resize 动画的「过渡帧跟尺」：把呈现表面与 pixmap 调到 OS 当前
+    /// 窗口尺寸，旧内容像素原位保留、新暴露条带以主题底色填充后立即提交。
+    ///
+    /// 动画期间 OS 每帧都在放大窗口，而表面要到 RedrawRequested 的去抖整树重建
+    /// 末尾才由 draw()→resize_surface() 重建；重建完成前旧表面小于窗口，未被覆盖
+    /// 区域经合成器上屏为纯黑（「最大化过渡黑边」）。在每次 WindowEvent::Resized
+    /// 调用本方法，以 O(一次位图拷贝) 的代价让表面即时跟尺，过渡帧呈现「旧内容 +
+    /// 主题色延伸」；昂贵的整树重建仍走既有去抖路径不变。
+    pub fn sync_surface_transition(&mut self) {
+        let size = self.winit_window.inner_size();
+        if self.winit_window.is_minimized().unwrap_or(false)
+            || size.width == 0
+            || size.height == 0
+        {
+            return;
+        }
+        if self.last_physical_size == (size.width, size.height) {
+            // 表面已跟到该尺寸（重复 Resized / 刚画过），不重复铺面提交
+            return;
+        }
+        self.last_physical_size = (size.width, size.height);
+        self.surface.resize(size.width, size.height);
+        self.sync_theme_clear_color();
+        self.render.resize_preserving(size.width, size.height);
+        self.render.set_scale_factor(self.scale_factor);
+        self.present();
+    }
+
     pub fn resize_surface(&mut self){
         let physical_size = self.winit_window.inner_size();
         let (mut width, mut height) = (physical_size.width, physical_size.height);
@@ -359,6 +399,7 @@ impl Window {
         self.surface.resize(width, height);
         self.render.resize(width, height);
         self.render.set_scale_factor(self.scale_factor);
+        self.sync_theme_clear_color();
         self.render.clear();
     }
 

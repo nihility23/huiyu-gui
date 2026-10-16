@@ -145,6 +145,36 @@ impl AcTableData {
     }
 }
 
+/// 「表格」页横向滚动 + 锁定列演示数据：列较多、总宽超出表格宽度，
+/// 因此底部会出现横向滚动条（表头同步平移，`fixed` 列钉住不动）。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct AcWideData {
+    pub name: String,
+    pub age: u32,
+    pub dept: String,
+    pub position: String,
+    pub city: String,
+    pub phone: String,
+    pub email: String,
+    pub entry: String,
+    pub performance: String,
+    pub status: String,
+}
+impl AcWideData {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: &str, age: u32, dept: &str, position: &str, city: &str,
+        phone: &str, email: &str, entry: &str, performance: &str, status: &str,
+    ) -> AcWideData {
+        AcWideData {
+            name: name.to_string(), age,
+            dept: dept.to_string(), position: position.to_string(), city: city.to_string(),
+            phone: phone.to_string(), email: email.to_string(), entry: entry.to_string(),
+            performance: performance.to_string(), status: status.to_string(),
+        }
+    }
+}
+
 /// 「表格」页自定义列样式演示数据：字段名对应 Column 单元格模板中的 `{{字段}}` 插值。
 /// `icon` 为日期列图标资源路径；`date`/`name`/`status` 为各列文本。操作列按钮无数据绑定。
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
@@ -257,6 +287,8 @@ pub struct AllComponents {
     pub table_data: Vec<AcTableData>,
     /// Table 自定义列样式演示数据
     pub styled_data: Vec<AcStyledData>,
+    /// Table 横向滚动 + 锁定列演示数据（列总宽超出表格宽度）
+    pub wide_data: Vec<AcWideData>,
     /// Cascader 级联演示数据（children 递归）
     pub cascade_data: Vec<AcCascadeData>,
     /// TreeSelect 下拉树演示数据（复用 AcTreeData 结构，children 递归）
@@ -498,6 +530,23 @@ impl AllComponents {
         self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-02", "李大龙", "离职"));
         self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-03", "张三明", "休假"));
         self.styled_data.push(AcStyledData::new("assets/image/日历.png", "2024-05-04", "赵子龙", "在职"));
+
+        // 横向滚动 + 锁定列演示：十列数据，列总宽（见 table.ui 各 Column width）远大于表格宽度，
+        // 故条带底部出现横向滚动条；姓名列 fixed: "left"、操作列 fixed: "right" 在滚动时保持钉住。
+        for (name, age, dept, position, city, phone, email, entry, performance, status) in [
+            ("张三", 28, "研发部", "前端工程师", "北京", "138-0000-1001", "zhangsan@huiyu.com", "2019-03-01", "A", "在职"),
+            ("李四", 35, "研发部", "后端工程师", "北京", "138-0000-1002", "lisi@huiyu.com", "2016-07-15", "B+", "在职"),
+            ("王五", 22, "测试部", "测试工程师", "上海", "138-0000-1003", "wangwu@huiyu.com", "2022-06-20", "B", "离职"),
+            ("赵六", 41, "产品部", "产品经理", "上海", "138-0000-1004", "zhaoliu@huiyu.com", "2012-02-08", "A+", "在职"),
+            ("孙七", 30, "设计部", "UI 设计师", "深圳", "138-0000-1005", "sunqi@huiyu.com", "2020-11-11", "B+", "在职"),
+            ("周八", 26, "市场部", "市场运营", "深圳", "138-0000-1006", "zhouba@huiyu.com", "2021-09-06", "B", "休假"),
+            ("吴九", 33, "运维部", "运维工程师", "南京", "138-0000-1007", "wujiu@huiyu.com", "2015-04-19", "A", "离职"),
+            ("郑十", 29, "研发部", "客户端工程师", "武汉", "138-0000-1008", "zhengshi@huiyu.com", "2019-12-02", "B+", "在职"),
+        ] {
+            self.wide_data.push(AcWideData::new(
+                name, age, dept, position, city, phone, email, entry, performance, status,
+            ));
+        }
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;

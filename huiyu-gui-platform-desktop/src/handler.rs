@@ -375,7 +375,31 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             None => None,
                         }
                     };
-                    if let Some((lw, lh, sf)) = pending {
+                    if let Some((pw, ph, psf)) = pending {
+                        // 用窗口「当前真实 inner_size()/scale_factor」重新推导逻辑尺寸，替代 pending 里
+                        // 可能滞后的值：最大化/拖拽动画期间 OS 持续放大窗口，而 pending 存的是较早一次
+                        // Resized 的较小逻辑尺寸。handle_window_resize 按该逻辑尺寸重建 widget 树布局，
+                        // draw()→resize_surface() 却按真实 inner_size() 物理尺寸调整 pixmap；两者不一致时
+                        // 缓冲区比布局大，右/下新暴露区从未绘制，露出清空底色(30,30,35)→表现为「间断黑色」。
+                        // 此处以实时 inner_size() 反推逻辑尺寸，令布局与缓冲区严格同尺，消除黑边。
+                        let (lw, lh, sf) = {
+                            let windows = app.windows.read().await;
+                            match windows.get(&window_id) {
+                                Some(window) => {
+                                    let win = window.lock().unwrap();
+                                    let inner = win.winit_window.inner_size();
+                                    if inner.width == 0 || inner.height == 0 {
+                                        // 最小化 / 不可见瞬间真实尺寸无效，回落到 pending 值
+                                        // （handle_window_resize 内的 draw 会自行按 0 尺寸跳过）。
+                                        (pw, ph, psf)
+                                    } else {
+                                        let logical = inner.to_logical::<f32>(win.winit_window.scale_factor());
+                                        (logical.width, logical.height, win.scale_factor)
+                                    }
+                                }
+                                None => (pw, ph, psf),
+                            }
+                        };
                         Application::handle_window_resize(&app.windows, window_id, lw, lh, sf).await;
                         // handle_window_resize 内部已 draw() + on_dirty_update；若它因 view 缺失等
                         // 早退未绘制，needs_full_redraw（Resized 置位）仍为真，这里兜底补一次全量
@@ -526,6 +550,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // 兜底：万一随后的 handle_window_resize 因 view 缺失等早退未绘制，
                         // 此标志令 RedrawRequested 的常规分支仍会 draw()，保证至少绘制一次。
                         win.needs_full_redraw = true;
+                        // 最大化/拖拽过渡黑边修复：整树重建被去抖延后到 RedrawRequested，
+                        // 期间 OS 已把窗口放大而呈现表面还是旧尺寸，未覆盖区域合成上屏为纯黑。
+                        // 先做一次廉价的「过渡帧跟尺」：表面即时调到窗口当前尺寸，旧内容保留、
+                        // 新暴露条带铺主题底色并提交，过渡帧不再露黑；随后的重建按既有去抖进行。
+                        win.sync_surface_transition();
                         win.winit_window.request_redraw();
                     }
                 }
