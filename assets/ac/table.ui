@@ -41,6 +41,33 @@ VLayout {
         Column { field: "status" title: "状态" width: 120 }
     }
 
+    Label { text: "横向滚动 + 锁定列（列总宽超出表格宽度时，底部出现横向滚动条）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 可滚列总宽 1510px + 锁定列 220px = 1730px：宽度用 match_parent 后表格实际宽由视口给定，
+    // 拉到 1730px 可保证常规 1920 宽屏下中部视口仍然不够宽→ 横条恒定可见（窗口够宽时不溢出则不出条，属正常行为）。
+    // 条带底缘自动出现横向滚动条（滚轮/触控板横向亦可推动，表头同步平移）。
+    // Column 的 fixed: "left" / "right" 使该列钉在左/右缘不随滚动移动（此处「姓名」钉左、「状态」钉右）；
+    // 锁定列与非锁定列处于两套渲染分支，故含 fixed 列时单元格自定义子件模板与 span-method 不生效。
+    // 宽度必须用 match_parent：Table 自带横向溢出能力，若写成固定像素且宽于外层 ScrollView 视口，
+    // 会同时出现「外层容器的横条 + 表格自身的横条」两条，后者的一部分还被外层裁掉、拖不到。
+    Table {
+        width: match_parent
+        height: 240px
+        data: {{wide_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        Column { field: "name" title: "姓名" width: 120 fixed: "left" }
+        Column { field: "age" title: "年龄" width: 120 }
+        Column { field: "dept" title: "部门" width: 180 }
+        Column { field: "position" title: "职位" width: 220 }
+        Column { field: "city" title: "城市" width: 150 }
+        Column { field: "phone" title: "联系电话" width: 200 }
+        Column { field: "email" title: "邮箱" width: 300 }
+        Column { field: "entry" title: "入职日期" width: 180 }
+        Column { field: "performance" title: "绩效" width: 160 }
+        Column { field: "status" title: "状态" width: 100 fixed: "right" }
+    }
+
     Label { text: "自定义列样式（图标+文本 / 标签 / 操作按钮）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     // 列内自定义单元格：Column 子节点即该列每格的渲染模板（Image 图标 / Label 标签 / Button 按钮）。
     // 子件 text/src 支持 "{{字段}}" 插值读取行数据；Button 的 @click 直接路由到视图同名回调（携行索引与行数据）。

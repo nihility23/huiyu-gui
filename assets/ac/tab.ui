@@ -39,4 +39,21 @@ VLayout {
         TabPage { title: "Tab-2" Label { text: "标签条底部有一条分隔线" font-size: 15px color: #606266 } }
         TabPage { title: "Tab-3" Label { text: "Tab-3 的内容" font-size: 15px color: #606266 } }
     }
+
+    Label { text: "标签条横向滚动（标签总宽超出 Tab 宽度时，条带底缘出现细滚动条）" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    // 本 Tab 固定宽 520px，而 8 个长标题标签总宽远大于此 → 自动叠加横向滚动条：
+    // 可拖拽滑块、点轨道跳转，滚轮/触控板横向亦能推动标签条；点选或新增标签会自动滚入视口。
+    Tab {
+        width: 520px
+        height: 180px
+        tab-height: 40
+        TabPage { title: "账户基本信息" Label { text: "标签总宽超出 Tab 宽度时，条带底缘会出现横向滚动条" font-size: 15px color: #606266 } }
+        TabPage { title: "订单明细列表" Label { text: "拖拽滑块即可左右平移标签条，标签卡片随之滚动" font-size: 15px color: #606266 } }
+        TabPage { title: "商品库存盘点" Label { text: "点击轨道空白处可直接跳到该位置" font-size: 15px color: #606266 } }
+        TabPage { title: "仓储物流跟踪" Label { text: "滚轮 / 触控板横向推动同样生效" font-size: 15px color: #606266 } }
+        TabPage { title: "财务报表汇总" Label { text: "被右侧裁切的标签，滚动后即可看到并点中" font-size: 15px color: #606266 } }
+        TabPage { title: "人力资源归档" Label { text: "无溢出时不绘制滚动条，行为与普通标签页完全一致" font-size: 15px color: #606266 } }
+        TabPage { title: "项目进度看板" Label { text: "滚动条为叠加式细条，不占用额外布局高度" font-size: 15px color: #606266 } }
+        TabPage { title: "系统运维日志" Label { text: "这是最后一个标签页的内容" font-size: 15px color: #606266 } }
+    }
 }

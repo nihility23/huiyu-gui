@@ -870,12 +870,16 @@ impl ScrollView {
     ///
     /// 拖拽处理每次鼠标移动都要确认"是否有组件正在拖拽"，若遍历全部交互组件
     /// 逐个 downcast，在整页内容较多时开销明显；候选通常只有 0~2 个。
+    ///
+    /// 白名单必须涵盖一切自述拖拽态的组件：Table 被放进 ScrollView（典型如组件示例
+    /// 右侧插槽）后，其滚动条拖拽只能经此处候选名单 + handle_content_drag 转发；
+    /// 漏登记的表现是“看得见滚动条却拖不动”，因为内部组件不在顶层 widgets 中。
     fn find_drag_candidates(&self) -> Vec<WidgetPtr> {
         if let Some(cached) = self.drag_candidates.borrow().as_ref() {
             return cached.clone();
         }
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -965,6 +969,18 @@ impl ScrollView {
         }
         self.prepare_layout();
         self.set_scroll_offset(offset);
+    }
+
+    /// 重建（resize/reload）后恢复横向滚动位置。
+    ///
+    /// 与纵向同样必须先 prepare_layout()：新建实例的 content_total_width 还是 0，
+    /// 直接给偏移会被 max=0 钳回最左侧。窗口变宽时溢出量变小，越界部分自动截掉。
+    pub fn restore_scroll_offset_x(&mut self, offset: f32) {
+        if offset <= 0.0 {
+            return;
+        }
+        self.prepare_layout();
+        self.set_scroll_offset_x(offset);
     }
 
     /// 设置滚动偏移：钳制到 [0, max_scroll] 并吸附到物理像素网格。
@@ -1176,6 +1192,15 @@ impl ScrollView {
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     rich.scroll_y = (rich.scroll_y + delta).max(0.0);
                     inner_scrolled = true;
+                } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    // 标签条横向滚动：光标在标签条带内且标签条已溢出时，滚轮推动标签条（正值=向下=向右）。
+                    // 溢出即独占本次滚轮（到边界后也不外泄），否则用户在外层页面上滚标签
+                    // 时会连带整页上下滚动；内容区滚轮不在此消费，仍交由外层 ScrollView（与旧行为一致）。
+                    if adjusted_y >= tab.y && adjusted_y <= tab.y + tab.tab_height
+                        && mx >= tab.x && mx <= tab.x + tab.width && tab.strip_can_hscroll() {
+                        tab.strip_scroll_by(delta);
+                        inner_scrolled = true;
+                    }
                 }
             }
             // 内层组件滚动后其自身可视内容已变，但外层 ScrollView 的 scroll_offset 未变，
@@ -1187,6 +1212,67 @@ impl ScrollView {
             }
         }
         false
+    }
+
+    /// 触控板横向手势（滚轮 delta_x）：转发给光标所在的内部 Table，推动其自带的横向滚动条。
+    ///
+    /// 与纵向 `forward_wheel_to_inner` 独立：只处理横轴，命中且偏移真变化才返回 true
+    /// （调用方标脏重绘），未命中/无溢出时返回 false，不影响同一事件的纵向滚动。
+    pub fn forward_wheel_x(&mut self, mx: f32, my: f32, delta_x: f32) -> bool {
+        if delta_x.abs() < 0.5 {
+            return false;
+        }
+        self.prepare_layout();
+        // 屏幕坐标 → 内容空间（与纵向滚轮/按下/拖拽同一惯例）
+        let adjusted_y = my + self.scroll_offset;
+        let mx = mx + self.scroll_offset_x;
+        let matched: Option<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().find(|c| {
+                mx >= c.x && mx <= c.x + c.width
+                    && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+            }).map(|c| c.widget.clone())
+        };
+        let widget_ptr = match matched {
+            Some(w) => w,
+            None => return false,
+        };
+        if let Ok(mut w) = widget_ptr.lock() {
+            // 嵌套 ScrollView：继续下钻到内层容器里的表格
+            if let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                inner.viewport_width = 0.0;
+                let scrolled = inner.forward_wheel_x(mx, adjusted_y, delta_x);
+                if scrolled {
+                    self.mark_child_dirty(&widget_ptr);
+                }
+                return scrolled;
+            }
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                // 横向增量正值=向右推，与 scroll_offset_x 增大同向（不需取反）
+                if table.scroll_x_by(delta_x) {
+                    self.mark_child_dirty(&widget_ptr);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 内部 Table 是否正在拖拽其自带滚动条：供 registry 在按下后将本 ScrollView
+    /// 登记为拖拽目标，使后续移动走快速路径（而非每帧遍历全体组件的慢速路径）。
+    pub fn is_inner_scrollbar_dragging(&self) -> bool {
+        let tables: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
+        };
+        tables.iter().any(|wp| {
+            wp.lock().map(|w| {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::table::Table>()
+                    .map(|t| t.is_scrollbar_dragging())
+                    .unwrap_or(false)
+            }).unwrap_or(false)
+        })
     }
 
     /// 点击空轨道：滑块中心跳到光标处
@@ -1529,6 +1615,12 @@ impl ScrollView {
                             );
                             self.cached_layout.take();
                             self.needs_full_redraw.set(true);
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
+                        // 内部 Tab 按下标签条溢出滚动条：拖拽态存于 Tab 自身，
+                        // 后续移动经 handle_content_drag 驱动（无需外层登记拖拽目标）。
+                        TabStripAction::StripThumb => {
                             self.mark_child_dirty(&widget_ptr);
                             return Some(String::new());
                         }
@@ -2507,6 +2599,28 @@ impl ScrollView {
                             self.mark_child_dirty(widget_ptr);
                         }
                     }
+                    continue;
+                }
+                // Tab：标签条溢出横向滚动条滑块拖拽（mx 已折算为内容空间，与按下命中一致）
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.is_strip_dragging() {
+                        any_dragging = true;
+                        if tab.handle_strip_drag(mx) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
+                // Table：自身横/纵向滚动条滑块拖拽。
+                // 坐标必须沿用按下同一惯例（内容空间：mx/adjusted_y 均已加回外层偏移），
+                // 否则 scrollbar_drag_start_* 与移动量不在同一基准上，拖拽会跳变。
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.is_scrollbar_dragging() {
+                        any_dragging = true;
+                        if table.handle_mouse_drag(mx, adjusted_y) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
                 }
             }
         }
@@ -2611,6 +2725,14 @@ impl ScrollView {
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
+                    continue;
+                }
+                // Tab：结束标签条溢出滚动条滑块拖拽（否则拖拽态永久残留）
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.end_strip_drag() {
+                        self.mark_child_dirty(widget_ptr);
+                        any_released = true;
+                    }
                 }
             }
         }
@@ -2640,7 +2762,13 @@ impl ScrollView {
                         self.mark_child_dirty(&wp);
                     }
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.handle_mouse_released();
+                    // 内部 Table 拖完滚动条后若不复位，拖拽态会永久残留（后续点击被当成拖拽）；
+                    // 只有真正在拖时才标脏，避免每次抬起都无谓重绘整张表格
+                    if table.is_scrollbar_dragging() {
+                        table.handle_mouse_released();
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
                 }
             }
         }

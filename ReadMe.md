@@ -967,6 +967,28 @@ Tab {
 
 - 每个 `TabPage` 的 `title`（或 `text` / `label`）为标签文字；其首个子节点作为该页内容模板。
 
+### 7.6 自带滚动条的组件清单
+
+以下组件**内部自建滚动能力**（内容溢出自带滚动条，无需再包一层 `ScrollView`）；源码均位于
+`huiyu-gui-core/src/component/widget/`：
+
+| 组件 | 滚动方向 | 滚动条出现条件 | 说明 |
+|------|----------|----------------|------|
+| `ScrollView` | 纵向 + 横向 | 内容超出可视区 | 通用滚动容器；最外层纵向滚动条挂窗口右边缘统一管理；支持嵌套 ScrollView（滚轮边界转发） |
+| `List` | 纵向 | 行总高超出组件高度 | 轨道/滑块色取 `theme.list_scrollbar_color`；支持滚轮与滑块拖拽 |
+| `Tree` | 纵向 | 展开节点总高超出组件高度 | 同取 `theme.list_scrollbar_color` |
+| `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（见 §8 Table）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
+| `TextArea` | 纵向 | 文本行数超出可视高度 | 滚动条可拖拽（`scrollbar_geom` / `begin_scrollbar_drag`），滚轮亦可 |
+| `RichEditor` | 纵向 | 富文本内容超出可视高度 | 同 TextArea，滑块支持拖拽 |
+| `Tab` | 纵向（内容区）+ 横向（标签条） | 当前页内容总高超出内容区；标签总宽超出 Tab 宽度 | 内容区轨道/滑块为内置固定色（非主题键），支持滚轮滚动；标签条溢出时在条带底缘叠加一条**横向滚动条**（轨道色取 `theme.list_scrollbar_color`），滑块可拖拽、轨道可点跳；溢出时 `addable` 的 `+` 按钮**钉在条带右缘**不随标签滚出（同锁定列语义），标签可视区相应让出按钮宽；光标落在标签条上时滚轮**独占给标签条**横向推动（不再穿透外层 ScrollView），点击/新增标签自动滚入视口 |
+| `Select` | 纵向（下拉面板） | 选项总高超出面板限高 | 面板自动限高 + 内部滚动，滑块取 `theme.list_scrollbar_color`；搜索过滤后同样适用 |
+| `TreeSelect` | 纵向（下拉面板） | 展开树节点总高超出面板限高 | 同 Select，面板限高 + 滑块 |
+
+> - **有滚动能力但无可见滚动条**：`Cascader`（面板内容支持滚轮滚动，不绘滑块）；`Input` 仅为光标/文本视口位移，不属滚动条范畴。
+> - 判断组件是否需要再包 `ScrollView`：上表组件自身已处理溢出，直接给定高度即可；**不在表内**的组件（如长 `VLayout`、图片集）需要滚动时才包 `ScrollView`。
+> - 滚动条底色与窗口/容器主题无关（是组件内部逻辑），若需自定义颜色可改 `theme.list_scrollbar_color`（对 List/Tree/Table/Select/TreeSelect 生效）。
+> - **滚动位置在整树重建（resize / reload / 热重载）后保留，纵横两轴均覆盖**：`get_all_scroll_offsets()` 采集 `(组件 id, 纵向偏移, 横向偏移)`，`restore_scroll_offsets()` 在数据回填后回注（`WidgetFactory::build_widgets_for_view_sync`）。对应恢复入口：`ScrollView::restore_scroll_offset[_x]`（须先 `prepare_layout`）、`Table::restore_scroll_offset[_x]`、`Tab::restore_strip_scroll`（标签条横向）；List/Tree 无横向溢出能力。新增可滚轴时必须同步扩展该三元组，否则表现为「窗口一最大化就弹回起始位置」。
+
 ---
 
 ## 8. 组件详解
@@ -1424,9 +1446,10 @@ Table {
     background-color: #26262b
     hover-bg-color: #33333a
     data: {{table_data}}
-    Column { field: "name" title: "Name" width: 150 }
+    Column { field: "name" title: "Name" width: 150 fixed: "left" }
     Column { field: "age"  header: "Age" width: 80 editable: true }
     Column { field: "city" title: "City" width: 200 }
+    Column { field: "op"   title: "操作" width: 90 fixed: "right" }
 }
 ```
 
@@ -1440,7 +1463,16 @@ Table {
 | `Column` | `title`（回退 `header`） | `""` | 列标题 |
 | `Column` | `width` | `100` | 列宽 |
 | `Column` | `editable` | `false` | 可编辑 |
+| `Column` | `fixed` | 不锁定 | 锁定列：`"left"` / `"right"`（`true`/`1` 等同 `left`），不随横向滚动 |
 | `TableRowLayout` | — | — | 行模板（取首个子节点） |
+
+- **锁定列（fixed）**：声明 `fixed: "left"/"right"` 的列固定在表格左/右缘，横向滚动只作用于其余列；锁定带以不透明底色叠画遮挡滚到其下方的可滚列，命中（排序/点击/双击/悬停）与横向滚动条轨道均按锁定/可滚分区计算。无锁定列时行为与旧版完全一致。
+  已知边界：`span-method` 合并不应跨越锁定/可滚分区边界；`TableRowLayout` 模板行模式不支持锁定列。
+- **宽度用 `match_parent`，不要把表格宽度写成固定像素**：Table 自身已处理列溢出（自绘横向滚动条），若同时被包在 `ScrollView` 内且表宽超出视口，会出现外层横条 + 表格横条**两条并存**，而表格那条的一部分被外层裁掉——观感即「横向滚动条不好使/拖不动」。
+- **滚动条拖拽必须双链路接通**：Table 的滚动条拖拽态记在组件内部（`is_dragging_scrollbar_x/y`，公开只读判定 `is_scrollbar_dragging()`），
+  而鼠标移动事件由宿主派发——顶层走 `dragging_widget_id` 快速/慢速路径，被包在 `ScrollView` 内时走 `find_drag_candidates` + `handle_content_drag`。
+  组件放进滚动容器后“看得见滚动条却拖不动”，通常就是这两处之一漏登记（详见 §7.6）。
+- **横纵偏移均跨重建保留**：`scroll_offset_x` 与 `scroll_offset_y` 一起进 `get_all_scroll_offsets()` / `restore_scroll_offsets()`，恢复入口 `restore_scroll_offset_x` 按新表宽下的 `max_scroll_x()` 钳制（窗口变宽、溢出量变小时越界部分自动截掉）。
 
 #### Tree（树形）
 

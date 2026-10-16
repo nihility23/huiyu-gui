@@ -2817,6 +2817,11 @@ impl WidgetRegistry {
                                     .with_value(value));
                             }
                             self.dirty_widgets.insert(*id);
+                            // 按在自身滚动条上：登记拖拽目标，后续移动走快速路径喂给 handle_mouse_drag
+                            // （不登记则每帧走慢速路径、且拖拽态无人保持）
+                            if table.is_scrollbar_dragging() {
+                                self.dragging_widget_id = Some(*id);
+                            }
                         }
                         // Tab handling
                         if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -2844,6 +2849,11 @@ impl WidgetRegistry {
                                     self.dirty_widgets.insert(*id);
                                     self.needs_full_render = true;
                                     events.push(Event::new(EventType::Add, *id).with_item(idx, title));
+                                }
+                                // 按下标签条溢出滚动条：登记拖拽目标，后续移动经 handle_mouse_drag 快速路径驱动
+                                TabStripAction::StripThumb => {
+                                    self.dirty_widgets.insert(*id);
+                                    self.dragging_widget_id = Some(*id);
                                 }
                                 TabStripAction::Ignored => {
                                     // 点击在内容区域，转发到内容组件
@@ -2874,6 +2884,11 @@ impl WidgetRegistry {
                                 }
                                 // 收集内部 Slider 按下冒泡的 @change 等语义事件
                                 events.extend(scroll.take_pending_events());
+                                // 内部 Table 按下了自带滚动条：登记本 ScrollView 为拖拽目标，
+                                // 后续移动经快速路径的 handle_content_drag 转发给内部 Table
+                                if scroll.is_inner_scrollbar_dragging() {
+                                    self.dragging_widget_id = Some(*id);
+                                }
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
                                 // （循环持有 self.widgets 借用，不能在此调用 self.register_overlay）
                                 for req in scroll.take_pending_overlay() {
@@ -3124,13 +3139,28 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.handle_mouse_released();
+                    // 仅在真在拖拽时复位并标脏；同时清除拖拽目标，否则残留目标会阻挡
+                    // Canvas/MouseArea 的按下判定（它们只在 dragging_widget_id 为空时才抢按下）
+                    if table.is_scrollbar_dragging() {
+                        table.handle_mouse_released();
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                 }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_release();
                 }
-                // TabControl: 转发 release 到内容组件（Splitter/Slider 等）
+                // TabControl: 转发 release 到内容组件（Splitter/Slider 等）；同时复位溢出滚动条滑块拖拽
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.end_strip_drag() {
+                        self.dirty_widgets.insert(*id);
+                        // 按下时登记过拖拽目标，抬起必须清除，否则残留会阻挡 Canvas/MouseArea 的按下判定
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if tab.handle_mouse_release() {
                         self.dirty_widgets.insert(*id);
                     }
@@ -3140,6 +3170,10 @@ impl WidgetRegistry {
                     scroll.viewport_width = self.window_width;
                     if scroll.handle_mouse_release(x, y) {
                         self.dirty_widgets.insert(*id);
+                        // 内部组件（Table 等）或自身滑块刚结束拖拽：同样的拖拽目标必须清除
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                     // 回收内部 Canvas 抬起冒泡的 @mouseup
                     events.extend(scroll.take_pending_events());
@@ -3272,9 +3306,23 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
-                    // Table
+                    // Table：自身滚动条拖拽（按下时已登记 dragging_widget_id）
                     if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                        table.handle_mouse_drag(x, y);
+                        if table.is_scrollbar_dragging() {
+                            any_dragging = true;
+                            if table.handle_mouse_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // Tab：标签条溢出滚动条滑块拖拽（按下时已登记 dragging_widget_id）
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        if tab.is_strip_dragging() {
+                            any_dragging = true;
+                            if tab.handle_strip_drag(x) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
                     }
                     // Dialog
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
@@ -3472,7 +3520,14 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.handle_mouse_drag(x, y);
+                    if table.is_scrollbar_dragging() {
+                        any_dragging = true;
+                        if table.handle_mouse_drag(x, y) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        // 首次移动若未在按下时登记目标（如按下后窗口重建），补登记以保持拖拽连贯
+                        self.dragging_widget_id = Some(*id);
+                    }
                 }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_dragging {
@@ -4902,7 +4957,7 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, _delta_x: f32, delta_y: f32) -> Vec<Event> {
+    pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> Vec<Event> {
         // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
         // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
         let mut events: Vec<Event> = Vec::new();
@@ -4966,6 +5021,23 @@ impl WidgetRegistry {
         // 收集 ScrollView 内部因滚动收起的 Select Overlay 注销请求：
         // 不能在循环内直接 self.unregister_overlay，否则与 self.widgets 借用冲突。
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
+        // 本次滚轮是否已被某个溢出标签条（顶层 Tab）消费：消费后同一次派发不再让 ScrollView 滚动，
+        // 否则光标停在标签条上滚标签时会莫名带动整页。
+        // 必须先于主循环预扫：widgets 是无序表，若等到循环里才置位，排在 Tab 之前的 ScrollView 仍会先滚。
+        let mut strip_consumed_wheel = false;
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.strip_can_hscroll()
+                        && x >= tab.x && x <= tab.x + tab.width
+                        && y >= tab.y && y < tab.y + tab.tab_height
+                    {
+                        strip_consumed_wheel = true;
+                        break;
+                    }
+                }
+            }
+        }
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // MouseArea 滚轮（QML onWheel）：命中区域矩形即派发 @wheel，值 "x,y,delta"
@@ -5001,20 +5073,35 @@ impl WidgetRegistry {
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
                         // scroll_by 语义为「正值=向上」，与 delta_y 同向，此前取反导致方向相反
                         table.scroll_by(delta_y);
+                        // 触控板横向手势：同时推动表格自带的横向滚动条（无溢出时自然失效）
+                        table.scroll_x_by(delta_x);
                         self.dirty_widgets.insert(*id);
                     }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     let (wx, wy) = (tab.x, tab.y + tab.tab_height);
                     let (ww, wh) = (tab.width, tab.height - tab.tab_height);
-                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                    if x >= wx && x <= wx + ww && y >= tab.y && y < wy {
+                        // 标签条带内：滚轮横向滚动标签条（触控板横向优先，下滚=右移）。
+                        // 只要标签条溢出就独占本次滚轮（到达边界后也不外泄），未溢出则不消费留给外层。
+                        if tab.strip_can_hscroll() {
+                            if tab.handle_strip_wheel(delta_x, delta_y) {
+                                self.dirty_widgets.insert(*id);
+                            }
+                            strip_consumed_wheel = true;
+                        }
+                    } else if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
                         tab.handle_scroll(-delta_y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
-                    if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
+                    if strip_consumed_wheel {
+                        // 已被标签条消费，外层不滚动（也不进滚动条热区判定）
+                    } else if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
+                        // 触控板横向手势先推内部表格的自带横向滚动条（与纵向滚动互不排斥、互不覆盖）
+                        scroll.forward_wheel_x(x, y, delta_x);
                         // 优先转发给内部可滚动组件，否则自身滚动（handle_content_wheel 约定正值=向下）
                         scroll.handle_content_wheel(x, y, -delta_y);
                         self.dirty_widgets.insert(*id);
@@ -6061,7 +6148,11 @@ impl WidgetRegistry {
         }
     }
 
-    pub fn get_all_scroll_offsets(&self) -> Vec<(u64, f32)> {
+    /// 采集各可滚组件的 `(组件 id, 纵向偏移, 横向偏移)`。
+    ///
+    /// 横向一并采集：resize/reload 走 clear + 整树重建，只存纵向会让 Table 横向滚动条、
+    /// ScrollView 叠加横条、Tab 标签条横向位置在窗口变化后全部弹回最左。
+    pub fn get_all_scroll_offsets(&self) -> Vec<(u64, f32, f32)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
@@ -6072,10 +6163,10 @@ impl WidgetRegistry {
     }
 
     /// 单组件滚动偏移收集（递归下钻 ScrollView 内部）
-    fn collect_scroll_offsets(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, f32)>) {
+    fn collect_scroll_offsets(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, f32, f32)>) {
         if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-            if scroll.scroll_offset > 0.0 {
-                out.push((id, scroll.scroll_offset));
+            if scroll.scroll_offset > 0.0 || scroll.scroll_offset_x > 0.0 {
+                out.push((id, scroll.scroll_offset, scroll.scroll_offset_x));
             }
             for (iid, iwp) in scroll.inner_widget_entries() {
                 if let Ok(iw) = iwp.lock() {
@@ -6085,8 +6176,8 @@ impl WidgetRegistry {
             return;
         }
         if let Some(tab) = widget.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-            if tab.scroll_offset > 0.0 {
-                out.push((id, tab.scroll_offset));
+            if tab.scroll_offset > 0.0 || tab.strip_scroll > 0.0 {
+                out.push((id, tab.scroll_offset, tab.strip_scroll));
             }
             for (iid, iwp) in tab.inner_widget_entries() {
                 if let Ok(iw) = iwp.lock() {
@@ -6095,39 +6186,40 @@ impl WidgetRegistry {
             }
             return;
         }
-        let offset = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
-            list.scroll_offset
+        // (纵向, 横向)：List/Tree 无横向溢出能力，第二项恒为 0
+        let (offset, offset_x) = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
+            (list.scroll_offset, 0.0)
         } else if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
-            tree.scroll_offset
+            (tree.scroll_offset, 0.0)
         } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
-            table.scroll_offset_y
+            (table.scroll_offset_y, table.scroll_offset_x)
         } else {
-            0.0
+            (0.0, 0.0)
         };
-        if offset > 0.0 {
-            out.push((id, offset));
+        if offset > 0.0 || offset_x > 0.0 {
+            out.push((id, offset, offset_x));
         }
     }
 
-    /// 重建后恢复各组件的滚动偏移。
+    /// 重建后恢复各组件的滚动偏移（纵/横两轴）。
     ///
     /// 必须在 List/Tree/Table 的数据恢复之后调用：这些组件的可滚范围由条目数与行高
     /// 算出，若条目尚未回填则 max=0，钳制会把旧偏移直接压成 0（等于没恢复）。
-    pub fn restore_scroll_offsets(&mut self, offsets: &[(u64, f32)]) {
-        for (widget_id, offset) in offsets {
-            if *offset <= 0.0 {
+    pub fn restore_scroll_offsets(&mut self, offsets: &[(u64, f32, f32)]) {
+        for (widget_id, offset, offset_x) in offsets {
+            if *offset <= 0.0 && *offset_x <= 0.0 {
                 continue;
             }
-            self.apply_scroll_offset_by_id(*widget_id, *offset);
+            self.apply_scroll_offset_by_id(*widget_id, *offset, *offset_x);
         }
     }
 
     /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
     /// （与 set_select_options 同模式）
-    fn apply_scroll_offset_by_id(&mut self, widget_id: u64, offset: f32) -> bool {
+    fn apply_scroll_offset_by_id(&mut self, widget_id: u64, offset: f32, offset_x: f32) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
-                if Self::apply_scroll_offset(&mut **w, offset) {
+                if Self::apply_scroll_offset(&mut **w, offset, offset_x) {
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
@@ -6139,7 +6231,7 @@ impl WidgetRegistry {
                     if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
-                            if Self::apply_scroll_offset(&mut **inner_w, offset) {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset, offset_x) {
                                 // 内部子组件不在脏区体系内，需整帧重绘才能体现偏移
                                 self.needs_full_render = true;
                                 return true;
@@ -6157,7 +6249,7 @@ impl WidgetRegistry {
                     if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
-                            if Self::apply_scroll_offset(&mut **inner_w, offset) {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset, offset_x) {
                                 self.needs_full_render = true;
                                 return true;
                             }
@@ -6170,14 +6262,20 @@ impl WidgetRegistry {
         false
     }
 
-    /// 按组件类型写回滚动偏移，各组件内部自行按新的可滚范围钳制
-    fn apply_scroll_offset(widget: &mut dyn Widget, offset: f32) -> bool {
+    /// 按组件类型写回滚动偏移，各组件内部自行按新的可滚范围钳制。
+    /// 横向偏移仅对有横滚能力的组件生效（ScrollView / Tab 标签条 / Table）。
+    fn apply_scroll_offset(widget: &mut dyn Widget, offset: f32, offset_x: f32) -> bool {
         if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
             scroll.restore_scroll_offset(offset);
+            scroll.restore_scroll_offset_x(offset_x);
             return true;
         }
         if let Some(tab) = widget.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-            tab.scroll_offset = offset;
+            // 逐轴守卫：仅有横向偏移时不能把 scroll_offset 写 0（会抹掉纵向位置）
+            if offset > 0.0 {
+                tab.scroll_offset = offset;
+            }
+            tab.restore_strip_scroll(offset_x);
             return true;
         }
         if let Some(list) = widget.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -6190,6 +6288,7 @@ impl WidgetRegistry {
         }
         if let Some(table) = widget.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
             table.restore_scroll_offset(offset);
+            table.restore_scroll_offset_x(offset_x);
             return true;
         }
         false
@@ -9124,11 +9223,30 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                                 _ => None,
                             })
                             .unwrap_or(false) || table_editable;
+                        // 锁定列：`fixed: "left" | "right"`，`fixed: true` 等同 left（对齐 Element UI）
+                        let fixed = match child.attributes.get("fixed") {
+                            Some(AttrValue::String(s)) => match s.as_str() {
+                                "right" => crate::component::widget::table::FixedColumn::Right,
+                                "left" | "true" | "1" => crate::component::widget::table::FixedColumn::Left,
+                                _ => crate::component::widget::table::FixedColumn::None,
+                            },
+                            Some(AttrValue::Bool(b)) => if *b {
+                                crate::component::widget::table::FixedColumn::Left
+                            } else {
+                                crate::component::widget::table::FixedColumn::None
+                            },
+                            Some(AttrValue::Number(n, _)) => if *n != 0.0 {
+                                crate::component::widget::table::FixedColumn::Left
+                            } else {
+                                crate::component::widget::table::FixedColumn::None
+                            },
+                            _ => crate::component::widget::table::FixedColumn::None,
+                        };
                         // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
                         if child.children.is_empty() {
-                            table.add_column_full(&field, &title, width, editable);
+                            table.add_column_fixed(&field, &title, width, editable, fixed, Vec::new());
                         } else {
-                            table.add_column_with_template(&field, &title, width, editable, child.children.clone());
+                            table.add_column_fixed(&field, &title, width, editable, fixed, child.children.clone());
                         }
                     }
                     "TableRowLayout" => {
