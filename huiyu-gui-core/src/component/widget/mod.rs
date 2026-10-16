@@ -51,6 +51,7 @@ pub mod splitter;
 pub mod date_picker;
 pub mod color_picker;
 pub mod cascader;
+pub mod tree_select;
 pub mod textarea;
 pub mod rich_text;
 pub mod sprite_animation;

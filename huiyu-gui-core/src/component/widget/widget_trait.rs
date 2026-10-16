@@ -502,6 +502,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::date_picker::DatePicker>().is_some()
                     || any.downcast_ref::<crate::component::widget::color_picker::ColorPicker>().is_some()
                     || any.downcast_ref::<crate::component::widget::cascader::Cascader>().is_some()
+                    || any.downcast_ref::<crate::component::widget::tree_select::TreeSelect>().is_some()
                     || any.downcast_ref::<crate::component::widget::collapse::Collapse>().is_some()
                     || any.downcast_ref::<crate::component::widget::button::Button>().is_some()
                     || any.downcast_ref::<crate::component::widget::link::Link>().is_some()
@@ -588,6 +589,13 @@ impl WidgetRegistry {
                     if scroll.set_inner_widget_attr(id, attr_name, value) {
                         // 内部子组件重绘由该 ScrollView 的渲染路径驱动，需把容器本身登记为脏
                         self.dirty_widgets.insert(*sid);
+                        return;
+                    }
+                }
+                // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.set_inner_widget_attr(id, attr_name, value) {
+                        self.pending_overlay_reregister.insert(*sid);
                         return;
                     }
                 }
@@ -952,6 +960,29 @@ impl WidgetRegistry {
             if let Ok(w) = widget.lock() {
                 if let Some(ca) = w.as_any().downcast_ref::<crate::component::widget::cascader::Cascader>() {
                     if ca.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找当前展开的 TreeSelect（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_open_tree_select(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(ts) = w.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(ts) = w.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_expanded {
                         return Some((*id, std::sync::Arc::clone(widget)));
                     }
                 }
@@ -1332,6 +1363,13 @@ impl WidgetRegistry {
                             } else {
                                 None
                             }
+                        } else if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                            // Dialog：内容子组件状态（打字/光标/勾选）变化 → 以新快照重注册 Overlay 全量重画面板
+                            if dialog.is_visible {
+                                Some(dialog.create_overlay_entry(id, self.window_width, self.window_height))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -1410,6 +1448,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_visible && dialog.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1445,6 +1488,12 @@ impl WidgetRegistry {
                     if scroll.tick_cursor() {
                         changed = true;
                         self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_visible && dialog.tick_cursor() {
+                        changed = true;
+                        // 光标闪烁态存于共享子组件，仅需重绘 Overlay 层（不重注册，避免条目抖动）
+                        self.overlay_dirty = true;
                     }
                 }
             }
@@ -1843,6 +1892,34 @@ impl WidgetRegistry {
                             crate::component::widget::cascader::CascaderClickAction::Ignored => {}
                         }
                     }
+                    // TreeSelect：下拉树面板展开时，面板/输入框上的点击都经 Overlay 命中回到这里。
+                    // 屏幕坐标换算为内容坐标（内部 TreeSelect 需加回滚动偏移）
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        let so = ts.scroll_offset;
+                        let action = ts.handle_click(x, y + so, hit_source_id);
+                        self.dirty_widgets.insert(hit_source_id);
+                        match action {
+                            crate::component::widget::tree_select::TreeSelectClickAction::Open(entry) => {
+                                if let Some(e) = entry {
+                                    overlay_action = Some(OverlayAction::Register(e));
+                                }
+                            }
+                            crate::component::widget::tree_select::TreeSelectClickAction::Close => {
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                                self.needs_full_render = true;
+                            }
+                            crate::component::widget::tree_select::TreeSelectClickAction::Change(csv) => {
+                                // 勾选/展开变化：共享视觉态已更新，仅需重绘 Overlay 层；
+                                // Some(csv)=勾选变化即时派发 @change，None=仅视觉变化
+                                if let Some(cv) = csv {
+                                    events.push(Event::new(EventType::Change, hit_source_id).with_value(cv));
+                                }
+                                self.overlay_dirty = true;
+                            }
+                            crate::component::widget::tree_select::TreeSelectClickAction::Ignored => {}
+                        }
+                    }
                     // MenuBar：下拉展开时，面板/菜单栏上的点击都经 Overlay 命中回到这里
                     // （选中子项、切换到另一顶级菜单、再次点击同项收起）。
                     // 屏幕坐标换算为内容坐标（内部 MenuBar 需加回滚动偏移）
@@ -1871,7 +1948,9 @@ impl WidgetRegistry {
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                         if dialog.is_visible {
-                            let result = dialog.handle_mouse_click(x, y);
+                            let result = dialog.handle_mouse_click(x, y, render);
+                            // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                            events.extend(dialog.take_pending_events());
                             if let Some(_) = result {
                                 // Dialog closed
                                 overlay_action = Some(OverlayAction::Unregister(hit_source_id));
@@ -1891,7 +1970,8 @@ impl WidgetRegistry {
                                 };
                                 events.push(Event::new(close_evt, hit_source_id));
                             } else if dialog.is_dragging || dialog.is_visible {
-                                // Still visible, update overlay (position may have changed due to dragging)
+                                // Still visible, update overlay (position may have changed due to dragging,
+                                // or a content child's visual state changed and needs a full panel redraw)
                                 let overlay = dialog.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
                                 overlay_action = Some(OverlayAction::Register(overlay));
                             }
@@ -2148,6 +2228,45 @@ impl WidgetRegistry {
                             self.overlay_dirty = true;
                         }
                         crate::component::widget::cascader::CascaderClickAction::Ignored => {}
+                    }
+                }
+            }
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
+            return events;
+        }
+
+        // 2.68 检查是否有展开的 TreeSelect（含内部），点击非 Overlay 区域时收起下拉树面板
+        let open_ts = self.find_open_tree_select();
+        if let Some((ts_id, widget)) = open_ts {
+            let mut overlay_action: Option<OverlayAction> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    // 屏幕坐标换算为内容坐标（内部 TreeSelect 需加回滚动偏移）
+                    let so = ts.scroll_offset;
+                    let action = ts.handle_click(x, y + so, ts_id);
+                    self.dirty_widgets.insert(ts_id);
+                    match action {
+                        crate::component::widget::tree_select::TreeSelectClickAction::Open(entry) => {
+                            if let Some(e) = entry {
+                                overlay_action = Some(OverlayAction::Register(e));
+                            }
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Close => {
+                            overlay_action = Some(OverlayAction::Unregister(ts_id));
+                            self.overlay_inner_sources.remove(&ts_id);
+                            self.needs_full_render = true;
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Change(csv) => {
+                            if let Some(cv) = csv {
+                                events.push(Event::new(EventType::Change, ts_id).with_value(cv));
+                            }
+                            self.overlay_dirty = true;
+                        }
+                        crate::component::widget::tree_select::TreeSelectClickAction::Ignored => {}
                     }
                 }
             }
@@ -2505,6 +2624,30 @@ impl WidgetRegistry {
                                 crate::component::widget::cascader::CascaderClickAction::Ignored => {}
                             }
                         }
+                        // TreeSelect：点击输入框弹出/收起下拉树面板（Overlay），
+                        // 面板内交互在 Overlay 命中路径处理
+                        if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                            let action = ts.handle_click(x, y, *id);
+                            self.dirty_widgets.insert(*id);
+                            match action {
+                                crate::component::widget::tree_select::TreeSelectClickAction::Open(entry) => {
+                                    if let Some(e) = entry {
+                                        overlay_actions.push(OverlayAction::Register(e));
+                                    }
+                                }
+                                crate::component::widget::tree_select::TreeSelectClickAction::Close => {
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    self.needs_full_render = true;
+                                }
+                                crate::component::widget::tree_select::TreeSelectClickAction::Change(csv) => {
+                                    if let Some(cv) = csv {
+                                        events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                    }
+                                    self.overlay_dirty = true;
+                                }
+                                crate::component::widget::tree_select::TreeSelectClickAction::Ignored => {}
+                            }
+                        }
                         // MenuBar（顶层，非 ScrollView 内）：首次点击顶级菜单 → 展开下拉 Overlay 并注册。
                         // 之后面板内选中/切换走 Overlay 命中路径（见上），点击外部收起走 2.7 分支。
                         if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
@@ -2750,7 +2893,9 @@ impl WidgetRegistry {
                         // Dialog handling
                         if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                             if dialog.is_visible {
-                                let result = dialog.handle_mouse_click(x, y);
+                                let result = dialog.handle_mouse_click(x, y, render);
+                                // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                                events.extend(dialog.take_pending_events());
                                 if let Some(_) = result {
                                     // Dialog closed
                                     overlay_actions.push(OverlayAction::Unregister(*id));
@@ -3587,6 +3732,12 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        if ts.is_hovered && !ts.is_expanded {
+                            ts.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         use crate::operation::hoverable::Hoverable;
                         if tab.is_hovered() {
@@ -3673,6 +3824,21 @@ impl WidgetRegistry {
                         let (base_changed, panel_changed) = ca.handle_mouse_move(x, y);
                         if base_changed {
                             self.dirty_widgets.insert(ca_id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
+            // 展开的 TreeSelect：面板行 hover 更新只重绘 Overlay 层
+            if let Some((ts_id, widget)) = self.find_open_tree_select() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        let (base_changed, panel_changed) = ts.handle_mouse_move(x, y);
+                        if base_changed {
+                            self.dirty_widgets.insert(ts_id);
                         }
                         if panel_changed {
                             self.overlay_dirty = true;
@@ -3776,6 +3942,12 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        if ts.is_hovered && !ts.is_expanded {
+                            ts.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
                     if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         if button.is_hovered {
                             button.is_hovered = false;
@@ -3857,6 +4029,12 @@ impl WidgetRegistry {
                     if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
                         if ca.is_hovered && !ca.is_expanded {
                             ca.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        if ts.is_hovered && !ts.is_expanded {
+                            ts.is_hovered = false;
                             need_dirty = true;
                         }
                     }
@@ -3991,6 +4169,17 @@ impl WidgetRegistry {
                 // Cascader 输入框 hover（面板内交互经 Overlay 分支处理）
                 if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
                     let (base_changed, panel_changed) = ca.handle_mouse_move(x, y);
+                    if base_changed {
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if panel_changed {
+                        self.overlay_dirty = true;
+                    }
+                }
+
+                // TreeSelect 输入框 hover（面板内交互经 Overlay 分支处理）
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    let (base_changed, panel_changed) = ts.handle_mouse_move(x, y);
                     if base_changed {
                         self.dirty_widgets.insert(*id);
                     }
@@ -4279,6 +4468,14 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                     }
                 }
+                // Dialog: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_visible && dialog.handle_char_input(c) {
+                        events.extend(dialog.take_pending_events());
+                        // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
                 // Table: 编辑模式下的字符输入
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
@@ -4408,6 +4605,30 @@ impl WidgetRegistry {
             false
         });
 
+        // TreeSelect：Escape 收起展开的下拉树面板（注销 Overlay）
+        if key == "Escape" {
+            let mut ts_close_ids: Vec<u64> = Vec::new();
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        if ts.is_expanded {
+                            ts.close_expanded();
+                            self.dirty_widgets.insert(*id);
+                            ts_close_ids.push(*id);
+                        }
+                    }
+                }
+            }
+            if !ts_close_ids.is_empty() {
+                for id in ts_close_ids {
+                    self.overlay_inner_sources.remove(&id);
+                    self.unregister_overlay(id);
+                    self.needs_full_render = true;
+                }
+                return events;
+            }
+        }
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
@@ -4519,6 +4740,22 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Change, tid)
                                 .with_item(row, format!("{}={}", field, value))
                                 .with_value(value));
+                        }
+                    }
+                }
+                // Dialog: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭对话框
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_visible {
+                        if dialog.handle_key_event(key, mods) {
+                            events.extend(dialog.take_pending_events());
+                            self.pending_overlay_reregister.insert(*id);
+                        } else if key == "Escape" {
+                            dialog.result = crate::component::widget::dialog::DialogResult::Close;
+                            dialog.hide();
+                            events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                            events.push(Event::new(EventType::Close, *id));
+                            // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
+                            self.pending_overlay_reregister.insert(*id);
                         }
                     }
                 }
@@ -4700,6 +4937,28 @@ impl WidgetRegistry {
             if let Some(id) = hit {
                 self.mark_overlay_dirty();
                 self.dirty_widgets.insert(id);
+                return events;
+            }
+        }
+
+        // 次高优先级：若存在展开的 TreeSelect 且光标落在其下拉树面板上，滚轮只滚动面板自身，
+        // 绝不穿透到父级 ScrollView（否则面板屏幕快照与宿主随父滚动错位）。面板经共享原子
+        // 读取偏移，重绘走 overlay-dirty 路径（与 Select 一致）。
+        if let Some((sid, widget)) = self.find_open_tree_select() {
+            let consumed = {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                        ts.handle_mouse_wheel(x, y, delta_y)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if consumed {
+                self.mark_overlay_dirty();
+                self.dirty_widgets.insert(sid);
                 return events;
             }
         }
@@ -4893,6 +5152,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Dialog: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if let Some(ref t) = text {
+                        if dialog.is_visible && dialog.handle_ime_preedit(t) {
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -4938,6 +5205,13 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         // 收集内部 Input IME 提交冒泡的 @input
                         events.extend(scroll.take_pending_events());
+                    }
+                }
+                // Dialog: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.is_visible && dialog.handle_ime_commit(text) {
+                        events.extend(dialog.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
                     }
                 }
                 // Table: 编辑模式下的 IME 输入
@@ -5041,6 +5315,31 @@ impl WidgetRegistry {
                 }
             }
         }
+        // Dialog 内容子组件不进主 widgets，但其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定
+        // 同样需 widget→model 回写（否则对话框内表单输入不会同步回模型字段）。
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    for (cid, cw) in dialog.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         result
     }
 
@@ -5096,6 +5395,30 @@ impl WidgetRegistry {
                             }
                         }
                         return false;
+                    }
+                }
+                // Dialog：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
+                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    if let Some(inner_widget) = dialog.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            let mut matched = false;
+                            if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                                radio.set_options(options.clone());
+                                matched = true;
+                            } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                                select.set_options(options.clone());
+                                matched = true;
+                            } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_item_count(options.len());
+                                matched = true;
+                            }
+                            if matched {
+                                // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
                     }
                 }
             }
@@ -5433,6 +5756,110 @@ impl WidgetRegistry {
                                 if !ca.nodes.is_empty() {
                                     result.push((iid, ca.nodes.clone(), ca.confirmed.clone()));
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// 把 TreeItemData 节点（含 children 递归）转换为 TreeSelect 树节点
+    fn tree_select_node_from_item(item: &dyn crate::component::widget::tree::TreeItemData) -> crate::component::widget::tree_select::TreeSelectNode {
+        crate::component::widget::tree_select::TreeSelectNode {
+            label: item.display_value(),
+            value: item.key(),
+            children: item.children().iter().map(|c| Self::tree_select_node_from_item(c.as_ref())).collect(),
+        }
+    }
+
+    /// 向 TreeSelect 组件注入树数据（数据绑定同步用，与 set_cascader_data 同源）。
+    /// 仅当目标 widget 是 TreeSelect（顶层 / TabControl / ScrollView 内部）时成功。
+    pub fn set_tree_select_data(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
+        let nodes: Vec<crate::component::widget::tree_select::TreeSelectNode> = items.into_iter()
+            .map(|item| {
+                let wrapped = crate::component::widget::tree::AnyTreeItemData::new(item);
+                Self::tree_select_node_from_item(&wrapped)
+            })
+            .collect();
+        self.set_tree_select_nodes(widget_id, nodes, Vec::new())
+    }
+
+    /// 向 TreeSelect 组件设置树节点数据与已勾选叶子集合（重建恢复与命令式注入共用）
+    pub fn set_tree_select_nodes(&mut self, widget_id: u64, nodes: Vec<crate::component::widget::tree_select::TreeSelectNode>, checked: Vec<String>) -> bool {
+        let apply = |ts: &mut crate::component::widget::tree_select::TreeSelect| {
+            ts.set_nodes(nodes.clone());
+            if !checked.is_empty() {
+                ts.set_checked_values(checked.clone());
+            }
+        };
+        if let Some(widget) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    let was_empty = ts.nodes.is_empty();
+                    apply(ts);
+                    self.dirty_widgets.insert(widget_id);
+                    if was_empty {
+                        self.needs_full_render = true;
+                    }
+                    return true;
+                }
+            }
+        }
+        // 顶层 widgets 找不到：下钻 TabControl / ScrollView 内部缓存
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(ts) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                                apply(ts);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(ts) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                                apply(ts);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 收集所有 TreeSelect 的树数据与已勾选叶子集合（顶层与 ScrollView 内部），供 resize 重建后恢复
+    pub fn get_all_tree_select_data(&self) -> Vec<(u64, Vec<crate::component::widget::tree_select::TreeSelectNode>, Vec<String>)> {
+        let mut result = Vec::new();
+        let collect = |ts: &crate::component::widget::tree_select::TreeSelect, id: u64, out: &mut Vec<(u64, Vec<crate::component::widget::tree_select::TreeSelectNode>, Vec<String>)>| {
+            if !ts.nodes.is_empty() {
+                let checked: Vec<String> = ts.value_csv().split(',').map(|s| s.to_string()).filter(|s| !s.is_empty()).collect();
+                out.push((id, ts.nodes.clone(), checked));
+            }
+        };
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(ts) = w.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
+                    collect(ts, *id, &mut result);
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(ts) = iw.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
+                                collect(ts, iid, &mut result);
                             }
                         }
                     }
@@ -8108,6 +8535,23 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Cascader at ({}, {})", layout.x, layout.y);
             Some(Arc::new(Mutex::new(Box::new(cascader) as Box<dyn Widget>)))
         }
+        "TreeSelect" => {
+            let mut ts = crate::component::widget::tree_select::TreeSelect::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(ph) = get_attr_string(component, "placeholder") {
+                ts.placeholder = ph;
+            }
+            // 初始选中集（"," 连接的叶子 value；数据绑定未到达时挂起 pending_value，set_nodes 后自动应用）
+            if let Some(v) = get_attr_string(component, "value") {
+                ts.set_attr("value", &v);
+            }
+            if let Some(r) = get_attr_float(component, "border-radius") {
+                ts.border_radius = r;
+            }
+            tracing::debug!("Created TreeSelect at ({}, {})", layout.x, layout.y);
+            Some(Arc::new(Mutex::new(Box::new(ts) as Box<dyn Widget>)))
+        }
         "Collapse" => {
             let mut collapse = crate::component::widget::collapse::Collapse::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -8736,9 +9180,30 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(bw) = get_attr_float(component, "border-width") {
                 dialog.border_width = Some(bw);
             }
+            // 是否显示内置确定/取消按钮（`show-buttons: false` 隐藏，内容区铺满做成全自定义）
+            match component.attributes.get("show-buttons") {
+                Some(AttrValue::Bool(b)) => dialog.show_buttons = *b,
+                Some(AttrValue::String(s)) => dialog.show_buttons = s != "false" && s != "0",
+                _ => {}
+            }
+            // 记录 Overlay 源 id（事件打标签用），= Dialog 的 component.id
+            dialog.dialog_id = component.id;
+            // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、内置按钮（若有）之上，
+            // 左右各留 PAD。子件由 Dialog 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
+            {
+                const PAD: f32 = 20.0;
+                let cx = layout.x + PAD;
+                let cy = layout.y + dialog.title_bar_height;
+                let cw = (layout.width - 2.0 * PAD).max(0.0);
+                let reserved_bottom = if dialog.show_buttons { dialog.button_area_height } else { PAD };
+                let ch = (layout.height - dialog.title_bar_height - reserved_bottom).max(0.0);
+                if !component.children.is_empty() {
+                    dialog.build_content_children(&component.children, cx, cy, cw, ch);
+                }
+            }
 
-            tracing::debug!("Created Dialog at ({}, {}) size ({}, {}), title='{}', modal={}, visible={}",
-                layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible);
+            tracing::debug!("Created Dialog at ({}, {}) size ({}, {}), title='{}', modal={}, visible={}, show_buttons={}, content_children={}",
+                layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible, dialog.show_buttons, dialog.content_children.len());
             Some(Arc::new(Mutex::new(Box::new(dialog) as Box<dyn Widget>)))
         }
         "Popup" => {

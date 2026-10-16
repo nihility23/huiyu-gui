@@ -120,10 +120,9 @@ VLayout {
 
     # ===== 浮层（Overlay 层渲染，供「弹窗与通知」页按钮触发）=====
     Popup {
-        x: 360
-        y: 200
-        width: 280
-        height: 160
+        position: center
+        width: 30%
+        height: 25%
         content: "这是一个 Popup 弹出面板，点击外部区域关闭。"
         shadow: true
         close-on-click-outside: true
@@ -158,18 +157,28 @@ VLayout {
         @select: "on_ctx_menu_select"
     }
     Dialog {
-        x: 360
-        y: 220
-        width: 380
-        height: 240
-        title: "Dialog 对话框"
-        content: "这是一个模态对话框示例。"
+        position: center
+        width: 40%
+        height: 46%
+        title: "Dialog 自定义内容"
+        content: ""
         modal: true
         visible: false
+        show-buttons: true
         @click: "on_dialog_action"
         @confirm: "on_dialog_confirm"
         @cancel: "on_dialog_cancel"
         @close: "on_dialog_close"
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 10px
+            padding: 4px
+            Label { text: "姓名：" width: match_parent height: 24px }
+            Input { placeholder: "请输入姓名" text: {{dlg_name}} width: match_parent height: 34px }
+            CheckBox { text: "启用" checked: {{dlg_enabled}} width: match_parent height: 28px }
+            Button { text: "内部提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_dlg_inner_submit" }
+        }
     }
 
     # ===== 专用对话框（Overlay 层渲染，供「专用对话框」页按钮触发，点击任意处关闭）=====

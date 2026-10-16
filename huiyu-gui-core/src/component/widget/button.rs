@@ -294,7 +294,7 @@ impl Button {
         } else if let Some(ref color) = self.text_color {
             parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
         } else {
-            Color::rgb(255, 255, 255)
+            theme.button_text_color
         };
 
         // ===== 内容排布：图标 + 文本（任一或两者），整体水平垂直居中 =====

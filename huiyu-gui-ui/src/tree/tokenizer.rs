@@ -145,6 +145,7 @@ enum RawToken {
     BacktickString,
     #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*")]
     Ident,
+    #[token("%")]
     #[regex(r"px|hx|dp|pt|xh")]
     Unit,
 }
