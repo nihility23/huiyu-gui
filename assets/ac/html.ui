@@ -37,6 +37,8 @@ Window {
 
         # ===== 网页叠加区：外链 URL，由平台侧 webview 渲染并定位到此矩形 =====
         # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
+        # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略）。
+        # @load/@navigate/@titlechange/@message/@evalresult：webview 原生侧回投的 DSL 事件回调。
         Html {
             id: "demo_web"
             width: match_parent
@@ -44,6 +46,30 @@ Window {
             weight: 1
             background-color: #f5f5f5
             url: "https://www.baidu.com"
+            new-window: "same"
+            @load: "on_web_load"
+            @navigate: "on_navigate"
+            @titlechange: "on_title_change"
+            @message: "on_web_message"
+            @evalresult: "on_eval_result"
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 导航 / JS 往返工具条：演示历史命令与「Rust→JS→Rust」事件回路 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 12px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "← 后退" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_back" }
+            Button { text: "前进 →" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_forward" }
+            Button { text: "重载" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reload_web" }
+            Button { text: "取回标题" width: 104px height: 36px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "fetch_title" }
+            Button { text: "JS→Rust 消息" width: 130px height: 36px font-size: 14px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "send_ipc" }
         }
 
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -51,7 +77,7 @@ Window {
         # ===== 底部工具条：经 platform API 按句柄驱动叠加层 =====
         HLayout {
             width: match_parent
-            height: 64px
+            height: 56px
             space: 14px
             padding-left: 24px
             padding-right: 24px
@@ -62,6 +88,19 @@ Window {
             Button { text: "隐藏网页" width: 108px height: 38px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "hide_web" }
             Button { text: "显示网页" width: 108px height: 38px font-size: 14px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "show_web" }
             Label { text: {{status_label}} font-size: 14px color: #606266 width: wrap_content height: wrap_content }
+        }
+
+        # ===== 事件日志条：回显 @load/@navigate/@titlechange/@message/@evalresult 回投内容 =====
+        HLayout {
+            width: match_parent
+            height: 44px
+            space: 12px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #f0f2f5
+            Label { text: "事件回投：" font-size: 14px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{event_log}} font-size: 14px color: #409EFF width: match_parent height: wrap_content }
         }
     }
 }

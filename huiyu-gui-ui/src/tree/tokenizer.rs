@@ -887,4 +887,31 @@ mod tests {
         let r = std::panic::catch_unwind(|| parse_layout(r#"Button { :bogus { color: #ffffff } }"#));
         assert!(r.is_err(), "未知伪类应 panic");
     }
+
+    #[test]
+    fn url_as_attr_name_does_not_panic() {
+        // 回归（#8）：`url` 作为**属性名**（Html 组件 `url: "https://..."`）曾被无条件当作 url() 函数、
+        // 进 parse_url_content 遇 `:` panic "Expected '(' after url" 打死 UI 线程。现按先行 lookahead
+        // 判定：后随非空白非 `(` 则降级为普通 Ident，必须能正常解析为字符串值。
+        let a = attrs_of(r#"Html { id: "web"; url: "https://www.baidu.com"; width: 400px; height: 300px }"#);
+        assert!(matches!(a.get("url"), Some(AttrValue::String(s)) if s == "https://www.baidu.com"),
+            "url 作属性名应解析为字符串值，实际={:?}", a.get("url"));
+    }
+
+    #[test]
+    fn url_fn_value_still_parses() {
+        // `url` 作函数值（如 `background: url("res/a.png")`）仍须正确产出 AttrValue::Url，
+        // 不被属性名降级误伤。
+        let a = attrs_of(r#"Box { background: url("res/a.png") }"#);
+        assert!(matches!(a.get("background"), Some(AttrValue::Url(u)) if u == "res/a.png"),
+            "url() 函数值应解析为 AttrValue::Url，实际={:?}", a.get("background"));
+    }
+
+    #[test]
+    fn attr_name_may_also_be_url_fn_value() {
+        // 同一行内属性名 `url` 后跟 `url(...)` 函数值：两个 url 角色不同，都不得 panic。
+        let a = attrs_of(r#"Html { url: url("https://x.com/a") }"#);
+        assert!(matches!(a.get("url"), Some(AttrValue::Url(u)) if u == "https://x.com/a"),
+            "属性名 url + url() 函数值应各自正确解析，实际={:?}", a.get("url"));
+    }
 }

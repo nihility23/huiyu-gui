@@ -6451,11 +6451,12 @@ impl WidgetRegistry {
 
     /// 收集主注册表中**全部** Html 组件的 webview 叠加参数。
     ///
-    /// 每项为 `(handle, content, x, y, w, h, visible)`：`x/y/w/h` 为窗口客户区**逻辑像素**
+    /// 每项为 `(handle, content, x, y, w, h, visible, new_window, hosts)`：`x/y/w/h` 为窗口客户区**逻辑像素**
     /// （顶层 widget 的 layout 已解析为绝对坐标），交由平台侧按 scale_factor 换算物理像素。
     /// 供 [`crate::ui::widget_factory::WidgetFactory::sync_html_for_view`] 在建树/resize/
     /// 局部刷新后逐个幂等 upsert（webview 不参与 ScrollView 裁剪/滚动，故仅扫顶层注册表）。
-    pub fn collect_html_ops(&self) -> Vec<(String, crate::platform::HtmlContent, f32, f32, f32, f32, bool)> {
+    #[allow(clippy::type_complexity)]
+    pub fn collect_html_ops(&self) -> Vec<(String, crate::platform::HtmlContent, f32, f32, f32, f32, bool, String, String)> {
         let mut out = Vec::new();
         for widget in self.widgets.values() {
             if let Ok(w) = widget.lock() {
@@ -6470,11 +6471,30 @@ impl WidgetRegistry {
                         width,
                         height,
                         html.visible,
+                        html.new_window.clone(),
+                        html.hosts.clone(),
                     ));
                 }
             }
         }
         out
+    }
+
+    /// 按字符串句柄（= Html 组件的 DSL `id`）查找其在主注册表中的数字 widget id。
+    ///
+    /// 供原生侧回投的 Html 事件（`@load`/`@message` 等）经 `handle` 定位到具体组件，
+    /// 再组装 `Event{widget_id}` 走 `trigger_event_with_callback` 路由。仅扫顶层 `self.widgets`。
+    pub fn find_html_widget_id_by_handle(&self, handle: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(html) = w.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    if html.handle == handle {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
@@ -9693,6 +9713,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(v) = get_attr_bool(component, "visible") {
                 html.visible = v;
+            }
+            // new-window：target=_blank/window.open 处置策略（same|deny），缺省 same。
+            if let Some(nw) = get_attr_string(component, "new-window") {
+                html.new_window = nw;
+            }
+            // hosts：逗号分隔导航白名单（空=不限）。
+            if let Some(hs) = get_attr_string(component, "hosts") {
+                html.hosts = hs;
             }
             tracing::debug!("Created Html handle={} at ({}, {}) size ({}, {})",
                 html.handle, layout.x, layout.y, layout.width, layout.height);

@@ -1701,39 +1701,45 @@ Html {
 
 **核心约束**：本框架为软件渲染（tiny-skia → softbuffer / wgpu），[wry](https://docs.rs/wry) 无法把网页画进 framebuffer；桌面 / iOS 创建的是**原生子窗口 webview**、Web 端为绝对定位 `<iframe>`，均叠加在窗口之上。`wry::WebView` 是 `!Send`，只能在**创建它的那个线程**操作。
 
-**具体实现流程图**（自 `.ui` 声明 → 主线程投递 → 原生 webview 叠加，含新标签拦截回路）：
+**具体实现流程图**（自 `.ui` 声明 → 主线程投递 → 原生 webview 叠加，含新标签拦截与「原生侧→DSL 事件」双回路）：
 
 ```mermaid
 flowchart TD
-    A[".ui: Html { id / url|src / html }<br/>create_widget 建 Html widget（仅占位矩形）"] --> B["建树后 / resize·DPI 重建后 / update_region 局部刷新后"]
+    A[".ui: Html { id / url|src / html / new-window / hosts / @load… }<br/>create_widget 建 Html widget（仅占位矩形）"] --> B["建树后 / resize·DPI 重建后 / update_region 局部刷新后"]
     B --> C["sync_html_for_view(view_id)"]
-    C --> D["collect_html_ops()<br/>收集 handle + content + 逻辑矩形 + visible（仅顶层注册表）"]
-    H["#[callback] 内按句柄调用<br/>platform::html_evaluate / html_set_visible / html_upsert …"] --> P
-    D --> P["platform 能力槽<br/>html_upsert / set_bounds / set_visible / evaluate / close"]
+    C --> D["collect_html_ops()<br/>收集 handle + content + 逻辑矩形 + visible + new_window + hosts（仅顶层注册表）"]
+    H["#[callback] 内按句柄调用<br/>platform::html_evaluate / html_evaluate_result / html_go_back / html_set_visible …"] --> P
+    D --> P["platform 能力槽<br/>html_upsert / set_bounds / set_visible / evaluate / evaluate_result / go_back / go_forward / reload / close"]
     P --> Q{"webview_available()?"}
     Q -->|"否：sys-webview 关 / 平台无实现"| R["安全 no-op<br/>html.rs render 画占位底色"]
     Q -->|"是"| S["注入体 DesktopWebview / IosWebview<br/>仅持 Arc&lt;EventLoopProxy&gt;，本身 Send+Sync"]
     S -->|"proxy.send_event(UserEvent::HtmlOp(HtmlCommand))"| T["主线程 user_event → apply_html_command"]
     T --> U{"HtmlCommand 分支"}
-    U -->|"Upsert 句柄不存在"| V["WebViewBuilder::build_as_child(winit Window)<br/>同线程同父 HWND，注册 new_window_req_handler"]
-    U -->|"Upsert 已存在"| W["load_url / load_html + set_bounds"]
+    U -->|"Upsert 句柄不存在"| V["WebViewBuilder::build_as_child(winit Window)<br/>同线程同父 HWND；挂 new_window/navigation/page_load/title/ipc handler；creating 重入守卫"]
+    U -->|"Upsert 已存在"| W["内容未变仅 set_bounds；变了 load_url/load_html"]
     U -->|"Navigate"| X["load_url（target=_blank 转入本窗）"]
-    U -->|"SetVisible / Evaluate / Close"| Y["set_visible / evaluate_script / remove→drop"]
+    U -->|"Evaluate/GoBack/GoForward/Reload/Close"| Y["evaluate_script / go_back / go_forward / reload / remove→drop"]
+    U -->|"EvaluateResult"| EV["evaluate_script_with_callback"]
     V --> Z["wry::WebView（WebView2 子窗口）<br/>存于 DesktopApp::webviews，恒叠在客户区之上"]
     W --> Z
     X --> Z
     Y --> Z
+    EV --> Z
     Z -.->|"页面内 target=_blank / window.open"| N["new_window_req_handler：Deny 新窗口<br/>+ send_event(HtmlCommand::Navigate)"]
     N -.-> T
+    Z -.->|"@load / @navigate / @titlechange / @message(ipc.postMessage) / @evalresult"| E["wry handler 捕获→ proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg))"]
+    E -.-> ET["主线程 user_event → dispatch_html_event<br/>window_id→view_id, handle→widget_id, trigger_event_with_callback 命中 DSL 回调"]
 ```
 
 **线程模型（主线程，非独立 worker）**：`wry::WebView` `!Send`，且 Windows 的 WebView2 **硬性要求 controller 的创建与其父窗口在同一 UI 线程**——跨线程 `build_as_child` 只会得到空白子窗。故 WebView 的创建与全部操作都放在 **winit 主线程**的 `user_event` 回调里（parent 直接用 winit `Window` 本体，其自身 `impl HasWindowHandle`，同线程同父合法）。
 
 > 历史纠偏：本组件一度被迁到独立 `huiyu-webview` worker 线程，理由是「`build_as_child` 内部 `wait_with_pump` 会重入尚未返回的 winit `WndProc` → 整窗卡死」。经真机取证，**该重入假设不成立**（winit 的 user_event 不会被 wry 的消息泵重派），当时的卡死真凶另有其因（`.ui` 词法器 panic 打死 UI 线程），worker 方案反而因跨线程 parent 得到空白页。故已回退主线程模型，与 iOS 后端同构。若将来真机复现主线程 build 重入挂死，再迁可重入的 tao。
 
-**能力槽（core 只定义、platform 注入）**：复用剪贴板 / 文件选择同款范式，`platform.rs` 定义 `WebviewOps` trait（5 个同步、发射后不管的方法：`upsert` / `set_bounds` / `set_visible` / `evaluate` / `close`）与 `HtmlContent{ Url(String), Html(String) }` 内容枚举；`OnceLock<Mutex<Slots>>` 中的 `webview: Option<Arc<dyn WebviewOps>>` 为能力槽，各 backend 启动时经 `set_webview_ops(..)` 注入。**core 不依赖 wry**。便捷入口 `webview_available()` / `html_upsert` / `html_set_bounds` / `html_set_visible` / `html_evaluate` / `html_close` 在未注入后端时全部**安全 no-op**（不 panic）。
+**能力槽（core 只定义、platform 注入）**：复用剪贴板 / 文件选择同款范式，`platform.rs` 定义 `WebviewOps` trait（9 个同步、发射后不管的方法：`upsert` / `set_bounds` / `set_visible` / `evaluate` / `evaluate_result` / `go_back` / `go_forward` / `reload` / `close`）与 `HtmlContent{ Url(String), Html(String) }` 内容枚举；`OnceLock<Mutex<Slots>>` 中的 `webview: Option<Arc<dyn WebviewOps>>` 为能力槽，各 backend 启动时经 `set_webview_ops(..)` 注入。**core 不依赖 wry**。便捷入口 `webview_available()` / `html_upsert` / `html_set_bounds` / `html_set_visible` / `html_evaluate` / `html_evaluate_result` / `html_go_back` / `html_go_forward` / `html_reload` / `html_close` 在未注入后端时全部**安全 no-op**（不 panic）。
 
-**投递（单跳，主线程执行）**：`UserEvent` 有变体 `HtmlOp(HtmlCommand)`（`app.rs`）。`HtmlCommand` 为纯数据、全 owned 枚举（`Upsert{ handle, window_id, content, x, y, w, h }` / `SetBounds{..}` / `SetVisible{..}` / `Evaluate{..}` / `Close{..}` / `Navigate{ handle, window_id, url }`）。注入体 `DesktopWebview` / `IosWebview`（各持 `Arc<EventLoopProxy<UserEvent>>`、本身不含 WebView 故满足 `Send + Sync`）把每次便捷入口调用打包成 `HtmlCommand`，经 `proxy.send_event(UserEvent::HtmlOp(cmd))` 投回**主线程**（第一跳亦是唯一一跳）。主线程 `user_event` 的 `HtmlOp` 臂直接 `apply_html_command(app, &mut webviews, cmd)` 对真实 `WebView` 增删改查——`webviews: HashMap<(window_id, handle), wry::WebView>` 由 `DesktopApp` 持有。Upsert 幂等：句柄不存在则 `WebViewBuilder::new().with_bounds(rect).with_url/with_html(..).with_new_window_req_handler(..).build_as_child(&*window)`，已存在则 `load_url/load_html` + `set_bounds`。坐标为客户区**逻辑像素**，主线程按窗口 `scale_factor` 换算物理 `Rect`（`to_rect`）。Web 端单线程 wasm 直接操作 iframe DOM、无需代理。
+**投递（单跳，主线程执行）**：`UserEvent` 有两条 Html 相关变体——`HtmlOp(HtmlCommand)`（宿主→webview 命令）与 `HtmlEvent(HtmlEventMsg)`（webview 原生侧→DSL 事件回投）。`HtmlCommand` 为纯数据、全 owned 枚举（`Upsert{ handle, window_id, content, x, y, w, h, new_window, hosts }` / `SetBounds{..}` / `SetVisible{..}` / `Evaluate{..}` / `EvaluateResult{..}` / `GoBack`/`GoForward`/`Reload{ handle, window_id }` / `Close{..}` / `Navigate{ handle, window_id, url }`）。注入体 `DesktopWebview` / `IosWebview`（各持 `Arc<EventLoopProxy<UserEvent>>`、本身不含 WebView 故满足 `Send + Sync`）把每次便捷入口调用打包成 `HtmlCommand`，经 `proxy.send_event(UserEvent::HtmlOp(cmd))` 投回**主线程**（第一跳亦是唯一一跳）。主线程 `user_event` 的 `HtmlOp` 臂直接 `apply_html_command(app, &mut webviews, &mut creating, cmd)` 对真实 `WebView` 增删改查——`webviews: HashMap<(window_id, handle), (wry::WebView, HtmlContent)>`（值含上次已加载内容，供内容未变时跳过重复导航）由 `DesktopApp` 持有，`creating: HashSet<(window_id, handle)>` 为创建重入守卫。Upsert 幂等：句柄不存在则 `WebViewBuilder::new().with_bounds(rect).with_url/with_html(..)` 并挂 `with_new_window_req_handler`/`with_navigation_handler`/`with_on_page_load_handler`/`with_document_title_changed_handler`/`with_ipc_handler` 后 `build_as_child(&*window)`，已存在则内容比对后 `load_url/load_html` + `set_bounds`。坐标为客户区**逻辑像素**，主线程按窗口 `scale_factor` 换算物理 `Rect`（`to_rect`）。Web 端单线程 wasm 直接操作 iframe DOM、无需代理。
+
+**事件回投（webview→DSL，单跳主线程）**：wry 的 `on_page_load_handler` / `navigation_handler` / `document_title_changed_handler` / `ipc_handler`（页面内 `window.ipc.postMessage`）/ `evaluate_script_with_callback` 捕获到页面事件后，均经 `event_loop_proxy` 投递 `UserEvent::HtmlEvent(HtmlEventMsg{ window_id, handle, kind })`（kind 为 `Load`/`Navigate`/`TitleChange`/`Message`/`EvalResult`，均携带 `String` 载荷）。主线程 `user_event` 的 `HtmlEvent` 臂调 `WidgetFactory::dispatch_html_event(window_id, handle, kind)`：据 `window_id` 反查 `view_id`、据 `handle` 在顶层注册表定位组件数字 id，组装 `Event`（载荷同时写入 `item_data` 供 `String` 回调参数取用、写入 `value` 供 `Value` 参数取用）走 `trigger_event_with_callback` 命中 DSL 的 `@load`/`@navigate`/`@titlechange`/`@message`/`@evalresult` 回调。仅桌面 / iOS（`sys-webview`）接线；Web / Android 不产出此类事件。
 
 **位置同步与生命周期**（`widget_factory.rs`）：
 
@@ -1753,11 +1759,11 @@ flowchart TD
 | 桌面（Win / macOS / Linux-X11） | `webview.rs::DesktopWebview`（投主线程）→ `user_event` 主线程 `apply_html_command` | wry child webview（`build_as_child` + `set_bounds(Rect)`，`WebView` 存于 `DesktopApp::webviews`，**全程主线程**） | ✅ |
 | Web（wasm32） | `web_platform.rs::WebWebview`（thread_local iframe 表） | 绝对定位 `<iframe>`（url→`src`、html→`srcdoc`） | ✅ |
 | iOS | `webview.rs::IosWebview`（与桌面同构） | wry（WKWebView） | ⚠ 真机不支持子窗口 / 边界时 warn 退化占位 |
-| Android | `android_platform.rs::AndroidWebview` | NativeActivity 无 Java View 宿主，5 方法全 no-op 桩 | ❌ 仅占位；真嵌需换 tao / 自定义 Activity（后续里程碑） |
+| Android | `android_platform.rs::AndroidWebview` | NativeActivity 无 Java View 宿主，各方法全 no-op 桩 | ❌ 仅占位；真嵌需换 tao / 自定义 Activity（后续里程碑） |
 
 **叠加模型固有限制**：webview 恒在最上层、不能被任何 HuiYu 组件遮挡、不受圆角 / [Mask](huiyu-gui/documents/mask.md) 遮罩影响、不参与 [ScrollView](huiyu-gui/documents/scrollview.md) 裁剪 / 滚动。请把 Html 视作一块**固定位置**的嵌入区域。
 
-**可运行示例**：`assets/ac/html.ui` + `huiyu-gui-example/src/view/html.rs`（启动中心「Html 网页」卡片，`HtmlView`），演示建树后自动叠加、按句柄 `platform::html_evaluate` 改写网页内容、`html_set_visible` 显隐。完整属性 / 生命周期 / API 见分文档 [html.md](huiyu-gui/documents/html.md)。
+**可运行示例**：`assets/ac/html.ui` + `huiyu-gui-example/src/view/html.rs`（启动中心「Html 网页」卡片，`HtmlView`），演示建树后自动叠加、按句柄 `platform::html_evaluate` 改写网页内容、`html_set_visible` 显隐；并演示导航历史（`html_go_back`/`go_forward`/`reload`）、`html_evaluate_result` 取回 `document.title`、`window.ipc.postMessage` 触发 `@message`，以及 `@load`/`@navigate`/`@titlechange`/`@message`/`@evalresult` 事件回投到 DSL 回调并回显。完整属性 / 事件 / 生命周期 / API 见分文档 [html.md](huiyu-gui/documents/html.md)。
 
 ### 8.4 浮层组件
 

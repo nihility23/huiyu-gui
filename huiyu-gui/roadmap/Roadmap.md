@@ -55,33 +55,39 @@
 - [x] resize / DPI 重建 / 局部刷新引发的整树 re-sync 每次 `load_url` 导致网页重新加载（丢滚动位置与表单状态）——
       `webviews` 表值改为 `(WebView, 上次内容)`，`HtmlContent` 加 `PartialEq`，Upsert 内容未变则仅 `set_bounds` 跳过导航
       （desktop 与 ios 后端同步修改；`Navigate` 不改记上次内容，故用户点链接后 resize 不回退页面）
+- [x] **新建「原生侧→DSL 回调」事件总线**：core 新增 `UserEvent::HtmlEvent(HtmlEventMsg)` + `HtmlEventKind{Load/Navigate/TitleChange/Message/EvalResult}`
+      + `EventType::{HtmlLoad/HtmlNavigate/HtmlTitleChange/HtmlMessage/HtmlEvalResult}`（`from_str` 映 `load/navigate/titlechange/message/evalresult`）；
+      `WidgetFactory::dispatch_html_event(window_id, handle, kind)` 据 `window_id`→`view_id`、`handle`→组件数字 id 路由命中 `@事件` 回调（载荷写 `item_data`+`value`）。
+      下列 #3/#4/#5/#6/#7 均建立在此总线上，desktop/ios 接线、web/android 兑底不产出。
 
 **A 正确性 / 体验**
-- [ ] #2 `target="_blank"` / `window.open` 策略可配：新增 `new-window: same|external|deny` 属性（现固定「同窗拦截」）
-- [ ] #3 加载态反馈：接 wry `with_on_page_load_handler`（Started/Finished）驱动 Html 的 loading 占位/事件
+- [x] #2 `target="_blank"` / `window.open` 策略可配：新增 `new-window: same|deny` 属性（same=本窗导航、deny=忽略）。
+      `external`（转系统浏览器）需 webview2-com 直接 Navigate、本版未做，留待后续
+- [x] #3 加载态反馈：接 wry `with_on_page_load_handler`（Started/Finished）+ 创建失败 `Load("error")` → `@load` 事件
 
 **B 功能补全**
-- [ ] #4 JS 结果取回：接 `evaluate_script_with_callback`，让 `html_evaluate` 能拿到返回值（结果经事件循环回投 `@callback`）；
-      并订正 `huiyu-gui/documents/html.md` 中「evaluate 只写不回、无法取回结果」的过时表述
-- [ ] #5 JS↔Rust 数据桥：接 `with_ipc_handler`（网页 `window.ipc.postMessage` → Rust `@message` 事件），补齐真正的外→内通信
-- [ ] #6 导航历史与白名单：`go_back` / `go_forward` / `reload` / `can_go_back` / `can_go_forward`，
-      加 `with_navigation_handler`（host 白名单）与 `@navigate` 事件
-- [ ] #7 标题变化：`with_document_title_changed_handler` → `@titlechange` 事件
+- [x] #4 JS 结果取回：接 `evaluate_script_with_callback`→ `platform::html_evaluate_result`，结果经 `@evalresult` 异步回投；
+      `html.md` 中「evaluate 只写不回、无法取回结果」的过时表述已订正
+- [x] #5 JS↔Rust 数据桥：接 `with_ipc_handler`（网页 `window.ipc.postMessage` → Rust `@message` 事件），补齐真正的外→内通信
+- [x] #6 导航历史与白名单：`go_back` / `go_forward` / `reload` 命令（`html_go_back`/`html_go_forward`/`html_reload`），
+      加 `with_navigation_handler`（hosts 白名单）与 `@navigate` 事件（`can_go_back`/`can_go_forward` 查询接口未暴露，按需后续）
+- [x] #7 标题变化：`with_document_title_changed_handler` → `@titlechange` 事件
 
 **C 健壮性**
-- [ ] #8 审计同类「函数词被当属性名」的 tokenizer panic 隐患并补单测（与历史「整窗卡死」同源）
-- [ ] #9 `build_as_child` 失败目前仅 `warn`，应上报到组件错误态 / 占位提示
-- [ ] #10 重入创建防护：`creating: HashSet<(u64,String)>` 守卫（现依赖「未观测到重入」，见 `webview.rs` 顶部注释）
+- [x] #8 审计同类「函数词被当属性名」的 tokenizer panic 隐患：`url` 是唯一带副作用解析的关键字（lookahead 已修），
+      新增 3 条回归单测（url 作属性名 / url() 函数值 / 两者同行）
+- [x] #9 `build_as_child` 失败除 `warn` 外回投 `@load("error")` 供业务侧感知
+- [x] #10 重入创建防护：`creating: HashSet<(u64,String)>` 守卫已入位（desktop/ios）
 
 **D 文档 / 示例**
-- [ ] #11 `huiyu-gui-example` 演示页增加内外交互闭环示例（ipc 桥 + eval 取回）
-- [ ] #12 Web 端 `target="_blank"` 与桌面行为差异补进文档说明
+- [x] #11 `huiyu-gui-example` 演示页增加内外交互闭环（@load/@message/@evalresult 回显 + 导航历史 + eval 取回 + JS→Rust IPC）
+- [x] #12 Web 端 `target="_blank"`（iframe allow-popups）与桌面同窗拦截差异已补进 `html.md` / ReadMe
 
 **E 平台 / 远期**
 - [ ] #13 Android 真嵌 WebView（需自定义 Activity，非当前叠加模型）
 - [ ] #14 ScrollView 内的 Html 至少跟随平移（现不参与裁剪 / 滚动）
 
-**验收**：各项以对应 `.ui` 示例在 `cargo run -p huiyu-gui-example` 下真机表现 + 文档（ReadMe §8.3 / `documents/html.md`）同步为准。
+**验收**：#1–#12 均 `cargo build -p huiyu-gui-platform-desktop --features sys-webview` + `cargo build/test -p huiyu-gui-example` 通过（含新增 tokenizer 回归单测与 example html 视图测试）；事件回投的实机交互（点链接 / 页面 IPC）待 `cargo run -p huiyu-gui-example` 真机验证。文档（ReadMe §8.3 / `documents/html.md`）已同步。
 
 ---
 

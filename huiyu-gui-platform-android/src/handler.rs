@@ -333,6 +333,8 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             // Android 注入的是 no-op WebView 桩（见 android_platform::install），不会投递本事件；
             // 仅为与 core UserEvent 变体保持穷尽匹配而兜底丢弃。
             UserEvent::HtmlOp(cmd) => { let _ = cmd; }
+            // Android no-op 桩不会投递 Html 事件；仅为与 core UserEvent 穷尽匹配而兑底丢弃。
+            UserEvent::HtmlEvent(msg) => { let _ = msg; }
         }
     }
 

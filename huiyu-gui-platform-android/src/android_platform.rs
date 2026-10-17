@@ -210,9 +210,13 @@ pub fn install() {
 pub struct AndroidWebview;
 
 impl WebviewOps for AndroidWebview {
-    fn upsert(&self, _handle: &str, _window_id: u64, _content: &HtmlContent, _x: f32, _y: f32, _w: f32, _h: f32) {}
+    fn upsert(&self, _handle: &str, _window_id: u64, _content: &HtmlContent, _x: f32, _y: f32, _w: f32, _h: f32, _new_window: &str, _hosts: &str) {}
     fn set_bounds(&self, _handle: &str, _window_id: u64, _x: f32, _y: f32, _w: f32, _h: f32) {}
     fn set_visible(&self, _handle: &str, _window_id: u64, _visible: bool) {}
     fn evaluate(&self, _handle: &str, _window_id: u64, _js: &str) {}
+    fn evaluate_result(&self, _handle: &str, _window_id: u64, _js: &str) {}
+    fn go_back(&self, _handle: &str, _window_id: u64) {}
+    fn go_forward(&self, _handle: &str, _window_id: u64) {}
+    fn reload(&self, _handle: &str, _window_id: u64) {}
     fn close(&self, _handle: &str, _window_id: u64) {}
 }

@@ -1082,6 +1082,18 @@ impl Application {
         None
     }
 
+    /// 根据窗口 ID 反查其绑定的视图 ID（`get_window_id_by_view_id` 的反向）。
+    ///
+    /// 锁序与前者同：持 `windows` 读锁仅克隆目标 `Arc<Mutex<Window>>` 后立即释放，再锁窗口读 `view_id`。
+    pub(crate) fn get_view_id_by_window_id(window_id: u64) -> Option<ViewId> {
+        let handle = {
+            let windows = Self::get_instance().windows.try_read().ok()?;
+            windows.get(&window_id).map(|w| w.clone())
+        };
+        let window = handle?;
+        window.lock().ok()?.view_id
+    }
+
     /// 获取所有窗口 ID 的列表
     pub(crate) fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
@@ -1626,6 +1638,47 @@ pub enum UserEvent {
     /// `ApplicationHandler::user_event` 中据命令操作真实 webview。
     /// 变体无条件定义（跨 target 类型一致）；未开 `sys-webview` 的 backend 收到时兜底忽略。
     HtmlOp(HtmlCommand),
+    /// Html 组件 webview **原生侧→DSL 回调**事件：由 wry 的 `on_page_load_handler` /
+    /// `document_title_changed_handler` / `ipc_handler` / `navigation_handler` /
+    /// `evaluate_script_with_callback` 捕获后经 `event_loop_proxy` 投递回主线程，在 `user_event`
+    /// 里按句柄解析 (view_id, widget_id) 并 `trigger_event_with_callback` 命中 DSL `@load`/`@message`/
+    /// `@navigate`/`@titlechange`/`@evalresult` 回调。变体无条件定义；未开 backend 兜底忽略。
+    HtmlEvent(HtmlEventMsg),
+}
+
+/// Html 原生侧回投的 DSL 事件载荷（纯 owned、可跨线程经 `event_loop_proxy` 投递）。
+#[derive(Clone, Debug)]
+pub struct HtmlEventMsg {
+    /// 事件所属窗口 id（据此解析绑定视图）。
+    pub window_id: u64,
+    /// Html 组件句柄（= DSL 的 `id`），据此在视图内定位组件数字 id。
+    pub handle: String,
+    /// 事件种类与载荷。
+    pub kind: HtmlEventKind,
+}
+
+/// Html 回投事件的具体种类，`String` 为其携带载荷（URL / 标题 / ipc 消息 / 加载态 / 求值结果 JSON）。
+#[derive(Clone, Debug)]
+pub enum HtmlEventKind {
+    Load(String),
+    Message(String),
+    Navigate(String),
+    TitleChange(String),
+    EvalResult(String),
+}
+
+impl HtmlEventKind {
+    /// 映射为 (DSL 事件类型, 载荷字符串)，供主线程构造 [`crate::event::event::Event`] 派发。
+    pub fn to_event(&self) -> (crate::event::event::EventType, String) {
+        use crate::event::event::EventType;
+        match self {
+            HtmlEventKind::Load(s) => (EventType::HtmlLoad, s.clone()),
+            HtmlEventKind::Message(s) => (EventType::HtmlMessage, s.clone()),
+            HtmlEventKind::Navigate(s) => (EventType::HtmlNavigate, s.clone()),
+            HtmlEventKind::TitleChange(s) => (EventType::HtmlTitleChange, s.clone()),
+            HtmlEventKind::EvalResult(s) => (EventType::HtmlEvalResult, s.clone()),
+        }
+    }
 }
 
 /// Html 组件的 webview 操作指令（纯数据、全 owned，可跨线程经 `UserEvent::HtmlOp` 投递）。
@@ -1634,6 +1687,8 @@ pub enum UserEvent {
 #[derive(Clone, Debug)]
 pub enum HtmlCommand {
     /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
+    /// `new_window` 为 `target="_blank"`/`window.open` 处置策略（`same`=当前窗内打开，`deny`=忽略）；
+    /// `hosts` 为逗号分隔的导航主机白名单（空=不限制），非空时经 `navigation_handler` 拦截越界导航。
     Upsert {
         handle: String,
         window_id: u64,
@@ -1642,6 +1697,8 @@ pub enum HtmlCommand {
         y: f32,
         w: f32,
         h: f32,
+        new_window: String,
+        hosts: String,
     },
     /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
     SetBounds {
@@ -1675,5 +1732,17 @@ pub enum HtmlCommand {
         handle: String,
         window_id: u64,
         url: String,
+    },
+    /// 后退到上一条历史（wry `go_back`）。
+    GoBack { handle: String, window_id: u64 },
+    /// 前进到下一条历史（wry `go_forward`）。
+    GoForward { handle: String, window_id: u64 },
+    /// 重新加载当前页面（wry `reload`，不重置内容基线）。
+    Reload { handle: String, window_id: u64 },
+    /// 在 webview 内执行 JS 并把结果经 `@evalresult` 事件回传（wry `evaluate_script_with_callback`）。
+    EvaluateResult {
+        handle: String,
+        window_id: u64,
+        js: String,
     },
 }

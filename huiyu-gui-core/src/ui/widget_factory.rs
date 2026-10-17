@@ -1574,8 +1574,8 @@ impl WidgetFactory {
             return;
         };
         // 阶段3：锁外逐个幂等 upsert（内部据 handle 决定创建/更新），并校正显隐。
-        for (handle, content, x, y, w, h, visible) in ops {
-            crate::platform::html_upsert(&handle, window_id, &content, x, y, w, h);
+        for (handle, content, x, y, w, h, visible, new_window, hosts) in ops {
+            crate::platform::html_upsert(&handle, window_id, &content, x, y, w, h, &new_window, &hosts);
             crate::platform::html_set_visible(&handle, window_id, visible);
         }
     }
@@ -1592,7 +1592,7 @@ impl WidgetFactory {
             registry
                 .collect_html_ops()
                 .into_iter()
-                .map(|(handle, _, _, _, _, _, _)| handle)
+                .map(|op| op.0)
                 .collect::<Vec<_>>()
         };
         if handles.is_empty() {
@@ -1602,6 +1602,35 @@ impl WidgetFactory {
         for handle in handles {
             crate::platform::html_close(&handle, window_id);
         }
+    }
+
+    /// 主线程：把原生侧回投的 Html 事件（`@load`/`@message`/`@navigate`/`@titlechange`/`@evalresult`）
+    /// 路由到对应视图/组件的 DSL `#[callback]`。
+    ///
+    /// 据 `window_id` 解析 `view_id`（需 windows 绑定已落定）、据 `handle` 在视图顶层注册表定位
+    /// 组件数字 id，组装 `Event` 后走 `trigger_event_with_callback`。载荷同时写入 `item_data`（供
+    /// `String`/`&str` 回调参数取用）与 `value`（供 `Value` 参数取用）。锁序：windows(读瞬) → widget_registry → VIEW。
+    pub async fn dispatch_html_event(
+        window_id: u64,
+        handle: &str,
+        kind: crate::app::app::HtmlEventKind,
+    ) {
+        let (event_type, payload) = kind.to_event();
+        let Some(view_id) = crate::app::app::Application::get_view_id_by_window_id(window_id) else {
+            return;
+        };
+        // 短锁定位 widget_id（find_html_widget_id_by_handle 内部锁 widget，不持 VIEW 锁）。
+        let widget_id = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry.find_html_widget_id_by_handle(handle)
+        };
+        let Some(widget_id) = widget_id else { return };
+        let mut event = Event::new(event_type, widget_id);
+        event.item_data = Some(payload.clone());
+        event.value = Some(huiyu_gui_common::Value::String(payload));
+        let registry = WidgetFactory::get_view_registry();
+        registry.lock().await.trigger_event_with_callback(view_id, event).await;
     }
 
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {

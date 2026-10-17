@@ -217,7 +217,9 @@ fn apply_bounds(frame: &HtmlIFrameElement, x: f32, y: f32, w: f32, h: f32) {
 pub struct WebWebview;
 
 impl WebviewOps for WebWebview {
-    fn upsert(&self, handle: &str, _window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32) {
+    fn upsert(&self, handle: &str, _window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, _new_window: &str, _hosts: &str) {
+        // Web 语义差异：`target=_blank` 由 iframe 的 sandbox `allow-popups` 自然处理（开浏览器新标签）；
+        // `hosts` 白名单不在本迭代强制（iframe 导航由同源策略/浏览器接管）。
         let document = match web_sys::window().and_then(|w| w.document()) {
             Some(d) => d,
             None => return,
@@ -280,6 +282,42 @@ impl WebviewOps for WebWebview {
             if let Some(frame) = cell.borrow().get(handle) {
                 if let Some(win) = frame.content_window() {
                     let _ = win.eval(js);
+                }
+            }
+        });
+    }
+
+    fn evaluate_result(&self, handle: &str, window_id: u64, js: &str) {
+        // Web 无 wry 的 native→DSL 回传通道（iframe 脚本与宿主不同源），@evalresult 无法回传；
+        // 降级为与 evaluate 相同的“只写”语义，保持 API 一致不 panic。
+        self.evaluate(handle, window_id, js);
+    }
+
+    fn go_back(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(hist) = frame.content_window().and_then(|w| w.history().ok()) {
+                    let _ = hist.back();
+                }
+            }
+        });
+    }
+
+    fn go_forward(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(hist) = frame.content_window().and_then(|w| w.history().ok()) {
+                    let _ = hist.forward();
+                }
+            }
+        });
+    }
+
+    fn reload(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(win) = frame.content_window() {
+                    let _ = win.location().reload();
                 }
             }
         });

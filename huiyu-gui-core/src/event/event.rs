@@ -170,6 +170,17 @@ pub enum EventType {
     GlobalKeyDown,
     /// 应用内全局键盘释放事件（与 `GlobalKeyDown` 对称，value=组合编码）
     GlobalKeyUp,
+    /// Html 网页加载状态事件（`@load`，value/item_data = "started" | "finished"）。
+    /// 由各 backend 的 wry `on_page_load_handler` 经事件回投主线程后按句柄命中 Html 组件回调。
+    HtmlLoad,
+    /// Html 网页 → Rust 消息事件（`@message`，value/item_data = JS `window.ipc.postMessage` 的字符串载荷）。
+    HtmlMessage,
+    /// Html 导航事件（`@navigate`，value/item_data = 即将导航到的 URL）。
+    HtmlNavigate,
+    /// Html 文档标题变化事件（`@titlechange`，value/item_data = 新标题文本）。
+    HtmlTitleChange,
+    /// Html JS 求值结果事件（`@evalresult`，value/item_data = `evaluate_script_with_callback` 回传的 JSON 字符串）。
+    HtmlEvalResult,
 }
 
 impl EventType {
@@ -215,6 +226,11 @@ impl EventType {
             "keyup" => Some(EventType::KeyUp),
             "globalkeydown" => Some(EventType::GlobalKeyDown),
             "globalkeyup" => Some(EventType::GlobalKeyUp),
+            "load" => Some(EventType::HtmlLoad),
+            "message" => Some(EventType::HtmlMessage),
+            "navigate" => Some(EventType::HtmlNavigate),
+            "titlechange" => Some(EventType::HtmlTitleChange),
+            "evalresult" => Some(EventType::HtmlEvalResult),
             _ => None,
         }
     }

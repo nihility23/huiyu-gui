@@ -41,6 +41,10 @@ pub(crate) struct DesktopApp {
     /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
     #[cfg(feature = "sys-webview")]
     pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
+    /// Upsert 创建分支的重入守卫集合（#10）：`build_as_child` 内部泵 Win32 消息时可能重入本壳
+    /// `user_event` 的同 key Upsert；若该 `(window_id, handle)` 正在创建中则直接跳过，避免重复建窗。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) creating: std::collections::HashSet<(u64, String)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -341,9 +345,19 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
             UserEvent::HtmlOp(cmd) => {
                 #[cfg(feature = "sys-webview")]
-                crate::webview::apply_html_command(app, &mut self.webviews, cmd);
+                crate::webview::apply_html_command(app, &mut self.webviews, &mut self.creating, cmd);
                 #[cfg(not(feature = "sys-webview"))]
                 { let _ = cmd; }
+            }
+            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult）：主线程
+            // 按句柄路由到对应组件的 DSL 回调。`dispatch_html_event` 为 core 恒可用函数；未开
+            // sys-webview 时不会有此类事件投递，兜底照常调用无害。
+            UserEvent::HtmlEvent(msg) => {
+                self.executor.block_on(WidgetFactory::dispatch_html_event(
+                    msg.window_id,
+                    &msg.handle,
+                    msg.kind,
+                ));
             }
         }
     }

@@ -47,6 +47,14 @@ pub struct Html {
     /// 是否可见：false 时平台侧隐藏 webview、本组件不铺占位底色。
     #[bind("visible")]
     pub visible: bool,
+    /// 页面内 `target="_blank"` / `window.open` 链接的处置策略：
+    /// `same`（默认）=在当前叠加窗内导航；`deny`=直接忽略（不开新窗也不跳转）。
+    #[bind(skip)]
+    pub new_window: String,
+    /// 逗号分隔的导航主机白名单（如 `"baidu.com,wenku.baidu.com"`）。
+    /// 非空时经 wry `navigation_handler` 拦截越界导航；空=不限制。
+    #[bind(skip)]
+    pub hosts: String,
 }
 
 impl Html {
@@ -61,6 +69,8 @@ impl Html {
             html: String::new(),
             background_color: Color::rgb(245, 245, 245),
             visible: true,
+            new_window: "same".to_string(),
+            hosts: String::new(),
         }
     }
 

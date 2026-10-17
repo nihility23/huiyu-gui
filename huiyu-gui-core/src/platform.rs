@@ -79,13 +79,22 @@ pub enum HtmlContent {
 /// `bounds`（`x/y/w/h`）为**窗口客户区逻辑像素**，实现内部按窗口 `scale_factor` 换算物理像素。
 pub trait WebviewOps: Send + Sync {
     /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
-    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32);
+    /// `new_window`：`target="_blank"`/`window.open` 策略（`same`/`deny`）；`hosts`：逗号分隔导航白名单（空=不限）。
+    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, new_window: &str, hosts: &str);
     /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
     fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32);
     /// 显示/隐藏 webview（widget 不可见时隐藏，避免叠加层残留）。
     fn set_visible(&self, handle: &str, window_id: u64, visible: bool);
     /// 在 webview 内执行一段 JS。
     fn evaluate(&self, handle: &str, window_id: u64, js: &str);
+    /// 在 webview 内执行 JS 并把结果经 `@evalresult` 事件回传（与 `evaluate` 的火后不管相对）。
+    fn evaluate_result(&self, handle: &str, window_id: u64, js: &str);
+    /// 后退一条历史。
+    fn go_back(&self, handle: &str, window_id: u64);
+    /// 前进一条历史。
+    fn go_forward(&self, handle: &str, window_id: u64);
+    /// 重新加载当前页。
+    fn reload(&self, handle: &str, window_id: u64);
     /// 销毁 webview（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
     fn close(&self, handle: &str, window_id: u64);
 }
@@ -131,9 +140,10 @@ pub fn webview_available() -> bool {
 }
 
 /// 幂等创建/更新一个 Html 叠加层。未注入后端时为安全 no-op。
-pub fn html_upsert(handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32) {
+#[allow(clippy::too_many_arguments)]
+pub fn html_upsert(handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, new_window: &str, hosts: &str) {
     if let Some(ops) = webview_ops() {
-        ops.upsert(handle, window_id, content, x, y, w, h);
+        ops.upsert(handle, window_id, content, x, y, w, h, new_window, hosts);
     }
 }
 
@@ -155,6 +165,34 @@ pub fn html_set_visible(handle: &str, window_id: u64, visible: bool) {
 pub fn html_evaluate(handle: &str, window_id: u64, js: &str) {
     if let Some(ops) = webview_ops() {
         ops.evaluate(handle, window_id, js);
+    }
+}
+
+/// 在 Html 叠加层内执行 JS 并将结果经 `@evalresult` 事件回传。未注入后端时 no-op。
+pub fn html_evaluate_result(handle: &str, window_id: u64, js: &str) {
+    if let Some(ops) = webview_ops() {
+        ops.evaluate_result(handle, window_id, js);
+    }
+}
+
+/// 后退一条导航历史。未注入后端时 no-op。
+pub fn html_go_back(handle: &str, window_id: u64) {
+    if let Some(ops) = webview_ops() {
+        ops.go_back(handle, window_id);
+    }
+}
+
+/// 前进一条导航历史。未注入后端时 no-op。
+pub fn html_go_forward(handle: &str, window_id: u64) {
+    if let Some(ops) = webview_ops() {
+        ops.go_forward(handle, window_id);
+    }
+}
+
+/// 重新加载当前页。未注入后端时 no-op。
+pub fn html_reload(handle: &str, window_id: u64) {
+    if let Some(ops) = webview_ops() {
+        ops.reload(handle, window_id);
     }
 }
 

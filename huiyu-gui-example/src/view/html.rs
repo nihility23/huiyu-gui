@@ -5,9 +5,14 @@
 //! 把原生 webview/iframe 叠加到该矩形的物理像素区域。页面打开时（建树后 `sync_html_for_view`）
 //! 即按内联 `html:` 幂等 upsert 出叠加层；窗口 resize/DPI 变化会经同一 sync 跟随校正边界。
 //!
-//! 本页四个按钮经 [`huiyu_gui::core::platform`] 的便捷入口按**句柄**（= DSL 的 `id`）驱动叠加层：
-//! - 「改背景 / 改标题」→ [`platform::html_evaluate`]：在 webview 内执行 JS 改写页面；
+//! 本页按钮经 [`huiyu_gui::core::platform`] 的便捷入口按**句柄**（= DSL 的 `id`）驱动叠加层：
+//! - 「改背景 / 改标题 / JS→Rust 消息」→ [`platform::html_evaluate`]：在 webview 内执行 JS；
+//! - 「取回标题」→ [`platform::html_evaluate_result`]：执行 JS 并把结果经 @evalresult 异步回投；
+//! - 「后退 / 前进 / 重载」→ [`platform::html_go_back`] / `html_go_forward` / `html_reload`：导航历史；
 //! - 「隐藏 / 显示」→ [`platform::html_set_visible`]：显隐原生叠加层。
+//!
+//! 同时演示「原生侧→DSL 回调」事件回路：Html 组件上 `@load`/`@navigate`/`@titlechange`/`@message`/
+//! `@evalresult` 绑定回调，由 webview 捕获后经事件循环回投主线程、按句柄命中，回显于 `{{event_log}}`。
 //!
 //! 未开启 `sys-webview` feature 时 `webview_available()` 为 false，上述入口全部安全 no-op，
 //! Html 仅露出占位底色；Android 注入 no-op 桩同样如此。状态文本经 `{{status_label}}` 绑定回显。
@@ -25,6 +30,8 @@ const HANDLE: &str = "demo_web";
 pub struct HtmlView {
     /// 底部状态文本（`{{status_label}}` 绑定）
     pub status_label: String,
+    /// 事件回投日志（`{{event_log}}` 绑定）：展示 @load/@navigate/@titlechange/@message/@evalresult。
+    pub event_log: String,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -37,6 +44,7 @@ impl HtmlView {
         } else {
             "未开启 sys-webview / 平台无 webview：仅显示占位底色".to_string()
         };
+        self.event_log = "（等待网页事件回投：@load/@navigate/@titlechange/@message/@evalresult）".to_string();
     }
 
     /// 「改背景」：在 webview 内执行 JS 改 body 背景色。
@@ -97,6 +105,109 @@ impl HtmlView {
         debug!("[HtmlView] back to launcher");
         global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
+
+    // ===================== 导航历史（#6）：经 platform 命令驱动 =====================
+
+    /// 「后退」：webview 历史回退一步（platform::html_go_back）。
+    #[callback]
+    async fn nav_back(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_go_back(HANDLE, wid);
+                self.status_label = "已触发：历史后退".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
+    /// 「前进」：webview 历史前进一步（platform::html_go_forward）。
+    #[callback]
+    async fn nav_forward(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_go_forward(HANDLE, wid);
+                self.status_label = "已触发：历史前进".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
+    /// 「重载」：重新加载当前页（platform::html_reload）。
+    #[callback]
+    async fn reload_web(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_reload(HANDLE, wid);
+                self.status_label = "已触发：重新加载当前页".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
+    /// 「取回标题」（#4）：执行 JS 求 `document.title`，结果经 @evalresult 事件异步回投到 on_eval_result。
+    #[callback]
+    async fn fetch_title(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_evaluate_result(HANDLE, wid, "document.title");
+                self.status_label = "已发起取回标题，等待 @evalresult 回投…".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
+    /// 「JS→Rust 消息」（#5）：在页内执行 `window.ipc.postMessage`，触发 @message 回投到 on_web_message。
+    #[callback]
+    async fn send_ipc(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_evaluate(
+                    HANDLE,
+                    wid,
+                    "window.ipc && window.ipc.postMessage && window.ipc.postMessage('你好，来自网页 JS 的 IPC 消息');",
+                );
+                self.status_label = "已发起 JS→Rust IPC，等待 @message 回投…".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
+    // ===================== 原生侧→DSL 事件回投（@load/@navigate/@titlechange/@message/@evalresult） =====================
+
+    /// @load：页面加载状态回投（参数 = "started"/"finished"/"error"，取自事件 item_data）。
+    #[callback]
+    async fn on_web_load(&mut self, state: String) {
+        debug!("[HtmlView] @load state={}", state);
+        self.event_log = format!("@load：页面加载 {}", state);
+    }
+
+    /// @navigate：导航事件回投（参数 = 即将导航到的 URL）。
+    #[callback]
+    async fn on_navigate(&mut self, url: String) {
+        debug!("[HtmlView] @navigate url={}", url);
+        self.event_log = format!("@navigate → {}", url);
+    }
+
+    /// @titlechange：文档标题变化回投（参数 = 新标题）。
+    #[callback]
+    async fn on_title_change(&mut self, title: String) {
+        debug!("[HtmlView] @titlechange title={}", title);
+        self.event_log = format!("@titlechange → {}", title);
+    }
+
+    /// @message：网页经 `window.ipc.postMessage` 发来的消息（参数 = 字符串载荷）。
+    #[callback]
+    async fn on_web_message(&mut self, msg: String) {
+        debug!("[HtmlView] @message msg={}", msg);
+        self.event_log = format!("@message（JS→Rust）→ {}", msg);
+    }
+
+    /// @evalresult：`evaluate_script_with_callback` 取回的 JS 求值结果（参数 = JSON 字符串）。
+    #[callback]
+    async fn on_eval_result(&mut self, result: String) {
+        debug!("[HtmlView] @evalresult result={}", result);
+        self.event_log = format!("@evalresult 取回 → {}", result);
+    }
 }
 
 #[cfg(test)]
@@ -116,5 +227,14 @@ mod tests {
         assert!(ui.contains("eval_bg"), "missing eval_bg callback");
         assert!(ui.contains("hide_web"), "missing hide_web callback");
         assert!(ui.contains("show_web"), "missing show_web callback");
+        // 导航历史 / JS 往返 / 事件回投回调与属性齐备（#2/#4/#5/#6/#7/#11）
+        assert!(ui.contains("new-window"), "missing new-window policy attr");
+        assert!(ui.contains("@load"), "missing @load event binding");
+        assert!(ui.contains("@message"), "missing @message event binding");
+        assert!(ui.contains("@evalresult"), "missing @evalresult event binding");
+        assert!(ui.contains("fetch_title"), "missing fetch_title callback");
+        assert!(ui.contains("send_ipc"), "missing send_ipc callback");
+        assert!(ui.contains("nav_back"), "missing nav_back callback");
+        assert!(ui.contains("event_log"), "missing event_log binding");
     }
 }

@@ -133,6 +133,8 @@ mod run_pub {
             executor,
             #[cfg(feature = "sys-webview")]
             webviews: std::collections::HashMap::new(),
+            #[cfg(feature = "sys-webview")]
+            creating: std::collections::HashSet::new(),
         };
         event_loop.run_app(&mut ios).unwrap();
     }

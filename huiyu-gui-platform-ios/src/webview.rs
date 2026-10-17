@@ -16,13 +16,13 @@
 //! ⚠ iOS 上 wry 的原生子窗口/边界能力弱于桌面：真机若 `build_as_child` 不被支持，会记录 warn 并
 //!   退化为占位色块（Html 组件的 `render` 仍画底色），不 panic。完整 iOS 嵌入留待后续里程碑验证。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window as WinitWindow;
 
-use huiyu_gui_core::app::app::{Application, HtmlCommand, UserEvent};
+use huiyu_gui_core::app::app::{Application, HtmlCommand, HtmlEventKind, HtmlEventMsg, UserEvent};
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
 
 /// 注入 core 能力槽的 iOS `WebviewOps` 实现：发射后不管地把指令投递回主线程。
@@ -43,7 +43,7 @@ impl IosWebview {
 }
 
 impl WebviewOps for IosWebview {
-    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32) {
+    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, new_window: &str, hosts: &str) {
         self.send(HtmlCommand::Upsert {
             handle: handle.to_string(),
             window_id,
@@ -52,6 +52,8 @@ impl WebviewOps for IosWebview {
             y,
             w,
             h,
+            new_window: new_window.to_string(),
+            hosts: hosts.to_string(),
         });
     }
 
@@ -80,6 +82,26 @@ impl WebviewOps for IosWebview {
             window_id,
             js: js.to_string(),
         });
+    }
+
+    fn evaluate_result(&self, handle: &str, window_id: u64, js: &str) {
+        self.send(HtmlCommand::EvaluateResult {
+            handle: handle.to_string(),
+            window_id,
+            js: js.to_string(),
+        });
+    }
+
+    fn go_back(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::GoBack { handle: handle.to_string(), window_id });
+    }
+
+    fn go_forward(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::GoForward { handle: handle.to_string(), window_id });
+    }
+
+    fn reload(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::Reload { handle: handle.to_string(), window_id });
     }
 
     fn close(&self, handle: &str, window_id: u64) {
@@ -114,11 +136,13 @@ fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>
 
 /// 主线程：据 [`HtmlCommand`] 创建/更新/显隐/执行 JS/销毁真实 `WebView`。
 ///
-/// `webviews` 表由 `IosApp` 持有（键 `(window_id, handle)`）。`WebView` 的所有操作方法均为
-/// `&self`，故更新分支只需只读取表项；仅 Upsert 的创建与 Close 的销毁需可变访问表本身。
+/// `webviews` 表由 `IosApp` 持有（键 `(window_id, handle)`，值 `(WebView, 上次已加载内容)`）。表项存
+/// 上次加载的 [`HtmlContent`]，供 Upsert 比对以跳过「内容未变的重复导航」（resize/局部刷新重载问题）。
+/// `creating` 为创建重入守卫集（#10）。与桌面后端逐行同构。
 pub fn apply_html_command(
     app: &Application,
     webviews: &mut HashMap<(u64, String), (wry::WebView, HtmlContent)>,
+    creating: &mut HashSet<(u64, String)>,
     cmd: HtmlCommand,
 ) {
     match cmd {
@@ -130,6 +154,8 @@ pub fn apply_html_command(
             y,
             w,
             h,
+            new_window,
+            hosts,
         } => {
             let key = (window_id, handle.clone());
             let arc_win = match snapshot_window(app, window_id) {
@@ -156,18 +182,97 @@ pub fn apply_html_command(
                 }
                 let _ = webview.set_bounds(rect);
             } else {
-                // 不存在：作为 parent 的子窗口创建。
-                let builder = wry::WebViewBuilder::new().with_bounds(rect);
-                let builder = match &content {
+                // 不存在：作为 parent 的子窗口创建。重入守卫（#10）：build_as_child 内部泵消息可能
+                // 重入同 key 的 Upsert；若已在创建中则直接返回，避免重复创建。
+                if !creating.insert(key.clone()) {
+                    return;
+                }
+                let mut builder = wry::WebViewBuilder::new().with_bounds(rect);
+                builder = match &content {
                     HtmlContent::Url(u) => builder.with_url(u.clone()),
                     HtmlContent::Html(s) => builder.with_html(s.clone()),
                 };
+                // 各事件回调：仅当持有 event_loop_proxy 时注册（与桌面后端同构，共用 core 事件协议）。
+                if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                    // 加载态 @load（#3）
+                    let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
+                    builder = builder.with_on_page_load_handler(move |ev, _url| {
+                        let state = match ev {
+                            wry::PageLoadEvent::Started => "started",
+                            wry::PageLoadEvent::Finished => "finished",
+                        };
+                        let _ = p.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                            window_id: wid,
+                            handle: h.clone(),
+                            kind: HtmlEventKind::Load(state.to_string()),
+                        }));
+                    });
+                    // 标题变化 @titlechange（#7）
+                    let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
+                    builder = builder.with_document_title_changed_handler(move |title| {
+                        let _ = p.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                            window_id: wid,
+                            handle: h.clone(),
+                            kind: HtmlEventKind::TitleChange(title),
+                        }));
+                    });
+                    // ipc 消息 @message（#5，网页 window.ipc.postMessage）
+                    let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
+                    builder = builder.with_ipc_handler(move |req| {
+                        let payload = req.into_body();
+                        let _ = p.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                            window_id: wid,
+                            handle: h.clone(),
+                            kind: HtmlEventKind::Message(payload),
+                        }));
+                    });
+                    // 导航 @navigate + hosts 白名单拦截（#6）
+                    let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
+                    let allow: Vec<String> = hosts
+                        .split(',')
+                        .map(|s| s.trim().to_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    builder = builder.with_navigation_handler(move |url| {
+                        let _ = p.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                            window_id: wid,
+                            handle: h.clone(),
+                            kind: HtmlEventKind::Navigate(url.clone()),
+                        }));
+                        allow.is_empty() || allow.iter().any(|dom| url.to_lowercase().contains(dom.as_str()))
+                    });
+                    // 新窗口策略 same|deny（#2）
+                    let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
+                    let deny_only = new_window.eq_ignore_ascii_case("deny");
+                    builder = builder.with_new_window_req_handler(move |url, _features| {
+                        // same：Deny 原请求 + 投递 Navigate 在当前 webview 内导航；deny：仅吞掉。
+                        if !deny_only {
+                            let _ = p.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
+                                handle: h.clone(),
+                                window_id: wid,
+                                url,
+                            }));
+                        }
+                        wry::NewWindowResponse::Deny
+                    });
+                }
                 match builder.build_as_child(&*arc_win) {
                     Ok(webview) => {
-                        webviews.insert(key, (webview, content));
+                        webviews.insert(key.clone(), (webview, content));
                     }
-                    Err(e) => tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e),
+                    Err(e) => {
+                        // #9：创建失败除日志外，回投 @load("error") 供业务侧感知（占位底色仍作为默认提示）。
+                        tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e);
+                        if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                            let _ = proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                                window_id,
+                                handle: handle.clone(),
+                                kind: HtmlEventKind::Load("error".to_string()),
+                            }));
+                        }
+                    }
                 }
+                creating.remove(&key);
             }
         }
         HtmlCommand::SetBounds {
@@ -213,6 +318,37 @@ pub fn apply_html_command(
             // 页面内 target=_blank 链接拦截后转此：在当前 webview 内导航。
             if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
                 let _ = webview.load_url(&url);
+            }
+        }
+        HtmlCommand::GoBack { handle, window_id } => {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
+                let _ = webview.go_back();
+            }
+        }
+        HtmlCommand::GoForward { handle, window_id } => {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
+                let _ = webview.go_forward();
+            }
+        }
+        HtmlCommand::Reload { handle, window_id } => {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
+                let _ = webview.reload();
+            }
+        }
+        HtmlCommand::EvaluateResult { handle, window_id, js } => {
+            // #4：执行 JS 并把结果经 @evalresult 回传。evaluate_script_with_callback 的回调需 Send。
+            if let Some((webview, _)) = webviews.get(&(window_id, handle.clone())) {
+                if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                    let p = proxy.clone();
+                    let h = handle.clone();
+                    let _ = webview.evaluate_script_with_callback(&js, move |result| {
+                        let _ = p.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                            window_id,
+                            handle: h.clone(),
+                            kind: HtmlEventKind::EvalResult(result),
+                        }));
+                    });
+                }
             }
         }
     }
