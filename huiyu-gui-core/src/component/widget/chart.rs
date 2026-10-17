@@ -1,13 +1,15 @@
 //! 图表控件模块
 //! 提供数据驱动的统计图表组件，支持柱状图(bar)、条形图(hbar)、折线图(line)、
-//! 雷达图(radar)、饼图(pie)、散点图(scatter)与柱线叠加图(bar-line)。
+//! 雷达图(radar)、饼图(pie)、散点图(scatter)、柱线叠加图(bar-line)、
+//! 面积图(area)、环形图(donut)、仪表盘(gauge)与堆叠柱状图(stacked-bar)。
 //! 数据经 DSL 字符串属性（categories/values/values2/points/colors）声明，
 //! render 内部完成比例换算与全部绘制，无需宿主代码参与（自包含渲染，仿 Progress）。
 //! 各类型均可经 `show-value` 开关显示实际数值，并经 `value-position`
 //! （outside/inside）配置数值标签位置：柱状/条形可置于柱体上面或柱体里面，
-//! 其余图表在数据标记旁显示数值。
+//! 其余图表在数据标记旁显示数值。仪表盘/环形图支持 `center-text` 中心文字。
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::arc::Arc;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::point::Point;
@@ -39,6 +41,14 @@ pub enum ChartType {
     Scatter,
     /// 柱状图与折线叠加图
     BarLine,
+    /// 面积图（折线+下方填充区域）
+    Area,
+    /// 环形图（中空饼图）
+    Donut,
+    /// 仪表盘（半圆弧指示器）
+    Gauge,
+    /// 堆叠柱状图（多系列叠加）
+    StackedBar,
 }
 
 impl ChartType {
@@ -51,6 +61,10 @@ impl ChartType {
             "pie" => ChartType::Pie,
             "scatter" | "dot" => ChartType::Scatter,
             "bar-line" | "barline" | "overlay" => ChartType::BarLine,
+            "area" => ChartType::Area,
+            "donut" | "doughnut" | "ring" => ChartType::Donut,
+            "gauge" | "meter" | "dial" => ChartType::Gauge,
+            "stacked-bar" | "stackbar" | "stacked" => ChartType::StackedBar,
             _ => ChartType::Bar,
         }
     }
@@ -124,8 +138,14 @@ pub struct Chart {
     pub series_name2: Option<String>,
     /// 是否在数据点旁显示数值文本
     pub show_value: bool,
-    /// 数值标签位置（柱体上面/条形右端=Outside，柱体里面/条形内部=Inside）
+    /// 数值标签位置（柱体上面/条形右端=Outside，柱体内部/条形内部=Inside）
     pub value_position: ValuePosition,
+    /// 环形图/仪表盘中心文字（可选）
+    pub center_text: Option<String>,
+    /// 仪表盘最小值（默认 0）
+    pub gauge_min: f32,
+    /// 仪表盘最大值（默认 100）
+    pub gauge_max: f32,
 }
 
 impl Chart {
@@ -145,6 +165,9 @@ impl Chart {
             series_name2: None,
             show_value: true,
             value_position: ValuePosition::Outside,
+            center_text: None,
+            gauge_min: 0.0,
+            gauge_max: 100.0,
         }
     }
 
@@ -365,6 +388,10 @@ impl Chart {
             ChartType::Pie => self.render_pie(render),
             ChartType::Scatter => self.render_scatter(render),
             ChartType::BarLine => self.render_bar(render, true),
+            ChartType::Area => self.render_area(render),
+            ChartType::Donut => self.render_donut(render),
+            ChartType::Gauge => self.render_gauge(render),
+            ChartType::StackedBar => self.render_stacked_bar(render),
         }
     }
 
@@ -689,6 +716,9 @@ impl Chart {
             ChartType::Scatter => self.series_name.clone()
                 .map(|n| vec![(self.palette(0), n, false)])
                 .unwrap_or_default(),
+            ChartType::Area => self.series_name.clone()
+                .map(|n| vec![(self.palette(0), n, true)])
+                .unwrap_or_default(),
             _ => vec![],
         };
         let gap = 110.0f32;
@@ -708,6 +738,220 @@ impl Chart {
             draw_text(render, lx + 18.0, ly - 2.0, text, 11.0, LABEL_COLOR);
             lx += gap;
         }
+    }
+
+    // ================= M5 新增图表类型 =================
+
+    /// 面积图（折线 + 下方填充区域）
+    fn render_area(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let axis_max = self.axis_max(&self.values);
+        draw_cartesian(render, &plot, axis_max);
+
+        let centers: Vec<f32> = if n == 1 {
+            vec![plot.left + plot.w() / 2.0]
+        } else {
+            (0..n).map(|i| plot.left + plot.w() * i as f32 / (n as f32 - 1.0)).collect()
+        };
+        let ys: Vec<f32> = self.values.iter()
+            .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
+            .collect();
+
+        // 填充区域（折线下方到 X 轴基线）
+        let color = self.palette(0);
+        let fill_color = Self::alpha(color, 60);
+        let mut poly_pts: Vec<Point> = Vec::with_capacity(n + 2);
+        for (cx, cy) in centers.iter().zip(ys.iter()) {
+            poly_pts.push(Point::new(*cx as i32, *cy as i32));
+        }
+        poly_pts.push(Point::new(*centers.last().unwrap() as i32, plot.bottom as i32));
+        poly_pts.push(Point::new(*centers.first().unwrap() as i32, plot.bottom as i32));
+        fill_polygon(render, &poly_pts, fill_color);
+
+        // 折线 + 圆点标记
+        draw_polyline(render, &centers, &ys, color);
+
+        // 数值标签
+        if self.show_value {
+            for (i, v) in self.values.iter().enumerate() {
+                draw_text_center(render, centers[i], ys[i] - 16.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 环形图（中空饼图 + 中心文字）
+    fn render_donut(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        let total: f32 = self.values.iter().map(|v| v.max(0.0)).sum();
+        if n == 0 || total <= 0.0 {
+            return;
+        }
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let legend_w = 150.0f32.min(self.width * 0.4);
+        let pie_w = self.width - legend_w - 16.0;
+        let cx = self.x + pie_w / 2.0 + 8.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) / 2.0;
+        let radius = (pie_w / 2.0 - 12.0).min((self.height - top_pad - 14.0) / 2.0 - 6.0).max(10.0);
+        let inner_radius = radius * 0.55;
+
+        let mut angle = std::f32::consts::FRAC_PI_2;
+        let lx = self.x + pie_w + 16.0;
+        let mut ly = self.y + top_pad + 4.0;
+        for (i, v) in self.values.iter().enumerate() {
+            let frac = v.max(0.0) / total;
+            if frac > 0.0 {
+                let start = angle;
+                let end = angle + frac * 2.0 * std::f32::consts::PI;
+                let sector = Sector::new(
+                    Point::new(cx as i32, cy as i32),
+                    radius as i32,
+                    start,
+                    end,
+                );
+                let color = self.palette(i);
+                let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+                render.draw_shape(Shape::Sector(ShapeAttr(sector, attr)));
+
+                // 图例
+                fill_rect(render, lx, ly, 10.0, 10.0, color);
+                let label = self.categories.get(i).cloned().unwrap_or_else(|| fmt_num(*v));
+                let text = format!("{} {:.1}%", label, frac * 100.0);
+                draw_text(render, lx + 16.0, ly - 2.0, text, 11.0, LABEL_COLOR);
+                ly += 22.0;
+            }
+            angle += frac * 2.0 * std::f32::consts::PI;
+        }
+
+        // 中心白色圆（creating 空洞效果）
+        let bg_circle = Circle::new(cx, cy, inner_radius);
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.background_color)));
+        render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_attr)));
+
+        // 中心文字
+        if let Some(ref ct) = self.center_text {
+            draw_text_center(render, cx, cy - 8.0, ct.clone(), 16.0, TITLE_COLOR);
+        } else {
+            // 默认显示总数
+            draw_text_center(render, cx, cy - 8.0, fmt_num(total), 16.0, TITLE_COLOR);
+        }
+    }
+
+    /// 仪表盘（270° 弧形指示器）
+    fn render_gauge(&self, render: &mut dyn Render) {
+        let value = self.values.first().copied().unwrap_or(0.0);
+        let range = (self.gauge_max - self.gauge_min).max(1.0);
+        let ratio = ((value - self.gauge_min) / range).clamp(0.0, 1.0);
+
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let cx = self.x + self.width / 2.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) * 0.55;
+        let radius = ((self.width - 40.0) / 2.0).min((self.height - top_pad - 30.0) * 0.7).max(20.0);
+
+        // 仪表盘弧度：从 -π/4 (右下) 经 0(右) → π/2(顶) → π(左) → 5π/4 (左下) 共 270°
+        let start_angle = -std::f32::consts::FRAC_PI_4; // 315°
+        let sweep = 3.0 * std::f32::consts::FRAC_PI_2; // 270°
+        let end_angle = start_angle + sweep;
+
+        let arc_width = (radius * 0.18).max(6.0).min(24.0);
+
+        // 背景弧（灰色）
+        let bg_arc = Arc {
+            center: Point::new(cx as i32, cy as i32),
+            radius: (radius - arc_width / 2.0) as u32,
+            start_angle,
+            end_angle,
+        };
+        let bg_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(arc_width as u32).color_style(ColorStyle::Color(GRID_COLOR)));
+        render.draw_shape(Shape::Arc(ShapeAttr(bg_arc, bg_attr)));
+
+        // 值弧（彩色）
+        if ratio > 0.001 {
+            let val_end = start_angle + ratio * sweep;
+            let val_arc = Arc {
+                center: Point::new(cx as i32, cy as i32),
+                radius: (radius - arc_width / 2.0) as u32,
+                start_angle,
+                end_angle: val_end,
+            };
+            let color = self.palette(0);
+            let val_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(arc_width as u32).color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Arc(ShapeAttr(val_arc, val_attr)));
+        }
+
+        // 中心文字
+        let display_text = if let Some(ref ct) = self.center_text {
+            ct.clone()
+        } else {
+            format!("{}%", (ratio * 100.0).round() as i32)
+        };
+        draw_text_center(render, cx, cy - 10.0, display_text, 22.0, TITLE_COLOR);
+
+        // 范围标签（最小/最大）
+        draw_text_center(render, cx - radius * 0.7, cy + radius * 0.55, fmt_num(self.gauge_min), 10.0, LABEL_COLOR);
+        draw_text_center(render, cx + radius * 0.7, cy + radius * 0.55, fmt_num(self.gauge_max), 10.0, LABEL_COLOR);
+    }
+
+    /// 堆叠柱状图（values + values2 两组数据堆叠在同一柱体）
+    fn render_stacked_bar(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        // 堆叠后总数据 = values + values2
+        let totals: Vec<f32> = (0..n).map(|i| {
+            let a = self.values.get(i).copied().unwrap_or(0.0);
+            let b = self.values2.get(i).copied().unwrap_or(0.0);
+            a + b
+        }).collect();
+        let axis_max = self.axis_max(&totals);
+        draw_cartesian(render, &plot, axis_max);
+
+        let slot = plot.w() / n as f32;
+        let bw = (slot * 0.6).min(64.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+
+        let color1 = self.palette(0);
+        let color2 = if !self.colors.is_empty() { self.palette(1) } else { Color::rgb(103, 194, 58) };
+
+        for i in 0..n {
+            let bx = centers[i] - bw / 2.0;
+            let v1 = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
+            let v2 = self.values2.get(i).copied().unwrap_or(0.0).max(0.0);
+            let h1 = v1 / axis_max * plot.h();
+            let h2 = v2 / axis_max * plot.h();
+
+            // 底部系列
+            fill_rect(render, bx, plot.bottom - h1, bw, h1, color1);
+            // 顶部系列（堆叠在其上）
+            fill_rect(render, bx, plot.bottom - h1 - h2, bw, h2, color2);
+
+            // 总数标签
+            if self.show_value {
+                let total = v1 + v2;
+                draw_text_center(render, centers[i], plot.bottom - h1 - h2 - 14.0, fmt_num(total), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+
+        // 图例（复用 draw_legend 逻辑但为堆叠图定制）
+        let gap = 110.0f32;
+        let ly = self.y + if self.title.is_some() { 10.0 } else { 6.0 };
+        let mut lx = (plot.right - gap * 2.0).max(self.x + 8.0);
+        let name1 = self.series_name.clone().unwrap_or_else(|| "系列1".to_string());
+        let name2 = self.series_name2.clone().unwrap_or_else(|| "系列2".to_string());
+        fill_rect(render, lx, ly, 10.0, 10.0, color1);
+        draw_text(render, lx + 18.0, ly - 2.0, name1, 11.0, LABEL_COLOR);
+        lx += gap;
+        fill_rect(render, lx, ly, 10.0, 10.0, color2);
+        draw_text(render, lx + 18.0, ly - 2.0, name2, 11.0, LABEL_COLOR);
     }
 }
 
@@ -775,6 +1019,18 @@ impl Widget for Chart {
                 self.value_position = ValuePosition::from_str(value);
                 return;
             }
+            "center-text" | "center_text" => {
+                self.center_text = if value.is_empty() { None } else { Some(value.to_string()) };
+                return;
+            }
+            "gauge-min" | "gauge_min" => {
+                if let Ok(v) = value.parse::<f32>() { self.gauge_min = v; }
+                return;
+            }
+            "gauge-max" | "gauge_max" => {
+                if let Ok(v) = value.parse::<f32>() { self.gauge_max = v; }
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -821,6 +1077,16 @@ mod tests {
         assert_eq!(ChartType::from_str("scatter"), ChartType::Scatter);
         assert_eq!(ChartType::from_str("bar_line"), ChartType::BarLine);
         assert_eq!(ChartType::from_str("barline"), ChartType::BarLine);
+        assert_eq!(ChartType::from_str("area"), ChartType::Area);
+        assert_eq!(ChartType::from_str("donut"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("doughnut"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("ring"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("gauge"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("meter"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("dial"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("stacked-bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_str("stacked_bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_str("stackbar"), ChartType::StackedBar);
         assert_eq!(ChartType::from_str("unknown"), ChartType::Bar);
     }
 

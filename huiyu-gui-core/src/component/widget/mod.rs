@@ -74,6 +74,9 @@ pub mod audio;
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;
 
+// Scene3D 三维场景组件：gpu feature 下渲染真实 3D，否则显示占位提示。
+pub mod scene3d;
+
 /// 重新导出核心控件类型和函数，方便外部使用
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
 /// 重新导出布局容器类型

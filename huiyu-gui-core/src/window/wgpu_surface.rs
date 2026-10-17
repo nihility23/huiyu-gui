@@ -43,14 +43,19 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn fs_main(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
-    // ndc 空间 y=+1 在屏幕顶部 → uv.y = (1.0 - y/分辨率映射) 由插值后的
-    // frag_pos 直接换算：swapchain 输出坐标 (0,0) 左上、y 向下。
+    // frag_pos 即左上原点、y 向下的 swapchain 像素坐标；textureLoad 需要整数
+    // texel 坐标（非归一化 uv），故直接用 frag_pos 取整，并与 base 尺寸取小防越界。
     let dims = textureDimensions(base_tex);
-    let uv = vec2f(frag_pos.x + 0.5, frag_pos.y + 0.5) / vec2f(f32(dims.x), f32(dims.y));
-    let c = textureLoad(base_tex, vec2i(i32(uv.x), i32(uv.y)), 0);
-    // tiny-skia pixmap 是预乘 RGBA8；BGRA swapchain 需分量互换，alpha 置 1
-    //（softbuffer 0RGB 同样丢弃 alpha），输出值即最终显示字节，无色彩管理。
-    return vec4f(c.b, c.g, c.r, 1.0);
+    let tc = min(
+        vec2i(i32(frag_pos.x), i32(frag_pos.y)),
+        vec2i(i32(dims.x) - 1, i32(dims.y) - 1),
+    );
+    let c = textureLoad(base_tex, tc, 0);
+    // base_tex 为 Rgba8Unorm，采样得到的 c 即真实 RGBA 颜色。wgpu 片元输出分量
+    // 始终是语义 (r,g,b,a)，与 swapchain 内存字节序（Bgra8Unorm）无关——字节
+    // 交换由后端内部处理，此处**不得**手动换位（否则 R/B 颠倒）。alpha 置 1
+    //（与 softbuffer 0RGB 丢弃 alpha 一致），无色彩管理。
+    return vec4f(c.r, c.g, c.b, 1.0);
 }
 "#;
 
@@ -81,6 +86,15 @@ pub struct WgpuSurface {
     /// 当前物理尺寸（与 config 一致；0 已被钳位为 1）
     width: u32,
     height: u32,
+    /// 3D GPU 渲染上下文（Scene3D 组件用）。
+    gpu_ctx: Option<Arc<crate::render3d::GpuContext>>,
+    /// 上一帧有效的 3D 视口缓存。
+    ///
+    /// Scene3D 只在被重渲染的那一帧才向收集器推入视口；hover 其它控件等
+    /// 增量帧里收集器 drain 为空，若不兜底会把 3D 区域露出 2D 占位底色（闪烁）。
+    /// 空收集 + 增量帧 → 沿用缓存合成（姿态冻结一帧，下个 tick 帧即更新）；
+    /// 空收集 + 全量帧（damage=None，如切页/整树重建）→ 清缓存防幽灵视口。
+    cached_viewports_3d: Vec<crate::render3d::types::Viewport3DEntry>,
 }
 
 impl WgpuSurface {
@@ -212,6 +226,13 @@ impl WgpuSurface {
         let cpu = vec![0u8; (width as usize) * (height as usize) * 4];
         let pad_scratch = vec![0u8; Self::staging_size(width, height) as usize];
 
+        // 3D GpuContext：克隆 device/queue（wgpu 内部 Arc，廉价）后构建。
+        let gpu_ctx = Some(Arc::new(crate::render3d::GpuContext::from_device(
+            device.clone(),
+            queue.clone(),
+            format,
+        )));
+
         Ok(Self {
             surface,
             device,
@@ -228,6 +249,8 @@ impl WgpuSurface {
             pad_scratch,
             width,
             height,
+            gpu_ctx,
+            cached_viewports_3d: Vec::new(),
         })
     }
 
@@ -383,12 +406,50 @@ impl PresentSurface for WgpuSurface {
             }
         };
         let t_raster = t0.elapsed();
-        // 2) 消费并提交决策：Some(空) = 画面无变化，跳过 GPU 提交（屏幕保持上一帧）。
+        // Phase B: 取走本帧树渲染阶段（draw → Scene3D.render）推入的 3D 视口。
+        // drain 语义为 take-all，天然清空收集器，无需显式 begin_3d_frame——
+        // 若在推入之后再清空，反而会把本帧视口抹掉导致 3D 从不合成。
+        // 视口 rect 为逻辑像素，离屏/合成需物理像素，取 DPI 缩放因子折算。
+        let drained = crate::component::widget::scene3d::drain_3d_viewports();
+        let drained_count = drained.len();
+        let drained_empty = drained.is_empty();
+        // 消费「本帧跑过整树渲染」标志（由 render_tree_for_view_sync 等全量入口置位）。
+        let full_tree = crate::component::widget::scene3d::take_full_tree_render();
+        let scale_3d = render.get_scale_factor();
+        // 2) 消费并提交决策：Some(空) = 2D 画面无变化。本帧无新视口推入且 2D 无
+        //    变化时整帧跳过（屏幕保持上一帧，3D 也保持上一帧合成结果）。
         let damage = render.take_present_damage();
-        if let Some(rects) = &damage {
-            if rects.is_empty() {
-                return;
-            }
+        let base_dirty = match &damage {
+            Some(rects) => !rects.is_empty(),
+            None => true,
+        };
+        // 【临时取证-3D闪烁】面包屑日志，定位后删除
+        Self::hy3d_log(&format!(
+            "src={} drained={drained_count} dmg={} base_dirty={base_dirty} full_tree={full_tree} cache={}",
+            crate::component::widget::scene3d::present_source(),
+            match &damage {
+                None => "None".to_string(),
+                Some(rs) => format!("Some({})", rs.len()),
+            },
+            self.cached_viewports_3d.len()
+        ));
+        if !base_dirty && drained_empty {
+            Self::hy3d_log("  -> SKIP-EARLY(不合成)");
+            return;
+        }
+        // 视口缓存维护：本帧有新视口则刷新缓存；空收集且本帧跑过**整树渲染**，说明
+        // Scene3D 已不在页面上（切页/整树重建），清缓存；空收集的增量帧（如 hover 其
+        // 它控件触发重绘）沿用上一帧缓存继续合成，避免 3D 区域闪回 2D 占位底色。
+        // 注意：不能用 damage 形态近似「整树帧」——hover 大脏区增量帧同样 damage=None，
+        // 正是此前 hover 闪烁的误判根因。
+        if !drained_empty {
+            self.cached_viewports_3d = drained;
+            Self::hy3d_log("  -> CACHE=REFRESH(新姿态合成)");
+        } else if full_tree {
+            self.cached_viewports_3d.clear();
+            Self::hy3d_log("  -> CACHE=CLEAR(整树帧无3D,不合成)");
+        } else if !self.cached_viewports_3d.is_empty() {
+            Self::hy3d_log("  -> CACHE=KEEP(缓存姿态合成)");
         }
 
         // 3) render 与 surface 尺寸失配的防御（正常时序下 resize_surface 已同步两者）。
@@ -398,8 +459,11 @@ impl PresentSurface for WgpuSurface {
             self.resize(width, height);
         }
 
-        // 4) 上传底纹理（Phase 1：整幅；含 write_buffer + copy_buffer_to_texture）
-        self.upload_base();
+        // 4) 上传底纹理（Phase 1：整幅；含 write_buffer + copy_buffer_to_texture）。
+        //    2D 未变化时跳过——base_texture 仍保留上一帧内容，blit 照常可用。
+        if base_dirty {
+            self.upload_base();
+        }
         let t_upload = t0.elapsed() - t_raster;
 
         // 5) 取 swapchain 帧；Outdated/Timeout 重配置重试一次，Occluded/Lost 丢帧。
@@ -427,12 +491,21 @@ impl PresentSurface for WgpuSurface {
         let Some(frame) = frame else { return };
         let t_acquire = t0.elapsed() - t_raster - t_upload;
 
-        // 6) 全屏三角形 blit 到 swapchain 视图。
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // 6) 若本帧有 3D 视口：先把各视口渲染到离屏 MSAA 目标（独立 render pass，
+        //    各自的 color/depth attachment），供随后 swapchain pass 采样。
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if !self.cached_viewports_3d.is_empty() {
+            if let Some(ctx) = self.gpu_ctx.as_ref() {
+                ctx.render_offscreen(&self.cached_viewports_3d, scale_3d, &mut encoder);
+            }
+        }
+        // 7) 单一 swapchain render pass：全屏三角 blit 2D 层（LoadOp::Clear 起帧）后，
+        //    在同一附件上叠加各视口 3D quad。合并到一个 pass 规避 GL 后端
+        //    对 swapchain 做跨 pass Load 时内容未定义（白/花屏）。
         {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -449,6 +522,11 @@ impl PresentSurface for WgpuSurface {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            if !self.cached_viewports_3d.is_empty() {
+                if let Some(ctx) = self.gpu_ctx.as_ref() {
+                    ctx.composite_into_pass(&self.cached_viewports_3d, scale_3d, self.width, self.height, &mut pass);
+                }
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
@@ -461,5 +539,33 @@ impl PresentSurface for WgpuSurface {
             t_draw.as_secs_f64() * 1e3,
             t0.elapsed().as_secs_f64() * 1e3,
         );
+    }
+
+    fn gpu_context(&self) -> Option<&Arc<crate::render3d::GpuContext>> {
+        self.gpu_ctx.as_ref()
+    }
+}
+
+// 【临时取证-3D闪烁】present 帧面包屑：写 %TEMP%\hy3d_present.log，定位后删除。
+impl WgpuSurface {
+    fn hy3d_log(msg: &str) {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        if n >= 20_000 {
+            return;
+        }
+        let mut path = std::env::temp_dir();
+        path.push("hy3d_present.log");
+        let opened = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(n == 0)
+            .append(n != 0)
+            .open(&path);
+        if let Ok(mut f) = opened {
+            let _ = writeln!(f, "#{n} {msg}");
+        }
     }
 }

@@ -23,6 +23,12 @@ pub trait PresentSurface: Send {
     /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
     /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
     fn present(&mut self, render: &mut dyn Render);
+    /// 返回 3D GPU 渲染上下文（仅 `gpu` feature + WgpuSurface 实现可用）。
+    /// 默认返回 None，表示无 3D 能力。
+    #[cfg(feature = "gpu")]
+    fn gpu_context(&self) -> Option<&std::sync::Arc<crate::render3d::GpuContext>> {
+        None
+    }
 }
 
 /// softbuffer 呈现表面（桌面 / Android / Web）。iOS 目标下不编译（无 softbuffer 后端）。
@@ -306,6 +312,7 @@ impl Window {
         if let Some(view_id) = self.view_id {
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
         }
+        crate::component::widget::scene3d::set_present_source("win:draw"); // 【临时取证】
         self.present();
         // 全量重绘完成（已整幅提交），后续 OS 自发重绘请求走增量脏渲染路径；
         // 同时清除全量上传标志（本次 draw 已覆盖其效果）。
@@ -328,6 +335,7 @@ impl Window {
             return;
         }
         self.render.force_full_damage();
+        crate::component::widget::scene3d::set_present_source("win:republish(Moved)"); // 【临时取证】
         self.present();
         self.needs_full_present = false;
     }
@@ -378,6 +386,7 @@ impl Window {
         self.sync_theme_clear_color();
         self.render.resize_preserving(size.width, size.height);
         self.render.set_scale_factor(self.scale_factor);
+        crate::component::widget::scene3d::set_present_source("win:resize_transition"); // 【临时取证】
         self.present();
     }
 

@@ -1,0 +1,428 @@
+//! wgpu RenderPipeline 构建（feature "gpu" 门控）。
+//!
+//! 包含完整 PBR WGSL shader（Cook-Torrance BRDF 简化版）与管线创建逻辑。
+
+use std::borrow::Cow;
+use crate::render3d::types::Vertex;
+
+/// PBR 3D 渲染 WGSL shader 源码。
+/// - 顶点着色器：MVP 变换 + 传递 world pos/normal/uv
+/// - 片元着色器：GGX 法线分布 + Schlick Fresnel + 环境光
+pub const PBR_SHADER: &str = r#"
+struct SceneUniform {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec3<f32>,
+    _pad0: f32,
+    light_dir: vec3<f32>,
+    light_intensity: f32,
+    light_color: vec3<f32>,
+    _pad1: f32,
+    ambient: vec3<f32>,
+    _pad2: f32,
+};
+
+struct ModelUniform {
+    model: mat4x4<f32>,
+    base_color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> scene: SceneUniform;
+@group(1) @binding(0) var<uniform> model: ModelUniform;
+@group(1) @binding(1) var albedo_tex: texture_2d<f32>;
+@group(1) @binding(2) var albedo_samp: sampler;
+
+struct VertexOutput {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VertexOutput {
+    var out: VertexOutput;
+    let world_pos = (model.model * vec4<f32>(position, 1.0)).xyz;
+    out.world_pos = world_pos;
+    out.normal = normalize((model.model * vec4<f32>(normal, 0.0)).xyz);
+    out.uv = uv;
+    out.clip_pos = scene.view_proj * vec4<f32>(world_pos, 1.0);
+    return out;
+}
+
+// GGX/Torrance-Sparrow 法线分布函数
+fn distribution_ggx(n_dot_h: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let n_dot_h2 = n_dot_h * n_dot_h;
+    let denom = n_dot_h2 * (a2 - 1.0) + 1.0;
+    return a2 / (3.14159265 * denom * denom);
+}
+
+// Schlick 近似 Fresnel
+fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    return f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
+}
+
+// Smith 几何函数（Schlick 近似）
+fn geometry_schlick_ggx(n_dot_v: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return n_dot_v / (n_dot_v * (1.0 - k) + k);
+}
+
+fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
+    return geometry_schlick_ggx(n_dot_v, roughness) * geometry_schlick_ggx(n_dot_l, roughness);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let albedo = textureSample(albedo_tex, albedo_samp, in.uv).rgb * model.base_color.rgb;
+    let metallic = model.metallic;
+    let roughness = max(model.roughness, 0.043);
+
+    let normal = normalize(in.normal);
+    let view_dir = normalize(scene.camera_pos - in.world_pos);
+    // 方向光从光源指向场景，取反得到从表面向光源的方向
+    let light_dir = normalize(-scene.light_dir);
+    let half_vec = normalize(view_dir + light_dir);
+
+    let n_dot_v = max(dot(normal, view_dir), 0.0001);
+    let n_dot_l = max(dot(normal, light_dir), 0.0);
+    let n_dot_h = max(dot(normal, half_vec), 0.0);
+    let v_dot_h = max(dot(view_dir, half_vec), 0.0);
+
+    // PBR 方程
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let d = distribution_ggx(n_dot_h, roughness);
+    let f = fresnel_schlick(v_dot_h, f0);
+    let g = geometry_smith(n_dot_v, n_dot_l, roughness);
+
+    let numerator = d * f * g;
+    let denominator = 4.0 * n_dot_v * n_dot_l + 0.0001;
+    let specular = numerator / denominator;
+
+    let k_diff = (1.0 - f) * (1.0 - metallic);
+    let lo = (k_diff * albedo / 3.14159265 + specular) * scene.light_color * scene.light_intensity * n_dot_l;
+
+    let ambient = scene.ambient * albedo * 0.1;
+    var color = ambient + lo;
+
+    // 简易 HDR 色调映射 (Reinhard)
+    color = color / (color + vec3<f32>(1.0));
+    // 简易 gamma 校正
+    color = pow(color, vec3<f32>(1.0 / 2.2));
+
+    return vec4<f32>(color, model.base_color.a);
+}
+"#;
+
+/// 视口合成管线：把一张 3D 离屏纹理作为矩形 quad 贴到目标（swapchain）的指定像素区域。
+/// 返回 pipeline + bind group layout（供每个视口创建 bind group）。
+pub struct QuadBundle {
+    pub pipeline: wgpu::RenderPipeline,
+    pub bgl: wgpu::BindGroupLayout,
+}
+
+pub fn create_quad_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+) -> QuadBundle {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("quad-composite-shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(QUAD_SHADER_SRC)),
+    });
+
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("quad-composite-bgl"),
+        entries: &[
+            // 3D 离屏纹理（单采样 resolve 结果）
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // Sampler
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // QuadUniform（rect + size）
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("quad-composite-layout"),
+        bind_group_layouts: &[Some(&bgl)],
+        ..Default::default()
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("quad-composite-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_quad"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_quad"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                // 3D 离屏不透明（alpha=1），直接覆盖视口矩形区域。
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    QuadBundle { pipeline, bgl }
+}
+
+/// 视口 quad 合成 shader：由 QuadUniform.rect/size 将像素矩形映射到 NDC，
+/// 采样 3D 离屏纹理直接输出（目标与离屏同格式，无色彩管理）。
+const QUAD_SHADER_SRC: &str = r#"
+struct QuadUniform {
+    rect: vec4<f32>,   // x, y, w, h（像素，左上原点）
+    size: vec2<f32>,   // 渲染目标宽高（像素）
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var tex_3d: texture_2d<f32>;
+@group(0) @binding(1) var tex_samp: sampler;
+@group(0) @binding(2) var<uniform> u: QuadUniform;
+
+struct VertexOutput {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_quad(@builtin(vertex_index) idx: u32) -> VertexOutput {
+    var unit = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+        vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)
+    );
+    var out: VertexOutput;
+    let l = unit[idx];
+    // 左上原点像素坐标 → NDC（y 翻转）
+    let px = u.rect.x + l.x * u.rect.z;
+    let py = u.rect.y + l.y * u.rect.w;
+    let ndc_x = (px / u.size.x) * 2.0 - 1.0;
+    let ndc_y = 1.0 - (py / u.size.y) * 2.0;
+    out.pos = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+    // uv.y=0 对应 quad 顶边，与离屏纹理首行（wgpu 纹理坐标原点左上）一致
+    out.uv = l;
+    return out;
+}
+
+@fragment
+fn fs_quad(in: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSample(tex_3d, tex_samp, in.uv);
+}
+"#;
+
+/// 构建 3D PBR 渲染管线及其绑组布局。
+///
+/// 返回的 `scene_bgl` / `model_bgl` 必须与管线内部一致，/// 外部创建 BindGroup 时须使用这些 layout。
+pub struct PipelineBundle {
+    pub pipeline: wgpu::RenderPipeline,
+    pub scene_bgl: wgpu::BindGroupLayout,
+    pub model_bgl: wgpu::BindGroupLayout,
+}
+
+pub fn create_pbr_pipeline(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    depth_format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> PipelineBundle {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pbr-3d-shader"),
+        source: wgpu::ShaderSource::Wgsl(PBR_SHADER.into()),
+    });
+
+    let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene-uniform-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+
+    let model_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("model-uniform-texture-bgl"),
+        entries: &[
+            // ModelUniform
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // Albedo texture
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // Sampler
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("pbr-layout"),
+        bind_group_layouts: &[Some(&scene_bgl), Some(&model_bgl)],
+        ..Default::default()
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("pbr-pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::desc())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+
+    PipelineBundle { pipeline, scene_bgl, model_bgl }
+}
+
+/// 构建 3D 场景级 bind group layout（供外部创建 bind group 使用）。
+pub fn create_scene_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// 构建模型+纹理 bind group layout。
+pub fn create_model_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("model-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}

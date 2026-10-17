@@ -453,6 +453,7 @@ impl WidgetRegistry {
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>().is_some()
             {
                 self.anim_widget_ids.insert(id);
             }
@@ -1172,6 +1173,14 @@ impl WidgetRegistry {
                                 id,
                             ).with_value(info.position_secs);
                             events.push(e);
+                        }
+                    }
+                    // Scene3D：自动旋转动画驱动
+                    if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                        if s3d.auto_rotate {
+                            s3d.tick();
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
                         }
                     }
                 }
@@ -3357,6 +3366,8 @@ impl WidgetRegistry {
                             }
                             // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
                             events.extend(scroll.take_pending_events());
+                            // M7 #14：ScrollView 内嵌 Html 跟随拖拽滚动平移
+                            Self::update_html_overlay_for_scroll(&*scroll);
                         } else if scroll.is_thumb_dragging_x {
                             any_dragging = true;
                             scroll.handle_thumb_drag_x(x);
@@ -3368,6 +3379,8 @@ impl WidgetRegistry {
                                 }
                             }
                             events.extend(scroll.take_pending_events());
+                            // M7 #14：横向滚动后更新 Html 叠加层
+                            Self::update_html_overlay_for_scroll(&*scroll);
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
                             let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -3564,6 +3577,8 @@ impl WidgetRegistry {
                         }
                         // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：慢速路径 thumb drag 后更新 Html 叠加层
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     } else if scroll.is_thumb_dragging_x {
                         any_dragging = true;
                         scroll.handle_thumb_drag_x(x);
@@ -3576,6 +3591,8 @@ impl WidgetRegistry {
                             }
                         }
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：横向滚动后更新 Html 叠加层（慢速路径）
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
                         let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -5114,6 +5131,8 @@ impl WidgetRegistry {
                         }
                         // 滚动偏移变化冒泡的 @scroll（含嵌套内层上冒）合入事件队列
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：ScrollView 内嵌 Html 跟随滚动平移（更新 webview 叠加层位置/可见性）
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -6454,7 +6473,8 @@ impl WidgetRegistry {
     /// 每项为 `(handle, content, x, y, w, h, visible, new_window, hosts)`：`x/y/w/h` 为窗口客户区**逻辑像素**
     /// （顶层 widget 的 layout 已解析为绝对坐标），交由平台侧按 scale_factor 换算物理像素。
     /// 供 [`crate::ui::widget_factory::WidgetFactory::sync_html_for_view`] 在建树/resize/
-    /// 局部刷新后逐个幂等 upsert（webview 不参与 ScrollView 裁剪/滚动，故仅扫顶层注册表）。
+    /// 局部刷新后逐个幂等 upsert。
+    /// M7 #14：同时穿透 ScrollView 内层 Html，把内容坐标折算为屏幕坐标并裁剪可见性。
     #[allow(clippy::type_complexity)]
     pub fn collect_html_ops(&self) -> Vec<(String, crate::platform::HtmlContent, f32, f32, f32, f32, bool, String, String)> {
         let mut out = Vec::new();
@@ -6475,6 +6495,37 @@ impl WidgetRegistry {
                         html.hosts.clone(),
                     ));
                 }
+                // ScrollView 内层 Html：跟随滚动平移（M7 #14）。
+                // 内容空间 y 减去 scroll_offset 得屏幕 y；超出 ScrollView 视口则隐藏。
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    let offset = scroll.scroll_offset;
+                    let offset_x = scroll.scroll_offset_x;
+                    let vp_top = scroll.y;
+                    let vp_bottom = scroll.y + scroll.height;
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                                let (cx, cy) = (html.x, html.y);
+                                let (w, h) = (html.width, html.height);
+                                let screen_x = cx - offset_x;
+                                let screen_y = cy - offset;
+                                // 与视口有交集才可见（webview 不支持裁剪，完全离屏时隐藏）
+                                let in_viewport = screen_y + h > vp_top && screen_y < vp_bottom;
+                                out.push((
+                                    html.handle.clone(),
+                                    html.content(),
+                                    screen_x,
+                                    screen_y,
+                                    w,
+                                    h,
+                                    html.visible && in_viewport,
+                                    html.new_window.clone(),
+                                    html.hosts.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
             }
         }
         out
@@ -6483,7 +6534,7 @@ impl WidgetRegistry {
     /// 按字符串句柄（= Html 组件的 DSL `id`）查找其在主注册表中的数字 widget id。
     ///
     /// 供原生侧回投的 Html 事件（`@load`/`@message` 等）经 `handle` 定位到具体组件，
-    /// 再组装 `Event{widget_id}` 走 `trigger_event_with_callback` 路由。仅扫顶层 `self.widgets`。
+    /// 再组装 `Event{widget_id}` 走 `trigger_event_with_callback` 路由。穿透 ScrollView 内层。
     pub fn find_html_widget_id_by_handle(&self, handle: &str) -> Option<u64> {
         for (id, widget) in &self.widgets {
             if let Ok(w) = widget.lock() {
@@ -6492,9 +6543,50 @@ impl WidgetRegistry {
                         return Some(*id);
                     }
                 }
+                // 穿透 ScrollView 内层查找（M7 #14）
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (tid, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                                if html.handle == handle {
+                                    return Some(tid);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         None
+    }
+
+    /// 更新指定 ScrollView 内所有 Html 叠加层的屏幕位置与可见性（M7 #14 滚动跟随）。
+    ///
+    /// 在 `handle_mouse_wheel` / `handle_mouse_drag` 中 ScrollView 滚动偏移变化后调用。
+    /// 调用方须持有该 ScrollView widget 的锁（故参数为 `&ScrollView`）；平台函数是全局无锁调用，
+    /// 不会与 widget 锁构成死锁。仅当 `webview_available()` 且 window_id 可得时执行。
+    pub fn update_html_overlay_for_scroll(scroll: &crate::component::widget::scrollview::ScrollView) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_current_window_id() else {
+            return;
+        };
+        let offset = scroll.scroll_offset;
+        let offset_x = scroll.scroll_offset_x;
+        let vp_top = scroll.y;
+        let vp_bottom = scroll.y + scroll.height;
+        for (_, inner) in scroll.inner_widget_entries() {
+            if let Ok(iw) = inner.lock() {
+                if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    let screen_x = html.x - offset_x;
+                    let screen_y = html.y - offset;
+                    let in_viewport = screen_y + html.height > vp_top && screen_y < vp_bottom;
+                    crate::platform::html_set_bounds(&html.handle, window_id, screen_x, screen_y, html.width, html.height);
+                    crate::platform::html_set_visible(&html.handle, window_id, html.visible && in_viewport);
+                }
+            }
+        }
     }
 
     /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
@@ -10163,6 +10255,28 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             Some(Arc::new(Mutex::new(Box::new(ad) as Box<dyn Widget>)))
+        }
+        "Scene3D" => {
+            use crate::component::widget::scene3d::Scene3D;
+            let mut s3d = Scene3D::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 200.0 });
+            // 属性解析（与 set_attr 同一入口）
+            let attr_keys = ["mesh", "color", "metallic", "roughness",
+                "camera-fov", "camera-distance", "auto-rotate", "rotation-speed",
+                "light-direction", "light-intensity", "ambient-intensity"];
+            for key in &attr_keys {
+                if let Some(v) = component.attributes.get(*key) {
+                    let text = match v {
+                        AttrValue::Number(n, _) => format!("{}", n),
+                        AttrValue::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+                        AttrValue::String(s) | AttrValue::Color(s) => s.clone(),
+                        _ => continue,
+                    };
+                    s3d.set_attr(key, &text);
+                }
+            }
+            tracing::debug!("Created Scene3D mesh={} at ({},{}) size ({},{})",
+                s3d.mesh_type, s3d.x, s3d.y, s3d.width, s3d.height);
+            Some(Arc::new(Mutex::new(Box::new(s3d) as Box<dyn Widget>)))
         }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);

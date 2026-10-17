@@ -36,3 +36,7 @@ pub mod ui;
 pub mod theme;
 pub mod platform;
 
+// 3D 渲染子系统（feature "gpu" 门控）：GpuContext / PBR pipeline / 程序化几何 / 纹理。
+#[cfg(feature = "gpu")]
+pub mod render3d;
+

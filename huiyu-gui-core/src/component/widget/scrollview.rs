@@ -355,12 +355,14 @@ impl ScrollView {
             .cloned()
             .collect();
         // 动画子集缓存：抽出 Loading / 不确定态 Progress / Carousel / SpriteAnimation /
-        // PropertyAnimation / FrameAnimation / Video，供每帧 tick_animations 驱动（Carousel 自动播放、
-        // 精灵逐帧、属性动画位移、帧动画 @triggered 冒泡、视频读取最新帧重绘）。携带 component_id 供帧动画事件源。
+        // PropertyAnimation / FrameAnimation / Video / Scene3D，供每帧 tick_animations 驱动（Carousel 自动播放、
+        // 精灵逐帧、属性动画位移、帧动画 @triggered 冒泡、视频读取最新帧重绘、3D 自旋转）。
+        // 携带 component_id 供帧动画事件源。
         let anim: Vec<(WidgetPtr, u64)> = cached.iter()
             .filter(|c| {
                 if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation"
-                    || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" || c.tag == "Video" {
+                    || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" || c.tag == "Video"
+                    || (cfg!(feature = "gpu") && c.tag == "Scene3D") {
                     return true;
                 }
                 if c.tag == "Progress" {
@@ -3588,6 +3590,20 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         any = true;
                     }
+                    continue;
+                }
+                // Scene3D：推进自旋转。2D 层占位底色不变，但 present() 合成 3D 需要从
+                // Scene3D.render 重新推入视口收集器，故仍标脏子件让本帧重绘该区域：
+                // 重绘 → 推入新旋转角视口 → present 合成，3D 才能持续旋转不闪烁。
+                #[cfg(feature = "gpu")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.auto_rotate {
+                        s3d.tick();
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
                 }
             }
         }

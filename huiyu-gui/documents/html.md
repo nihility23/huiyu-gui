@@ -15,10 +15,10 @@ Html 组件在窗口上嵌入一块**系统 WebView**（真实网页）。它实
 webview 是独立于软件画布的原生层，因此：
 
 - **恒在最上层**：不能被任何 HuiYu 组件遮挡，不受圆角 / 遮罩（[Mask](mask.md)）影响；
-- **不参与滚动与裁剪**：位于 [ScrollView](scrollview.md) 内时，网页位置只在该视图**建树 / resize / 局部刷新**时按当时矩形同步一次，**不随滚动平移、不被裁剪**；
+- **跟随滚动平移但不被裁剪**：位于 [ScrollView](scrollview.md) 内时，网页位置随滚动实时平移（M7 #14），但 webview 是原生层无法被软件裁剪；完全滚出视口时自动隐藏，部分可见时仍以完整矩形显示（超出视口的部分不会被切掉）；
 - **自身捕获鼠标键盘**：落在矩形内的指针 / 按键由网页消化，不再进入框架的事件链路（故 `is_interactive()` 恒为 false）。
 
-首版按「整块矩形叠加」实现，请将 Html 组件视作一块**固定位置**的嵌入区域使用。
+首版按「整块矩形叠加」实现，请将 Html 组件视作一块**可跟随滚动平移**的嵌入区域使用。放在 ScrollView 内时，滚动会自动更新叠加层位置；但webview无法被父容器裁剪，部分溢出视口时仍露出完整矩形。
 :::
 
 ## 代码演示
@@ -120,8 +120,8 @@ Html {
 
 ## 生命周期与位置同步
 
-- **创建 / 更新**：视图建树后（`build_widgets_for_view_sync` 末尾）、`update_region` 局部刷新后、`handle_window_resize`（resize / 最大化 / DPI）重建后，都会调用 `sync_html_for_view(view_id)`，遍历该视图**顶层注册表**中的 Html 组件，逐个幂等 `html_upsert`（同时校正 bounds 与可见性）。
-  ⚠ 同步只扫**顶层注册表**（`collect_html_ops`）：放进 ScrollView 内容缓存里的 Html 不被收集——这也是「不随滚动」限制的直接体现，请把 Html 放在非滚动的顶层布局。
+- **创建 / 更新**：视图建树后（`build_widgets_for_view_sync` 末尾）、`update_region` 局部刷新后、`handle_window_resize`（resize / 最大化 / DPI）重建后，都会调用 `sync_html_for_view(view_id)`，遍历该视图注册表中的 Html 组件（包括 ScrollView 内层 Html，按当前 scroll_offset 折算屏幕坐标），逐个幂等 `html_upsert`（同时校正 bounds 与可见性）。
+  滚动时由 `update_html_overlay_for_scroll` 实时更新（无需等待全树 rebuild）。
 - **销毁**：视图移除 / 导航切换（`unregister_view`）、孤儿视图回收（`remove_orphan_view`）时调用 `close_html_for_view`（逐 handle 发 `HtmlCommand::Close` → 主线程 `webviews.remove(..)` → drop → 销毁原生子窗口）；窗口 `CloseRequested` 时桌面 backend 在**主线程**直接 `self.webviews.retain(|(wid, _), _| *wid != window_id)` 清掉本窗名下全部 `WebView`，iOS backend 同款主线程 `retain`，防止泄漏。
 
 ## 平台能力槽 API（`platform` 模块）
@@ -192,6 +192,7 @@ platform::html_set_visible("demo_web", wid, false);
 |------|------|:---:|
 | 宿主 → 网页 | 换内容 / 换页、执行 JS、显隐、移动缩放、导航历史（back/forward/reload）、查询历史状态、销毁 | ✅ |
 | 宿主 → 网页 | 执行 JS **取回结果**（`html_evaluate_result` → `@evalresult`） | ✅ |
+| 布局 → 网页 | ScrollView 滚动时叠加层跟随平移（完全离屏自动隐藏，不可裁剪） | ✅（M7 #14） |
 | 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）按 `new-window` 策略拦截（same 同窗 / deny 忽略 / external 系统浏览器） | ✅ |
 | 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message`/`@historystate` 事件回投至 DSL 回调 | ✅（仅桌面/iOS） |
 | 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（仅桌面/iOS） |

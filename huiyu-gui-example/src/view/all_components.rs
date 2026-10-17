@@ -217,8 +217,8 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 38 页）
-const PAGES: [&str; 41] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 42 页）
+const PAGES: [&str; 42] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -260,6 +260,7 @@ const PAGES: [&str; 41] = [
     "ac/context_menu",
     "ac/keyboard",
     "ac/tree_select",
+    "ac/scene3d",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -360,7 +361,7 @@ impl AllComponents {
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
 
-        // 分类项顺序 == PAGES 顺序（共 41 页）；每项带一枚图标（assets/image 下的图片），
+        // 分类项顺序 == PAGES 顺序（共 42 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
             ("assets/image/总览.png", "总览 Overview"),
@@ -404,6 +405,7 @@ impl AllComponents {
             ("assets/image/右键菜单.png", "右键菜单 ContextMenu"),
             ("assets/image/有线键盘.png", "键盘事件 Keyboard"),
             ("assets/image/级联选择.png", "下拉树选择 TreeSelect"),
+            ("assets/image/三维曲面图.png", "三维场景 Scene3D"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -1657,6 +1659,12 @@ pub struct AcTreeSelect;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTreeSelect {}
 
+/// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features gpu，否则显示占位提示）
+#[view("ac/scene3d.ui")]
+pub struct AcScene3D;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcScene3D {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui::core::common::global_api;
@@ -1676,6 +1684,7 @@ mod tests {
             "ac/context_menu",
             "ac/keyboard",
             "ac/tree_select",
+            "ac/scene3d",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

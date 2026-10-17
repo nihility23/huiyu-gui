@@ -5,8 +5,8 @@
 # 交互逻辑见 view/html.rs（HtmlView）——按钮经 platform::html_evaluate / html_set_visible
 # 按句柄 "demo_web" 驱动叠加层（改背景/改标题/隐藏/显示）。
 #
-# ⚠ 叠加模型限制：webview 恒在最上层，不随本页 ScrollView 滚动/裁剪、不受圆角遮罩影响；
-#    未开启 sys-webview feature 时 Html 退化为占位底色矩形。详见 documents/html.md。
+# ⚠ 叠加模型限制：webview 恒在最上层，不受圆角遮罩影响；放在 ScrollView 内时跟随滚动平移（M7 #14），
+#    但无法被软件裁剪，完全离屏时自动隐藏。未开启 sys-webview feature 时 Html 退化为占位底色矩形。详见 documents/html.md。
 Window {
     title: "Huiyu GUI - Html 网页嵌入"
     width: 1080px

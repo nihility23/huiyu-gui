@@ -1852,12 +1852,17 @@ async fn notify_info(&mut self) {
 33ms interval 任务（tokio worker 线程）
   └─ 投递 UiMessage::LoadingTick（≈30fps，见 platform-desktop/src/lib.rs）
        └─ UI 消息循环任务 handle_ui_message(LoadingTick)
-            ├─ registry.tick_loading_widgets()：推进 Loading / SpriteAnimation /
-            │   FrameAnimation / PropertyAnimation / ScrollView 内 Carousel 自动播放，
-            │   并把变化组件标脏（cursor 闪烁亦在此分支单独驱动）
-            ├─ FrameAnimation @triggered / PropertyAnimation @finished 产出的事件
-            │   经 trigger_event_with_callback() 回到 View 回调（同一任务内）
-            └─ render_dirty_window()：脏区增量合成 + present 上传（仍在该 tokio 任务内）
+            ├─ Camera::tick_paint_all()：摄像头帧上屏驱动（多窗全局一次）
+            ├─ 逐窗口：
+            │   ├─ registry.tick_cursor_blink()：聚焦输入组件光标闪烁（独立于动画）
+            │   ├─ registry.has_animation_widgets() → tick_loading_widgets()
+            │   │   ├─ 顶层动画组件（anim_widget_ids）逐一遍历推进
+            │   │   └─ 顶层 ScrollView → scroll.tick_animations()
+            │   │       └─ 遍历 anim_children（内部动画子集缓存）逐一遍历推进
+            │   ├─ 有动画推进/光标变/摄像头新帧 → render_dirty_window()
+            │   └─ FrameAnimation @triggered / PropertyAnimation @finished 事件
+            │       → trigger_event_with_callback → render_dirty_window()
+            └─ 最终 present()：上传到屏幕（内联在同一 tokio 任务）
 ```
 
 | 角色 | 所在线程 | 说明 |
@@ -1866,14 +1871,96 @@ async fn notify_info(&mut self) {
 | 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
 | 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
 | winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
-| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
-要点：
+#### 动画组件注册与识别
 
-- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
-- **想让动画跑就在动画组件视图里放即可**——`Loading` / `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation`、`Carousel autoplay`、聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
+系统通过**两条路径**识别哪些组件需要每帧推进：
+
+**路径 1：顶层注册表**（`WidgetRegistry::anim_widget_ids`）
+
+当组件构建完成后写入 `WidgetRegistry::insert(id, widget)` 时，内部按 `downcast` 检测组件类型，命中以下 7 类则把 `id` 加入 `anim_widget_ids: HashSet<u64>`：
+
+| 组件 | 动画内容 | 启动方式 |
+|------|----------|----------|
+| `Loading` | 旋转圈角度 | 构造即可见即自动转动 |
+| `SpriteAnimation` | 逐帧图片/精灵图切换 | `auto-play: true` 构造即播；否则 `play()` API |
+| `FrameAnimation` | 内部帧号 +1 | `running: true` 构造即启动 |
+| `PropertyAnimation` | from→to 插值 | `auto-start: true` 构造即启动 |
+| `Video` | 解码线程产帧读取 | `auto-play: true` 构造即播 |
+| `Audio` | 播放进度检测 | `auto-play: true` 构造即播 |
+| `Scene3D` (gpu) | 自旋转角度 | `auto-rotate: true` 构造即转 |
+
+删除组件时 (`remove`) 同步从 `anim_widget_ids` 移除，保证不空转。
+
+**路径 2：ScrollView 内部动画子集**（`anim_children`）
+
+ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存内部管理），故需单独筛选与驱动。
+
+在 `ensure_content_widgets()`（内容首次构建 / `update_region` 重建时调用）内按 `tag` 筛选并缓存为 `anim_children: Vec<(WidgetPtr, u64)>`：
+
+| tag 匹配 | 额外条件 | 动画内容 |
+|----------|----------|----------|
+| `Loading` | — | 旋转圈 |
+| `Carousel` | — | 自动播放切片 |
+| `SpriteAnimation` | — | 逐帧图片 |
+| `PropertyAnimation` | — | 属性插值（写 `anim_rects`） |
+| `FrameAnimation` | — | 帧驱动 + `@triggered` 冒泡 |
+| `Video` | — | 解码帧读取 |
+| `Progress` | `indeterminate: true` | 不确定态滑动条纹 |
+| `Scene3D` | `cfg!(feature = "gpu")` | 3D 自旋转 |
+
+`has_animation()` 仅判断 `!anim_children.is_empty()`，供顶层 `has_animation_widgets()` 确定 LoadingTick 是否需要驱动该滚动容器。
+
+#### LoadingTick 每帧推进流程（`tick_loading_widgets`）
+
+源码：`huiyu-gui-core/src/component/widget/widget_trait.rs` 约 L1057–L1271
+
+```
+1. 遍历 anim_widget_ids（顶层）：
+   ├─ Loading → tick() + mark_dirty(id)
+   ├─ SpriteAnimation → tick(now_ms) + 帧切换时 mark_dirty
+   ├─ FrameAnimation → tick() + 产出 @triggered Event
+   ├─ PropertyAnimation → tick(now_ms) + 把插值写入 target 组件几何 + mark_dirty(target_id)
+   ├─ Video → tick() + 新帧时 mark_dirty + 产出 @time/@ended
+   ├─ Audio → tick() + 产出 @time/@ended
+   └─ Scene3D(gpu) → tick() + mark_dirty
+
+2. 遍历顶层 ScrollView 组件：
+   ├─ scroll.tick_animations()（内部同逻辑对 anim_children 逐组件推进）
+   ├─ scroll.take_pending_events()（FrameAnimation @triggered 冒泡）
+   └─ advanced = true → mark_dirty(scroll_id)（让增量渲染重绘该滚动区）
+
+3. 返回 (has_anim, events)：
+   ├─ has_anim = true → 调用 render_dirty_window() 触发增量渲染 + present
+   └─ events 非空 → trigger_event_with_callback() + 再次 render_dirty_window
+```
+
+#### ScrollView 内部动画的特殊处理
+
+- **mark_child_dirty**：与顶层不同，ScrollView 内部动画组件变化不直接登记主 `dirty_widgets`，而是记入 `dirty_children`——渲染时只重绘该子组件所在矩形，避免整页重绘。
+- **PropertyAnimation**：插值写入 `anim_rects`（组件 id → 覆盖矩形），渲染模板内容时以此矩形替代布局位置绘制，并置 `needs_full_redraw`（动画改变了组件的可见位置，需确保旧位置像素被父背景覆盖）。
+- **FrameAnimation**：`@triggered` 事件不能即时派发（在 ScrollView 渲染循环内会递归加锁），故缓存到 `pending_events`，由外层 `take_pending_events()` 在 tick 后统一取出并冒泡。
+- **Scene3D（gpu feature）**：tick 推进旋转角 + `mark_child_dirty` 触发本帧重绘 → `Scene3D.render` 推入新姿态到全局视口收集器 → `present()` drain 收集器并离屏渲染 + 合成。若 Scene3D 不在 anim_children 中则只画 2D 占位底色、不产生 3D 画面。
+
+#### 光标闪烁
+
+独立于动画组件体系，由 `LoadingTick` 处理内 `registry.tick_cursor_blink()` 单独驱动。只要存在聚焦的输入组件（Input / TextArea / RichEditor）就每帧推进计数器，达到 `cursor_blink_interval`（约 500ms）时切换光标可见性、置 `cursor_changed=true` 触发增量重绘。
+
+#### 摄像头帧驱动
+
+`Camera::tick_paint_all()` 在 `LoadingTick` 处理**最开头**、窗循环**外**调用（多窗共持 `painted_seq`，放入窗循环会重复消耗新帧序号）。命中的曲面已在内部标脏，随动画路径一同渲染上屏。
+
+#### 通知淡出
+
+独立定时器（100ms）：仅在有通知活跃时投递 `UiMessage::NotificationTick`，按帧逐步减小 `opacity`，动画结束后自动关闭定时器。与动画组件共用 `render_dirty_window` 增量渲染路径。
+
+#### 要点
+
+- **想让动画跑就在视图里放对应组件即可**——上表全部动画组件及聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
 - **更高帧率 / 外部逐帧动画**（如 ECG）不要挤占该 30fps 节拍，应走 `update_all_canvases_incremental` + 自建消息投递（见 §6.7）。
+- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
 
 #### SpriteAnimation（精灵 / 逐帧动画）
 

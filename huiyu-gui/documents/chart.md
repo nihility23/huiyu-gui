@@ -2,7 +2,7 @@
 
 ## 概述
 
-图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持七种类型：
+图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持十一种类型：
 
 | type | 说明 |
 |------|------|
@@ -13,6 +13,10 @@
 | pie | 饼图 |
 | scatter | 散点图 |
 | bar-line | 柱状图与折线叠加图 |
+| area | 面积图（折线+下方填充区域） |
+| donut | 环形图（中空饼图，支持中心文字） |
+| gauge | 仪表盘（270°弧形指示器） |
+| stacked-bar | 堆叠柱状图（多系列叠加） |
 
 ## 代码演示
 
@@ -121,11 +125,80 @@ Chart {
 }
 ```
 
+### 面积图
+
+折线图变体，线下方填充半透明色区域，强调趋势累计量。
+
+```qml
+Chart {
+    type: "area"
+    title: "日活用户趋势"
+    categories: "周一,周二,周三,周四,周五,周六,周日"
+    values: "1200,1500,1380,1720,1650,2100,1980"
+    series-name: "日活"
+    width: 876px
+    height: 260px
+}
+```
+
+### 环形图
+
+饼图变体，中心填充背景色形成空洞。可经 `center-text` 显示中心标签（缺省显示总和）。
+
+```qml
+Chart {
+    type: "donut"
+    title: "收入构成"
+    categories: "会员,广告,电商,其他"
+    values: "40,30,20,10"
+    center-text: "收入占比"
+    width: 430px
+    height: 280px
+}
+```
+
+### 仪表盘
+
+270° 弧形指示器，`values` 首项为当前值，`gauge-min`/`gauge-max` 配置量程。中心自动显示百分比或自定义 `center-text`。
+
+```qml
+Chart {
+    type: "gauge"
+    title: "完成率"
+    values: "72"
+    gauge-min: 0
+    gauge-max: 100
+    center-text: "72%"
+    colors: "#67C23A"
+    width: 430px
+    height: 280px
+}
+```
+
+### 堆叠柱状图
+
+两个数据系列堆叠在同一柱体中，`values` 为底系列，`values2` 为顶系列。
+
+```qml
+Chart {
+    type: "stacked-bar"
+    title: "各季度产品线销售额"
+    categories: "Q1,Q2,Q3,Q4"
+    values: "120,180,150,220"
+    values2: "80,100,90,130"
+    series-name: "产品A"
+    series-name2: "产品B"
+    show-value: true
+    width: 876px
+    height: 280px
+}
+```
+
 ## Chart Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line | bar |
+| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar | bar |
 | title | 图表标题（顶部居中） | string | — | — |
 | categories | 类目轴标签，逗号分隔 | string | — | 空 |
 | values | 主数据系列，逗号分隔数值 | string | — | 空 |
@@ -138,6 +211,9 @@ Chart {
 | series-name2 | 第二系列名（图例） | string | — | 折线 |
 | show-value | 是否显示数据点数值文本 | boolean | true / false | true |
 | value-position | 数值标签位置（详见下文） | string | outside / inside | outside |
+| center-text | 环形图/仪表盘中心文字 | string | — | — |
+| gauge-min | 仪表盘最小值 | number | — | 0 |
+| gauge-max | 仪表盘最大值 | number | — | 100 |
 
 说明：
 

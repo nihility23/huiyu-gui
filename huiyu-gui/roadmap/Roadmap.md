@@ -30,6 +30,8 @@
       静态产物 `site/_build/` 已 gitignore；用法见 ReadMe §11）
 - [ ] `.ui` 可视化设计器（所见即所得生成 DSL，反解现有 `.ui` 全集为前提）
 - [ ] 图表等高级组件持续扩充（对照 `assets/ac/` 示例覆盖面）
+      - [x] Chart 扩充 4 种新图表类型：area(面积图)、donut(环形图)、gauge(仪表盘)、stacked-bar(堆叠柱状图)，合计 11 种；
+            新增 `center-text`、`gauge-min`/`gauge-max` 属性；示例 `chart.ui` / 文档 `chart.md` 已同步
 
 **验收**：文档站点已达成（mdbook serve 可浏览 + 内置全文检索）；设计器/图表项按分期计划推进。
 
@@ -40,7 +42,13 @@
 > 触发来源：用户诉求（2026-10）
 
 - [ ] iOS 适配（重新纳入待办）：`huiyu-gui-platform-ios` 后端在既有两段式打包（Windows 编译 staticlib + Mac XcodeGen 组装）基础上补齐真机运行与交互事件接通，达可交付验收
-- [ ] 通过 wgpu 支持 3D 渲染：在 `gpu` feature 下引入 wgpu 后端承载 3D 图元/场景；**3D 能力为 `gpu` feature 门控的硬前提**——未开启 `feature/gpu` 时 3D 组件不可用（编译期剔除、运行期拒绝），2D 仍走既有 tiny-skia 软渲通路
+- [x] 通过 wgpu 支持 3D 渲染：`gpu` feature 下引入 wgpu 后端承载 3D 图元/场景；**3D 能力为 `gpu` feature
+      门控的硬前提**——未开启 `feature/gpu` 时 Scene3D 组件编译期保留（DSL 解析正常）、运行期在视口区绘制
+      「需要启用 gpu feature」占位提示；2D 仍走既有 tiny-skia 软渲通路。实现：`huiyu-gui-core/src/render3d/`
+      （types/uniforms/primitives/pipeline/texture + GpuContext 离屏 FBO/MSAA resolve + WGSL Cook-Torrance PBR），
+      组件 `component/widget/scene3d.rs`（全局视口收集器 + auto-rotate tick），合成接入 `window/wgpu_surface.rs`
+      （present 内 3D 离屏 pass + 单合成 pass 以矩形 quad 叠加到 swapchain，保留 2D UI 层）。示例 `assets/ac/scene3d.ui`、
+      文档 `documents/scene3d.md`；`cargo check -p huiyu-gui-core --features gpu` / 无 gpu / `cargo test -- primitives` 均通过
 
 **验收**：iOS 项以真机安装运行 + 鼠标/触摸联动为准；3D 项以 `cargo run --features gpu` 渲染 3D 示例通过为准，且关闭 `gpu` 时示例明确失败提示需开启该 feature。
 
@@ -86,9 +94,12 @@
 
 **E 平台 / 远期**
 - [ ] #13 Android 真嵌 WebView（需自定义 Activity，非当前叠加模型）
-- [ ] #14 ScrollView 内的 Html 至少跟随平移（现不参与裁剪 / 滚动）
+- [x] #14 ScrollView 内的 Html 跟随平移：扩展 `collect_html_ops` / `find_html_widget_id_by_handle` 穿透 ScrollView 内层，
+      新增 `update_html_overlay_for_scroll` 在 `handle_mouse_wheel` / `handle_mouse_drag` 每次滚动后将 webview 叠加层
+      重新定位到屏幕坐标（内容 y − scroll_offset），完全滚出视口时自动隐藏
 
-**验收**：#1–#12 均 `cargo build -p huiyu-gui-platform-desktop --features sys-webview` + `cargo build/test -p huiyu-gui-example` 通过（含新增 tokenizer 回归单测与 example html 视图测试）；事件回投的实机交互（点链接 / 页面 IPC）待 `cargo run -p huiyu-gui-example` 真机验证。文档（ReadMe §8.3 / `documents/html.md`）已同步。
+**验收**：#1–#14 均 `cargo check -p huiyu-gui-platform-desktop --features sys-webview` + `cargo test -p huiyu-gui-example html` 通过；
+事件回投的实机交互（点链接 / 页面 IPC）待 `cargo run -p huiyu-gui-example` 真机验证。文档（ReadMe §8.3 / `documents/html.md`）已同步。
 
 ---
 

@@ -2057,6 +2057,9 @@ impl WidgetFactory {
             // 全帧渲染入口统一复位 Canvas 脏子矩形：调用方均已 clear 整帧，若遗留 damage_rects
             // 会让 Canvas 仅重画脏条带、其余像素空白（ECG 平行尺拖拽后偶发大面积白屏的根因）。
             widget_registry.reset_all_canvas_damage();
+            // 全树帧标记：present 据此区分「Scene3D 不在页面上（清视口缓存）」与
+            // 「增量帧未重渲 Scene3D（沿用缓存合成）」，避免 hover 闪烁（见 mark 函数注释）。
+            crate::component::widget::scene3d::mark_full_tree_render();
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
     }
@@ -2075,6 +2078,7 @@ impl WidgetFactory {
             view_info.components = components.to_vec();
             
             let widget_registry = view_info.widget_registry.lock().unwrap();
+            crate::component::widget::scene3d::mark_full_tree_render();
             Self::render_widgets_recursive(render, components, layout_results, &widget_registry);
         }
     }
