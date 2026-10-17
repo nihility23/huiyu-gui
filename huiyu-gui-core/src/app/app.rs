@@ -1669,4 +1669,11 @@ pub enum HtmlCommand {
         handle: String,
         window_id: u64,
     },
+    /// 让既有 webview 导航到新 URL。专用于拦截页面内 `target="_blank"` / `window.open` 的
+    /// 新窗口请求：单 webview 叠加模型没有独立新窗口，故把新窗口 URL 改为在当前 webview 内加载。
+    Navigate {
+        handle: String,
+        window_id: u64,
+        url: String,
+    },
 }

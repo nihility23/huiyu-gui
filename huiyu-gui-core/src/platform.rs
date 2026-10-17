@@ -63,7 +63,7 @@ pub trait FilePickerOps: Send + Sync {
 }
 
 /// Html 组件要展示的内容：外链 URL 或内联 HTML 字符串。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum HtmlContent {
     /// 加载远程/本地 URL。
     Url(String),

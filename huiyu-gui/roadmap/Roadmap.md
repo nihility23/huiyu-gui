@@ -46,6 +46,45 @@
 
 ---
 
+## M7 · Html/WebView 组件完善（P2）
+
+> 触发来源：用户诉求（2026-10）。背景：Html 组件已支持 `src`/`url` 内嵌网页、`target="_blank"` 链接拦截转同窗，
+> 叠加模型（webview 恒最上层、不被 HuiYu 组件遮挡、不参与裁剪/滚动）为固有约束。以下按优先级分组，编号沿用评估清单。
+
+**已完成**
+- [x] resize / DPI 重建 / 局部刷新引发的整树 re-sync 每次 `load_url` 导致网页重新加载（丢滚动位置与表单状态）——
+      `webviews` 表值改为 `(WebView, 上次内容)`，`HtmlContent` 加 `PartialEq`，Upsert 内容未变则仅 `set_bounds` 跳过导航
+      （desktop 与 ios 后端同步修改；`Navigate` 不改记上次内容，故用户点链接后 resize 不回退页面）
+
+**A 正确性 / 体验**
+- [ ] #2 `target="_blank"` / `window.open` 策略可配：新增 `new-window: same|external|deny` 属性（现固定「同窗拦截」）
+- [ ] #3 加载态反馈：接 wry `with_on_page_load_handler`（Started/Finished）驱动 Html 的 loading 占位/事件
+
+**B 功能补全**
+- [ ] #4 JS 结果取回：接 `evaluate_script_with_callback`，让 `html_evaluate` 能拿到返回值（结果经事件循环回投 `@callback`）；
+      并订正 `huiyu-gui/documents/html.md` 中「evaluate 只写不回、无法取回结果」的过时表述
+- [ ] #5 JS↔Rust 数据桥：接 `with_ipc_handler`（网页 `window.ipc.postMessage` → Rust `@message` 事件），补齐真正的外→内通信
+- [ ] #6 导航历史与白名单：`go_back` / `go_forward` / `reload` / `can_go_back` / `can_go_forward`，
+      加 `with_navigation_handler`（host 白名单）与 `@navigate` 事件
+- [ ] #7 标题变化：`with_document_title_changed_handler` → `@titlechange` 事件
+
+**C 健壮性**
+- [ ] #8 审计同类「函数词被当属性名」的 tokenizer panic 隐患并补单测（与历史「整窗卡死」同源）
+- [ ] #9 `build_as_child` 失败目前仅 `warn`，应上报到组件错误态 / 占位提示
+- [ ] #10 重入创建防护：`creating: HashSet<(u64,String)>` 守卫（现依赖「未观测到重入」，见 `webview.rs` 顶部注释）
+
+**D 文档 / 示例**
+- [ ] #11 `huiyu-gui-example` 演示页增加内外交互闭环示例（ipc 桥 + eval 取回）
+- [ ] #12 Web 端 `target="_blank"` 与桌面行为差异补进文档说明
+
+**E 平台 / 远期**
+- [ ] #13 Android 真嵌 WebView（需自定义 Activity，非当前叠加模型）
+- [ ] #14 ScrollView 内的 Html 至少跟随平移（现不参与裁剪 / 滚动）
+
+**验收**：各项以对应 `.ui` 示例在 `cargo run -p huiyu-gui-example` 下真机表现 + 文档（ReadMe §8.3 / `documents/html.md`）同步为准。
+
+---
+
 ## 维护规则
 
 1. 完成项移入「已完成基线」表并附依据（实测/链接）；

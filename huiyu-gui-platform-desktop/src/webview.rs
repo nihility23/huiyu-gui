@@ -203,8 +203,9 @@ fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>
 
 /// 主线程：据 [`HtmlCommand`] 创建/更新/显隐/执行 JS/销毁真实 `WebView`。
 ///
-/// `webviews` 表由 `DesktopApp` 持有（键 `(window_id, handle)`）。`WebView` 的所有操作方法均为
-/// `&self`，故更新分支只需只读取表项；仅 Upsert 的创建与 Close 的销毁需可变访问表本身。
+/// `webviews` 表由 `DesktopApp` 持有（键 `(window_id, handle)`，值 `(WebView, 上次已加载内容)`）。表项存
+/// 上次加载的 [`HtmlContent`]，供 Upsert 比对以跳过「内容未变的重复导航」（resize/局部刷新重载问题）。
+/// 除显隐/执行 JS/改边界为只读借用外， Upsert（创建/更新 last）与 Close（销毁）需可变访问表本身。
 ///
 /// ⚠ Upsert 的创建分支会调用 `build_as_child`，其内部 `wait_with_pump` 在本线程泵消息时**可能**
 /// 重入 `DesktopApp::user_event` 的 HtmlOp 分支（同 key 的重复 Upsert）。历史上未观察到实际挂死
@@ -212,7 +213,7 @@ fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>
 /// `HashSet<(u64,String)>` 的 `creating` 集合，配合 `WEBVIEWS.with` 只瞬时借用即可。
 pub fn apply_html_command(
     app: &Application,
-    webviews: &mut HashMap<(u64, String), wry::WebView>,
+    webviews: &mut HashMap<(u64, String), (wry::WebView, HtmlContent)>,
     cmd: HtmlCommand,
 ) {
     match cmd {
@@ -235,9 +236,10 @@ pub fn apply_html_command(
             };
             let scale = arc_win.scale_factor() as f32;
             let rect = to_rect(x, y, w, h, scale);
-            match webviews.get(&key) {
-                // 已存在：更新内容 + 校正位置（幂等）。这些调用不泵消息，可安全持有借用。
-                Some(webview) => {
+            if let Some((webview, last)) = webviews.get_mut(&key) {
+                // 已存在：内容未变则跳过重新导航、仅校正边界——否则每次 resize / DPI 重建 /
+                // 局部刷新引发的整树 re-sync 都会 load_url/load_html 使网页重新加载，丢失滚动位置与表单状态。
+                if *last != content {
                     match &content {
                         HtmlContent::Url(u) => {
                             let _ = webview.load_url(&to_wry_url(u));
@@ -246,21 +248,40 @@ pub fn apply_html_command(
                             let _ = webview.load_html(s);
                         }
                     }
-                    let _ = webview.set_bounds(rect);
+                    *last = content;
                 }
+                let _ = webview.set_bounds(rect);
+            } else {
                 // 不存在：作为 winit 窗口的子窗口创建（同线程 parent，WebView2 合法）。
-                None => {
-                    let builder = wry::WebViewBuilder::new().with_bounds(rect);
-                    let builder = match &content {
-                        HtmlContent::Url(u) => builder.with_url(to_wry_url(u)),
-                        HtmlContent::Html(s) => builder.with_html(s.clone()),
-                    };
-                    match builder.build_as_child(&*arc_win) {
-                        Ok(webview) => {
-                            webviews.insert(key, webview);
-                        }
-                        Err(e) => tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e),
+                let builder = wry::WebViewBuilder::new().with_bounds(rect);
+                let builder = match &content {
+                    HtmlContent::Url(u) => builder.with_url(to_wry_url(u)),
+                    HtmlContent::Html(s) => builder.with_html(s.clone()),
+                };
+                // 拦截页面内 `target="_blank"` / `window.open` 的新窗口请求：WebView2 在无
+                // handler 时会直接吞掉该请求（wry webview2 后端 `SetHandled(true)` 不转发），
+                // 表现为「链接点了没反应，只有同标签导航的按钮生效」。单 webview 叠加模型没有
+                // 独立新窗口，故 Deny 原请求 + 经事件循环投递 Navigate 命令，在当前 webview 内加载。
+                let builder = match app.event_loop_proxy.as_ref() {
+                    Some(proxy) => {
+                        let proxy = proxy.clone();
+                        let handle = handle.clone();
+                        builder.with_new_window_req_handler(move |url, _features| {
+                            let _ = proxy.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
+                                handle: handle.clone(),
+                                window_id,
+                                url,
+                            }));
+                            wry::NewWindowResponse::Deny
+                        })
                     }
+                    None => builder,
+                };
+                match builder.build_as_child(&*arc_win) {
+                    Ok(webview) => {
+                        webviews.insert(key, (webview, content));
+                    }
+                    Err(e) => tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e),
                 }
             }
         }
@@ -275,7 +296,7 @@ pub fn apply_html_command(
             if webviews.contains_key(&(window_id, handle.clone())) {
                 if let Some(arc_win) = snapshot_window(app, window_id) {
                     let scale = arc_win.scale_factor() as f32;
-                    if let Some(webview) = webviews.get(&(window_id, handle)) {
+                    if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
                         let _ = webview.set_bounds(to_rect(x, y, w, h, scale));
                     }
                 }
@@ -286,7 +307,7 @@ pub fn apply_html_command(
             window_id,
             visible,
         } => {
-            if let Some(webview) = webviews.get(&(window_id, handle)) {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
                 let _ = webview.set_visible(visible);
             }
         }
@@ -295,13 +316,19 @@ pub fn apply_html_command(
             window_id,
             js,
         } => {
-            if let Some(webview) = webviews.get(&(window_id, handle)) {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
                 let _ = webview.evaluate_script(&js);
             }
         }
         HtmlCommand::Close { handle, window_id } => {
             // remove → drop WebView → 原生子窗口随之销毁，防泄漏。
             webviews.remove(&(window_id, handle));
+        }
+        HtmlCommand::Navigate { handle, window_id, url } => {
+            // 页面内 target=_blank 链接被 new_window_req_handler 拦下后转此：在当前 webview 内导航（不动矩形）。
+            if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
+                let _ = webview.load_url(&to_wry_url(&url));
+            }
         }
     }
 }

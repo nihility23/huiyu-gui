@@ -96,7 +96,7 @@ platform::html_set_visible(handle, window_id, false);
 
 - **创建 / 更新**：视图建树后（`build_widgets_for_view_sync` 末尾）、`update_region` 局部刷新后、`handle_window_resize`（resize / 最大化 / DPI）重建后，都会调用 `sync_html_for_view(view_id)`，遍历该视图**顶层注册表**中的 Html 组件，逐个幂等 `html_upsert`（同时校正 bounds 与可见性）。
   ⚠ 同步只扫**顶层注册表**（`collect_html_ops`）：放进 ScrollView 内容缓存里的 Html 不被收集——这也是「不随滚动」限制的直接体现，请把 Html 放在非滚动的顶层布局。
-- **销毁**：视图移除 / 导航切换（`unregister_view`）、孤儿视图回收（`remove_orphan_view`）时调用 `close_html_for_view`；窗口 `CloseRequested` 时桌面 backend 经 `close_window_on_worker(window_id)` 通知 worker 线程按 `window_id` 清掉本窗名下的全部 `WebView`（在 **worker 线程** drop → 销毁原生子窗口），iOS backend 则在其主线程直接 `retain` 掉，防止泄漏。
+- **销毁**：视图移除 / 导航切换（`unregister_view`）、孤儿视图回收（`remove_orphan_view`）时调用 `close_html_for_view`（逐 handle 发 `HtmlCommand::Close` → 主线程 `webviews.remove(..)` → drop → 销毁原生子窗口）；窗口 `CloseRequested` 时桌面 backend 在**主线程**直接 `self.webviews.retain(|(wid, _), _| *wid != window_id)` 清掉本窗名下全部 `WebView`，iOS backend 同款主线程 `retain`，防止泄漏。
 
 ## 平台能力槽 API（`platform` 模块）
 
@@ -111,9 +111,54 @@ core 定义 [`WebviewOps`] trait（`Send + Sync`），各平台注入实现；�
 | `html_evaluate(handle, window_id, js)` | 在网页内执行 JS |
 | `html_close(handle, window_id)` | 销毁叠加层 |
 
-`wry::WebView` 是 `!Send`、只能在创建它的那个线程操作。**桌面（Windows）额外需要独立线程**：wry 的 Windows 后端在 `build_as_child` 内部调 `webview2_com::wait_with_pump`（以 `GetMessage(None,0,0)` 泵送本线程全部消息）同步等 WebView2 的异步 COM 初始化；若在 winit 的 `user_event` 回调里直接建 webview，嵌套泵会重入尚未返回的 winit `WndProc`（winit 0.30 不可重入）→ 整窗卡死。因此桌面把 WebView 的创建与全部操作交给一个**自带 STA COM + `GetMessage/DispatchMessage` 消息泵的专用后台线程 `huiyu-webview`**。
+`wry::WebView` 是 `!Send`、只能在创建它的那个线程操作。Windows 的 WebView2 更**硬性要求 controller 的创建与其父窗口同一 UI 线程**（跨线程 `build_as_child` 只会得到空白子窗），故桌面 / iOS 把 WebView 的创建与全部操作都放在 **winit 主线程**的 `user_event` 回调里；parent 直接用 winit `Window` 本体（其自身 `impl HasWindowHandle`），同线程同父合法。
 
-投递分两跳：桌面 / iOS 的 `DesktopWebview` / `IosWebview`（本身不含 WebView，满足 `Send + Sync`）先把每次调用打包成 owned `HtmlCommand` 经 `event_loop_proxy` 投递为 `UserEvent::HtmlOp`（**第一跳，投回主线程**）；主线程 `user_event` 的 `dispatch_from_main` **只读窗口、按 `scale_factor` 换算物理矩形、抽原生 HWND**，再把携带物理坐标 + 父 `HWND` 的消息 `PostMessageW` 投给 worker（**第二跳，仅桌面**）；worker 线程在自己带泵的上下文里真正 `build_as_child` / 增删改查。iOS / Web 无此第二跳：`user_event`（主线程）/ wasm 单线程直接操作。
+> 历史纠偏：本组件一度被迁到独立 `huiyu-webview` worker 线程，理由是「`build_as_child` 内部 `wait_with_pump` 会重入尚未返回的 winit `WndProc` → 整窗卡死」。经真机取证，**该重入假设不成立**（winit 的 user_event 不会被 wry 的消息泵重派），当时的卡死真凶另有其因（`.ui` 词法器 panic 打死 UI 线程），worker 方案反而因跨线程 parent 得到空白页。故已回退主线程模型。若将来真机复现主线程 build 重入挂死，再迁可重入的 tao。
+
+投递为**单跳（主线程执行）**：桌面 / iOS 的 `DesktopWebview` / `IosWebview`（本身不含 WebView、仅持 `Arc<EventLoopProxy<UserEvent>>`，满足 `Send + Sync`）把每次便捷入口调用打包成 owned `HtmlCommand`，经 `event_loop_proxy` 投递为 `UserEvent::HtmlOp`（**投回主线程**）；主线程 `user_event` 的 `HtmlOp` 臂直接调 `apply_html_command(..)`：按窗口 `scale_factor` 将逻辑坐标换算成物理 `Rect`，再对 `WebView`（存于 `DesktopApp::webviews`，以 `(window_id, handle)` 为键）真正 `build_as_child` / `load_url` / `set_bounds` / `evaluate_script` / `remove`。Web 端 wasm 单线程直接操作 iframe DOM，无代理。
+
+## 内外交互（宿主 ⇄ 网页）
+
+Html 叠加层与宿主框架之间是**单向可编程、双向可点击**的关系：宿主可主动命令网页，网页则把自身交互留给页面，仅「新标签跳转」一类请求会回调到宿主。分两个方向说明。
+
+### 内 → 外（宿主 Rust → 网页）
+
+全部经 `platform` 便捷入口、以**句柄**（= DSL 的 `id`）+ `window_id` 定位目标 webview，未注入后端时安全 no-op：
+
+| 目的 | 入口 | 落到 webview 的操作 |
+|------|------|------|
+| 换页面 / 内容 | `html_upsert(handle, wid, HtmlContent::Url/Html, x, y, w, h)` | 已存在则 `load_url` / `load_html`（同句柄幂等，不新建窗口） |
+| 绑定驱动换页 | `.ui` 里 `url: {{当前页}}`，回调改模型字段 | 绑定重放 → 组件 `url` → 下一次 `sync_html_for_view` 幂等 upsert |
+| 执行 JS | `html_evaluate(handle, wid, js)` | `evaluate_script(js)`：改 DOM、调页面函数、设样式等 |
+| 显隐 | `html_set_visible(handle, wid, bool)` | `set_visible` |
+| 移动 / 缩放 | `html_set_bounds(handle, wid, x, y, w, h)` | `set_bounds`（逻辑像素→物理） |
+| 销毁 | `html_close(handle, wid)` | `remove` → drop → 原生子窗口销毁 |
+
+> ⚠ `html_evaluate` **只写不回**：它执行一段 JS 但**不取回返回值**。若需从页面读数据回宿主，目前没有通道（见下「外 → 内」）。
+
+宿主侧典型用法（见示例 `huiyu-gui-example/src/view/html.rs`）：
+
+```rust
+use huiyu_gui_core::platform;
+let wid = huiyu_gui_core::common::global_api::get_current_window_id().unwrap();
+platform::html_evaluate("demo_web", wid, "document.getElementById('title').textContent='已被 Rust 改写';");
+platform::html_set_visible("demo_web", wid, false);
+```
+
+### 外 → 内（网页 → 宿主）
+
+- **鼠标 / 键盘**：落在 Html 矩形内的指针与按键**全部由网页自身消化**，框架收不到、也不会触发任何 HuiYu 组件回调（故 `is_interactive()` 恒 false）。页面里的按钮、表单、`onclick` 等都在网页内闭环工作。
+- **新标签请求（`target="_blank"` / `window.open`）→ 自动转同窗跳转**：这类动作会向宿主发起 WebView2 的 `NewWindowRequested`。单 webview 叠加模型没有独立新窗口，若不处理会被 wry 直接吞掉，表现为「链接点了没反应」（百度首页多数链接即此类，只有「百度一下」这种同标签提交才生效）。现已注册 `new_window_req_handler`：拦截到目标 URL 后 `Deny` 原窗口请求，并经事件循环投递 `HtmlCommand::Navigate`，在**当前 webview 内**加载该 URL——即内嵌站点的新标签链接退化为同窗跳转。
+- **JS → Rust 数据桥：尚未接线**。当前 desktop / iOS 后端**未注册** wry 的 `ipc_handler`，页面内 `window.ipc.postMessage(...)` 不会回投 Rust；`evaluate_script` 也无法把结果取回。若需「网页主动把数据推给宿主」（如页面内按钮触发框架回调、读取页面状态），属后续里程碑：在 `WebViewBuilder` 上挂 `with_ipc_handler`，收到消息后经 `ui_sender` 回投为语义事件即可。
+
+### 交互能力速查
+
+| 方向 | 能力 | 现状 |
+|------|------|:---:|
+| 宿主 → 网页 | 换内容 / 换页、执行 JS、显隐、移动缩放、销毁 | ✅ |
+| 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）拦截为同窗导航 | ✅ |
+| 网页 → 宿主 | 页面鼠标键盘交互 | 由网页自吞，不回调框架 |
+| 网页 → 宿主 | `postMessage` 数据桥 / `evaluate` 取返回值 | ❌ 未接线（后续里程碑） |
 
 ## 各平台支持矩阵
 

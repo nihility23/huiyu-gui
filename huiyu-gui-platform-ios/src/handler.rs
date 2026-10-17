@@ -43,7 +43,7 @@ pub(crate) struct IosApp {
     /// 只能在持有消息泵的主线程（本壳各回调）创建/操作，故由壳直接持有；随窗口关闭而 drop
     /// 销毁。仅 feature `sys-webview` 下存在。
     #[cfg(feature = "sys-webview")]
-    pub(crate) webviews: std::collections::HashMap<(u64, String), wry::WebView>,
+    pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义

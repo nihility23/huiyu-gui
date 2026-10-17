@@ -40,7 +40,7 @@ pub(crate) struct DesktopApp {
     /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
     /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
     #[cfg(feature = "sys-webview")]
-    pub(crate) webviews: std::collections::HashMap<(u64, String), wry::WebView>,
+    pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义

@@ -1701,20 +1701,48 @@ Html {
 
 **核心约束**：本框架为软件渲染（tiny-skia → softbuffer / wgpu），[wry](https://docs.rs/wry) 无法把网页画进 framebuffer；桌面 / iOS 创建的是**原生子窗口 webview**、Web 端为绝对定位 `<iframe>`，均叠加在窗口之上。`wry::WebView` 是 `!Send`，只能在**创建它的那个线程**操作。
 
-**为什么必须独立线程（卡死根因）**：wry 的 Windows 后端在 `build_as_child` 内部调用 `webview2_com::wait_with_pump` 同步等待 WebView2 的异步 COM 初始化回调——它以 `GetMessage(None,0,0)` **泵送本线程全部消息**。若这段逻辑跑在 winit 的 `user_event`（或任何回调）里，嵌套泵会把后续窗口消息重新投递进**尚未返回**的 winit `WndProc`，而 winit 0.30 的事件循环**不可重入**→ 互相咬死、整窗卡死（tauri 用改造过、可重入的 `tao` 才不卡）。故 WebView 的创建与全部操作被搬到一个**专用后台线程 `huiyu-webview`**：它自带 STA COM 初始化与 `GetMessage/DispatchMessage` 消息泵、独占 `wry::WebView`，`wait_with_pump` 只在**该线程自有窗口**的消息里泵送，与主线程 winit 循环彻底隔离、不再重入。
+**具体实现流程图**（自 `.ui` 声明 → 主线程投递 → 原生 webview 叠加，含新标签拦截回路）：
+
+```mermaid
+flowchart TD
+    A[".ui: Html { id / url|src / html }<br/>create_widget 建 Html widget（仅占位矩形）"] --> B["建树后 / resize·DPI 重建后 / update_region 局部刷新后"]
+    B --> C["sync_html_for_view(view_id)"]
+    C --> D["collect_html_ops()<br/>收集 handle + content + 逻辑矩形 + visible（仅顶层注册表）"]
+    H["#[callback] 内按句柄调用<br/>platform::html_evaluate / html_set_visible / html_upsert …"] --> P
+    D --> P["platform 能力槽<br/>html_upsert / set_bounds / set_visible / evaluate / close"]
+    P --> Q{"webview_available()?"}
+    Q -->|"否：sys-webview 关 / 平台无实现"| R["安全 no-op<br/>html.rs render 画占位底色"]
+    Q -->|"是"| S["注入体 DesktopWebview / IosWebview<br/>仅持 Arc&lt;EventLoopProxy&gt;，本身 Send+Sync"]
+    S -->|"proxy.send_event(UserEvent::HtmlOp(HtmlCommand))"| T["主线程 user_event → apply_html_command"]
+    T --> U{"HtmlCommand 分支"}
+    U -->|"Upsert 句柄不存在"| V["WebViewBuilder::build_as_child(winit Window)<br/>同线程同父 HWND，注册 new_window_req_handler"]
+    U -->|"Upsert 已存在"| W["load_url / load_html + set_bounds"]
+    U -->|"Navigate"| X["load_url（target=_blank 转入本窗）"]
+    U -->|"SetVisible / Evaluate / Close"| Y["set_visible / evaluate_script / remove→drop"]
+    V --> Z["wry::WebView（WebView2 子窗口）<br/>存于 DesktopApp::webviews，恒叠在客户区之上"]
+    W --> Z
+    X --> Z
+    Y --> Z
+    Z -.->|"页面内 target=_blank / window.open"| N["new_window_req_handler：Deny 新窗口<br/>+ send_event(HtmlCommand::Navigate)"]
+    N -.-> T
+```
+
+**线程模型（主线程，非独立 worker）**：`wry::WebView` `!Send`，且 Windows 的 WebView2 **硬性要求 controller 的创建与其父窗口在同一 UI 线程**——跨线程 `build_as_child` 只会得到空白子窗。故 WebView 的创建与全部操作都放在 **winit 主线程**的 `user_event` 回调里（parent 直接用 winit `Window` 本体，其自身 `impl HasWindowHandle`，同线程同父合法）。
+
+> 历史纠偏：本组件一度被迁到独立 `huiyu-webview` worker 线程，理由是「`build_as_child` 内部 `wait_with_pump` 会重入尚未返回的 winit `WndProc` → 整窗卡死」。经真机取证，**该重入假设不成立**（winit 的 user_event 不会被 wry 的消息泵重派），当时的卡死真凶另有其因（`.ui` 词法器 panic 打死 UI 线程），worker 方案反而因跨线程 parent 得到空白页。故已回退主线程模型，与 iOS 后端同构。若将来真机复现主线程 build 重入挂死，再迁可重入的 tao。
 
 **能力槽（core 只定义、platform 注入）**：复用剪贴板 / 文件选择同款范式，`platform.rs` 定义 `WebviewOps` trait（5 个同步、发射后不管的方法：`upsert` / `set_bounds` / `set_visible` / `evaluate` / `close`）与 `HtmlContent{ Url(String), Html(String) }` 内容枚举；`OnceLock<Mutex<Slots>>` 中的 `webview: Option<Arc<dyn WebviewOps>>` 为能力槽，各 backend 启动时经 `set_webview_ops(..)` 注入。**core 不依赖 wry**。便捷入口 `webview_available()` / `html_upsert` / `html_set_bounds` / `html_set_visible` / `html_evaluate` / `html_close` 在未注入后端时全部**安全 no-op**（不 panic）。
 
-**跨线程投递（两跳）**：`UserEvent` 新增变体 `HtmlOp(HtmlCommand)`（`app.rs`）。`HtmlCommand` 为纯数据、全 owned 的枚举（`Upsert{ handle, window_id, content, x, y, w, h }` / `SetBounds{..}` / `SetVisible{..}` / `Evaluate{..}` / `Close{..}`）。**第一跳**：桌面 / iOS 的 `DesktopWebview` / `IosWebview`（各持 `Arc<EventLoopProxy<UserEvent>>`、本身不含 WebView 故满足 `Send + Sync`）把每次便捷入口调用打包成 `HtmlCommand` 经 `proxy.send_event(UserEvent::HtmlOp(cmd))` 投回**主线程**——core 契约不变。**第二跳**：`ApplicationHandler::user_event`（主线程）的 `HtmlOp` 臂调 `dispatch_from_main(..)`，此处**只读窗口、只换算、只投递**——取 `scale_factor` 把逻辑像素换算成物理 `Rect`、经 `Window::window_handle()` 抽出原生 `HWND`，再把携带物理矩形 + 父 `HWND(isize)` 的 `WebviewMsg` 以 `PostMessageW(WM_APP, Box::into_raw(..))` 投给 worker；**主线程绝不 `build_as_child`、绝不泵消息**。worker 线程 WndProc 收到后据 `(window_id, handle)` 键在自有 `thread_local HashMap<_, wry::WebView>` 上真正增删改查：Upsert 幂等——句柄不存在则用 `HWND` 重建 `HasWindowHandle` 后 `WebViewBuilder::new().with_bounds(rect).with_url/with_html(..).build_as_child(&parent)`，已存在则 `load_url/load_html` + `set_bounds`。Web 端单线程 wasm 直接操作 iframe DOM、无需代理。
+**投递（单跳，主线程执行）**：`UserEvent` 有变体 `HtmlOp(HtmlCommand)`（`app.rs`）。`HtmlCommand` 为纯数据、全 owned 枚举（`Upsert{ handle, window_id, content, x, y, w, h }` / `SetBounds{..}` / `SetVisible{..}` / `Evaluate{..}` / `Close{..}` / `Navigate{ handle, window_id, url }`）。注入体 `DesktopWebview` / `IosWebview`（各持 `Arc<EventLoopProxy<UserEvent>>`、本身不含 WebView 故满足 `Send + Sync`）把每次便捷入口调用打包成 `HtmlCommand`，经 `proxy.send_event(UserEvent::HtmlOp(cmd))` 投回**主线程**（第一跳亦是唯一一跳）。主线程 `user_event` 的 `HtmlOp` 臂直接 `apply_html_command(app, &mut webviews, cmd)` 对真实 `WebView` 增删改查——`webviews: HashMap<(window_id, handle), wry::WebView>` 由 `DesktopApp` 持有。Upsert 幂等：句柄不存在则 `WebViewBuilder::new().with_bounds(rect).with_url/with_html(..).with_new_window_req_handler(..).build_as_child(&*window)`，已存在则 `load_url/load_html` + `set_bounds`。坐标为客户区**逻辑像素**，主线程按窗口 `scale_factor` 换算物理 `Rect`（`to_rect`）。Web 端单线程 wasm 直接操作 iframe DOM、无需代理。
 
 **位置同步与生命周期**（`widget_factory.rs`）：
 
 - `sync_html_for_view(view_id)`：经 `WidgetRegistry::collect_html_ops()` 收集该视图的 Html（handle + content + 矩形 + visible），解析 `Application::get_window_id_by_view_id`，逐个幂等 `html_upsert` + `html_set_visible`。坐标为客户区**逻辑像素**，主线程按窗口 `scale_factor` 换算物理像素（`to_rect`）。在**建树后 / `handle_window_resize`（resize · 最大化 · DPI）重建后 / `update_region` 局部刷新后**各调一次，与 canvas / 媒体同步钩子同构、幂等。
 - ⚠ `collect_html_ops` 只扫**顶层注册表**：放进 ScrollView 内容缓存里的 Html 不被收集——这是「不随滚动」限制的直接体现，Html 须置于非滚动顶层布局。
-- 销毁：视图移除 / 导航（`unregister_view`）、孤儿回收（`remove_orphan_view`）经 `close_html_for_view` 逐 handle `html_close`；窗口 `CloseRequested` 时桌面 backend 经 `close_window_on_worker(window_id)` `PostMessage` 通知 worker 线程按 `window_id` `retain` 掉本窗名下的全部 `WebView`（在 **worker 线程** remove → drop → 原生子窗口随之销毁），防泄漏。
+- 销毁：视图移除 / 导航（`unregister_view`）、孤儿回收（`remove_orphan_view`）经 `close_html_for_view` 逐 handle `html_close`（发 `HtmlCommand::Close` → 主线程 `webviews.remove(..)` → drop → 原生子窗口随之销毁）；窗口 `CloseRequested` 时桌面 backend 在**主线程**直接 `self.webviews.retain(|(wid, _), _| *wid != window_id)` 清掉本窗名下全部 `WebView`，防泄漏。
 - 锁序：`sync_html_for_view` / `close_html_for_view` **须在释放 `VIEW_REGISTRY` 写锁之后调用**（内部再取 VIEW 读锁 + widget_registry + windows，持写锁调用会自死锁）。
 
-**feature 门控**：`sys-webview` 默认关闭。core `[features]` 有 `sys-webview = []`（不加入 `default`）；`huiyu-gui-platform-desktop` / `-ios` 的 `sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry", ..]`（桌面额外 `dep:windows` + `dep:raw-window-handle`，供 worker 线程的消息泵与原生句柄重建）；门面 `huiyu-gui` 透出 `webview = ["huiyu-gui-platform-desktop?/sys-webview", "huiyu-gui-platform-ios?/sys-webview"]`（`?` 仅当对应 optional dep 已启用才转发）。关闭时不注入槽，Html 纯占位渲染，桌面零回归；`cargo tree` 已验证 feature 关闭时 core 不拉入 wry / webview2。
+**feature 门控**：`sys-webview` 默认关闭。core `[features]` 有 `sys-webview = []`（不加入 `default`）；`huiyu-gui-platform-desktop` / `-ios` 的 `sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry", ..]`（parent 直接用 winit `Window`，其自身 `impl HasWindowHandle`，同线程同父，无需再单独引入 `windows` / `raw-window-handle`）；门面 `huiyu-gui` 透出 `webview = ["huiyu-gui-platform-desktop?/sys-webview", "huiyu-gui-platform-ios?/sys-webview"]`（`?` 仅当对应 optional dep 已启用才转发）。关闭时不注入槽，Html 纯占位渲染，桌面零回归；`cargo tree` 已验证 feature 关闭时 core 不拉入 wry / webview2。
 
 **渲染与交互**：`html.rs` 的 `render` 只画占位底色矩形；`is_interactive()` 恒 false（webview 自身捕获鼠标键盘，事件穿过软件画布无意义）。
 
@@ -1722,7 +1750,7 @@ Html {
 
 | 平台 | 注入体 | 后端 | 真嵌 |
 |------|--------|------|:---:|
-| 桌面（Win / macOS / Linux-X11） | `webview.rs::DesktopWebview`（投主线程）+ `dispatch_from_main` → **worker 线程 `huiyu-webview`**（`webview.rs`） | wry child webview（`build_as_child` + `set_bounds(Rect)`，独占于自带消息泵的 worker 线程） | ✅ |
+| 桌面（Win / macOS / Linux-X11） | `webview.rs::DesktopWebview`（投主线程）→ `user_event` 主线程 `apply_html_command` | wry child webview（`build_as_child` + `set_bounds(Rect)`，`WebView` 存于 `DesktopApp::webviews`，**全程主线程**） | ✅ |
 | Web（wasm32） | `web_platform.rs::WebWebview`（thread_local iframe 表） | 绝对定位 `<iframe>`（url→`src`、html→`srcdoc`） | ✅ |
 | iOS | `webview.rs::IosWebview`（与桌面同构） | wry（WKWebView） | ⚠ 真机不支持子窗口 / 边界时 warn 退化占位 |
 | Android | `android_platform.rs::AndroidWebview` | NativeActivity 无 Java View 宿主，5 方法全 no-op 桩 | ❌ 仅占位；真嵌需换 tao / 自定义 Activity（后续里程碑） |
