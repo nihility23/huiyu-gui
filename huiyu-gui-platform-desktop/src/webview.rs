@@ -110,6 +110,87 @@ fn to_rect(x: f32, y: f32, w: f32, h: f32, scale: f32) -> wry::Rect {
     }
 }
 
+/// 把 Html 内容地址规整成 wry/WebView2 可直接加载的 URL：
+/// - 已带协议（`scheme://`、`data:`、`about:`、`blob:`）→ 原样返回；
+/// - 否则视为**本地 html 文件路径**（相对或绝对）：解析为绝对磁盘路径并转 `file:///` URL，
+///   使页面内相对资源（css/js/图片）以该文件所在目录为基址正常解析。
+///
+/// 相对路径查找复用 core 的 `FsAssetProvider` 同款策略：从可执行文件目录逐级上溯，命中第一个
+/// 存在的候选即止（兼容双击产物 / IDE 运行等不同工作目录）。
+fn to_wry_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains("://")
+        || lower.starts_with("data:")
+        || lower.starts_with("about:")
+        || lower.starts_with("blob:")
+    {
+        return trimmed.to_string();
+    }
+    // 本地文件路径 → 绝对磁盘路径（相对则从 exe 目录上溯查找，兜底拼当前工作目录）。
+    let p = std::path::Path::new(trimmed);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        search_from_exe_dir(p)
+            .or_else(|| std::env::current_dir().ok().map(|d| d.join(p)))
+            .unwrap_or_else(|| p.to_path_buf())
+    };
+    path_to_file_url(&abs)
+}
+
+/// 相对路径：以「可执行文件所在目录及其各级祖先」为基目录依次拼接查找，返回首个存在的候选。
+fn search_from_exe_dir(rel: &std::path::Path) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.ancestors().map(|base| base.join(rel)).find(|cand| cand.exists())
+}
+
+/// 绝对磁盘路径 → `file:///` URL：统一正斜杠、去 Windows verbatim 前缀、按 URL 规则逐段百分号编码。
+fn path_to_file_url(path: &std::path::Path) -> String {
+    // canonicalize 归一化（去 `..`、解析符号链接）；失败退回原路径。
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut s: String = abs.to_string_lossy().into_owned();
+    // 去 Windows 扩展长度(verbatim)前缀：\\?\UNC\server\share → \\server\share；\\?\C:\ → C:\。
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\\") {
+        s = format!(r"\\{rest}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\\") {
+        s = rest.to_string();
+    }
+    let s = s.replace('\\', "/");
+    // 逐段百分号编码：保留分隔符 `/`（及段内 `:`），其余非未保留字符（空格/中文等）转 %XX。
+    let encoded = s
+        .split('/')
+        .map(percent_encode_segment)
+        .collect::<Vec<_>>()
+        .join("/");
+    if encoded.starts_with("//") {
+        // UNC：\\server\share → file://server/share
+        format!("file:{encoded}")
+    } else if encoded.starts_with('/') {
+        // Unix 绝对路径已以 / 开头：file:// + /home/... = file:///home/...
+        format!("file://{encoded}")
+    } else {
+        // Windows 以盘符开头（E:/...）：补三斜杠 → file:///E:/...
+        format!("file:///{encoded}")
+    }
+}
+
+/// 对 URL 路径的单个分段做百分号编码：保留 RFC3986 unreserved（A-Za-z0-9-_.~）与 `:`
+/// （盘符 `C:` 安全），其余字节（含多字节 UTF-8）转 %XX。
+fn percent_encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// 取指定窗口 id 对应的 winit 窗口句柄快照（Arc clone 后即释放 windows/窗口锁）。
 ///
 /// 主线程回调为同步上下文，用 `blocking_read` 桥接 tokio 异步 `RwLock`（与 handler 的
@@ -159,7 +240,7 @@ pub fn apply_html_command(
                 Some(webview) => {
                     match &content {
                         HtmlContent::Url(u) => {
-                            let _ = webview.load_url(u);
+                            let _ = webview.load_url(&to_wry_url(u));
                         }
                         HtmlContent::Html(s) => {
                             let _ = webview.load_html(s);
@@ -171,7 +252,7 @@ pub fn apply_html_command(
                 None => {
                     let builder = wry::WebViewBuilder::new().with_bounds(rect);
                     let builder = match &content {
-                        HtmlContent::Url(u) => builder.with_url(u.clone()),
+                        HtmlContent::Url(u) => builder.with_url(to_wry_url(u)),
                         HtmlContent::Html(s) => builder.with_html(s.clone()),
                     };
                     match builder.build_as_child(&*arc_win) {

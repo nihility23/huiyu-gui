@@ -230,12 +230,25 @@ fn tokenize(input: &str) -> Vec<Token> {
         match result {
             Ok(raw) => {
                 if raw == RawToken::Url {
-                    // 特殊处理 url(...) 语法
-                    let remainder = lex.remainder();
-                    let url_content = parse_url_content(remainder);
-                    tokens.push(Token::Url(url_content.content));
-                    // 将 lexer 前进到 url(...) 之后的位置
-                    lex.bump(url_content.consumed_bytes);
+                    // logos 的 #[token("url")] 会匹配裸词 `url`，与 CSS 函数 url(...) 及「名为 url 的属性」
+                    // 共用同一 token。仅当其后首个非空白字符为 '(' 时才是 url() 函数，需吞掉 (...) 内容；
+                    // 否则 `url` 是被当作属性名/标识符使用（如 Html 的 `url: "https://..."`），按普通 Ident
+                    // 输出。此前无条件进 parse_url_content，遇 `url:` 会 panic "Expected '(' after url" 打死 UI 线程。
+                    let is_url_fn = lex
+                        .remainder()
+                        .chars()
+                        .find(|c| !c.is_whitespace())
+                        == Some('(');
+                    if is_url_fn {
+                        // 特殊处理 url(...) 语法
+                        let remainder = lex.remainder();
+                        let url_content = parse_url_content(remainder);
+                        tokens.push(Token::Url(url_content.content));
+                        // 将 lexer 前进到 url(...) 之后的位置
+                        lex.bump(url_content.consumed_bytes);
+                    } else {
+                        tokens.push(Token::Ident("url".to_string()));
+                    }
                 } else if let Some(token) = convert_token(raw, &lex) {
                     tokens.push(token);
                 }

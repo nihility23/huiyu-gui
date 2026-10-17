@@ -9678,8 +9678,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             } else {
                 html.handle = format!("html_{}", component.id);
             }
+            // url/src 同义：均为「外链 URL 或本地 html 文件路径」，落地到同一字段（HtmlContent::Url）。
+            // src 贴合 <iframe src>/Video 命名习惯；二者皆给时以 url 为准（url 支持 {{}} 绑定，src 为静态路径）。
             if let Some(u) = get_attr_url(component, "url") {
                 html.url = u;
+            } else if let Some(s) = get_attr_url(component, "src") {
+                html.url = s;
             }
             if let Some(h) = get_attr_string(component, "html") {
                 html.html = h;

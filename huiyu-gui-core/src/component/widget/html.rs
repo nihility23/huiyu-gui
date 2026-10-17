@@ -23,7 +23,7 @@ use crate::platform::HtmlContent;
 
 /// Html 组件结构体。
 ///
-/// 内容二选一：`url` 非空优先按外链加载，否则用 `html` 内联片段。
+/// 内容二选一：`url`（等价别名 `src`）非空优先按 URL/本地 html 路径加载，否则用 `html` 内联片段。
 /// `handle` 为 webview 句柄（对应 .ui 的 `id`，缺省由工厂以自增填充），
 /// 平台侧据此幂等地创建/更新/销毁对应的原生 webview。
 #[derive(huiyu_gui_macros::BindableWidget)]
@@ -35,7 +35,9 @@ pub struct Html {
     /// webview 句柄（= .ui 的 id）；由 create_widget 填充，不参与 {{}} 绑定。
     #[bind(skip)]
     pub handle: String,
-    /// 远程/本地 URL（非空时优先于内联 html）。支持 {{}} 绑定切换页面。
+    /// 远程 URL 或本地 html 文件路径（非空时优先于内联 html）。支持 {{}} 绑定切换页面。
+    /// .ui 里亦可用等价别名 `src` 声明（工厂已归一到本字段）。裸本地相对路径由各平台 backend
+    /// 解析为绝对 `file:///` URL（桌面据可执行文件目录上溯查找），使页面内相对资源得以正确基址。
     pub url: String,
     /// 内联 HTML 片段（url 为空时使用）。内容常为多行标记，不走 {{}} 绑定。
     #[bind(skip)]

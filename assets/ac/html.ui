@@ -35,15 +35,15 @@ Window {
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
-        # ===== 网页叠加区：内联 HTML，由平台侧 webview 渲染并定位到此矩形 =====
-        # html 为内联片段（url 非空时优先走外链）；id 即 webview 句柄，供回调按名驱动。
+        # ===== 网页叠加区：外链 URL，由平台侧 webview 渲染并定位到此矩形 =====
+        # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
         Html {
             id: "demo_web"
             width: match_parent
             height: 0
             weight: 1
             background-color: #f5f5f5
-            html: "<!doctype html><html><head><meta charset='utf-8'><style>body{font-family:sans-serif;margin:0;padding:28px;background:#fafcff;color:#1f2329}h1{color:#409EFF;margin:0 0 12px}p{line-height:1.7}.tag{display:inline-block;padding:4px 10px;border-radius:6px;background:#67c23a;color:#fff}</style></head><body><h1 id='title'>嵌入式网页标题</h1><p>这是由 <b>wry / iframe</b> 渲染的<b>内联 HTML</b>，作为原生 webview 叠加在 HuiYu 软件画布之上：它恒在最上层、不随外层滚动裁剪，且能自行捕获鼠标与键盘。</p><p>下方标签属于<b>网页内部</b>的静态内容，外层 Rust 按钮通过 evaluate JS 远程改写它。</p><span class='tag'>HuiYu Html</span></body></html>"
+            url: "https://www.baidu.com"
         }
 
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }

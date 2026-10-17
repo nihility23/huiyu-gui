@@ -36,7 +36,16 @@ Html {
     background-color: #f5f5f5
 }
 
-# 内联 HTML（url 为空时使用；内容常为多行标记，不走 {{}} 绑定）
+# 本地 html 文件路径（src 为 url 的等价别名，贴合 <iframe src> 命名）
+Html {
+    id: "local_web"
+    src: "assets/web/index.html"
+    width: match_parent
+    height: 0
+    weight: 1
+}
+
+# 内联 HTML（url/src 均为空时使用；内容常为多行标记，不走 {{}} 绑定）
 Html {
     id: "inline_web"
     html: "<h1>Hello</h1><p>内联片段</p>"
@@ -45,7 +54,9 @@ Html {
 }
 ```
 
-> 内联 `html:` 与外链 `url:` **二选一**：`url` 非空优先走外链，否则用 `html`。同一 `id`（句柄）的更新走**幂等 upsert**。
+> `url` / `src`（同义）与内联 `html` **二选一**：`url`（次为 `src`）非空优先走 URL/本地路径，否则用 `html`。同一 `id`（句柄）的更新走**幂等 upsert**。
+>
+> `src`/`url` 可是 `http(s)://` 外链、`file://` 路径，或**裸本地 html 文件路径**（如 `assets/web/index.html`）。裸本地路径由桌面 backend 解析为绝对 `file:///` URL（从可执行文件目录逐级上溯查找），因此页面内的相对资源（css/js/图片）能以该文件所在目录为基址正确加载。
 
 ### 运行时按句柄驱动叠加层
 
@@ -73,8 +84,9 @@ platform::html_set_visible(handle, window_id, false);
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | id | webview 句柄，平台侧据此幂等地创建 / 更新 / 销毁叠加层 | string | — | `html_<数字id>`（缺省自增） |
-| url | 远程 / 本地 URL（非空时优先于 html）。支持 `{{}}` 绑定 | string | — | 空 |
-| html | 内联 HTML 片段（url 为空时使用）。不走 `{{}}` 绑定 | string | — | 空 |
+| url | 远程 URL 或本地 html 文件路径（非空时优先于 html）。支持 `{{}}` 绑定 | string | — | 空 |
+| src | `url` 的等价别名（贴合 `<iframe src>` / Video 命名），语义同为外链或本地 html 路径。不走 `{{}}` 绑定；`url` 已给出时以 `url` 为准 | string | — | 空 |
+| html | 内联 HTML 片段（url/src 均为空时使用）。不走 `{{}}` 绑定 | string | — | 空 |
 | background-color | 占位底色：叠加成功后被原生层盖住；失败 / 未开 feature 时露出此色 | color | 颜色值 | `#f5f5f5` |
 | visible | 是否可见：false 时隐藏 webview 且不铺占位底色。支持 `{{}}` 绑定 | bool | true / false | true |
 
