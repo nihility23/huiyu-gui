@@ -91,7 +91,15 @@ pub struct PbrMaterial {
     pub metallic: f32,
     /// 粗糙度 0=镜面, 1=完全漫散
     pub roughness: f32,
-    pub _pad: [f32; 2],
+    /// 自发光 RGB（叠加到最终颜色，不受光照影响）
+    pub emissive: [f32; 3],
+    /// 贴图 UV 平铺缩放（默认 [1,1]）
+    pub uv_tiling: [f32; 2],
+    /// 贴图 UV 偏移（默认 [0,0]）
+    pub uv_offset: [f32; 2],
+    /// 无光照模式：1=直接输出 base_color×贴图（跳过 PBR，用于 UI 感/纯色实体）
+    pub unlit: f32,
+    pub _pad: [f32; 3],
 }
 
 impl Default for PbrMaterial {
@@ -100,7 +108,11 @@ impl Default for PbrMaterial {
             base_color: [0.8, 0.8, 0.8, 1.0],
             metallic: 0.0,
             roughness: 0.5,
-            _pad: [0.0; 2],
+            emissive: [0.0; 3],
+            uv_tiling: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
+            unlit: 0.0,
+            _pad: [0.0; 3],
         }
     }
 }
@@ -148,13 +160,25 @@ impl Default for Camera {
 
 // ================= 光源 =================
 
-/// 方向光参数。
+/// 光源类型。Directional：`direction` 为光传播方向；Point：`direction` 字段存
+/// 光源**位置**（世界坐标），按距离 smooth 衰减。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum LightKind {
+    Directional,
+    Point,
+}
+
+/// 光源参数（单视口最多 4 盏，见 [`SceneUniform`] 上限）。
 #[derive(Copy, Clone)]
 pub struct Light {
-    /// 光线方向（从光源指向场景，归一化）
+    /// 光线方向（方向光，归一化）或光源位置（点光）
     pub direction: glam::Vec3,
     pub color: [f32; 3],
     pub intensity: f32,
+    /// 光源类型
+    pub kind: LightKind,
+    /// 点光衰减半径（0 = 不衰减）
+    pub range: f32,
 }
 
 impl Default for Light {
@@ -163,6 +187,8 @@ impl Default for Light {
             direction: glam::Vec3::new(-0.5, -1.0, -0.3).normalize(),
             color: [1.0, 1.0, 1.0],
             intensity: 1.0,
+            kind: LightKind::Directional,
+            range: 0.0,
         }
     }
 }
@@ -176,20 +202,27 @@ pub struct Viewport3DEntry {
     pub rect: [f32; 4],
     /// 相机
     pub camera: Camera,
-    /// 光源列表
+    /// 光源列表（超过上限的部分被渲染层截断）
     pub lights: Vec<Light>,
     /// 环境光颜色
     pub ambient: [f32; 3],
     /// 待绘制的实体
     pub entities: Vec<Entity3DData>,
+    /// 离屏背景 RGBA（0-1 线性；alpha<1 时 3D 区域与 2D 底层透明合成）
+    pub background: [f32; 4],
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。
 pub struct Entity3DData {
-    /// 网格类型名称（"cube"/"sphere"/"plane"），由 WgpuSurface 在首次渲染时解析为 GPU mesh。
+    /// 网格类型名称（"cube"/"sphere"/"plane"/"cylinder"/"cone"/"torus"/"gltf"），
+    /// 由 WgpuSurface 在首次渲染时解析为 GPU mesh。
     pub mesh_type: String,
     /// 已注册的 GPU mesh ID（0 = 未注册，由 WgpuSurface 填充）。
     pub mesh_id: u64,
+    /// glTF 模型资源路径（mesh_type == "gltf" 时有效；CPU 网格由全局缓存供给）
+    pub mesh_key: Option<String>,
+    /// Albedo 贴图资源路径（None = 绑定白色 1×1，等价于纯色 base_color）
+    pub texture_path: Option<String>,
     pub material: PbrMaterial,
     pub model_matrix: glam::Mat4,
 }

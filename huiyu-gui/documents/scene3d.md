@@ -2,37 +2,41 @@
 
 ## 概述
 
-Scene3D 是一块嵌入 UI 树的实时 **3D 渲染视口**，由 [wgpu](https://docs.rs/wgpu) 驱动，支持 GGX/Torrance-Sparrow
-PBR 光照（金属度 / 粗糙度工作流）、方向光 + 环境光、深度测试与 MSAA 抗锯齿。它与其它组件一样实现 `Widget`
-trait，可在 `.ui` 文件里以 `Scene3D` 标签声明，由布局容器定位尺寸，并支持 `auto-rotate` 自旋转动画。
+Scene3D 是一块嵌入 UI 树的实时 **3D 渲染视口**，由 [wgpu](https://docs.rs/wgpu) 驱动，支持
+GGX/Torrance-Sparrow PBR 光照（金属度 / 粗糙度工作流）、**多光源**（方向光 + 点光，单视口最多 4 盏）、
+**albedo 贴图**（UV 平铺/偏移）、自发光、unlit 无光照模式、glTF 模型与自旋转动画。
+它与其它组件一样实现 `Widget` trait，可在 `.ui` 文件里以 `Scene3D` 标签声明，由布局容器定位尺寸。
 
 与 2D 组件的关键区别在于渲染路径：
 
 - **2D UI 层**仍由 tiny-skia 在 CPU 离屏光栅化为窗口 pixmap；
-- **Scene3D 视口**在 `present` 阶段被单独渲染到 GPU 离屏 FBO（color + depth，MSAA 后 resolve），
-  再由一个合成 pass 以矩形 quad 叠加回 swapchain，最后与 2D 层一并上屏。
+- **Scene3D 视口**在 `present` 阶段被单独渲染到 GPU 离屏 FBO（color + depth），
+  再由合成 quad 以矩形区域叠加回 swapchain，与 2D 层一并上屏。
 
-因此 Scene3D 只在**桌面 + 开启 `gpu` feature** 时才真正渲染 3D。
+因此 Scene3D 只在**桌面 + 开启 `3d` feature** 时才真正渲染 3D。
 
-## 前提条件：必须开启 `gpu` feature
+## 前提条件：必须开启 `3d` feature
 
-Scene3D 的 3D 渲染完全由 `huiyu-gui-core` 的 `gpu` feature（`dep:wgpu` + `dep:pollster` + `dep:glam`）门控。
+Scene3D 的组件本体与 3D 渲染完全由 `huiyu-gui-core` 的 `3d` feature
+（自动开启 `gpu`，即 `3d = ["gpu", "dep:glam", "dep:gltf"]`）门控。
 
 ```bash
-# 开启 gpu：显示真实旋转的 PBR 立方体 / 球体
-cargo run -p huiyu-gui-example --features gpu
+# 开启 3d：显示真实旋转的 PBR 场景
+cargo run -p huiyu-gui-example --features 3d
 
-# 关闭 gpu（默认）：Scene3D 区域绘制占位提示「Scene3D: 需要启用 gpu feature」
+# 关闭 3d（默认，含仅开 gpu）：Scene3D 标签按未知控件跳过，不创建组件、区域不显示
 cargo run -p huiyu-gui-example
 ```
 
 ::: warning 平台限制
-`gpu` 仅对桌面目标（Windows / macOS / Linux）生效——iOS / Android / Web 没有对应的 wgpu swapchain 呈现表面，
-Scene3D 在这些平台恒定显示占位提示。设备创建失败（无 GPU / 驱动异常 / 远程桌面）时，`WgpuSurface` 会整体
-回退到 softbuffer 呈现，此时同样无 3D 上下文，Scene3D 显示占位。
+`3d` 仅对桌面目标（Windows / macOS / Linux）生效——iOS / Android / Web 没有对应的 wgpu swapchain
+呈现表面。设备创建失败（无 GPU / 驱动异常 / 远程桌面）时，`WgpuSurface` 会整体回退到 softbuffer
+呈现，此时同样无 3D 上下文。
 :::
 
 ## 在 UI 中声明
+
+单实体（顶层属性直接驱动唯一实体，写法与旧版完全兼容）：
 
 ```qml
 VLayout {
@@ -51,35 +55,111 @@ VLayout {
 }
 ```
 
-## DSL 属性
+多实体 + 多光源（`<Entity3D>` / `<Light>` 子标签）：
+
+```qml
+Scene3D {
+    width: 480px
+    height: 260px
+    camera-distance: 7.0
+    background: #10182a
+    Entity3D { mesh: "cube"   position: "-2.6,0,0" color: #409EFF metallic: 0.8 roughness: 0.25 }
+    Entity3D { mesh: "torus"  position: "0,0,0"    color: #E6A23C rotation-offset: 60 }
+    Entity3D { mesh: "sphere" position: "2.6,0,0"  color: #F56C6C emissive: "#2a0505" }
+    Light { type: "directional" direction: "-0.4,-1.0,-0.5" intensity: 1.0 }
+    Light { type: "point" position: "0,2.5,2.5" color: "#FF8833" intensity: 2.0 range: 9.0 }
+}
+```
+
+> 存在 `<Entity3D>` 子标签时，未被顶层属性定制过的隐式默认实体自动移除；顶层实体级属性
+> （`mesh`/`color`/`texture` 等）在无子标签时作用于唯一隐式实体，有子标签时广播给全部实体（统一换肤）。
+
+## Scene3D 顶层属性
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| mesh | 网格类型 | string | `cube` / `sphere` / `plane` | `cube` |
-| color | 基础色（albedo） | string | 颜色值（`#RRGGBB` 等） | `#408CFF` |
+| mesh | 网格类型 | string | 见「网格类型」表 | `cube` |
+| model | glTF 模型路径（设置后 mesh 自动为 `gltf`） | string | `assets/xx.glb` | — |
+| texture | albedo 贴图路径 | string | `assets/image/x.png` | — |
+| color | 基础色（albedo，与贴图相乘） | string | 颜色值（`#RRGGBB`/`#RRGGBBAA`） | `#408CFF` |
 | metallic | 金属度 | number | 0.0 ~ 1.0 | 0.3 |
 | roughness | 粗糙度 | number | 0.0（镜面）~ 1.0（全漫散） | 0.7 |
+| emissive | 自发光色（不受光照影响） | string | 颜色值 | 无 |
+| unlit | 无光照模式（直接输出基础色×贴图） | bool | `true` / `false` | `false` |
+| uv-tiling | 贴图 UV 平铺（sampler 为 Repeat 寻址） | string | `"x,y"` | `"1,1"` |
+| uv-offset | 贴图 UV 偏移 | string | `"x,y"` | `"0,0"` |
 | camera-fov | 相机视场角 | number (度) | — | 45.0 |
-| camera-distance | 相机到场景原点距离 | number | — | 4.0 |
-| auto-rotate | 是否自动旋转 | bool | `true` / `false` | `true` |
+| camera-distance | 相机距离（写入 camera-position 的 z） | number | — | 4.0 |
+| camera-position | 相机位置 | string | `"x,y,z"` | `"0,1,4"` |
+| camera-target | 相机注视点 | string | `"x,y,z"` | `"0,0,0"` |
+| camera-near / camera-far | 近/远裁剪面 | number | — | 0.1 / 100.0 |
+| auto-rotate | 是否自动旋转（场景总开关） | bool | `true` / `false` | `true` |
 | rotation-speed | 自旋转速度（弧度/帧） | number | — | 0.02 |
-| light-direction | 方向光方向（光源指向场景，归一化） | string | `"x,y,z"` | `"-0.5,-1.0,-0.3"` |
-| light-intensity | 方向光强度 | number | — | 1.0 |
-| ambient-intensity | 环境光强度 | number | — | 0.3 |
+| rotation-axis | 自转转轴（无需归一化） | string | `"x,y,z"` | `"0,1,0"` |
+| background | 视口背景（同时驱动 2D 占位底色与离屏清屏色；AA 通道 <255 时与 2D 底层透明合成） | string | `#RRGGBB` / `#RRGGBBAA` | `#1A1A26` |
+| light-direction | （单灯简写）方向光方向 | string | `"x,y,z"` | `"-0.5,-1.0,-0.3"` |
+| light-intensity | （单灯简写）方向光强度 | number | — | 1.0 |
+| ambient-intensity | 环境光强度（RGB 均等） | number | — | 0.3 |
 | visible | 是否可见 | bool | `true` / `false` | `true` |
 
-> 标准 `width` / `height` / `id` 由布局系统消费；`light-direction` 含逗号，务必用引号包裹。
+> 标准 `width` / `height` / `id` 由布局系统消费；含逗号的值务必用引号包裹。
+> 颜色值解析为 sRGB 后转线性空间进入 PBR 运算，输出端 shader 做 γ(1/2.2) 还原，观感与 2D 层一致。
+
+## `<Entity3D>` 子标签属性
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| mesh / model | 网格类型 / glTF 模型路径 | `cube` |
+| texture | albedo 贴图路径 | — |
+| color / metallic / roughness / emissive / unlit | 材质（同顶层） | 同顶层 |
+| uv-tiling / uv-offset | 贴图 UV 变换 | `"1,1"` / `"0,0"` |
+| position | 实体位置（世界坐标） | `"0,0,0"` |
+| scale | 均匀缩放 | 1.0 |
+| rotation-offset | 初始欧拉角（度，绕场景 rotation-axis） | 0 |
+| auto-rotate | 该实体是否参与自转（顶层为总开关） | `true` |
+
+实体变换按 `T(position) × R(rotation-axis, rotation-offset°+自转角) × S(scale)` 组装。
+
+## `<Light>` 子标签属性
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| type | `directional`（direction 为传播方向）/ `point`（position 为光源位置） | `directional` |
+| direction | 方向光方向 `"x,y,z"` | `"-0.5,-1.0,-0.3"` |
+| position | 点光位置 `"x,y,z"` | — |
+| color | 光色 | `#FFFFFF` |
+| intensity | 强度 | 1.0 |
+| range | 点光衰减半径（smooth 窗口衰减，0 = 不衰减） | 0 |
+
+单视口最多 **4 盏**（`MAX_LIGHTS`），超出部分渲染时截断。
 
 ## 网格类型
 
 | mesh | 几何 | 说明 |
 |------|------|------|
-| `cube` | 边长 2、中心在原点的立方体 | 每面独立顶点（法线不同），24 顶点 + 36 索引 |
-| `sphere` | UV 球体 | 默认 32×32 经纬分段，顶点法线即单位位置向量 |
-| `plane` | XZ 平面 | 尺寸 4×4，法线朝 +Y，可用于地面参照 |
+| `cube` | 立方体 | 24 顶点（每面独立法线）+ 36 索引 |
+| `sphere` | UV 球体 | 32×32 经纬分段 |
+| `plane` | XZ 平面 | 尺寸 4×4，法线朝 +Y |
+| `cylinder` | 圆柱 | 32 段侧面 + 上下封盖 |
+| `cone` | 圆锥 | 32 段侧面 + 底面封盖 |
+| `torus` | 圆环 | 32×16 分段，管半径 0.5 |
+| `capsule` | 胶囊 | 圆柱体 + 两端半球，法线处处连续 |
+| `gltf` | glTF 模型 | 由 `model` 属性指定路径（见下） |
 
-三种网格均由 `render3d::primitives` 程序化生成，首次渲染时按 `mesh` 类型惰性注册进 `GpuContext` 的网格缓存，
-同类型的多个实例共享同一份 GPU 缓冲。
+程序化网格由 `render3d::primitives` 生成，首次渲染时按类型惰性注册进 `GpuContext` 网格缓存，
+同类型多实例共享同一份 GPU 缓冲。
+
+## glTF 模型加载（`model` 属性）
+
+`model: "assets/model/xx.glb"`（`.gltf` 需内嵌缓冲）经 `gltf` crate 在 CPU 侧解析：
+取**第一个 mesh 的全部 primitive** 合并为单网格（位置/法线/UV0/索引），按路径全局缓存（加载失败
+有负缓存，不反复重试）；GPU 缓冲由 `GpuContext` 首次渲染时惰性上传。
+
+当前范围限制（Roadmap M8·A2/A3 分档交付）：
+
+- 不支持节点层级变换与多 mesh 场景（常见导出器会合并为单 mesh）；
+- 不支持 glTF 内嵌贴图/材质（PBR 参数与贴图由 Scene3D 属性提供）；
+- 骨架动画（蒙皮数据）解析后丢弃（Roadmap「E3 不做」）。
 
 ## 光照模型
 
@@ -87,53 +167,65 @@ VLayout {
 
 - **法线分布** D：GGX / Torrance-Sparrow；
 - **几何遮蔽** G：Smith（Schlick-GGX 近似）；
-- **菲涅尔** F：Schlick 近似，`F0 = mix(0.04, albedo, metallic)`；
-- **单方向光 + 环境光**叠加，Reinhard 色调映射 + γ(1/2.2) 校色后输出。
+- **菲涅尔** F：Schlick 近似，`f0 = mix(0.04, base, metallic)`，漫反射色 `diffuse = base × (1−metallic)`
+  （两者均由基础色独立导出，符合 glTF 规范）；
+- **多光源循环**：方向光统一方向；点光按表面→光源距离 smooth 窗口衰减 `clamp(1−d/r, 0, 1)²`；
+- **环境光** `ambient × diffuse × 0.1`、**自发光** emissive 在色调映射前叠加；
+- **unlit 模式**（`unlit: true`）：跳过全部光照，直接输出 `base_color × 贴图`（仅 γ 校正）；
+- Reinhard 色调映射 + γ(1/2.2) 校色后输出。
 
-粗糙度会被钳制到最小 0.043 以避免除零高光爆炸。当前每个视口使用 `lights` 里的首个方向光。
+粗糙度钳制到最小 0.043 以避免除零高光爆炸。
 
 ## Rust API 动态操作
 
-Scene3D 的材质 / 相机 / 光照参数都是 `pub` 字段，可在构造后直接赋值，或经 `set_attr` 以字符串设置
-（与 DSL 解析入口同一套）：
+Scene3D 的实体/光源/相机/背景均为 `pub` 字段（`entities: Vec<EntityDesc>`、`lights: Vec<LightDesc>` 等），
+可在构造后直接赋值、`add_entity` / `add_light` 追加，或经 `set_attr` / `apply_attr` 以字符串设置
+（与 DSL 解析同一入口）：
 
 ```rust
-use huiyu_gui_core::component::widget::scene3d::Scene3D;
+use huiyu_gui_core::component::widget::scene3d::{Scene3D, EntityDesc, LightDesc};
 
 let mut s3d = Scene3D::new(0.0, 0.0, 320.0, 240.0);
 
-// 直接改公共字段
-s3d.mesh_type = "sphere".to_string();
-s3d.metallic = 1.0;
-s3d.roughness = 0.1;
-s3d.camera_distance = 3.0;
+// 场景级与隐式实体属性（字符串，等价 DSL 写法）
+s3d.apply_attr("color", "#E6A23C");
+s3d.apply_attr("rotation-axis", "1,0.5,0");
+s3d.apply_attr("background", "#10182a");
 
-// 或经 set_attr（字符串，等价于 DSL 属性写法）
-s3d.set_attr("color", "#E6A23C");
-s3d.set_attr("light-direction", "-0.4,-1.0,-0.5");
-s3d.set_attr("auto-rotate", "true");
+// 追加实体与点光源
+let mut e = EntityDesc::default();
+e.set_attr("mesh", "torus");
+e.set_attr("position", "2.0,0,0");
+s3d.add_entity(e);
+
+let mut l = LightDesc::default();
+l.set_attr("type", "point");
+l.set_attr("position", "0,2.5,2.5");
+l.set_attr("color", "#FF8833");
+s3d.add_light(l);
 ```
 
-自旋转由动画 tick 驱动：`auto-rotate: true` 时，每帧 `tick()` 递增 `rotation_angle` 并把组件标脏，
-触发 `present` 重新渲染 3D 视口。关闭 `auto-rotate` 后场景静止，材质 / 相机属性变化时仍需让组件重新标脏
-（`Application::request_redraw` / 属性绑定刷新）才会重绘。
-
-> 运行时定位某个已渲染的 Scene3D 实例并改其字段，可沿用框架为各组件提供的按 `id` / 按类型分发通道
-> （与 [Canvas](canvas.md) 的 `update_all_canvases` 同构）；本页示例仅演示可写字段与取值语义。
+自旋转由动画 tick 驱动：`auto-rotate: true` 时，每帧 `tick()` 递增各实体转角并把组件标脏，
+触发 `present` 重新渲染 3D 视口。关闭后场景静止，属性变化需让组件重新标脏才会重绘。
 
 ## 渲染管线内部（进阶）
 
-一个 `present` 帧的时序：
+一个 `present` 帧的时序（见 `window::wgpu_surface`）：
 
-1. `begin_3d_frame()` 清空上一帧视口收集器；
-2. `render_to_rgba` 光栅化 2D 层，期间每个 Scene3D 的 `render()` 把自身视口数据
-   （相机 / 光源 / 材质 / model 矩阵 / 屏幕矩形）推入全局 `VIEWPORT_COLLECTOR`；
-3. 上传 2D pixmap 到 base 纹理；
-4. `drain_3d_viewports()` 取出本帧视口；
-5. 2D blit pass 以 `LoadOp::Clear` 起帧把 UI 层写入 swapchain；
-6. `GpuContext::render_viewports`：逐视口渲染 PBR 到各自离屏 FBO（MSAA + resolve），
-   再以单个合成 pass（`LoadOp::Load` 保留 2D 层）把每个视口的 3D 结果作为矩形 quad 覆盖到 swapchain；
-7. `submit` + `present`。
+1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形并把视口数据
+   （相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形）推入全局 `VIEWPORT_COLLECTOR`；
+2. `present()` 开头 `drain_3d_viewports()`（take-all，位于 damage 早返回**之前**）；
+   收集器为空且本帧未跑整树渲染时沿用 `cached_viewports_3d` 上帧缓存（防 hover 闪烁）；
+3. `GpuContext::render_offscreen`：逐视口渲染 PBR 到各自离屏目标（按 `(视口序号,宽,高)` 缓存复用），
+   背景按 `background` 属性清屏；
+4. **单个** swapchain render pass 内：`LoadOp::Clear` → 2D blit → `composite_into_pass`
+   把每个视口的离屏结果作为矩形 quad（straight alpha 混合）叠加；
+5. `submit` + `present`。
 
-相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `pipeline` / `texture` / `mod`），
-组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，合成接入位于 `huiyu-gui-core/src/window/wgpu_surface.rs`。
+性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化
+（`scene_pool` / `model_pool` / `quad_pool`），每帧仅 `write_buffer` 更新数据，
+贴图/网格/尺寸变化换 key 自动重建；网格、贴图、离屏目标跨帧缓存。
+
+相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `pipeline` /
+`texture` / `gltf_loader` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，
+合成接入位于 `huiyu-gui-core/src/window/wgpu_surface.rs`。

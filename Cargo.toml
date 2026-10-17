@@ -144,5 +144,9 @@ windows = { version = "0.62", features = [
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"
-# 3D 数学库（Scene3D 组件用，feature "gpu" 门控）：SIMD 加速 vec3/mat4/quat。
+# 3D 数学库（Scene3D 组件用，feature "gpu" 门控）：SIMD 加速 vec4/mat4/quat。
 glam = "0.29"
+# glTF 2.0 解析（Scene3D·A2 模型加载，feature "3d" 门控）：纯 Rust，仅开 import
+# （解析 + 内嵌缓冲/base64 解码）+ utils（Primitive::reader 顶点数据读取 API），
+# 不需要图像解码与外部文件特性（贴图由本框架自管）。
+gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }

@@ -6,19 +6,24 @@ use std::borrow::Cow;
 use crate::render3d::types::Vertex;
 
 /// PBR 3D 渲染 WGSL shader 源码。
-/// - 顶点着色器：MVP 变换 + 传递 world pos/normal/uv
-/// - 片元着色器：GGX 法线分布 + Schlick Fresnel + 环境光
+/// - 顶点着色器：MVP 变换 + 传递 world pos/normal/uv（UV 经材质平铺/偏移换算）
+/// - 片元着色器：GGX 法线分布 + Schlick Fresnel，最多 4 盏光源（方向光/点光）累加，
+///   环境光、自发光与 unlit 无光照模式
+/// 字段布局与 uniforms.rs 的 SceneUniform/ModelUniform/GpuLight 逐字节对齐（改动须同步）。
 pub const PBR_SHADER: &str = r#"
+struct GpuLight {
+    dir_or_pos: vec4<f32>,      // 方向光：传播方向；点光：光源位置。w=类型(0dir/1point)
+    color_intensity: vec4<f32>, // rgb + 强度
+    params: vec4<f32>,          // x=衰减半径(0=不衰减)
+};
+
 struct SceneUniform {
     view_proj: mat4x4<f32>,
     camera_pos: vec3<f32>,
     _pad0: f32,
-    light_dir: vec3<f32>,
-    light_intensity: f32,
-    light_color: vec3<f32>,
-    _pad1: f32,
     ambient: vec3<f32>,
-    _pad2: f32,
+    light_count: f32,
+    lights: array<GpuLight, 4>,
 };
 
 struct ModelUniform {
@@ -26,7 +31,12 @@ struct ModelUniform {
     base_color: vec4<f32>,
     metallic: f32,
     roughness: f32,
-    _pad: vec2<f32>,
+    unlit: f32,
+    _pad: f32,
+    uv_tiling: vec2<f32>,
+    uv_offset: vec2<f32>,
+    emissive: vec3<f32>,
+    _pad_e: f32,
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniform;
@@ -51,7 +61,8 @@ fn vs_main(
     let world_pos = (model.model * vec4<f32>(position, 1.0)).xyz;
     out.world_pos = world_pos;
     out.normal = normalize((model.model * vec4<f32>(normal, 0.0)).xyz);
-    out.uv = uv;
+    // 贴图 UV 平铺/偏移（sampler 为 Repeat 寻址，tiling>1 即重复贴图）
+    out.uv = uv * model.uv_tiling + model.uv_offset;
     out.clip_pos = scene.view_proj * vec4<f32>(world_pos, 1.0);
     return out;
 }
@@ -81,25 +92,26 @@ fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
     return geometry_schlick_ggx(n_dot_v, roughness) * geometry_schlick_ggx(n_dot_l, roughness);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let albedo = textureSample(albedo_tex, albedo_samp, in.uv).rgb * model.base_color.rgb;
-    let metallic = model.metallic;
-    let roughness = max(model.roughness, 0.043);
+// 点光 smooth 窗口衰减（range 内平滑到 0；range<=0 不衰减）
+fn point_attenuation(dist: f32, range: f32) -> f32 {
+    if (range <= 0.0) {
+        return 1.0;
+    }
+    let t = clamp(1.0 - dist / range, 0.0, 1.0);
+    return t * t;
+}
 
-    let normal = normalize(in.normal);
-    let view_dir = normalize(scene.camera_pos - in.world_pos);
-    // 方向光从光源指向场景，取反得到从表面向光源的方向
-    let light_dir = normalize(-scene.light_dir);
+// 单盏光源的 Cook-Torrance 贡献（方向光与点光共用，radiance 已含衰减）。
+// albedo 为基础色（含贴图）；diffuse 为金属度衰减后的漫反射色；f0 由基础色直接 mix（glTF 规范，两者不可共用）。
+fn light_contrib(normal: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>,
+                 albedo: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, metallic: f32, roughness: f32,
+                 radiance: vec3<f32>) -> vec3<f32> {
     let half_vec = normalize(view_dir + light_dir);
-
     let n_dot_v = max(dot(normal, view_dir), 0.0001);
     let n_dot_l = max(dot(normal, light_dir), 0.0);
     let n_dot_h = max(dot(normal, half_vec), 0.0);
     let v_dot_h = max(dot(view_dir, half_vec), 0.0);
 
-    // PBR 方程
-    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let d = distribution_ggx(n_dot_h, roughness);
     let f = fresnel_schlick(v_dot_h, f0);
     let g = geometry_smith(n_dot_v, n_dot_l, roughness);
@@ -109,17 +121,57 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let specular = numerator / denominator;
 
     let k_diff = (1.0 - f) * (1.0 - metallic);
-    let lo = (k_diff * albedo / 3.14159265 + specular) * scene.light_color * scene.light_intensity * n_dot_l;
+    return (k_diff * albedo / 3.14159265 + specular) * radiance * n_dot_l;
+}
 
-    let ambient = scene.ambient * albedo * 0.1;
-    var color = ambient + lo;
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let sampled = textureSample(albedo_tex, albedo_samp, in.uv);
+    let base = model.base_color.rgb * sampled.rgb;
+
+    // unlit 模式：直接输出基础色（仅 gamma 校正），跳过全部光照计算
+    if (model.unlit > 0.5) {
+        let c = pow(base, vec3<f32>(1.0 / 2.2));
+        return vec4<f32>(c, model.base_color.a * sampled.a);
+    }
+
+    let diffuse = base * (1.0 - model.metallic);
+    let f0 = mix(vec3<f32>(0.04), base, model.metallic);
+    let metallic = model.metallic;
+    let roughness = max(model.roughness, 0.043);
+
+    let normal = normalize(in.normal);
+    let view_dir = normalize(scene.camera_pos - in.world_pos);
+
+    // 多光源累加（方向光 + 点光）
+    let count = min(u32(scene.light_count), 4u);
+    var lo = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let lt = scene.lights[i];
+        var radiance = lt.color_intensity.rgb * lt.color_intensity.w;
+        var light_dir = vec3<f32>(0.0);
+        if (lt.dir_or_pos.w > 0.5) {
+            // 点光：表面指向光源，距离 smooth 衰减
+            let to_light = lt.dir_or_pos.xyz - in.world_pos;
+            let dist = length(to_light);
+            light_dir = to_light / max(dist, 0.0001);
+            radiance = radiance * point_attenuation(dist, lt.params.x);
+        } else {
+            // 方向光：uniform 存传播方向，取反得表面向光源方向
+            light_dir = normalize(-lt.dir_or_pos.xyz);
+        }
+        lo = lo + light_contrib(normal, view_dir, light_dir, base, diffuse, f0, metallic, roughness, radiance);
+    }
+
+    let ambient = scene.ambient * diffuse * 0.1;
+    var color = ambient + lo + model.emissive;
 
     // 简易 HDR 色调映射 (Reinhard)
     color = color / (color + vec3<f32>(1.0));
     // 简易 gamma 校正
     color = pow(color, vec3<f32>(1.0 / 2.2));
 
-    return vec4<f32>(color, model.base_color.a);
+    return vec4<f32>(color, model.base_color.a * sampled.a);
 }
 "#;
 

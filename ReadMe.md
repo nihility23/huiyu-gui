@@ -1890,7 +1890,7 @@ async fn notify_info(&mut self) {
 | `PropertyAnimation` | from→to 插值 | `auto-start: true` 构造即启动 |
 | `Video` | 解码线程产帧读取 | `auto-play: true` 构造即播 |
 | `Audio` | 播放进度检测 | `auto-play: true` 构造即播 |
-| `Scene3D` (gpu) | 自旋转角度 | `auto-rotate: true` 构造即转 |
+| `Scene3D` (3d) | 自旋转角度 | `auto-rotate: true` 构造即转 |
 
 删除组件时 (`remove`) 同步从 `anim_widget_ids` 移除，保证不空转。
 
@@ -1909,7 +1909,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | `FrameAnimation` | — | 帧驱动 + `@triggered` 冒泡 |
 | `Video` | — | 解码帧读取 |
 | `Progress` | `indeterminate: true` | 不确定态滑动条纹 |
-| `Scene3D` | `cfg!(feature = "gpu")` | 3D 自旋转 |
+| `Scene3D` | `cfg!(feature = "3d")` | 3D 自旋转 |
 
 `has_animation()` 仅判断 `!anim_children.is_empty()`，供顶层 `has_animation_widgets()` 确定 LoadingTick 是否需要驱动该滚动容器。
 
@@ -1925,7 +1925,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
    ├─ PropertyAnimation → tick(now_ms) + 把插值写入 target 组件几何 + mark_dirty(target_id)
    ├─ Video → tick() + 新帧时 mark_dirty + 产出 @time/@ended
    ├─ Audio → tick() + 产出 @time/@ended
-   └─ Scene3D(gpu) → tick() + mark_dirty
+   └─ Scene3D(3d) → tick() + mark_dirty
 
 2. 遍历顶层 ScrollView 组件：
    ├─ scroll.tick_animations()（内部同逻辑对 anim_children 逐组件推进）
@@ -1942,7 +1942,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 - **mark_child_dirty**：与顶层不同，ScrollView 内部动画组件变化不直接登记主 `dirty_widgets`，而是记入 `dirty_children`——渲染时只重绘该子组件所在矩形，避免整页重绘。
 - **PropertyAnimation**：插值写入 `anim_rects`（组件 id → 覆盖矩形），渲染模板内容时以此矩形替代布局位置绘制，并置 `needs_full_redraw`（动画改变了组件的可见位置，需确保旧位置像素被父背景覆盖）。
 - **FrameAnimation**：`@triggered` 事件不能即时派发（在 ScrollView 渲染循环内会递归加锁），故缓存到 `pending_events`，由外层 `take_pending_events()` 在 tick 后统一取出并冒泡。
-- **Scene3D（gpu feature）**：tick 推进旋转角 + `mark_child_dirty` 触发本帧重绘 → `Scene3D.render` 推入新姿态到全局视口收集器 → `present()` drain 收集器并离屏渲染 + 合成。若 Scene3D 不在 anim_children 中则只画 2D 占位底色、不产生 3D 画面。
+- **Scene3D（3d feature，自动开启 gpu）**：tick 推进旋转角 + `mark_child_dirty` 触发本帧重绘 → `Scene3D.render` 推入新姿态到全局视口收集器 → `present()` drain 收集器并离屏渲染 + 合成。若 Scene3D 不在 anim_children 中则只画 2D 占位底色、不产生 3D 画面。
 
 #### 光标闪烁
 

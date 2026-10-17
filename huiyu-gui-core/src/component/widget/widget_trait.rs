@@ -10270,25 +10270,44 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         // `_` 分支按未知控件跳过（不创建组件，页面上无 Scene3D）。
         #[cfg(feature = "3d")]
         "Scene3D" => {
-            use crate::component::widget::scene3d::Scene3D;
+            use crate::component::widget::scene3d::{EntityDesc, LightDesc, Scene3D};
             let mut s3d = Scene3D::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 200.0 });
-            // 属性解析（与 set_attr 同一入口）
-            let attr_keys = ["mesh", "color", "metallic", "roughness",
-                "camera-fov", "camera-distance", "auto-rotate", "rotation-speed",
-                "light-direction", "light-intensity", "ambient-intensity"];
-            for key in &attr_keys {
-                if let Some(v) = component.attributes.get(*key) {
-                    let text = match v {
-                        AttrValue::Number(n, _) => format!("{}", n),
-                        AttrValue::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-                        AttrValue::String(s) | AttrValue::Color(s) => s.clone(),
-                        _ => continue,
-                    };
-                    s3d.set_attr(key, &text);
+            // 子标签先解析：<Entity3D>/<Light> 存在时丢弃未被定制的隐式实体/默认光占位
+            for child in &component.children {
+                if child.tag == "Entity3D" {
+                    let mut e = EntityDesc::default();
+                    for key in ["mesh", "model", "texture", "color", "metallic", "roughness",
+                        "emissive", "unlit", "uv-tiling", "uv-offset", "position", "scale",
+                        "rotation-offset", "auto-rotate"] {
+                        if let Some(v) = attr_to_text(child.attributes.get(key)) {
+                            e.set_attr(key, &v);
+                        }
+                    }
+                    s3d.add_entity(e);
+                } else if child.tag == "Light" {
+                    let mut l = LightDesc::default();
+                    for key in ["type", "direction", "position", "color", "intensity", "range"] {
+                        if let Some(v) = attr_to_text(child.attributes.get(key)) {
+                            l.set_attr(key, &v);
+                        }
+                    }
+                    s3d.add_light(l);
                 }
             }
-            tracing::debug!("Created Scene3D mesh={} at ({},{}) size ({},{})",
-                s3d.mesh_type, s3d.x, s3d.y, s3d.width, s3d.height);
+            // 顶层属性（场景级 + 隐式实体级，与 set_attr 同一入口）
+            let attr_keys = ["mesh", "model", "texture", "color", "metallic", "roughness",
+                "emissive", "unlit", "uv-tiling", "uv-offset",
+                "camera-fov", "camera-distance", "camera-position", "camera-target",
+                "camera-near", "camera-far",
+                "auto-rotate", "rotation-speed", "rotation-axis",
+                "light-direction", "light-intensity", "ambient-intensity", "background"];
+            for key in &attr_keys {
+                if let Some(text) = attr_to_text(component.attributes.get(*key)) {
+                    s3d.apply_attr(key, &text);
+                }
+            }
+            tracing::debug!("Created Scene3D entities={} lights={} at ({},{}) size ({},{})",
+                s3d.entities.len(), s3d.lights.len(), s3d.x, s3d.y, s3d.width, s3d.height);
             Some(Arc::new(Mutex::new(Box::new(s3d) as Box<dyn Widget>)))
         }
         _ => {
@@ -10314,6 +10333,17 @@ fn get_attr_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::String(s)) => Some(s.clone()),
         Some(AttrValue::Color(c)) => Some(c.clone()),
         Some(AttrValue::Url(u)) => Some(u.clone()),
+        _ => None,
+    }
+}
+
+/// 把任意 AttrValue 折成文本（供组件 set_attr/apply_attr 统一入口）。
+#[cfg(feature = "3d")]
+fn attr_to_text(v: Option<&AttrValue>) -> Option<String> {
+    match v? {
+        AttrValue::Number(n, _) => Some(format!("{}", n)),
+        AttrValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Url(s) => Some(s.clone()),
         _ => None,
     }
 }

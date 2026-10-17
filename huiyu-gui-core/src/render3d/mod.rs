@@ -8,9 +8,10 @@ pub mod uniforms;
 pub mod primitives;
 pub mod pipeline;
 pub mod texture;
+pub mod gltf_loader;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use wgpu::util::DeviceExt;
 
@@ -98,8 +99,16 @@ impl OffscreenTargets {
     }
 }
 
+/// 池化的「均匀缓冲 + 绑定组」对（M8·G1）：同 key 帧间复用同一 buffer/bind group，
+/// 每帧仅 `queue.write_buffer` 更新数据，消除逐帧 create_buffer_init/create_bind_group。
+struct PooledBind {
+    buf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
 /// GPU 3D 渲染上下文：持有设备、管线、共享资源。
-/// 由 WgpuSurface 创建，通过 Arc 共享；内部可变缓存用 `RefCell` 以支持 `&self` 渲染。
+/// 由 WgpuSurface 创建，通过 Arc 共享；内部可变缓存用 `Mutex` 以支持 `&self` 渲染
+/// 并满足 `Send`（UI 单线程语义下仅作类型层面载体）。
 pub struct GpuContext {
     /// wgpu 设备（与 WgpuSurface 共享同一逻辑设备）
     pub device: wgpu::Device,
@@ -113,10 +122,10 @@ pub struct GpuContext {
     pub color_format: wgpu::TextureFormat,
     /// 深度纹理格式
     pub depth_format: wgpu::TextureFormat,
-    /// 全局 sampler（线性过滤）
+    /// 全局 sampler（线性过滤 + Repeat 寻址：材质 uv_tiling>1 即平铺贴图）
     pub sampler: wgpu::Sampler,
-    /// 默认 1x1 白色纹理（无贴图时绑定）
-    pub default_texture: TextureHandle,
+    /// 默认 1x1 白色纹理（无贴图时绑定；Arc 便于写入实体绑定池）
+    pub default_texture: Arc<TextureHandle>,
     /// 场景级 bind group layout
     pub scene_bgl: wgpu::BindGroupLayout,
     /// 模型级 bind group layout
@@ -127,10 +136,21 @@ pub struct GpuContext {
     /// 用 `Mutex` 而非 `RefCell`：WgpuSurface 需满足 `PresentSurface: Send`（要求内部
     /// `Arc<GpuContext>: Sync`），而 wgpu 资源均为 `Send`，Mutex 可提供 Sync。
     mesh_cache: Mutex<HashMap<String, Mesh>>,
+    /// glTF 自定义网格缓存（资源路径 → GPU Mesh），CPU 数据来自 gltf_loader 全局缓存。
+    custom_mesh_cache: Mutex<HashMap<String, Mesh>>,
+    /// Albedo 贴图缓存（资源路径 → GPU 纹理），首次使用时经 AssetProvider + image 解码上传。
+    texture_cache: Mutex<HashMap<String, Arc<TextureHandle>>>,
     /// 离屏目标缓存（(视口序号,宽,高) → OffscreenTargets），按视口槽位+尺寸复用。
     /// 必须含视口序号：多个同尺寸视口（如两个 320×240）若仅按尺寸作键会共用同一张
     /// 目标，后一个 `LoadOp::Clear` 覆盖前一个，导致所有 quad 都采样最后渲染的内容。
     offscreen_cache: Mutex<HashMap<(u32, u32, u32), OffscreenTargets>>,
+    /// G1 池：场景 uniform 缓冲+绑定组（按视口序号）
+    scene_pool: Mutex<HashMap<u32, PooledBind>>,
+    /// G1 池：模型 uniform 缓冲+绑定组（按 (视口序号, 实体序号, 网格类型, 贴图路径)）——
+    /// 材质参数变化仅走 write_buffer；贴图/网格切换换 key 自动重建绑定。
+    model_pool: Mutex<HashMap<(u32, u32, String, String), PooledBind>>,
+    /// G1 池：合成 quad uniform+绑定组（按 (视口序号,宽,高)，尺寸变即换 key）
+    quad_pool: Mutex<HashMap<(u32, u32, u32), PooledBind>>,
 }
 
 /// 离屏渲染目标采样数。设为 1 关闭 MSAA：wgpu 的 OpenGL 后端对
@@ -152,6 +172,9 @@ impl GpuContext {
             label: Some("3d-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Repeat 寻址：配合材质 uv_tiling/uv_offset，tiling>1 即平铺（M8·B2）。
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 
@@ -164,7 +187,7 @@ impl GpuContext {
         let quad_pipeline = quad_bundle.pipeline;
         let quad_bgl = quad_bundle.bgl;
 
-        let default_texture = TextureHandle::solid_color(&device, &queue, 255, 255, 255, 255);
+        let default_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 255, 255, 255, 255));
 
         Self {
             device,
@@ -179,22 +202,128 @@ impl GpuContext {
             model_bgl,
             quad_bgl,
             mesh_cache: Mutex::new(HashMap::new()),
+            custom_mesh_cache: Mutex::new(HashMap::new()),
+            texture_cache: Mutex::new(HashMap::new()),
             offscreen_cache: Mutex::new(HashMap::new()),
+            scene_pool: Mutex::new(HashMap::new()),
+            model_pool: Mutex::new(HashMap::new()),
+            quad_pool: Mutex::new(HashMap::new()),
         }
     }
 
-    /// 惰性注册程序化网格（按 mesh_type 去重）。
+    /// 惰性注册程序化网格（按 mesh_type 去重，M8·A1 图元扩充）。
     fn ensure_mesh(&self, mesh_type: &str) {
+        if mesh_type == "gltf" {
+            return; // glTF 走 ensure_custom_mesh
+        }
         if self.mesh_cache.lock().unwrap().contains_key(mesh_type) {
             return;
         }
         let (vertices, indices) = match mesh_type {
             "sphere" => primitives::create_sphere(32, 32),
             "plane" => primitives::create_plane(4.0),
+            "cylinder" => primitives::create_cylinder(32),
+            "cone" => primitives::create_cone(32),
+            "torus" => primitives::create_torus(32, 16),
+            "capsule" => primitives::create_capsule(12, 24),
             _ => primitives::create_cube(), // 默认 cube
         };
         let mesh = Mesh::new(&self.device, &vertices, &indices);
         self.mesh_cache.lock().unwrap().insert(mesh_type.to_string(), mesh);
+    }
+
+    /// 惰性上传 glTF 自定义网格（按资源路径去重）；CPU 数据取自 gltf_loader 全局缓存。
+    fn ensure_custom_mesh(&self, path: &str) {
+        if self.custom_mesh_cache.lock().unwrap().contains_key(path) {
+            return;
+        }
+        let Some(cpu) = gltf_loader::cpu_mesh(path) else { return };
+        let mesh = Mesh::new(&self.device, &cpu.vertices, &cpu.indices);
+        self.custom_mesh_cache.lock().unwrap().insert(path.to_string(), mesh);
+    }
+
+    /// 确保贴图已上传并返回其 GPU 纹理句柄（Arc 复用）；路径无效/解码失败返回 None
+    /// （调用回退绑定白色 1×1，M8·B1）。
+    fn ensure_texture(&self, path: &str) -> Option<Arc<TextureHandle>> {
+        if let Some(hit) = self.texture_cache.lock().ok()?.get(path) {
+            return Some(Arc::clone(hit));
+        }
+        let decoded = crate::common::asset_image::load_rgba(path)?;
+        let handle = Arc::new(TextureHandle::from_rgba(
+            &self.device,
+            &self.queue,
+            decoded.width,
+            decoded.height,
+            &decoded.data,
+        ));
+        self.texture_cache
+            .lock()
+            .ok()
+            .map(|mut c| c.insert(path.to_string(), Arc::clone(&handle)));
+        Some(handle)
+    }
+
+    /// G1：取/建视口场景绑定组，并把本帧 SceneUniform 写入复用缓冲。
+    fn scene_bind(&self, idx: u32, data: &SceneUniform) -> wgpu::BindGroup {
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.scene_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&idx) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene-bg-pool"),
+            layout: &self.scene_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+        });
+        pool.insert(idx, PooledBind { buf, bg: bg.clone() });
+        bg
+    }
+
+    /// G1：取/建实体模型绑定组（key 含网格类型与贴图路径，切换即重建），
+    /// 材质/变换数据每帧写入复用缓冲。
+    fn model_bind(&self, vp_idx: u32, entity_idx: u32, entity: &types::Entity3DData, data: &ModelUniform) -> wgpu::BindGroup {
+        let tex_key = entity.texture_path.clone().unwrap_or_default();
+        let key = (vp_idx, entity_idx, entity.mesh_type.clone(), tex_key.clone());
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.model_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&key) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("model-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // B1 贴图接线：有路径且加载成功绑真实纹理，否则白色 1×1（乘 base_color 等价纯色）。
+        let texture = if tex_key.is_empty() {
+            Arc::clone(&self.default_texture)
+        } else {
+            self.ensure_texture(&tex_key).unwrap_or_else(|| Arc::clone(&self.default_texture))
+        };
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model-bg-pool"),
+            layout: &self.model_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        pool.insert(key, PooledBind { buf, bg: bg.clone() });
+        bg
     }
 
     /// 确保指定视口槽位、指定尺寸的离屏目标存在（按 (序号,尺寸) 复用）。
@@ -214,7 +343,7 @@ impl GpuContext {
         self.offscreen_cache.lock().unwrap().insert(key, targets);
     }
 
-    /// 先把本帧所有 3D 视口渲染到各自的离屏 MSAA 目标（resolve 后得到单采样纹理）。
+    /// 先把本帧所有 3D 视口渲染到各自的离屏目标（非 MSAA 时 color 即可采样）。
     ///
     /// 每个视口一个独立 render pass（attachment 为离屏 color/depth），追加到调用方 encoder。
     /// 必须在最终 swapchain pass（`composite_into_pass`）之前调用。
@@ -233,31 +362,27 @@ impl GpuContext {
             if rw == 0 || rh == 0 {
                 continue;
             }
+            // 惰性注册本视口用到的网格（程序化图元 / glTF 自定义）
             for e in &vp.entities {
-                self.ensure_mesh(&e.mesh_type);
+                if e.mesh_type == "gltf" {
+                    if let Some(key) = e.mesh_key.as_deref() {
+                        self.ensure_custom_mesh(key);
+                    }
+                } else {
+                    self.ensure_mesh(&e.mesh_type);
+                }
             }
             self.ensure_offscreen(idx, rw, rh);
 
-            // 场景 uniform（取首光源；无光源用默认）
-            let light = vp.lights.first().cloned().unwrap_or_default();
-            let scene_data = SceneUniform::from_scene(&vp.camera, &light, vp.ambient);
-            let scene_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("scene-uniform"),
-                contents: bytemuck::bytes_of(&scene_data),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let scene_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene-bg"),
-                layout: &self.scene_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: scene_buf.as_entire_binding(),
-                }],
-            });
+            // 场景 uniform（多光源打包，超出上限截断）；G1 缓冲/绑定组池化复用
+            let scene_data = SceneUniform::from_scene(&vp.camera, &vp.lights, vp.ambient);
+            let scene_bg = self.scene_bind(idx, &scene_data);
 
             // 锁定离屏缓存（pass 期间持有；ensure_* 已释放，不与其他锁交叉死锁）
             let offscreen = self.offscreen_cache.lock().unwrap();
-            let targets = offscreen.get(&(idx, rw, rh)).unwrap();
+            let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
+            // C2/F3：背景色可配；alpha<1 时离屏透明，合成 quad 与 2D 底层 alpha 混合
+            let bg = vp.background;
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("3d-pass"),
@@ -267,10 +392,10 @@ impl GpuContext {
                         resolve_target: if targets.msaa { Some(&targets.resolve_view) } else { None },
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 0.1,
-                                g: 0.1,
-                                b: 0.15,
-                                a: 1.0,
+                                r: bg[0] as f64,
+                                g: bg[1] as f64,
+                                b: bg[2] as f64,
+                                a: bg[3] as f64,
                             }),
                             store: wgpu::StoreOp::Store,
                         },
@@ -289,36 +414,17 @@ impl GpuContext {
                 pass.set_bind_group(0, &scene_bg, &[]);
 
                 let meshes = self.mesh_cache.lock().unwrap();
-                for e in &vp.entities {
-                    let Some(mesh) = meshes.get(&e.mesh_type) else { continue };
+                let customs = self.custom_mesh_cache.lock().unwrap();
+                for (ei, e) in vp.entities.iter().enumerate() {
+                    let Some(mesh) = (if e.mesh_type == "gltf" {
+                        e.mesh_key.as_deref().and_then(|k| customs.get(k))
+                    } else {
+                        meshes.get(&e.mesh_type)
+                    }) else {
+                        continue;
+                    };
                     let model_data = ModelUniform::from_entity(e.model_matrix, &e.material);
-                    let model_buf = self.device.create_buffer_init(
-                        &wgpu::util::BufferInitDescriptor {
-                            label: Some("model-uniform"),
-                            contents: bytemuck::bytes_of(&model_data),
-                            usage: wgpu::BufferUsages::UNIFORM,
-                        },
-                    );
-                    let model_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("model-bg"),
-                        layout: &self.model_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: model_buf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(
-                                    &self.default_texture.view,
-                                ),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.sampler),
-                            },
-                        ],
-                    });
+                    let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_bind_group(1, &model_bg, &[]);
@@ -327,6 +433,40 @@ impl GpuContext {
             }
             drop(offscreen);
         }
+    }
+
+    /// G1：取/建合成 quad 的 uniform 缓冲+绑定组（key 含离屏尺寸，尺寸变即重建），
+    /// rect/目标尺寸每帧写入复用缓冲。
+    fn quad_bind(&self, idx: u32, w: u32, h: u32, view: &wgpu::TextureView, data: &QuadUniform) -> wgpu::BindGroup {
+        let key = (idx, w, h);
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.quad_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&key) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("quad-bg-pool"),
+            layout: &self.quad_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+            ],
+        });
+        pool.insert(key, PooledBind { buf, bg: bg.clone() });
+        bg
     }
 
     /// 在已开始的 swapchain render pass 上，把每个视口的 3D 离屏结果作为矩形 quad 叠加绘制。
@@ -355,31 +495,8 @@ impl GpuContext {
                 size: [target_w as f32, target_h as f32],
                 _pad: [0.0; 2],
             };
-            let quad_buf = self.device.create_buffer_init(
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some("quad-uniform"),
-                    contents: bytemuck::bytes_of(&quad_data),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                },
-            );
-            let quad_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("quad-bg"),
-                layout: &self.quad_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(targets.sample_view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: quad_buf.as_entire_binding(),
-                    },
-                ],
-            });
+            // G1：uniform 缓冲与绑定组按 (序号,尺寸) 池化，每帧仅写 rect/size
+            let quad_bg = self.quad_bind(idx, rw, rh, targets.sample_view(), &quad_data);
             pass.set_bind_group(0, &quad_bg, &[]);
             pass.draw(0..6, 0..1);
         }
@@ -421,10 +538,18 @@ mod readback_tests {
             },
             lights: vec![Light::default()],
             ambient: [0.3, 0.3, 0.3],
+            background: [0.1, 0.1, 0.15, 1.0],
             entities: vec![Entity3DData {
                 mesh_type: "cube".to_string(),
                 mesh_id: 0,
-                material: PbrMaterial { base_color: [0.9, 0.2, 0.2, 1.0], metallic: 0.0, roughness: 0.5, _pad: [0.0; 2] },
+                mesh_key: None,
+                texture_path: None,
+                material: PbrMaterial {
+                    base_color: [0.9, 0.2, 0.2, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    ..Default::default()
+                },
                 model_matrix: glam::Mat4::IDENTITY,
             }],
         };
@@ -510,10 +635,18 @@ mod readback_tests {
             },
             lights: vec![Light::default()],
             ambient: [0.3, 0.3, 0.3],
+            background: [0.1, 0.1, 0.15, 1.0],
             entities: vec![Entity3DData {
                 mesh_type: "cube".to_string(),
                 mesh_id: 0,
-                material: PbrMaterial { base_color: [0.9, 0.2, 0.2, 1.0], metallic: 0.0, roughness: 0.5, _pad: [0.0; 2] },
+                mesh_key: None,
+                texture_path: None,
+                material: PbrMaterial {
+                    base_color: [0.9, 0.2, 0.2, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    ..Default::default()
+                },
                 model_matrix: glam::Mat4::IDENTITY,
             }],
         };

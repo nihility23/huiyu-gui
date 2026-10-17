@@ -52,6 +52,8 @@ wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 # 3D 渲染数学库（Scene3D/render3d，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
+# glTF 2.0 模型解析（Scene3D·A2，随 3d feature 开启）。
+gltf = { workspace = true, optional = true }
 
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
@@ -88,4 +90,4 @@ gpu = ["dep:wgpu", "dep:pollster"]
 # 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
 # 开启后**自动开启 gpu**（3D 需要 wgpu 呈现链）；不开启时无 Scene3D 组件，
 # DSL 中 Scene3D 标签按未知控件跳过。验证用：`--features 3d` 或 `--features gpu`+`3d`。
-3d = ["gpu", "dep:glam"]
+3d = ["gpu", "dep:glam", "dep:gltf"]

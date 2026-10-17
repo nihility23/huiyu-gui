@@ -19,6 +19,10 @@ pub struct QuadUniform {
 }
 
 /// 场景级 uniform（group 0, binding 0）：每个视口帧更新一次。
+///
+/// 多光源布局：固定容量 [`MAX_LIGHTS`] 个 [`GpuLight`]，实际数量由 `light_count` 给出，
+/// shader 内循环前 count。字段布局与 WGSL `SceneUniform` 逐字节对齐（vec3 均与紧跟的
+/// 标量配对凑满 16 字节，保证 Rust repr(C) 紧凑布局与 WGSL 对齐规则一致）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct SceneUniform {
@@ -27,16 +31,28 @@ pub struct SceneUniform {
     /// 相机世界坐标
     pub camera_pos: [f32; 3],
     pub _pad0: f32,
-    /// 主方向光方向（归一化，从光源指向场景）
-    pub light_dir: [f32; 3],
-    pub light_intensity: f32,
-    /// 主方向光颜色
-    pub light_color: [f32; 3],
-    pub _pad1: f32,
     /// 环境光颜色
     pub ambient: [f32; 3],
-    pub _pad2: f32,
+    /// 有效光源数（f32 存储，shader 内转 u32）
+    pub light_count: f32,
+    /// 光源数组（方向光 + 点光混合，未用槽位全零即可）
+    pub lights: [GpuLight; MAX_LIGHTS],
 }
+
+/// 单光源 GPU 布局。
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct GpuLight {
+    /// 方向光：光线传播方向（归一化）；点光：光源世界位置。w = 类型（0=dir, 1=point）
+    pub dir_or_pos: [f32; 4],
+    /// 光颜色 RGB + 强度 W
+    pub color_intensity: [f32; 4],
+    /// x = 衰减半径（0 = 不衰减），yzw = 保留
+    pub params: [f32; 4],
+}
+
+/// 单视口最大光源数（与 WGSL 数组长度一致）。
+pub const MAX_LIGHTS: usize = 4;
 
 /// 模型级 uniform（group 1, binding 0）：每个实体帧更新。
 #[repr(C)]
@@ -44,32 +60,48 @@ pub struct SceneUniform {
 pub struct ModelUniform {
     /// Model 矩阵 (column-major)
     pub model: [[f32; 4]; 4],
-    /// PBR 材质参数（对齐到 types::PbrMaterial）
+    /// PBR 基础色 RGBA
     pub base_color: [f32; 4],
+    /// 金属度 / 粗糙度 / 无光照标志 / 保留
     pub metallic: f32,
     pub roughness: f32,
-    pub _pad: [f32; 2],
+    pub unlit: f32,
+    pub _pad: f32,
+    /// 贴图 UV 平铺与偏移
+    pub uv_tiling: [f32; 2],
+    pub uv_offset: [f32; 2],
+    /// 自发光 RGB + 保留
+    pub emissive: [f32; 3],
+    pub _pad_e: f32,
 }
 
 impl SceneUniform {
-    /// 从相机与光照数据构建。
+    /// 从相机与光照数据构建（光源截断到 [`MAX_LIGHTS`]）。
     pub fn from_scene(
         camera: &crate::render3d::types::Camera,
-        light: &crate::render3d::types::Light,
+        lights: &[crate::render3d::types::Light],
         ambient: [f32; 3],
     ) -> Self {
+        use crate::render3d::types::LightKind;
         let vp = camera.view_proj();
-        Self {
+        let mut out = Self {
             view_proj: vp.to_cols_array_2d(),
             camera_pos: camera.position.to_array(),
             _pad0: 0.0,
-            light_dir: light.direction.to_array(),
-            light_intensity: light.intensity,
-            light_color: light.color,
-            _pad1: 0.0,
             ambient,
-            _pad2: 0.0,
+            light_count: 0.0,
+            lights: [GpuLight::default(); MAX_LIGHTS],
+        };
+        for (slot, l) in out.lights.iter_mut().zip(lights.iter()) {
+            let point = matches!(l.kind, LightKind::Point);
+            *slot = GpuLight {
+                dir_or_pos: [l.direction.x, l.direction.y, l.direction.z, if point { 1.0 } else { 0.0 }],
+                color_intensity: [l.color[0], l.color[1], l.color[2], l.intensity],
+                params: [if point { l.range } else { 0.0 }, 0.0, 0.0, 0.0],
+            };
+            out.light_count += 1.0;
         }
+        out
     }
 }
 
@@ -84,7 +116,12 @@ impl ModelUniform {
             base_color: material.base_color,
             metallic: material.metallic,
             roughness: material.roughness,
-            _pad: [0.0; 2],
+            unlit: material.unlit,
+            _pad: 0.0,
+            uv_tiling: material.uv_tiling,
+            uv_offset: material.uv_offset,
+            emissive: material.emissive,
+            _pad_e: 0.0,
         }
     }
 }
@@ -98,29 +135,52 @@ mod tests {
     /// （改动字段顺序/新增 padding 会立即破坏这些断言）。
     #[test]
     fn uniform_struct_sizes() {
-        assert_eq!(std::mem::size_of::<SceneUniform>(), 128);
-        assert_eq!(std::mem::size_of::<ModelUniform>(), 96);
+        assert_eq!(std::mem::size_of::<GpuLight>(), 48);
+        assert_eq!(std::mem::size_of::<SceneUniform>(), 64 + 16 + 16 + 48 * MAX_LIGHTS);
+        assert_eq!(std::mem::size_of::<ModelUniform>(), 128);
         assert_eq!(std::mem::size_of::<QuadUniform>(), 32);
     }
 
     #[test]
-    fn scene_uniform_maps_camera_and_light() {
+    fn scene_uniform_maps_camera_and_lights() {
         let cam = Camera {
             position: glam::Vec3::new(0.0, 1.0, 4.0),
             ..Camera::default()
         };
-        let light = Light {
+        let dir = Light {
             direction: glam::Vec3::new(0.0, -1.0, 0.0),
             intensity: 0.7,
             ..Light::default()
         };
-        let su = SceneUniform::from_scene(&cam, &light, [0.2, 0.2, 0.2]);
+        let point = Light {
+            direction: glam::Vec3::new(2.0, 3.0, 0.0),
+            color: [1.0, 0.5, 0.0],
+            intensity: 2.0,
+            kind: crate::render3d::types::LightKind::Point,
+            range: 8.0,
+        };
+        let su = SceneUniform::from_scene(&cam, &[dir, point], [0.2, 0.2, 0.2]);
         assert_eq!(su.camera_pos, [0.0, 1.0, 4.0]);
-        assert_eq!(su.light_dir, [0.0, -1.0, 0.0]);
-        assert_eq!(su.light_intensity, 0.7);
+        assert_eq!(su.light_count, 2.0);
         assert_eq!(su.ambient, [0.2, 0.2, 0.2]);
+        // 第一盏：方向光，kind=0
+        assert_eq!(su.lights[0].dir_or_pos, [0.0, -1.0, 0.0, 0.0]);
+        assert_eq!(su.lights[0].color_intensity, [1.0, 1.0, 1.0, 0.7]);
+        // 第二盏：点光，位置存 dir_or_pos，kind=1，半径存 params.x
+        assert_eq!(su.lights[1].dir_or_pos, [2.0, 3.0, 0.0, 1.0]);
+        assert_eq!(su.lights[1].color_intensity, [1.0, 0.5, 0.0, 2.0]);
+        assert_eq!(su.lights[1].params[0], 8.0);
         // view_proj 为非零矩阵（透视投影应写入第四列的透视分量）
         assert_ne!(su.view_proj, [[0.0; 4]; 4]);
+    }
+
+    /// 超出 MAX_LIGHTS 的光源被截断，不会溢出数组。
+    #[test]
+    fn scene_uniform_clamps_light_count() {
+        let cam = Camera::default();
+        let lights = vec![Light::default(); MAX_LIGHTS + 3];
+        let su = SceneUniform::from_scene(&cam, &lights, [0.0; 3]);
+        assert_eq!(su.light_count, MAX_LIGHTS as f32);
     }
 
     #[test]
@@ -129,12 +189,19 @@ mod tests {
             base_color: [0.1, 0.2, 0.3, 1.0],
             metallic: 0.8,
             roughness: 0.25,
-            _pad: [0.0; 2],
+            emissive: [0.4, 0.5, 0.6],
+            uv_tiling: [2.0, 3.0],
+            uv_offset: [0.5, 0.25],
+            unlit: 0.0,
+            _pad: [0.0; 3],
         };
         let mu = ModelUniform::from_entity(glam::Mat4::IDENTITY, &m);
         assert_eq!(mu.base_color, [0.1, 0.2, 0.3, 1.0]);
         assert_eq!(mu.metallic, 0.8);
         assert_eq!(mu.roughness, 0.25);
+        assert_eq!(mu.emissive, [0.4, 0.5, 0.6]);
+        assert_eq!(mu.uv_tiling, [2.0, 3.0]);
+        assert_eq!(mu.uv_offset, [0.5, 0.25]);
         assert_eq!(mu.model, glam::Mat4::IDENTITY.to_cols_array_2d());
     }
 

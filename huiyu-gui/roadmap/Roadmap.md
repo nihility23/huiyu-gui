@@ -115,57 +115,79 @@
 > 单 PBR 材质（baseColor/metallic/roughness，纹理槽恒绑 1×1 白图，贴图工厂 `texture.rs` 已备未接线）；
 > 单实体 auto-rotate（硬编码 rotY×rotX(0.3)）；相机固定 (0,1,distance) 注视原点；离屏按 (槽位,宽,高) 缓存 + 单 pass quad 叠加，
 > 背景 clear 硬编码 navy，不感知 2D 裁剪/滚动，3D 恒在 2D blit 之上。以下按域分组列完整功能计划，各域独立可验收、分期交付。
+>
+> **2026-10 分档交付（本批）**：经用户确认按「分档推进」执行——本批实现可编译、可单测/无头回读验证的项
+> （A1/A2/A3/B1/B2/C1/C2/D1/E2/F3/G1 + H）；重型/需肉眼验收项（B3/C3/C4/D2/D3/E1 动画体系/F1/F2/F4/F5/G2/G3/G4）
+> 明确标注后续。验证依据：`cargo test -p huiyu-gui-core --features 3d render3d` 14/14（含 headless 离屏回读×2、
+> 新图元×2、多光打包/截断×2、GLB 解析×2）；`--features 3d / gpu / 无门控` 三配置 check 零警告。
+> 注：本批无肉眼验证环境，示例页新能力（多实体/贴图/透明背景等）的实机观感待用户 `cargo run -p huiyu-gui-example --features 3d` 确认。
 
 **A 几何与模型加载**
-- [ ] A1 程序化图元扩充：cylinder、cone、torus、capsule（`render3d/primitives.rs` 扩展 + `ensure_mesh` 注册表 + DSL `mesh` 枚举）
-- [ ] A2 glTF 2.0 模型加载（.glb/.gltf）：节点层级/索引网格/UV/baseColor 纹理；DSL 新增 `model-src` 属性，资源路径走既有
-      FsAssetProvider/`picked://` 动态资源表；验收：示例加载一个外部 glb 场景渲染正确
-- [ ] A3 多实体场景：DSL 支持嵌套 `<Entity3D>` 子标签（mesh/位置/旋转/缩放/材质覆盖），替代当前隐式单 entity；
-      `Viewport3DEntry.entities` 通道已就绪，只差 DSL 解析与工厂接线
+- [x] A1 程序化图元扩充：cylinder、cone、torus、capsule（`primitives.rs` + `ensure_mesh` 注册表 + DSL `mesh` 枚举；
+      单测验证顶点数/单位法线/索引越界）
+- [x] A2 glTF 2.0 模型加载（.glb/内嵌 .gltf）：`gltf` crate（仅 import+utils，3d 门控）CPU 解析第一个 mesh 的全部
+      primitive（位置/法线/UV0/索引，缺法线/UV 兑底），按路径全局缓存 + 负缓存；GpuContext 首渲惰性上传；
+      DSL `model="x.glb"`（mesh 自动为 gltf）。**范围限制**（如实标注）：不支持节点层级变换/多 mesh/内嵌贴图材质
+      （PBR 参数由 Scene3D 属性提供）；骨架蒙皮解析后丢弃（见 E3）。验收：GLB 手工样本解析单测通过；实机加载外部
+      glb 待用户提供模型后确认
+- [x] A3 多实体场景：DSL `<Entity3D>` 子标签（mesh/model/材质/position/scale/rotation-offset/各自 auto-rotate），
+      无子标签时顶层属性驱动隐式单实体（旧页面行为不变）；工厂臂 children 解析 + `Viewport3DEntry.entities` 多实体绘制
 
 **B 材质与纹理**
-- [ ] B1 baseColor 贴图接线：图片解码（png/jpg→RGBA）→ `TextureHandle::from_rgba` 真实绑定（当前恒绑 1×1 白占位），
-      新增 `texture` 属性；回归例用 `checkerboard` 验证 UV 映射
-- [ ] B2 材质参数补全：UV tiling/offset、emissive 自发光色、unlit 无光照模式（shader 分支或独立管线）
-- [ ] B3 法线贴图 + metallic-roughness 贴图（随 A2 对齐 glTF PBR metallic-roughness 工作流）
+- [x] B1 baseColor 贴图接线：`texture` 属性 → `asset_image::load_rgba`（AssetProvider + image 解码 + 全局解码缓存）
+      → `TextureHandle::from_rgba` → model binding 1 真实绑定；无贴图/加载失败回退 1×1 白图（等价纯色）
+- [x] B2 材质参数补全：`uv-tiling`/`uv-offset`（sampler 改 Repeat 寻址，顶点级 UV 变换）、`emissive`（tonemap 前叠加）、
+      `unlit`（shader 提前返回分支，仅 γ 校正）；`ModelUniform` 128B 布局测试钩钉
+- [ ] B3 法线贴图 + metallic-roughness 贴图（需 TBN 矩阵与多纹理槽扩展）——**后续批次**
 
 **C 光照与环境**
-- [ ] C1 多光源：`SceneUniform` 扩为光源数组（directional + point + spot，上限 8），DSL 嵌套 `<Light>` 子标签；
-      验收：headless 回读测试区分两盏不同位置点光的光照差异
-- [ ] C2 背景可配：`background-color` 属性替换硬编码 navy clear（`render3d/mod.rs` clear 色与 `scene3d.rs` 2D 垫底色两处同步）
-- [ ] C3 方向光阴影映射（shadow map + PCF 软阴影）
-- [ ] C4 IBL/环境光贴图：金属材质反射保真依赖此项链；先行简化版（纯色辐照 + 程序环境球），后接 glTF 纹理
+- [x] C1 多光源：`SceneUniform` 扩为光源数组（GpuLight 48B×4，MAX_LIGHTS=4，超限截断），directional + point
+      （点光位置 + smooth 窗口衰减 `clamp(1-d/r,0,1)²`），DSL `<Light>` 子标签；WGSL 多光循环累加，
+      diffuse/f0 由基础色独立导出（glTF 规范）；uniform 映射/截断单测通过。
+      （验收细分：headless 回读区分两盏不同位置点光的光照差异未做，待后续）
+- [x] C2 背景可配：`background` 属性（sRGB→线性）替换硬编码 navy clear，同时驱动离屏清屏与 2D 占位底色（一致不闪）
+- [ ] C3 方向光阴影映射（shadow map + PCF）——**后续批次**（需深度预 pass + 第二 render target）
+- [ ] C4 IBL/环境光贴图——**后续批次**
 
 **D 相机与交互**
-- [ ] D1 相机属性补全：`camera-position`/`camera-target`/`camera-up`（当前位置固定 (0,1,camera-distance) 注视原点）
-- [ ] D2 orbit 交互：视口内左拖旋转 / 滚轮缩放 / 右拖平移（命中测试经 MouseArea 链，更新球坐标参数 + mark_dirty 连续重绘）
-- [ ] D3 拾取与事件：点击拾取（逆 MVP + 包围球/深度测试），派发 `@click` 回调载荷 entity id；为 3D 对象预留鼠标事件透传
+- [x] D1 相机属性补全：`camera-position`/`camera-target`/`camera-near`/`camera-far`（`camera-up` 保持固定 Y，未暴露——
+      奇异点处理成本高、用例罕见）
+- [ ] D2 orbit 交互：视口内拖拽旋转/滚轮缩放——**后续批次**（需接入事件派发链 + 连续 mark_dirty）
+- [ ] D3 拾取与事件——**后续批次**
 
 **E 动画**
-- [ ] E1 实体变换动画：position/rotation/scale 接入既有 PropertyAnimation/关键帧体系（ViewModel 数据绑定可驱动）
-- [ ] E2 旋转参数化：auto-rotate 扩展为旋转轴向量 + 速度向量（替换硬编码 rotY×rotX(0.3)）
-- [ ] E3 glTF 骨架动画（A2 后）：skinning + 动画夹播放，tick 链驱动（含 ScrollView 内双接线约束）
+- [ ] E1 实体变换动画：实体 position/rotation/scale 静态属性已可用（A3），但接入 PropertyAnimation/关键帧/ViewModel
+      驱动——**后续批次**
+- [x] E2 旋转参数化：`rotation-axis`（任意转轴，无需归一化）+ 实体级 `rotation-offset`（初始欧拉角），
+      替换硬编码 rotY×rotX(0.3)；每实体独立转角推进
+- [ ] E3 glTF 骨架动画：**明确不做**（本里程碑范围外；蒙皮数据解析后丢弃，需动画夹/骨骼缓冲/每帧 skinning UB 整套体系）
 
 **F 合成与 2D/3D 集成**
-- [ ] F1 视口裁剪与滚动跟随：合成 quad 遵守父容器 clip 与 ScrollView 视口（滚出裁剪/隐藏；当前整矩形恒盖 UI 上不裁剪）
-- [ ] F2 z-order 可控：`layer="above|below"` 语义，使弹窗/下拉等浮动 2D 组件可盖在 3D 之上（当前单 pass 时序 3D 恒在 2D blit 之上）
-- [ ] F3 透明合成：`background="transparent"` 时 3D 结果与 2D 下层背景 alpha 混合（quad 输出带 alpha）
-- [ ] F4 命令式 API 与数据绑定：global_api 增加 Scene3D 控制槽（增删实体/改变换/改材质）；`{{}}` 属性绑定覆盖 3D 属性
-- [ ] F5 多窗口健壮性：全局 `VIEWPORT_COLLECTOR`/`FULL_TREE_RENDERED` 按 window_id 路由（当前多窗共享存在串扰风险，已知限制）
+- [ ] F1 视口裁剪与滚动跟随——**后续批次**
+- [ ] F2 z-order 可控——**后续批次**
+- [x] F3 透明合成（实现层）：`background` 带 alpha（如 `#1a1a2680`）时离屏 clear alpha<1，合成 quad 管线本就
+      straight-alpha 混合 → 3D 区域与 2D 底层透明叠加；2D 占位色同步 alpha。实机观感待用户确认
+- [ ] F4 命令式 API 与数据绑定——**后续批次**
+- [ ] F5 多窗口健壮性（收集器按 window_id 路由）——**后续批次**（单窗用例不受影响，维持已知限制）
 
 **G 性能与质量**
-- [ ] G1 逐帧分配削减：uniform buffer/bind group 按 (视口,实体) 缓存或 staging 池化（当前每帧每实体 create_buffer_init×2 + create_bind_group×2）
-- [ ] G2 可选 MSAA：`msaa: 1|4` 属性（当前默认单采样系 GL 后端 resolve 兼容性所致，按选项开启 + 后端自动回退）
-- [ ] G3 动画帧率控制：页面隐藏/不可见时暂停 auto-rotate tick 推帧，避免离屏 GPU 空耗
-- [ ] G4 分数缩放回归：125%/150% DPI 下离屏尺寸与 quad rect 物理像素折算对齐（scale 已传入，需实测验收）
+- [x] G1 逐帧分配削减：scene/model/quad 三类 uniform 缓冲+绑定组按稳定 key 池化（尺寸/贴图路径入 key，变更自动重建），
+      每帧仅 `write_buffer` + `bg.clone()`；网格/glTF/贴图/离屏目标跨帧缓存；buffer 加 COPY_DST
+- [ ] G2 可选 MSAA：`msaa: 1|4` 属性——**后续批次**（基础设施已在 OffscreenTargets，GL 后端 resolve 兼容性需真机矩阵）
+- [ ] G3 隐藏页暂停 tick——**后续批次**
+- [ ] G4 分数缩放回归实测——待实机验收（scale 折算链路已随池化 key 一致性保留）
 
 **H 文档、示例与测试**
-- [ ] H1 `documents/scene3d.md` / ReadMe 随各域落地同步（含 `3d` feature 语义：自动开 gpu、未开时 DSL 跳过 Scene3D）
-- [ ] H2 `assets/ac/scene3d.ui` 扩展示例：多实体/贴图/orbit 交互/glTF 演示页
-- [ ] H3 测试矩阵：render3d headless 回读族扩展（新图元逐一、UV checkerboard、glb 解析快照、阴影烟雾）；
-      `--features 3d / gpu / 无门控` 三配置 check 作为常驻门禁
+- [x] H1 `documents/scene3d.md` 全量重写同步（多实体/多光/贴图/glTF/新属性表/管线时序）；ReadMe §8.5 四处
+      Scene3D 门控描述订正 gpu→3d
+- [x] H2 `assets/ac/scene3d.ui` 扩充：新图元行（cylinder/cone/torus/capsule + rotation-axis）、多实体+方向光/点光
+      （`<Entity3D>`/`<Light>` 实法）、贴图×uv-tiling/unlit/半透明背景对比。
+      glTF 演示需外部 .glb 资产、orbit 演示依赖 D2，均未入本批
+- [x] H3 测试矩阵：render3d 14 项（新图元单位法线/索引合法性、uniform 尺寸/多光映射/截断、GLB 解析/负缓存、
+      headless 离屏回读 + 合成时序×2）；`--features 3d / gpu / 无门控` 三配置 check + 示例注册测试已入本批门禁，
+      作为后续常驻回归
 
-**建议交付序**：A1 → B1 → C1 → D2 → A2 → F1/F3 → C3/C4 → 其余按需求推进。
+**建议交付序**（首批已按此推进）：A1/B1/C1/G1 本批完成；下批候选：D2 → F1 → C3/C4 → B3 → 其余按需求推进。
 
 **验收**：各子项以其描述行为可见 + 对应 headless 回读/单测通过 + 三 feature 配置编译全绿为准；全部子项完成或明确标注不做的范围后关闭里程碑。条目状态变化随开发同步更新。
 

@@ -1,16 +1,49 @@
 # 片段：三维场景 Scene3D（wgpu · PBR 实时渲染）
-# 需 `cargo run -p huiyu-gui-example --features gpu` 运行；关闭 gpu 时本区域显示「需要启用 gpu feature」占位提示。
+# 需 `cargo run -p huiyu-gui-example --features 3d` 运行；关闭 3d 时本区域不创建组件（按未知控件跳过）。
 VLayout {
     width: match_parent
     height: wrap_content
     space: 12px
     padding: 28px
     Label { text: "Scene3D 三维场景组件（wgpu · PBR）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "以 wgpu 渲染的实时 3D 场景嵌入 UI 树：GGX PBR 光照 + 方向光 + 环境光 + 自旋转。开启 gpu feature 时经离屏 FBO 渲染并合成到窗口；未开启时显示占位提示。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "以 wgpu 渲染的实时 3D 场景嵌入 UI 树：GGX PBR 光照 + 多光源（方向光/点光）+ 贴图 + 自旋转。开启 3d feature 时经离屏 FBO 渲染并合成到窗口；未开启时本区域不显示。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
 
     Label { text: "金属质感立方体（高金属度 · 低粗糙度）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     Scene3D { id: s3d_cube mesh: "cube" width: 320px height: 240px color: #409EFF metallic: 0.9 roughness: 0.25 auto-rotate: true rotation-speed: 0.02 camera-distance: 4.0 }
 
     Label { text: "粗糙球体（低金属度 · 高粗糙度 · 自定义光照）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     Scene3D { id: s3d_sphere mesh: "sphere" width: 320px height: 240px color: #E6A23C metallic: 0.2 roughness: 0.6 auto-rotate: true rotation-speed: 0.012 camera-distance: 3.2 light-direction: "-0.4,-1.0,-0.5" light-intensity: 1.2 ambient-intensity: 0.35 }
+
+    Label { text: "图元扩充：圆柱 / 圆锥 / 圆环 / 胶囊（rotation-axis 自定义转轴）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 12px
+        Scene3D { mesh: "cylinder" width: 220px height: 180px color: #67C23A roughness: 0.4 rotation-axis: "1,1,0" camera-distance: 5.0 }
+        Scene3D { mesh: "cone" width: 220px height: 180px color: #F56C6C roughness: 0.3 metallic: 0.6 rotation-axis: "0,1,0" camera-distance: 5.0 }
+        Scene3D { mesh: "torus" width: 220px height: 180px color: #909399 metallic: 1.0 roughness: 0.15 rotation-axis: "1,0.5,0" camera-distance: 5.5 }
+        Scene3D { mesh: "capsule" width: 220px height: 180px color: #9B59B6 roughness: 0.5 rotation-axis: "0,0,1" camera-distance: 5.0 }
+    }
+
+    Label { text: "多实体 + 多光源：3 个 <Entity3D> 排布 + 方向光 + 橙色点光" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Scene3D {
+        width: 480px
+        height: 260px
+        camera-distance: 7.0
+        background: #10182a
+        auto-rotate: true
+        rotation-speed: 0.01
+        Entity3D { mesh: "cube" position: "-2.6,0,0" color: #409EFF metallic: 0.8 roughness: 0.25 }
+        Entity3D { mesh: "torus" position: "0,0,0" color: #E6A23C metallic: 0.4 roughness: 0.3 rotation-offset: 60 }
+        Entity3D { mesh: "sphere" position: "2.6,0,0" color: #F56C6C roughness: 0.15 emissive: "#2a0505" }
+        Light { type: "directional" direction: "-0.4,-1.0,-0.5" intensity: 1.0 }
+        Light { type: "point" position: "0,2.5,2.5" color: "#FF8833" intensity: 2.0 range: 9.0 }
+    }
+
+    Label { text: "贴图与材质：albedo 贴图 × uv-tiling 平铺 / unlit 无光照 / 半透明背景" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 12px
+        Scene3D { mesh: "cube" width: 220px height: 180px texture: "assets/image/b.png" uv-tiling: "2,2" roughness: 0.6 camera-distance: 4.2 }
+        Scene3D { mesh: "sphere" width: 220px height: 180px texture: "assets/image/b.png" unlit: true roughness: 0.5 camera-distance: 3.6 }
+        Scene3D { mesh: "torus" width: 220px height: 180px color: #409EFF roughness: 0.3 background: "#1a1a2680" camera-distance: 5.5 }
+    }
+    Label { text: "右侧圆环背景 alpha=0.5：3D 视口与页面底色透明合成（background 第 4 位为透明度）。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
 }
