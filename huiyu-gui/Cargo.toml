@@ -75,7 +75,11 @@ ios = ["dep:huiyu-gui-platform-ios"]
 # audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。
 audio = ["huiyu-gui-core/sys-audio"]
 # GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标；运行时失败自动回退 softbuffer）。
+# 纯 2D GPU 呈现，不含 3D 能力；3D 相关能力见下方 `3d` feature。
 gpu = ["huiyu-gui-core/gpu"]
+# 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
+# 开启后**自动开启 gpu**；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
+3d = ["huiyu-gui-core/3d"]
 # Html 组件系统 WebView（默认关闭）：桌面/iOS 经 wry 真嵌，Web 用 iframe、Android 为 no-op 桩（无需此 feature）。
 # `?` 语义：仅当对应平台 backend 依赖已被平台 feature 启用时才转发其 sys-webview，
 # 从而在 core 侧合并开启 sys-webview 标记（core 仅定义 WebviewOps 槽，实现由各平台 backend 注入）。

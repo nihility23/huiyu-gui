@@ -1,35 +1,40 @@
-//! Scene3D 三维场景组件。
+//! Scene3D 三维场景组件（仅 `3d` feature 开启时存在，`3d` 自动开启 `gpu`）。
+//! - `3d` 开启：组件类型参与编译，`render()` 向全局收集器注册本帧视口，
+//!   WgpuSurface.present() 消费后在 swapchain pass 之前渲染 3D 并合成；
+//! - `3d` 关闭（含仅开 gpu）：组件类型编译期剔除，DSL 工厂不识别 `Scene3D`
+//!   标签（按未知控件跳过，不创建组件），页面上不会出现 Scene3D。
 //!
-//! 支持在 UI 树中嵌入 wgpu 渲染的 3D PBR 场景（立方体/球体/平面 + 方向光）。
-//! - `gpu` feature 开启时：`render()` 向全局收集器注册本帧视口，WgpuSurface.present() 消费后
-//!   在 swapchain pass 之前渲染 3D 并合成；
-//! - `gpu` feature 关闭时：`render()` 绘制灰色背景 + "需要启用 gpu feature" 提示文字。
+//! 本文件的 3D 视口收集器/全树帧标志等辅助项与组件解耦，保持无条件可用
+//! （widget_factory 的全树帧标记在两种配置下都会调用）。
 
+#[cfg(feature = "3d")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+#[cfg(feature = "3d")]
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-#[cfg(not(feature = "gpu"))]
-use huiyu_gui_graphics::basic_shape::text::Text;
+#[cfg(feature = "3d")]
 use huiyu_gui_graphics::render::Render;
+#[cfg(feature = "3d")]
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+#[cfg(feature = "3d")]
 use huiyu_gui_ui::style::color::Color;
+#[cfg(feature = "3d")]
 use huiyu_gui_ui::style::color_style::ColorStyle;
-#[cfg(not(feature = "gpu"))]
-use huiyu_gui_ui::style::font::Font;
 
+#[cfg(feature = "3d")]
 use crate::component::widget::widget_trait::Widget;
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "3d")]
 use crate::render3d::types::{Camera, Entity3DData, Light, PbrMaterial, Viewport3DEntry};
 
 // ============ 全局 3D 视口收集器 ============
 
 /// 全局 3D 视口收集器：Scene3D.render() 在 2D 光栅化阶段注册视口数据，
 /// WgpuSurface.present() 在 upload_base 后 drain 并进行 3D 渲染。
-#[cfg(feature = "gpu")]
+#[cfg(feature = "3d")]
 pub static VIEWPORT_COLLECTOR: std::sync::Mutex<Vec<Viewport3DEntry>> = std::sync::Mutex::new(Vec::new());
 
 /// 开始新一帧收集（清空上帧残留）。present() 调 render_to_rgba 前调用。
-#[cfg(feature = "gpu")]
+#[cfg(feature = "3d")]
 pub fn begin_3d_frame() {
     if let Ok(mut v) = VIEWPORT_COLLECTOR.lock() {
         v.clear();
@@ -37,7 +42,7 @@ pub fn begin_3d_frame() {
 }
 
 /// 取出本帧所有注册的 3D 视口并清空收集器。
-#[cfg(feature = "gpu")]
+#[cfg(feature = "3d")]
 pub fn drain_3d_viewports() -> Vec<Viewport3DEntry> {
     VIEWPORT_COLLECTOR.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
 }
@@ -78,9 +83,10 @@ pub fn present_source() -> &'static str {
     unsafe { PRESENT_SOURCE }
 }
 
-// ============ Scene3D 组件 ============
+// ============ Scene3D 组件（仅 3d feature） ============
 
 /// Scene3D 三维场景组件结构体。
+#[cfg(feature = "3d")]
 #[derive(Clone)]
 pub struct Scene3D {
     pub x: f32,
@@ -112,12 +118,13 @@ pub struct Scene3D {
     pub ambient_intensity: f32,
     // 内部状态
     pub(crate) rotation_angle: f32,
-    /// 预注册的网格 ID（gpu feature 下由首次 render 时惰性注册）
-    #[cfg(feature = "gpu")]
+    /// 预注册的网格 ID（3d feature 下由首次 render 时惰性注册）
+    #[cfg(feature = "3d")]
     #[allow(dead_code)]
     pub(crate) mesh_id: Option<u64>,
 }
 
+#[cfg(feature = "3d")]
 impl Scene3D {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -138,7 +145,7 @@ impl Scene3D {
             light_intensity: 1.0,
             ambient_intensity: 0.3,
             rotation_angle: 0.0,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "3d")]
             mesh_id: None,
         }
     }
@@ -152,13 +159,20 @@ impl Scene3D {
             }
         }
     }
+}
 
-    /// 非 GPU 模式下的占位渲染。
-    #[cfg(not(feature = "gpu"))]
-    fn render_placeholder(&self, render: &mut dyn Render) {
-        // 深灰背景
-        let bg_color = Color::rgb(40, 40, 50);
-        let bg_draw_attr = DrawAttr::new()
+#[cfg(feature = "3d")]
+impl Widget for Scene3D {
+    fn render(&self, render: &mut dyn Render) {
+        if !self.visible {
+            return;
+        }
+
+        // 3d 模式：2D 层画透明背景（让 3D 纹理透出），并注册视口到全局收集器。
+        // 不画任何实际 2D 内容——3D 纹理由 WgpuSurface 在 composite pass 中填入。
+        // 画一个半透明底色作为 3D 渲染前的背景（防止完全透明区域显示白色）。
+        let bg_color = Color::rgba(26, 26, 38, 255);
+        let bg_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         let rect = Rectangle::new(
             self.x as i32,
@@ -166,97 +180,54 @@ impl Scene3D {
             self.width as i32,
             self.height as i32,
         );
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_draw_attr)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
 
-        // 提示文字居中
-        let msg = "Scene3D: 需要启用 gpu feature";
-        let font_size = 14.0;
-        let text_width = render.get_text_width(msg, font_size);
-        let tx = self.x + (self.width - text_width) / 2.0;
-        let ty = self.y + (self.height - font_size) / 2.0;
-        let text_color = Color::rgb(200, 200, 200);
-        let text_shape = Text::new(tx as i32, ty as i32, msg.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
-        let text_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_attr)));
-    }
-}
+        // 注册 3D 视口
+        let aspect = if self.height > 0.0 {
+            self.width / self.height
+        } else {
+            1.0
+        };
+        let camera = Camera {
+            position: glam::Vec3::new(0.0, 1.0, self.camera_distance),
+            target: glam::Vec3::ZERO,
+            up: glam::Vec3::Y,
+            fov_deg: self.camera_fov,
+            near: 0.1,
+            far: 100.0,
+            aspect,
+        };
+        let light_dir = glam::Vec3::from_array(self.light_direction).normalize();
+        let light = Light {
+            direction: light_dir,
+            color: [1.0, 1.0, 1.0],
+            intensity: self.light_intensity,
+        };
+        let material = PbrMaterial {
+            base_color: self.color,
+            metallic: self.metallic,
+            roughness: self.roughness,
+            _pad: [0.0; 2],
+        };
+        let model = glam::Mat4::from_quat(
+            glam::Quat::from_rotation_y(self.rotation_angle)
+                * glam::Quat::from_rotation_x(0.3),
+        );
 
-impl Widget for Scene3D {
-    fn render(&self, render: &mut dyn Render) {
-        if !self.visible {
-            return;
-        }
-
-        #[cfg(not(feature = "gpu"))]
-        {
-            self.render_placeholder(render);
-        }
-
-        #[cfg(feature = "gpu")]
-        {
-            // gpu 模式：2D 层画透明背景（让 3D 纹理透出），并注册视口到全局收集器。
-            // 不画任何实际 2D 内容——3D 纹理由 WgpuSurface 在 composite pass 中填入。
-            // 画一个半透明底色作为 3D 渲染前的背景（防止完全透明区域显示白色）。
-            let bg_color = Color::rgba(26, 26, 38, 255);
-            let bg_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-            let rect = Rectangle::new(
-                self.x as i32,
-                self.y as i32,
-                self.width as i32,
-                self.height as i32,
-            );
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
-
-            // 注册 3D 视口
-            let aspect = if self.height > 0.0 {
-                self.width / self.height
-            } else {
-                1.0
-            };
-            let camera = Camera {
-                position: glam::Vec3::new(0.0, 1.0, self.camera_distance),
-                target: glam::Vec3::ZERO,
-                up: glam::Vec3::Y,
-                fov_deg: self.camera_fov,
-                near: 0.1,
-                far: 100.0,
-                aspect,
-            };
-            let light_dir = glam::Vec3::from_array(self.light_direction).normalize();
-            let light = Light {
-                direction: light_dir,
-                color: [1.0, 1.0, 1.0],
-                intensity: self.light_intensity,
-            };
-            let material = PbrMaterial {
-                base_color: self.color,
-                metallic: self.metallic,
-                roughness: self.roughness,
-                _pad: [0.0; 2],
-            };
-            let model = glam::Mat4::from_quat(
-                glam::Quat::from_rotation_y(self.rotation_angle)
-                    * glam::Quat::from_rotation_x(0.3),
-            );
-
-            let entry = Viewport3DEntry {
-                rect: [self.x, self.y, self.width, self.height],
-                camera,
-                lights: vec![light],
-                ambient: [self.ambient_intensity; 3],
-                entities: vec![Entity3DData {
-                    mesh_type: self.mesh_type.clone(),
-                    mesh_id: 0, // 由 WgpuSurface 在首次渲染时惰性分配
-                    material,
-                    model_matrix: model,
-                }],
-            };
-            if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
-                collector.push(entry);
-            }
+        let entry = Viewport3DEntry {
+            rect: [self.x, self.y, self.width, self.height],
+            camera,
+            lights: vec![light],
+            ambient: [self.ambient_intensity; 3],
+            entities: vec![Entity3DData {
+                mesh_type: self.mesh_type.clone(),
+                mesh_id: 0, // 由 WgpuSurface 在首次渲染时惰性分配
+                material,
+                model_matrix: model,
+            }],
+        };
+        if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
+            collector.push(entry);
         }
     }
 

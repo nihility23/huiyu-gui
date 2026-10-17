@@ -362,7 +362,7 @@ impl ScrollView {
             .filter(|c| {
                 if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation"
                     || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" || c.tag == "Video"
-                    || (cfg!(feature = "gpu") && c.tag == "Scene3D") {
+                    || (cfg!(feature = "3d") && c.tag == "Scene3D") {
                     return true;
                 }
                 if c.tag == "Progress" {
@@ -3592,10 +3592,10 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // Scene3D：推进自旋转。2D 层占位底色不变，但 present() 合成 3D 需要从
+                // Scene3D：推进自旋转（仅 3d feature）。2D 层占位底色不变，但 present() 合成 3D 需要从
                 // Scene3D.render 重新推入视口收集器，故仍标脏子件让本帧重绘该区域：
                 // 重绘 → 推入新旋转角视口 → present 合成，3D 才能持续旋转不闪烁。
-                #[cfg(feature = "gpu")]
+                #[cfg(feature = "3d")]
                 if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
                     if s3d.auto_rotate {
                         s3d.tick();

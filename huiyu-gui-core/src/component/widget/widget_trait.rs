@@ -447,14 +447,17 @@ impl WidgetRegistry {
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
         // 检测是否为动画组件，记录到 anim_widget_ids 以优化 tick_loading_widgets
         if let Ok(w) = widget.lock() {
-            if w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
+            let is_anim = w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
-                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some()
-                || w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>().is_some()
-            {
+                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some();
+            // Scene3D 仅在 3d feature 下存在（非 3d 构建组件类型已剔除）
+            #[cfg(feature = "3d")]
+            let is_anim = is_anim
+                || w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>().is_some();
+            if is_anim {
                 self.anim_widget_ids.insert(id);
             }
         }
@@ -1175,7 +1178,8 @@ impl WidgetRegistry {
                             events.push(e);
                         }
                     }
-                    // Scene3D：自动旋转动画驱动
+                    // Scene3D：自动旋转动画驱动（仅 3d feature，组件类型非 3d 构建不存在）
+                    #[cfg(feature = "3d")]
                     if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
                         if s3d.auto_rotate {
                             s3d.tick();
@@ -10256,6 +10260,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             Some(Arc::new(Mutex::new(Box::new(ad) as Box<dyn Widget>)))
         }
+        // Scene3D 仅在 3d feature 下存在：非 3d 构建不识别该标签，落入下方
+        // `_` 分支按未知控件跳过（不创建组件，页面上无 Scene3D）。
+        #[cfg(feature = "3d")]
         "Scene3D" => {
             use crate::component::widget::scene3d::Scene3D;
             let mut s3d = Scene3D::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 200.0 });

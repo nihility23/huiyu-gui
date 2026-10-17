@@ -74,7 +74,8 @@ pub mod audio;
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;
 
-// Scene3D 三维场景组件：gpu feature 下渲染真实 3D，否则显示占位提示。
+// Scene3D 三维场景组件：组件类型仅 gpu feature 下存在（非 gpu 无此组件）；
+// 模块本身无条件编译（视口收集器/全树帧标志等辅助项供 widget_factory 使用）。
 pub mod scene3d;
 
 /// 重新导出核心控件类型和函数，方便外部使用

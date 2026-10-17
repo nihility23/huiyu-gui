@@ -50,7 +50,7 @@ nokhwa = { workspace = true }
 # 接管窗口 swapchain 提交；非桌面目标不存在此 dep，feature 开启也为空操作。
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
-# 3D 渲染数学库（Scene3D 组件，feature "gpu" 门控）。
+# 3D 渲染数学库（Scene3D/render3d，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
 
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
@@ -82,5 +82,10 @@ hot-reload = ["dep:notify"]
 # 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
 sys-webview = []
 # GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；
-# 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）
-gpu = ["dep:wgpu", "dep:pollster", "dep:glam"]
+# 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）。
+# 纯 2D GPU 呈现，不含 3D 能力；3D 相关能力见下方 `3d` feature。
+gpu = ["dep:wgpu", "dep:pollster"]
+# 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
+# 开启后**自动开启 gpu**（3D 需要 wgpu 呈现链）；不开启时无 Scene3D 组件，
+# DSL 中 Scene3D 标签按未知控件跳过。验证用：`--features 3d` 或 `--features gpu`+`3d`。
+3d = ["gpu", "dep:glam"]
