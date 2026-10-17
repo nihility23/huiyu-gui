@@ -104,6 +104,10 @@ impl WebviewOps for IosWebview {
         self.send(HtmlCommand::Reload { handle: handle.to_string(), window_id });
     }
 
+    fn query_history(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::QueryHistory { handle: handle.to_string(), window_id });
+    }
+
     fn close(&self, handle: &str, window_id: u64) {
         self.send(HtmlCommand::Close {
             handle: handle.to_string(),
@@ -241,17 +245,23 @@ pub fn apply_html_command(
                         }));
                         allow.is_empty() || allow.iter().any(|dom| url.to_lowercase().contains(dom.as_str()))
                     });
-                    // 新窗口策略 same|deny（#2）
+                    // 新窗口策略 same|deny|external（#2）
                     let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
-                    let deny_only = new_window.eq_ignore_ascii_case("deny");
+                    let policy = new_window.to_ascii_lowercase();
                     builder = builder.with_new_window_req_handler(move |url, _features| {
-                        // same：Deny 原请求 + 投递 Navigate 在当前 webview 内导航；deny：仅吞掉。
-                        if !deny_only {
-                            let _ = p.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
-                                handle: h.clone(),
-                                window_id: wid,
-                                url,
-                            }));
+                        match policy.as_str() {
+                            "external" => {
+                                // iOS 上无法直接启动外部浏览器，记录日志即可。真机接入可走 UIApplication.openURL。
+                                tracing::info!("Html new-window external: {}", url);
+                            }
+                            "deny" => {}
+                            _ => {
+                                let _ = p.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
+                                    handle: h.clone(),
+                                    window_id: wid,
+                                    url,
+                                }));
+                            }
                         }
                         wry::NewWindowResponse::Deny
                     });
@@ -348,6 +358,21 @@ pub fn apply_html_command(
                             kind: HtmlEventKind::EvalResult(result),
                         }));
                     });
+                }
+            }
+        }
+        HtmlCommand::QueryHistory { handle, window_id } => {
+            // #6：查询导航历史状态，结果经 @historystate 事件回传。
+            if let Some((webview, _)) = webviews.get(&(window_id, handle.clone())) {
+                let can_back = webview.can_go_back().unwrap_or(false);
+                let can_forward = webview.can_go_forward().unwrap_or(false);
+                let payload = format!("can_back={},can_forward={}", can_back, can_forward);
+                if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                    let _ = proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                        window_id,
+                        handle,
+                        kind: HtmlEventKind::HistoryState(payload),
+                    }));
                 }
             }
         }

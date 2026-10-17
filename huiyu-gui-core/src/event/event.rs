@@ -181,6 +181,8 @@ pub enum EventType {
     HtmlTitleChange,
     /// Html JS 求值结果事件（`@evalresult`，value/item_data = `evaluate_script_with_callback` 回传的 JSON 字符串）。
     HtmlEvalResult,
+    /// Html 导航历史状态查询结果事件（`@historystate`，value/item_data = "can_back=true,can_forward=false"）。
+    HtmlHistoryState,
 }
 
 impl EventType {
@@ -231,6 +233,7 @@ impl EventType {
             "navigate" => Some(EventType::HtmlNavigate),
             "titlechange" => Some(EventType::HtmlTitleChange),
             "evalresult" => Some(EventType::HtmlEvalResult),
+            "historystate" => Some(EventType::HtmlHistoryState),
             _ => None,
         }
     }

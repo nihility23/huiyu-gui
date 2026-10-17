@@ -112,6 +112,10 @@ impl WebviewOps for DesktopWebview {
         self.send(HtmlCommand::Reload { handle: handle.to_string(), window_id });
     }
 
+    fn query_history(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::QueryHistory { handle: handle.to_string(), window_id });
+    }
+
     fn close(&self, handle: &str, window_id: u64) {
         self.send(HtmlCommand::Close {
             handle: handle.to_string(),
@@ -338,17 +342,25 @@ pub fn apply_html_command(
                         }));
                         allow.is_empty() || allow.iter().any(|dom| url.to_lowercase().contains(dom.as_str()))
                     });
-                    // 新窗口策略 same|deny（#2）
+                    // 新窗口策略 same|deny|external（#2）
                     let (p, h, wid) = (proxy.clone(), handle.clone(), window_id);
-                    let deny_only = new_window.eq_ignore_ascii_case("deny");
+                    let policy = new_window.to_ascii_lowercase();
                     builder = builder.with_new_window_req_handler(move |url, _features| {
-                        // same：Deny 原请求 + 投递 Navigate 在当前 webview 内导航；deny：仅吞掉。
-                        if !deny_only {
-                            let _ = p.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
-                                handle: h.clone(),
-                                window_id: wid,
-                                url,
-                            }));
+                        match policy.as_str() {
+                            // external：转系统默认浏览器打开，不占用内嵌 webview。
+                            "external" => {
+                                open_external_browser(&url);
+                            }
+                            // deny：吞掉请求，不做任何导航。
+                            "deny" => {}
+                            // same（默认）：在当前 webview 内导航。
+                            _ => {
+                                let _ = p.send_event(UserEvent::HtmlOp(HtmlCommand::Navigate {
+                                    handle: h.clone(),
+                                    window_id: wid,
+                                    url,
+                                }));
+                            }
                         }
                         wry::NewWindowResponse::Deny
                     });
@@ -448,5 +460,43 @@ pub fn apply_html_command(
                 }
             }
         }
+        HtmlCommand::QueryHistory { handle, window_id } => {
+            // #6：查询导航历史状态，结果经 @historystate 事件回传。
+            if let Some((webview, _)) = webviews.get(&(window_id, handle.clone())) {
+                let can_back = webview.can_go_back().unwrap_or(false);
+                let can_forward = webview.can_go_forward().unwrap_or(false);
+                let payload = format!("can_back={},can_forward={}", can_back, can_forward);
+                if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                    let _ = proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
+                        window_id,
+                        handle,
+                        kind: HtmlEventKind::HistoryState(payload),
+                    }));
+                }
+            }
+        }
+    }
+}
+
+/// 跨平台打开系统默认浏览器（用于 `new-window: external` 策略）。
+fn open_external_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+    #[cfg(target_os = "android")]
+    {
+        // Android 不走此分支（无 sys-webview），兆底。
+        let _ = url;
     }
 }

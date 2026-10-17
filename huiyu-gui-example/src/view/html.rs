@@ -9,6 +9,7 @@
 //! - 「改背景 / 改标题 / JS→Rust 消息」→ [`platform::html_evaluate`]：在 webview 内执行 JS；
 //! - 「取回标题」→ [`platform::html_evaluate_result`]：执行 JS 并把结果经 @evalresult 异步回投；
 //! - 「后退 / 前进 / 重载」→ [`platform::html_go_back`] / `html_go_forward` / `html_reload`：导航历史；
+//! - 「查询历史」→ [`platform::html_query_history`]：查询 can_go_back/can_go_forward 状态经 @historystate 回投；
 //! - 「隐藏 / 显示」→ [`platform::html_set_visible`]：显隐原生叠加层。
 //!
 //! 同时演示「原生侧→DSL 回调」事件回路：Html 组件上 `@load`/`@navigate`/`@titlechange`/`@message`/
@@ -144,6 +145,18 @@ impl HtmlView {
         }
     }
 
+    /// 「查询历史」（#6）：发起导航历史状态查询，结果经 @historystate 事件异步回投到 on_history_state。
+    #[callback]
+    async fn query_history(&mut self) {
+        match global_api::get_current_window_id() {
+            Some(wid) => {
+                platform::html_query_history(HANDLE, wid);
+                self.status_label = "已发起查询导航历史，等待 @historystate 回投…".to_string();
+            }
+            None => self.status_label = "未找到当前窗口，无法定位 webview".to_string(),
+        }
+    }
+
     /// 「取回标题」（#4）：执行 JS 求 `document.title`，结果经 @evalresult 事件异步回投到 on_eval_result。
     #[callback]
     async fn fetch_title(&mut self) {
@@ -208,6 +221,13 @@ impl HtmlView {
         debug!("[HtmlView] @evalresult result={}", result);
         self.event_log = format!("@evalresult 取回 → {}", result);
     }
+
+    /// @historystate：导航历史状态查询结果（参数 = "can_back=true,can_forward=false"）。
+    #[callback]
+    async fn on_history_state(&mut self, state: String) {
+        debug!("[HtmlView] @historystate state={}", state);
+        self.event_log = format!("@historystate → {}", state);
+    }
 }
 
 #[cfg(test)]
@@ -232,9 +252,11 @@ mod tests {
         assert!(ui.contains("@load"), "missing @load event binding");
         assert!(ui.contains("@message"), "missing @message event binding");
         assert!(ui.contains("@evalresult"), "missing @evalresult event binding");
+        assert!(ui.contains("@historystate"), "missing @historystate event binding");
         assert!(ui.contains("fetch_title"), "missing fetch_title callback");
         assert!(ui.contains("send_ipc"), "missing send_ipc callback");
         assert!(ui.contains("nav_back"), "missing nav_back callback");
+        assert!(ui.contains("query_history"), "missing query_history callback");
         assert!(ui.contains("event_log"), "missing event_log binding");
     }
 }

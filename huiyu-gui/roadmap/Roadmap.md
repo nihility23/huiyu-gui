@@ -61,8 +61,8 @@
       下列 #3/#4/#5/#6/#7 均建立在此总线上，desktop/ios 接线、web/android 兑底不产出。
 
 **A 正确性 / 体验**
-- [x] #2 `target="_blank"` / `window.open` 策略可配：新增 `new-window: same|deny` 属性（same=本窗导航、deny=忽略）。
-      `external`（转系统浏览器）需 webview2-com 直接 Navigate、本版未做，留待后续
+- [x] #2 `target="_blank"` / `window.open` 策略可配：新增 `new-window: same|deny|external` 属性（same=本窗导航、deny=忽略、
+      external=转系统默认浏览器打开）。desktop 用 `std::process::Command`(cmd/open/xdg-open)，iOS 降级为日志记录
 - [x] #3 加载态反馈：接 wry `with_on_page_load_handler`（Started/Finished）+ 创建失败 `Load("error")` → `@load` 事件
 
 **B 功能补全**
@@ -70,7 +70,8 @@
       `html.md` 中「evaluate 只写不回、无法取回结果」的过时表述已订正
 - [x] #5 JS↔Rust 数据桥：接 `with_ipc_handler`（网页 `window.ipc.postMessage` → Rust `@message` 事件），补齐真正的外→内通信
 - [x] #6 导航历史与白名单：`go_back` / `go_forward` / `reload` 命令（`html_go_back`/`html_go_forward`/`html_reload`），
-      加 `with_navigation_handler`（hosts 白名单）与 `@navigate` 事件（`can_go_back`/`can_go_forward` 查询接口未暴露，按需后续）
+      加 `with_navigation_handler`（hosts 白名单）与 `@navigate` 事件；
+      `can_go_back`/`can_go_forward` 查询接口：`html_query_history` + `@historystate` 事件回投（payload="can_back=true,can_forward=false"）
 - [x] #7 标题变化：`with_document_title_changed_handler` → `@titlechange` 事件
 
 **C 健壮性**

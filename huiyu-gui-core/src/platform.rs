@@ -95,6 +95,8 @@ pub trait WebviewOps: Send + Sync {
     fn go_forward(&self, handle: &str, window_id: u64);
     /// 重新加载当前页。
     fn reload(&self, handle: &str, window_id: u64);
+    /// 查询导航历史状态，结果经 `@historystate` 事件回传。
+    fn query_history(&self, handle: &str, window_id: u64);
     /// 销毁 webview（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
     fn close(&self, handle: &str, window_id: u64);
 }
@@ -193,6 +195,13 @@ pub fn html_go_forward(handle: &str, window_id: u64) {
 pub fn html_reload(handle: &str, window_id: u64) {
     if let Some(ops) = webview_ops() {
         ops.reload(handle, window_id);
+    }
+}
+
+/// 查询导航历史状态，结果经 `@historystate` 事件回传。未注入后端时 no-op。
+pub fn html_query_history(handle: &str, window_id: u64) {
+    if let Some(ops) = webview_ops() {
+        ops.query_history(handle, window_id);
     }
 }
 

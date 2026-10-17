@@ -89,7 +89,7 @@ platform::html_set_visible(handle, window_id, false);
 | html | 内联 HTML 片段（url/src 均为空时使用）。不走 `{{}}` 绑定 | string | — | 空 |
 | background-color | 占位底色：叠加成功后被原生层盖住；失败 / 未开 feature 时露出此色 | color | 颜色值 | `#f5f5f5` |
 | visible | 是否可见：false 时隐藏 webview 且不铺占位底色。支持 `{{}}` 绑定 | bool | true / false | true |
-| new-window | 页面内 `target="_blank"` / `window.open` 的处置策略：`same`=在当前叠加窗内导航；`deny`=直接忽略（不开新窗也不跳转） | string | same / deny | `same` |
+| new-window | 页面内 `target="_blank"` / `window.open` 的处置策略：`same`=在当前叠加窗内导航；`deny`=直接忽略（不开新窗也不跳转）；`external`=转系统默认浏览器打开 | string | same / deny / external | `same` |
 | hosts | 逗号分隔的导航主机白名单（如 `"baidu.com,wenku.baidu.com"`）。非空时经 wry `navigation_handler` 拦截越界导航（返回 false 阻止）；空=不限制 | string | — | 空 |
 
 几何 `width` / `height` / `weight` 等与其它组件一致，由布局系统解析为绝对坐标后换算物理像素交给平台侧。
@@ -105,6 +105,7 @@ webview 原生侧可把若干页面事件**回投**到宿主 DSL 回调（`#[cal
 | `@titlechange` | 文档标题变化 | 新标题文本 |
 | `@message` | 页面内 JS 调用 `window.ipc.postMessage(msg)`（JS→Rust 数据桥） | 字符串载荷 |
 | `@evalresult` | `html_evaluate_result` 执行的 JS 求值完成并回传结果 | 结果的 JSON 字符串 |
+| `@historystate` | `html_query_history` 查询导航历史状态完成 | `"can_back=true,can_forward=false"` |
 
 ```qml
 Html {
@@ -136,6 +137,7 @@ core 定义 [`WebviewOps`] trait（`Send + Sync`），各平台注入实现；�
 | `html_evaluate(handle, window_id, js)` | 在网页内执行 JS（只写，不回传结果） |
 | `html_evaluate_result(handle, window_id, js)` | 执行 JS 并把求值结果经 `@evalresult` 事件**异步回传**（`evaluate_script_with_callback`） |
 | `html_go_back(handle, window_id)` / `html_go_forward` / `html_reload` | 导航历史：后退 / 前进 / 重载 |
+| `html_query_history(handle, window_id)` | 查询导航历史状态（can_go_back/can_go_forward），结果经 `@historystate` 事件异步回传 |
 | `html_close(handle, window_id)` | 销毁叠加层 |
 
 `wry::WebView` 是 `!Send`、只能在创建它的那个线程操作。Windows 的 WebView2 更**硬性要求 controller 的创建与其父窗口同一 UI 线程**（跨线程 `build_as_child` 只会得到空白子窗），故桌面 / iOS 把 WebView 的创建与全部操作都放在 **winit 主线程**的 `user_event` 回调里；parent 直接用 winit `Window` 本体（其自身 `impl HasWindowHandle`），同线程同父合法。
@@ -159,6 +161,7 @@ Html 叠加层与宿主框架之间是**单向可编程、双向可点击**的�
 | 执行 JS | `html_evaluate(handle, wid, js)` | `evaluate_script(js)`：改 DOM、调页面函数、设样式等（只写不回） |
 | 执行 JS 并取回结果 | `html_evaluate_result(handle, wid, js)` | `evaluate_script_with_callback(js)`：结果经 `@evalresult` 异步回宿主 |
 | 导航历史 | `html_go_back` / `html_go_forward` / `html_reload` | `go_back` / `go_forward` / `reload` |
+| 查询导航历史 | `html_query_history(handle, wid)` | `can_go_back()` + `can_go_forward()`，结果经 `@historystate` 事件回传 |
 | 显隐 | `html_set_visible(handle, wid, bool)` | `set_visible` |
 | 移动 / 缩放 | `html_set_bounds(handle, wid, x, y, w, h)` | `set_bounds`（逻辑像素→物理） |
 | 销毁 | `html_close(handle, wid)` | `remove` → drop → 原生子窗口销毁 |
@@ -177,7 +180,7 @@ platform::html_set_visible("demo_web", wid, false);
 ### 外 → 内（网页 → 宿主）
 
 - **鼠标 / 键盘**：落在 Html 矩形内的指针与按键**全部由网页自身消化**，框架收不到、也不会触发任何 HuiYu 组件回调（故 `is_interactive()` 恒 false）。页面里的按钮、表单、`onclick` 等都在网页内闭环工作。
-- **新标签请求（`target="_blank"` / `window.open`）→ 按 `new-window` 策略处置**：这类动作会向宿主发起 WebView2 的 `NewWindowRequested`。单 webview 叠加模型没有独立新窗口，若不处理会被 wry 直接吞掉，表现为「链接点了没反应」（百度首页多数链接即此类，只有「百度一下」这种同标签提交才生效）。已注册 `new_window_req_handler`：`new-window: "same"`（默认）时 `Deny` 原窗口请求并经事件循环投递 `HtmlCommand::Navigate`，在**当前 webview 内**加载该 URL（退化为同窗跳转）；`new-window: "deny"` 时仅吞掉、不跳转。
+- **新标签请求（`target="_blank"` / `window.open`）→ 按 `new-window` 策略处置**：这类动作会向宿主发起 WebView2 的 `NewWindowRequested`。单 webview 叠加模型没有独立新窗口，若不处理会被 wry 直接吞掉，表现为「链接点了没反应」（百度首页多数链接即此类，只有「百度一下」这种同标签提交才生效）。已注册 `new_window_req_handler`：`new-window: "same"`（默认）时 `Deny` 原窗口请求并经事件循环投递 `HtmlCommand::Navigate`，在**当前 webview 内**加载该 URL（退化为同窗跳转）；`new-window: "deny"` 时仅吞掉、不跳转；`new-window: "external"` 时转系统默认浏览器打开该 URL（桌面 `cmd /C start` / `open` / `xdg-open`，iOS 仅记录日志）。
 - **JS → Rust 数据桥（`@message`）：已接线**。桌面 / iOS 后端在 `WebViewBuilder` 上挂了 `with_ipc_handler`（wry 会向页面注入 `window.ipc`）。页面内 `window.ipc.postMessage(msg)` 会经 `event_loop_proxy` 回投为 `UserEvent::HtmlEvent`，主线程按句柄命中 DSL 的 `@message` 回调。
 - **页面事件回投（`@load` / `@navigate` / `@titlechange` / `@evalresult`）**：后端分别挂 `with_on_page_load_handler` / `with_navigation_handler`（兼 `hosts` 白名单拦截）/ `with_document_title_changed_handler`，及 `evaluate_script_with_callback` 的结果回调；它们均经 `event_loop_proxy` 投递 `UserEvent::HtmlEvent(HtmlEventMsg)`，主线程 `user_event` 臂调 `WidgetFactory::dispatch_html_event(window_id, handle, kind)`：据 `window_id` 反查 `view_id`、据 `handle` 在顶层注册表定位组件数字 id，组装 `Event`（载荷同时写入 `item_data` 与 `value`）走 `trigger_event_with_callback` 命中对应 `@事件` 回调。
 
@@ -187,10 +190,10 @@ platform::html_set_visible("demo_web", wid, false);
 
 | 方向 | 能力 | 现状 |
 |------|------|:---:|
-| 宿主 → 网页 | 换内容 / 换页、执行 JS、显隐、移动缩放、导航历史（back/forward/reload）、销毁 | ✅ |
+| 宿主 → 网页 | 换内容 / 换页、执行 JS、显隐、移动缩放、导航历史（back/forward/reload）、查询历史状态、销毁 | ✅ |
 | 宿主 → 网页 | 执行 JS **取回结果**（`html_evaluate_result` → `@evalresult`） | ✅ |
-| 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）按 `new-window` 策略拦截（same 同窗 / deny 忽略） | ✅ |
-| 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message` 事件回投至 DSL 回调 | ✅（仅桌面/iOS） |
+| 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）按 `new-window` 策略拦截（same 同窗 / deny 忽略 / external 系统浏览器） | ✅ |
+| 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message`/`@historystate` 事件回投至 DSL 回调 | ✅（仅桌面/iOS） |
 | 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（仅桌面/iOS） |
 | 网页 → 宿主 | 页面鼠标键盘交互 | 由网页自吞，不回调框架 |
 

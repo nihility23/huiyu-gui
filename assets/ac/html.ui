@@ -37,8 +37,8 @@ Window {
 
         # ===== 网页叠加区：外链 URL，由平台侧 webview 渲染并定位到此矩形 =====
         # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
-        # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略）。
-        # @load/@navigate/@titlechange/@message/@evalresult：webview 原生侧回投的 DSL 事件回调。
+        # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略 / external=系统浏览器）。
+        # @load/@navigate/@titlechange/@message/@evalresult/@historystate：webview 原生侧回投的 DSL 事件回调。
         Html {
             id: "demo_web"
             width: match_parent
@@ -52,6 +52,7 @@ Window {
             @titlechange: "on_title_change"
             @message: "on_web_message"
             @evalresult: "on_eval_result"
+            @historystate: "on_history_state"
         }
 
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -68,6 +69,7 @@ Window {
             Button { text: "← 后退" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_back" }
             Button { text: "前进 →" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_forward" }
             Button { text: "重载" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reload_web" }
+            Button { text: "查询历史" width: 104px height: 36px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "query_history" }
             Button { text: "取回标题" width: 104px height: 36px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "fetch_title" }
             Button { text: "JS→Rust 消息" width: 130px height: 36px font-size: 14px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "send_ipc" }
         }

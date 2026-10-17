@@ -323,6 +323,10 @@ impl WebviewOps for WebWebview {
         });
     }
 
+    fn query_history(&self, _handle: &str, _window_id: u64) {
+        // Web iframe 跨域无法查询内部导航历史，降级为 no-op。
+    }
+
     fn close(&self, handle: &str, _window_id: u64) {
         WEBVIEWS.with(|cell| {
             if let Some(frame) = cell.borrow_mut().remove(handle) {

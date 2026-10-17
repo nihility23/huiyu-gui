@@ -1665,6 +1665,8 @@ pub enum HtmlEventKind {
     Navigate(String),
     TitleChange(String),
     EvalResult(String),
+    /// 导航历史状态查询结果（payload = "can_back=true,can_forward=false"）。
+    HistoryState(String),
 }
 
 impl HtmlEventKind {
@@ -1677,6 +1679,7 @@ impl HtmlEventKind {
             HtmlEventKind::Navigate(s) => (EventType::HtmlNavigate, s.clone()),
             HtmlEventKind::TitleChange(s) => (EventType::HtmlTitleChange, s.clone()),
             HtmlEventKind::EvalResult(s) => (EventType::HtmlEvalResult, s.clone()),
+            HtmlEventKind::HistoryState(s) => (EventType::HtmlHistoryState, s.clone()),
         }
     }
 }
@@ -1744,5 +1747,10 @@ pub enum HtmlCommand {
         handle: String,
         window_id: u64,
         js: String,
+    },
+    /// 查询 webview 导航历史状态，结果经 `@historystate` 事件回传。
+    QueryHistory {
+        handle: String,
+        window_id: u64,
     },
 }

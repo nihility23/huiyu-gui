@@ -218,5 +218,6 @@ impl WebviewOps for AndroidWebview {
     fn go_back(&self, _handle: &str, _window_id: u64) {}
     fn go_forward(&self, _handle: &str, _window_id: u64) {}
     fn reload(&self, _handle: &str, _window_id: u64) {}
+    fn query_history(&self, _handle: &str, _window_id: u64) {}
     fn close(&self, _handle: &str, _window_id: u64) {}
 }
