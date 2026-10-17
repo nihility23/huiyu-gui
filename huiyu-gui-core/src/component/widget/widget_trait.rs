@@ -9972,7 +9972,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             Some(Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)))
         }
         "Chart" => {
-            use crate::component::widget::chart::{Chart, ChartType, ValuePosition, split_list, split_numbers, split_points};
+            use crate::component::widget::chart::{Chart, ChartType, ValuePosition, split_list, split_numbers, split_points, split_matrix};
             let mut chart = Chart::new(layout.x, layout.y, layout.width, layout.height);
 
             if let Some(t) = get_attr_string(component, "type") {
@@ -10013,6 +10013,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(vp) = get_attr_string(component, "value-position") {
                 chart.value_position = ValuePosition::from_str(&vp);
+            }
+            if let Some(m) = get_attr_string(component, "matrix") {
+                chart.matrix = split_matrix(&m);
+            }
+            if let Some(cy) = get_attr_string(component, "categories-y") {
+                chart.categories_y = split_list(&cy);
             }
 
             tracing::debug!("Created Chart type={:?} at ({}, {}) size ({}, {}), values={:?}, categories={:?}",

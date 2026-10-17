@@ -5,7 +5,7 @@ VLayout {
     space: 14px
     padding: 28px
     Label { text: "Chart 图表组件（数据驱动 · 自包含渲染）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "只需声明 categories / values / values2 / points / colors 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar 十一种类型。可用 show-value 开关数值显示，value-position(outside/inside) 配置数值位置，center-text 配置环形图/仪表盘中心文字。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "只需声明 categories / values / values2 / points / colors / matrix 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar / rose / funnel / heatmap / waterfall 十五种类型。可用 show-value 开关数值显示，value-position(outside/inside) 配置数值位置，center-text 配置环形图/仪表盘中心文字，matrix/categories-y 声明热力图矩阵数据与行列标签。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
 
     Label { text: "1. 柱状图 bar 与 条形统计图 hbar" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     HLayout {
@@ -162,6 +162,49 @@ VLayout {
         series-name: "产品A"
         series-name2: "产品B"
         show-value: true
+        width: 876px
+        height: 280px
+    }
+
+    Label { text: "9. 玫瑰图 rose" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "rose"
+        title: "渠道销售额玫瑰图"
+        categories: "直营,加盟,电商,团购,其他"
+        values: "420,280,560,190,120"
+        width: 430px
+        height: 280px
+    }
+
+    Label { text: "10. 漏斗图 funnel" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "funnel"
+        title: "用户转化漏斗"
+        categories: "访问,注册,激活,付费,复购"
+        values: "10000,6200,3800,1500,680"
+        width: 430px
+        height: 280px
+    }
+
+    Label { text: "11. 热力图 heatmap（matrix 行以 ; 分隔，categories/categories-y 声明列/行标签）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "heatmap"
+        title: "一周时段活跃度"
+        categories: "周一,周二,周三,周四,周五,周六,周日"
+        categories-y: "上午,下午,晚上"
+        matrix: "12,18,9,15,22,30,26;28,32,25,30,38,55,49;45,52,40,48,60,85,78"
+        colors: "#409EFF"
+        width: 876px
+        height: 240px
+    }
+
+    Label { text: "12. 瀑布图 waterfall（values 为增减量，可负值；逐段累计 + 衔接线）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "waterfall"
+        title: "年度收支变动瀑布图"
+        categories: "期初余额,营收,成本,投资,费用"
+        values: "500,320,-180,90,-60"
+        colors: "#409EFF"
         width: 876px
         height: 280px
     }

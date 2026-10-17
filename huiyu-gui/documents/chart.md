@@ -2,7 +2,7 @@
 
 ## 概述
 
-图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持十一种类型：
+图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持十五种类型：
 
 | type | 说明 |
 |------|------|
@@ -17,6 +17,10 @@
 | donut | 环形图（中空饼图，支持中心文字） |
 | gauge | 仪表盘（270°弧形指示器） |
 | stacked-bar | 堆叠柱状图（多系列叠加） |
+| rose | 玫瑰图（等角扇区、半径随值变化，即南丁格尔图） |
+| funnel | 漏斗图（梯形层叠转化漏斗，右侧图例含占首层百分比） |
+| heatmap | 热力图（`matrix` 矩阵数据色阶网格） |
+| waterfall | 瀑布图（增减量逐段累计的浮动条形，支持负值） |
 
 ## 代码演示
 
@@ -194,16 +198,81 @@ Chart {
 }
 ```
 
+### 玫瑰图
+
+饼图变体：扇区**等角**切分，半径随数值变化（Nightingale 图）。图例按输入顺序对应各扇区。
+
+```qml
+Chart {
+    type: "rose"
+    title: "渠道销售额玫瑰图"
+    categories: "直营,加盟,电商,团购,其他"
+    values: "420,280,560,190,120"
+    width: 430px
+    height: 280px
+}
+```
+
+### 漏斗图
+
+梯形层叠：每层顶宽 ∝ 当前值、底宽 ∝ 下一值（末层收口）；右侧图例额外显示占首层百分比（转化率语义）。类目与数值按输入序即为漏斗层级序。
+
+```qml
+Chart {
+    type: "funnel"
+    title: "用户转化漏斗"
+    categories: "访问,注册,激活,付费,复购"
+    values: "10000,6200,3800,1500,680"
+    width: 430px
+    height: 280px
+}
+```
+
+### 热力图
+
+`matrix` 声明矩阵数据：行以 `;` 分隔、行内数值以 `,` 分隔；颜色为 `colors` 首色按数值归一化的浅→深色阶。列标签用 `categories`，行标签用 `categories-y`（缺省自动编号 R1..Rn）。
+
+```qml
+Chart {
+    type: "heatmap"
+    title: "一周时段活跃度"
+    categories: "周一,周二,周三,周四,周五,周六,周日"
+    categories-y: "上午,下午,晚上"
+    matrix: "12,18,9,15,22,30,26;28,32,25,30,38,55,49;45,52,40,48,60,85,78"
+    colors: "#409EFF"
+    width: 876px
+    height: 240px
+}
+```
+
+### 瀑布图
+
+`values` 为逐段**增减量**（可为负），从 0 基线逐段累计：正增量主色、负增量红色，段间以衔接线连通，末段终点绘制累计值延伸线。数值轴自动扩展至负值区间并绘 0 基线。
+
+```qml
+Chart {
+    type: "waterfall"
+    title: "年度收支变动瀑布图"
+    categories: "期初余额,营收,成本,投资,费用"
+    values: "500,320,-180,90,-60"
+    colors: "#409EFF"
+    width: 876px
+    height: 280px
+}
+```
+
 ## Chart Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar | bar |
+| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar / rose / funnel / heatmap / waterfall | bar |
 | title | 图表标题（顶部居中） | string | — | — |
-| categories | 类目轴标签，逗号分隔 | string | — | 空 |
-| values | 主数据系列，逗号分隔数值 | string | — | 空 |
+| categories | 类目轴标签，逗号分隔（heatmap 时为列标签） | string | — | 空 |
+| values | 主数据系列，逗号分隔数值（waterfall 时为增减量，可负） | string | — | 空 |
 | values2 | 第二数据系列（bar-line 折线部分） | string | — | 空 |
 | points | 散点坐标 `x,y;x,y`（scatter 专用） | string | — | 空 |
+| matrix | 矩阵数据 `行;行`，行内 `值,值`（heatmap 专用） | string | — | 空 |
+| categories-y | 热力图行标签，逗号分隔（缺省自动编号） | string | — | 空 |
 | colors | 系列色，逗号分隔颜色值，循环取用 | string | 颜色值 | Element 风格 8 色调色板 |
 | background-color | 图表背景色 | string | 颜色值 | #ffffff |
 | max-value | 数值轴上限覆盖 | number | — | 按数据自动规整 |
@@ -218,7 +287,7 @@ Chart {
 说明：
 
 - 数值轴上限自动规整到 1/2/5×10ⁿ 刻度，网格分 4 格；类目过密时 X 轴标签自动抽稀。
-- `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）。
+- `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）；别名：`nightingale`/`polar-bar`→rose、`heat`→heatmap、`doughnut`/`ring`→donut、`meter`/`dial`→gauge、`stackbar`/`stacked`→stacked-bar、`dot`→scatter。
 - 饼图从正上方起逆时针切分；雷达图顶点自正上方起均分。
 
 ## 数值显示（show-value / value-position）

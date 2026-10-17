@@ -32,6 +32,9 @@
 - [ ] 图表等高级组件持续扩充（对照 `assets/ac/` 示例覆盖面）
       - [x] Chart 扩充 4 种新图表类型：area(面积图)、donut(环形图)、gauge(仪表盘)、stacked-bar(堆叠柱状图)，合计 11 种；
             新增 `center-text`、`gauge-min`/`gauge-max` 属性；示例 `chart.ui` / 文档 `chart.md` 已同步
+      - [x] Chart 再扩充 4 种类型：rose(玫瑰图/南丁格尔)、funnel(漏斗图，图例含占首层转化率)、heatmap(热力图，
+            新增 `matrix`/`categories-y` 属性)、waterfall(瀑布图，支持负增量与 0 基线双向轴)，合计 15 种；
+            示例 `chart.ui` 第 9-12 节、文档 `chart.md`、别名单测与 `split_matrix` 解析测试已同步（cargo test chart 5/5）
 
 **验收**：文档站点已达成（mdbook serve 可浏览 + 内置全文检索）；设计器/图表项按分期计划推进。
 
