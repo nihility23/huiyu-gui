@@ -35,6 +35,12 @@
       - [x] Chart 再扩充 4 种类型：rose(玫瑰图/南丁格尔)、funnel(漏斗图，图例含占首层转化率)、heatmap(热力图，
             新增 `matrix`/`categories-y` 属性)、waterfall(瀑布图，支持负增量与 0 基线双向轴)，合计 15 种；
             示例 `chart.ui` 第 9-12 节、文档 `chart.md`、别名单测与 `split_matrix` 解析测试已同步（cargo test chart 5/5）
+      - [x] Chart 第三轮扩充 4 种类型：bubble(气泡图，新增 `bubble-size` 第三维、面积∝sqrt 映射、大先画小后画防遮挡)、
+            kline(K线/蜡烛图，复用 matrix 每行 open/close/low/high、红涨绿跌、colors 前两项可覆涨跌色)、
+            stacked-area(堆叠面积图)、percent-bar(百分比堆叠柱，Y 轴固定 0-100)，合计 19 种；
+            堆叠类图双系列图例/第二系列色抽取为 `draw_two_series_legend`/`second_color` 公用助手（stacked-bar 同步复用）；
+            示例 `chart.ui` 第 13-15 节、文档 `chart.md`、别名与 `kline_rows` 行过滤单测已同步
+            （cargo test chart 6/6；example 重烤后 11/11，实机观感待用户确认）
 
 **验收**：文档站点已达成（mdbook serve 可浏览 + 内置全文检索）；设计器/图表项按分期计划推进。
 

@@ -10020,6 +10020,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(cy) = get_attr_string(component, "categories-y") {
                 chart.categories_y = split_list(&cy);
             }
+            if let Some(bs) = get_attr_string(component, "bubble-size") {
+                chart.sizes = split_numbers(&bs);
+            }
 
             tracing::debug!("Created Chart type={:?} at ({}, {}) size ({}, {}), values={:?}, categories={:?}",
                 chart.chart_type, layout.x, layout.y, layout.width, layout.height, chart.values, chart.categories);

@@ -2,7 +2,7 @@
 
 ## 概述
 
-图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持十五种类型：
+图表组件（Chart）以数据驱动方式绘制常见统计图，全部在组件内部自包含渲染——只需在 UI 中声明字符串属性，无需任何宿主代码。支持十九种类型：
 
 | type | 说明 |
 |------|------|
@@ -21,6 +21,10 @@
 | funnel | 漏斗图（梯形层叠转化漏斗，右侧图例含占首层百分比） |
 | heatmap | 热力图（`matrix` 矩阵数据色阶网格） |
 | waterfall | 瀑布图（增减量逐段累计的浮动条形，支持负值） |
+| bubble | 气泡图（散点坐标 + 第三维尺寸映射气泡面积） |
+| kline | K线图/蜡烛图（`matrix` 每行 4 列 open/close/low/high，红涨绿跌） |
+| stacked-area | 堆叠面积图（values + values2 两系列纵向堆叠填充） |
+| percent-bar | 百分比堆叠柱（values + values2 每柱归一 100%） |
 
 ## 代码演示
 
@@ -261,17 +265,85 @@ Chart {
 }
 ```
 
+### 气泡图
+
+与散点图同坐标系，`points` 声明坐标、`bubble-size` 声明第三维尺寸（按序对应）；**气泡面积正比于尺寸值**（半径 ∝ sqrt），大气泡先绘避免遮挡小气泡；不写 `bubble-size` 时缺省用 y 值作尺寸。`show-value` 开启时仅在气泡足够大时在中心标注尺寸值。
+
+```qml
+Chart {
+    type: "bubble"
+    title: "城市消费能力分布"
+    points: "8,22;14,35;20,18;27,42;33,30;40,52"
+    bubble-size: "120,340,80,520,260,680"
+    series-name: "样本气泡"
+    width: 876px
+    height: 280px
+}
+```
+
+### K线图（蜡烛图）
+
+复用 `matrix` 数据通道：每行 4 列 **open,close,low,high**（不足 4 列的行跳过），`categories` 作时间轴标签。涨（close≥open）红色、跌绿色（A 股惯例），`colors` 前两项可覆盖涨跌色；数值轴按实际 [low, high] 范围 ±8% 留白（不做 nice 规整以免压缩蜡烛体）；槽宽≥30px 时在蜡烛上方标注收盘价。
+
+```qml
+Chart {
+    type: "kline"
+    title: "某股日线"
+    categories: "09-01,09-02,09-05,09-06"
+    matrix: "10.2,10.8,10.0,11.0;10.8,10.5,10.2,11.1;10.5,11.4,10.4,11.6;11.4,11.2,10.8,11.8"
+    width: 876px
+    height: 280px
+}
+```
+
+### 堆叠面积图
+
+`values` 为底系列（基线→v1 线填充），`values2` 为顶系列（v1 线→v1+v2 线填充），顶部标注总量，右上角双系列图例。
+
+```qml
+Chart {
+    type: "stacked-area"
+    title: "渠道流量堆叠趋势"
+    categories: "1月,2月,3月,4月,5月,6月"
+    values: "320,450,380,520,480,610"
+    values2: "180,220,260,240,300,340"
+    series-name: "自然流量"
+    series-name2: "付费流量"
+    width: 430px
+    height: 260px
+}
+```
+
+### 百分比堆叠柱
+
+与堆叠柱同数据模型（`values` + `values2`），但每柱归一为 100%、Y 轴固定 0-100 量程，段内白字标注百分比（段高不足 16px 自动省略）。
+
+```qml
+Chart {
+    type: "percent-bar"
+    title: "季度收入结构占比"
+    categories: "Q1,Q2,Q3,Q4"
+    values: "120,180,150,220"
+    values2: "80,100,90,130"
+    series-name: "线上"
+    series-name2: "线下"
+    width: 430px
+    height: 260px
+}
+```
+
 ## Chart Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar / rose / funnel / heatmap / waterfall | bar |
+| type | 图表类型 | string | bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar / rose / funnel / heatmap / waterfall / bubble / kline / stacked-area / percent-bar | bar |
 | title | 图表标题（顶部居中） | string | — | — |
 | categories | 类目轴标签，逗号分隔（heatmap 时为列标签） | string | — | 空 |
 | values | 主数据系列，逗号分隔数值（waterfall 时为增减量，可负） | string | — | 空 |
-| values2 | 第二数据系列（bar-line 折线部分） | string | — | 空 |
-| points | 散点坐标 `x,y;x,y`（scatter 专用） | string | — | 空 |
-| matrix | 矩阵数据 `行;行`，行内 `值,值`（heatmap 专用） | string | — | 空 |
+| values2 | 第二数据系列（bar-line 折线部分；stacked-bar / stacked-area / percent-bar 顶系列） | string | — | 空 |
+| points | 散点/气泡坐标 `x,y;x,y`（scatter / bubble 用） | string | — | 空 |
+| bubble-size | 气泡第三维尺寸，逗号分隔（bubble 专用，按序对应 points） | string | — | 空（缺省用 y 值） |
+| matrix | 矩阵数据 `行;行`，行内 `值,值`（heatmap 色阶矩阵；kline 每行 open,close,low,high） | string | — | 空 |
 | categories-y | 热力图行标签，逗号分隔（缺省自动编号） | string | — | 空 |
 | colors | 系列色，逗号分隔颜色值，循环取用 | string | 颜色值 | Element 风格 8 色调色板 |
 | background-color | 图表背景色 | string | 颜色值 | #ffffff |
@@ -287,7 +359,7 @@ Chart {
 说明：
 
 - 数值轴上限自动规整到 1/2/5×10ⁿ 刻度，网格分 4 格；类目过密时 X 轴标签自动抽稀。
-- `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）；别名：`nightingale`/`polar-bar`→rose、`heat`→heatmap、`doughnut`/`ring`→donut、`meter`/`dial`→gauge、`stackbar`/`stacked`→stacked-bar、`dot`→scatter。
+- `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）；别名：`nightingale`/`polar-bar`→rose、`heat`→heatmap、`doughnut`/`ring`→donut、`meter`/`dial`→gauge、`stackbar`/`stacked`→stacked-bar、`dot`→scatter、`bubbles`→bubble、`candlestick`/`candle`/`k`→kline、`areastack`/`area-stacked`→stacked-area、`percentage`/`percent`/`percent-stacked-bar`→percent-bar。
 - 饼图从正上方起逆时针切分；雷达图顶点自正上方起均分。
 
 ## 数值显示（show-value / value-position）
