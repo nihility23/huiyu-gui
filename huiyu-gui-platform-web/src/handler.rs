@@ -287,6 +287,9 @@ impl ApplicationHandler<UserEvent> for WebApp {
                 }
             }
             UserEvent::StartupWindowsReady => {}
+            // Web 的 Html 叠加由 `WebWebview` 直接操作 DOM（单线程），不经事件循环代理投递，
+            // 故正常不会收到此事件；为跨 target 类型一致保留变体，兜底忽略。
+            UserEvent::HtmlOp(_) => {}
         }
     }
 

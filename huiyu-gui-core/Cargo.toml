@@ -75,6 +75,10 @@ sys-clipboard = ["dep:arboard"]
 sys-audio = ["dep:rodio"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
+# 系统 WebView（Html 组件）：core 仅定义 WebviewOps 能力槽与 Html 组件，不直接依赖
+# wry——真实 webview 实现由平台 backend（desktop/iOS 用 wry、web 用 iframe）注入。
+# 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
+sys-webview = []
 # GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；
 # 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）
 gpu = ["dep:wgpu", "dep:pollster"]

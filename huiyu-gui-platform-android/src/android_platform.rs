@@ -16,7 +16,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
+use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::JNIEnv;
 
@@ -200,4 +200,19 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(AndroidClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(AndroidPicker));
+    // Html 组件 WebView：NativeActivity 无 Java View 宿主，wry 的 Android WebView 无法叠加，
+    // 故注入 no-op 桩——Html 组件退化为占位色块。真实嵌入需改用 tao/custom Activity，属后续里程碑。
+    huiyu_gui_core::platform::set_webview_ops(Arc::new(AndroidWebview));
+}
+
+/// Android WebView no-op 桩（见 [`install`]）：各方法空实现，使 `webview_available()` 为真但
+/// 不做任何叠加，Html 组件仅按自身 `render` 画占位底色。无需 wry 依赖。
+pub struct AndroidWebview;
+
+impl WebviewOps for AndroidWebview {
+    fn upsert(&self, _handle: &str, _window_id: u64, _content: &HtmlContent, _x: f32, _y: f32, _w: f32, _h: f32) {}
+    fn set_bounds(&self, _handle: &str, _window_id: u64, _x: f32, _y: f32, _w: f32, _h: f32) {}
+    fn set_visible(&self, _handle: &str, _window_id: u64, _visible: bool) {}
+    fn evaluate(&self, _handle: &str, _window_id: u64, _js: &str) {}
+    fn close(&self, _handle: &str, _window_id: u64) {}
 }

@@ -36,6 +36,11 @@ const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
+    /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
+    /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
+    /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) webviews: std::collections::HashMap<(u64, String), wry::WebView>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -331,6 +336,15 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Html 组件 webview 指令：本回调运行于主线程，直接对真实 `WebView` 增删改查。
+            // WebView2 要求 controller 与父窗口同一 UI 线程创建，故 `build_as_child` 必须在此调用；
+            // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
+            UserEvent::HtmlOp(cmd) => {
+                #[cfg(feature = "sys-webview")]
+                crate::webview::apply_html_command(app, &mut self.webviews, cmd);
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = cmd; }
+            }
         }
     }
 
@@ -341,6 +355,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
+                // 窗口关闭：先在主线程丢弃该窗名下全部 Html WebView（在本线程 drop 即销毁原生
+                // 子窗口），再走后续的视图 on_view_leave / windows 移除，防子窗口泄漏悬挂。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
                 self.executor.block_on(async {
                     let view_id = {
                         let windows = app.windows.read().await;

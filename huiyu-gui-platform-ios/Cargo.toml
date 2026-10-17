@@ -46,3 +46,9 @@ objc2-metal = "0.3"
 objc2-quartz-core = "0.3"
 # 取 winit iOS 窗口的底层 UIView（raw handle），在其 layer 上挂 CAMetalLayer 做呈现。
 raw-window-handle = "0.6"
+# 系统 WebView（Html 组件）后端：仅当 "sys-webview" 开启时引入 wry（WKWebView）。
+wry = { workspace = true, optional = true }
+
+[features]
+# 开启后：向 core 透传 sys-webview，并编译基于 wry 的 WebviewOps 实现（主线程持有 WebView）。
+sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry"]

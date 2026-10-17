@@ -136,8 +136,8 @@ impl NotificationOverlay {
             MessageType::Success => Color::rgb(82, 196, 26),
         };
 
-        // 绘制背景
-        let bg_color = Color::rgba(50, 50, 55, alpha);
+        // 绘制背景（浅灰色）
+        let bg_color = Color::rgba(242, 242, 242, alpha);
         let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
         let bg_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
@@ -151,7 +151,7 @@ impl NotificationOverlay {
         render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
 
         // 绘制边框
-        let border_color = Color::rgba(80, 80, 90, alpha);
+        let border_color = Color::rgba(220, 220, 220, alpha);
         let border_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
         let border_width = 1;
@@ -164,23 +164,24 @@ impl NotificationOverlay {
         let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
-        // 绘制图标
+        // 绘制图标（字号/垂直居中方式与 Button 文字保持一致）
         let icon = match self.message_type {
             MessageType::Info => "i",
             MessageType::Warning => "!",
             MessageType::Error => "x",
             MessageType::Success => "ok",
         };
+        let icon_font_size = 14.0;
         let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let icon_text = Text::new((x + 14.0) as i32, (y + (height - 14.0) / 2.0) as i32, icon.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let icon_text = Text::new((x + 14.0) as i32, (y + (height - icon_font_size) / 2.0) as i32, icon.to_string())
+            .with_font(Font::new(crate::theme::get_theme().font_family.clone(), icon_font_size));
         let icon_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
         render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
 
         // 绘制标题
         if !self.title.is_empty() {
-            let title_color = Color::rgba(230, 230, 230, alpha);
+            let title_color = Color::rgba(48, 49, 51, alpha);
             let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, self.title.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let title_draw_attr = DrawAttr::new()
@@ -190,7 +191,7 @@ impl NotificationOverlay {
 
         // 绘制消息内容
         if !self.message.is_empty() {
-            let msg_color = Color::rgba(180, 180, 190, alpha);
+            let msg_color = Color::rgba(96, 98, 102, alpha);
             let msg_y = if self.title.is_empty() {
                 y + (height - 12.0) / 2.0
             } else {
@@ -204,7 +205,7 @@ impl NotificationOverlay {
         }
 
         // 绘制关闭按钮
-        let close_color = Color::rgba(160, 160, 170, alpha);
+        let close_color = Color::rgba(96, 98, 102, alpha);
         let close_text = Text::new(
             (x + width - 20.0) as i32,
             (y + (height - 12.0) / 2.0) as i32,
@@ -6448,6 +6449,34 @@ impl WidgetRegistry {
         ids
     }
 
+    /// 收集主注册表中**全部** Html 组件的 webview 叠加参数。
+    ///
+    /// 每项为 `(handle, content, x, y, w, h, visible)`：`x/y/w/h` 为窗口客户区**逻辑像素**
+    /// （顶层 widget 的 layout 已解析为绝对坐标），交由平台侧按 scale_factor 换算物理像素。
+    /// 供 [`crate::ui::widget_factory::WidgetFactory::sync_html_for_view`] 在建树/resize/
+    /// 局部刷新后逐个幂等 upsert（webview 不参与 ScrollView 裁剪/滚动，故仅扫顶层注册表）。
+    pub fn collect_html_ops(&self) -> Vec<(String, crate::platform::HtmlContent, f32, f32, f32, f32, bool)> {
+        let mut out = Vec::new();
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(html) = w.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    let (x, y) = html.get_position();
+                    let (width, height) = html.get_size();
+                    out.push((
+                        html.handle.clone(),
+                        html.content(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        html.visible,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
     /// 用于 update_region 片段创建的多个 Canvas——它们位于插槽 ScrollView 内部缓存，不进主注册表；
     /// 先收集后锁外回调（避免同时持有多把 widget 锁），绘制后标脏各自宿主 ScrollView。
@@ -9638,6 +9667,32 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Canvas at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
+        }
+        "Html" => {
+            let mut html = crate::component::widget::html::Html::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // handle（webview 句柄）：优先 .ui 声明的 id；缺省以组件数字 id 兜底，保证全局唯一。
+            if let Some(id) = get_attr_string(component, "id") {
+                html.handle = id;
+            } else {
+                html.handle = format!("html_{}", component.id);
+            }
+            if let Some(u) = get_attr_url(component, "url") {
+                html.url = u;
+            }
+            if let Some(h) = get_attr_string(component, "html") {
+                html.html = h;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                html.background_color = bg;
+            }
+            if let Some(v) = get_attr_bool(component, "visible") {
+                html.visible = v;
+            }
+            tracing::debug!("Created Html handle={} at ({}, {}) size ({}, {})",
+                html.handle, layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(html) as Box<dyn Widget>)))
         }
         "MouseArea" => {
             let mut area = crate::component::widget::mouse_area::MouseArea::new(

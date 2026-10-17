@@ -130,3 +130,17 @@ wasm-bindgen = "0.2"
 # Android native-activity 入口：与 winit 0.30.13 依赖的 android-activity 同主版本（0.6），
 # feature 合并后才能将 AndroidApp 直接传入 platfoerm-android::run。
 android-activity = { version = "0.6", features = ["native-activity"] }
+# 系统 WebView（Html 组件后端，仅桌面/iOS 真实嵌入，feature "sys-webview" 门控）。
+# 依赖 raw-window-handle 0.6（与 winit 0.30 的 window_handle() 同源），
+# build(&winit_window) 直接把网页作为父窗口的子窗口叠加层。
+wry = "0.57"
+# wry/webview2 依赖 windows 0.62；桌面 webview worker 线程直接复用同主版本，与 wry 内部
+# 的 HWND/CoInitializeEx/消息泵类型同源（避免多版本 windows crate 并存）。
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+] }
+# 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
+raw-window-handle = "0.6"

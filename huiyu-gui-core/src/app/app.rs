@@ -396,12 +396,6 @@ impl Application {
                 }
             }
             UiMessage::LoadingTick => {
-                {
-                    use std::time::Instant;
-                    static TICK_T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                    let t0 = *TICK_T0.get_or_init(Instant::now);
-                    Self::ui_diag(&format!("[DIAG tick] t={}ms", t0.elapsed().as_millis()));
-                }
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
@@ -458,7 +452,7 @@ impl Application {
                     }
                 }
             }
-            UiMessage::ShowNotification { title, message, message_type, duration_ms } => {
+            UiMessage::ShowNotification { title, message, message_type, duration_ms, position } => {
                 // 激活通知定时器
                 Application::get_instance().notification_timer_active.store(true, std::sync::atomic::Ordering::Relaxed);
                 
@@ -486,7 +480,7 @@ impl Application {
                                 message,
                                 message_type,
                                 duration_ms,
-                                crate::component::widget::notification::NotificationPosition::TopRight,
+                                position,
                             );
                         }
                         Self::render_dirty_window(windows, window_id).await;
@@ -561,9 +555,7 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
-                        Self::ui_diag(&format!("[DIAG nav] ui_name={ui_name} actual_window_id={actual_window_id} current_view_id={current_view_id:?}"));
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
-                            Self::ui_diag(&format!("[DIAG nav] OK -> new_view_id={new_view_id} is_new_window={is_new_window}"));
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -606,6 +598,14 @@ impl Application {
                                         win.present();
                                     }
                                 }
+
+                                // Html 叠加补同步：上方 L592 的 build_widgets_for_view_sync 内部虽已调
+                                // sync_html_for_view(new_view_id)，但那一刻本窗口的 view_id 仍是旧视图
+                                // （要到上面的写锁块才被改成 new_view_id），故 get_window_id_by_view_id
+                                // 查不到绑定而早退，webview 从未创建（表现为空白）。此处于 view_id 提交、
+                                // windows 写锁释放后补调一次，令 Html 组件真正叠加。新建窗口路径无此问题
+                                // （insert 时 view_id 已绑定）。sync 内部只取读锁，此处无锁持有，安全。
+                                WidgetFactory::sync_html_for_view(new_view_id);
                                 
                                 if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
                                     let mut v = vr.lock().await;
@@ -613,8 +613,6 @@ impl Application {
                                     WidgetFactory::set_first_render_done(new_view_id);
                                 }
                             }
-                        } else {
-                            Self::ui_diag("[DIAG nav] navigate_to_view returned NONE (导航失败/目标不存在)");
                         }
                     }
                 }
@@ -651,16 +649,6 @@ impl Application {
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
             }
-        }
-    }
-
-    /// 临时诊断：GUI 子系统无控制台，写入 target/camera_diag.log
-    #[inline]
-    fn ui_diag(msg: &str) {
-        use std::io::Write;
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = writeln!(f, "{msg}");
         }
     }
 
@@ -1126,12 +1114,34 @@ impl Application {
     /// App::notification("提示", "操作成功", MessageType::Success, 3000);
     /// ```
     pub(crate) fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
+        // 默认右上角，兼容旧调用；需自定义位置请走 notification_with_position。
+        Self::notification_with_position(
+            title,
+            message,
+            message_type,
+            duration_ms,
+            crate::component::widget::notification::NotificationPosition::TopRight,
+        );
+    }
+
+    /// 显示全局通知，并指定弹出位置（六向：上/下 × 左/中/右）。
+    ///
+    /// # 参数
+    /// - `position`: 通知相对窗口的显示位置
+    pub(crate) fn notification_with_position(
+        title: &str,
+        message: &str,
+        message_type: crate::component::widget::common::MessageType,
+        duration_ms: u64,
+        position: crate::component::widget::notification::NotificationPosition,
+    ) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::ShowNotification {
                 title: title.to_string(),
                 message: message.to_string(),
                 message_type,
                 duration_ms,
+                position,
             });
         }
     }
@@ -1610,4 +1620,53 @@ pub enum UserEvent {
     /// Web(wasm32) 启动期异步注册完成后，回投以在持有 `ActiveEventLoop` 的回调里同步建窗。
     /// 变体无条件定义（跨 target 类型一致）；原生 backend 收到时兜底忽略。
     StartupWindowsReady,
+    /// Html 组件 webview 指令：因 `wry::WebView` 是 `!Send`、只能在持有消息泵的
+    /// 主线程（winit `run_app`）创建/操作，故各 backend 的 `WebviewOps` 实现把调用
+    /// 打包成纯数据 `HtmlCommand` 经 `event_loop_proxy` 投递回主线程，在
+    /// `ApplicationHandler::user_event` 中据命令操作真实 webview。
+    /// 变体无条件定义（跨 target 类型一致）；未开 `sys-webview` 的 backend 收到时兜底忽略。
+    HtmlOp(HtmlCommand),
+}
+
+/// Html 组件的 webview 操作指令（纯数据、全 owned，可跨线程经 `UserEvent::HtmlOp` 投递）。
+///
+/// `x/y/w/h` 为窗口客户区**逻辑像素**，主线程实现按该窗口 `scale_factor` 换算物理像素。
+#[derive(Clone, Debug)]
+pub enum HtmlCommand {
+    /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
+    Upsert {
+        handle: String,
+        window_id: u64,
+        content: crate::platform::HtmlContent,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
+    SetBounds {
+        handle: String,
+        window_id: u64,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    /// 显示/隐藏 webview（widget 不可见时隐藏，避免叠加层残留）。
+    SetVisible {
+        handle: String,
+        window_id: u64,
+        visible: bool,
+    },
+    /// 在 webview 内执行一段 JS。
+    Evaluate {
+        handle: String,
+        window_id: u64,
+        js: String,
+    },
+    /// 销毁 webview（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
+    Close {
+        handle: String,
+        window_id: u64,
+    },
 }

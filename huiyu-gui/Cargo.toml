@@ -76,3 +76,10 @@ ios = ["dep:huiyu-gui-platform-ios"]
 audio = ["huiyu-gui-core/sys-audio"]
 # GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标；运行时失败自动回退 softbuffer）。
 gpu = ["huiyu-gui-core/gpu"]
+# Html 组件系统 WebView（默认关闭）：桌面/iOS 经 wry 真嵌，Web 用 iframe、Android 为 no-op 桩（无需此 feature）。
+# `?` 语义：仅当对应平台 backend 依赖已被平台 feature 启用时才转发其 sys-webview，
+# 从而在 core 侧合并开启 sys-webview 标记（core 仅定义 WebviewOps 槽，实现由各平台 backend 注入）。
+webview = [
+    "huiyu-gui-platform-desktop?/sys-webview",
+    "huiyu-gui-platform-ios?/sys-webview",
+]

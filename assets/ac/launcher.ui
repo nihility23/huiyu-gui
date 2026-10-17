@@ -203,8 +203,18 @@ Window {
                         }
                     }
 
-                    # 占位（保持四列网格对齐）
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：Html 网页嵌入（webview 叠加示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                            Label { text: "网" font-size: 20px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
+                        Label { text: "Html 网页嵌入" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 6px :hover { background-color: #6aa6e6 } @click: "goto_html" }
+                        }
+                    }
                 }
             }
         }

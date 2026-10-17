@@ -440,6 +440,8 @@ pub enum UiMessage {
         message_type: crate::component::widget::common::MessageType,
         /// 自动关闭延迟（毫秒），0 表示不自动关闭
         duration_ms: u64,
+        /// 通知显示位置（六向，默认右上角）
+        position: crate::component::widget::notification::NotificationPosition,
     },
     /// 关闭窗口请求（窗口ID）
     CloseWindow(WindowId),

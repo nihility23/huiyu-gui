@@ -330,6 +330,9 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Android 注入的是 no-op WebView 桩（见 android_platform::install），不会投递本事件；
+            // 仅为与 core UserEvent 变体保持穷尽匹配而兜底丢弃。
+            UserEvent::HtmlOp(cmd) => { let _ = cmd; }
         }
     }
 

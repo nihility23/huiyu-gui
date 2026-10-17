@@ -83,6 +83,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
 | 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
 | 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
+| 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，见 §8.3 内部实现） | [html.md](huiyu-gui/documents/html.md)                       |
 | 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | 见 [MouseArea](#mousearea鼠标交互覆盖层)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
@@ -1670,6 +1671,65 @@ async fn on_area_drag(&mut self, event: &Event) {
 ```
 
 > 与 `Canvas` 鼠标交互的区别：`Canvas` 既绘制又接收鼠标；`MouseArea` **只接收鼠标、不绘制**，适合把「交互层」与「可视内容」解耦（如覆盖在任意组件树 / 图片 / 表格上方做框选、拖放、手势热区）。改 `.ui` 资源后需 `cargo clean -p huiyu-gui-example` 强制重烤。
+
+#### Html（网页嵌入）
+
+在窗口上叠加一块**系统 WebView**（真实网页）。Html 在 DSL 里只占一个矩形并绘制**占位底色**，真实网页由各平台 backend 把原生 webview / iframe 定位到该矩形的物理像素区域。由 feature `sys-webview` 门控（**默认关闭**）。
+
+```qml
+Html {
+    id: "demo_web"                 # webview 句柄（缺省由工厂以自增 html_<数字id> 填充）
+    url: "https://example.com"     # 外链，非空时优先于 html；支持 {{}} 绑定切换页面
+    # html: "<h1>内联片段</h1>"     # 内联 HTML（url 为空时用；多行标记不走 {{}}）
+    width: match_parent
+    height: 0
+    weight: 1
+    background-color: #f5f5f5      # 占位底色：叠加成功被原生层盖住，失败 / 未开 feature 时露出
+    visible: true                  # false 时隐藏 webview 且不铺占位底色；支持 {{}} 绑定
+}
+```
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `id` | `html_<数字id>`（自增） | webview 句柄，平台侧据此幂等创建 / 更新 / 销毁叠加层 |
+| `url` | 空 | 远程 / 本地 URL，非空优先于 `html`，支持 `{{}}` 绑定 |
+| `html` | 空 | 内联 HTML 片段，不走 `{{}}` 绑定 |
+| `background-color` | `#f5f5f5` | 占位底色 |
+| `visible` | `true` | 显隐，支持 `{{}}` 绑定 |
+
+##### 内部实现方案
+
+**核心约束**：本框架为软件渲染（tiny-skia → softbuffer / wgpu），[wry](https://docs.rs/wry) 无法把网页画进 framebuffer；桌面 / iOS 创建的是**原生子窗口 webview**、Web 端为绝对定位 `<iframe>`，均叠加在窗口之上。`wry::WebView` 是 `!Send`，只能在**创建它的那个线程**操作。
+
+**为什么必须独立线程（卡死根因）**：wry 的 Windows 后端在 `build_as_child` 内部调用 `webview2_com::wait_with_pump` 同步等待 WebView2 的异步 COM 初始化回调——它以 `GetMessage(None,0,0)` **泵送本线程全部消息**。若这段逻辑跑在 winit 的 `user_event`（或任何回调）里，嵌套泵会把后续窗口消息重新投递进**尚未返回**的 winit `WndProc`，而 winit 0.30 的事件循环**不可重入**→ 互相咬死、整窗卡死（tauri 用改造过、可重入的 `tao` 才不卡）。故 WebView 的创建与全部操作被搬到一个**专用后台线程 `huiyu-webview`**：它自带 STA COM 初始化与 `GetMessage/DispatchMessage` 消息泵、独占 `wry::WebView`，`wait_with_pump` 只在**该线程自有窗口**的消息里泵送，与主线程 winit 循环彻底隔离、不再重入。
+
+**能力槽（core 只定义、platform 注入）**：复用剪贴板 / 文件选择同款范式，`platform.rs` 定义 `WebviewOps` trait（5 个同步、发射后不管的方法：`upsert` / `set_bounds` / `set_visible` / `evaluate` / `close`）与 `HtmlContent{ Url(String), Html(String) }` 内容枚举；`OnceLock<Mutex<Slots>>` 中的 `webview: Option<Arc<dyn WebviewOps>>` 为能力槽，各 backend 启动时经 `set_webview_ops(..)` 注入。**core 不依赖 wry**。便捷入口 `webview_available()` / `html_upsert` / `html_set_bounds` / `html_set_visible` / `html_evaluate` / `html_close` 在未注入后端时全部**安全 no-op**（不 panic）。
+
+**跨线程投递（两跳）**：`UserEvent` 新增变体 `HtmlOp(HtmlCommand)`（`app.rs`）。`HtmlCommand` 为纯数据、全 owned 的枚举（`Upsert{ handle, window_id, content, x, y, w, h }` / `SetBounds{..}` / `SetVisible{..}` / `Evaluate{..}` / `Close{..}`）。**第一跳**：桌面 / iOS 的 `DesktopWebview` / `IosWebview`（各持 `Arc<EventLoopProxy<UserEvent>>`、本身不含 WebView 故满足 `Send + Sync`）把每次便捷入口调用打包成 `HtmlCommand` 经 `proxy.send_event(UserEvent::HtmlOp(cmd))` 投回**主线程**——core 契约不变。**第二跳**：`ApplicationHandler::user_event`（主线程）的 `HtmlOp` 臂调 `dispatch_from_main(..)`，此处**只读窗口、只换算、只投递**——取 `scale_factor` 把逻辑像素换算成物理 `Rect`、经 `Window::window_handle()` 抽出原生 `HWND`，再把携带物理矩形 + 父 `HWND(isize)` 的 `WebviewMsg` 以 `PostMessageW(WM_APP, Box::into_raw(..))` 投给 worker；**主线程绝不 `build_as_child`、绝不泵消息**。worker 线程 WndProc 收到后据 `(window_id, handle)` 键在自有 `thread_local HashMap<_, wry::WebView>` 上真正增删改查：Upsert 幂等——句柄不存在则用 `HWND` 重建 `HasWindowHandle` 后 `WebViewBuilder::new().with_bounds(rect).with_url/with_html(..).build_as_child(&parent)`，已存在则 `load_url/load_html` + `set_bounds`。Web 端单线程 wasm 直接操作 iframe DOM、无需代理。
+
+**位置同步与生命周期**（`widget_factory.rs`）：
+
+- `sync_html_for_view(view_id)`：经 `WidgetRegistry::collect_html_ops()` 收集该视图的 Html（handle + content + 矩形 + visible），解析 `Application::get_window_id_by_view_id`，逐个幂等 `html_upsert` + `html_set_visible`。坐标为客户区**逻辑像素**，主线程按窗口 `scale_factor` 换算物理像素（`to_rect`）。在**建树后 / `handle_window_resize`（resize · 最大化 · DPI）重建后 / `update_region` 局部刷新后**各调一次，与 canvas / 媒体同步钩子同构、幂等。
+- ⚠ `collect_html_ops` 只扫**顶层注册表**：放进 ScrollView 内容缓存里的 Html 不被收集——这是「不随滚动」限制的直接体现，Html 须置于非滚动顶层布局。
+- 销毁：视图移除 / 导航（`unregister_view`）、孤儿回收（`remove_orphan_view`）经 `close_html_for_view` 逐 handle `html_close`；窗口 `CloseRequested` 时桌面 backend 经 `close_window_on_worker(window_id)` `PostMessage` 通知 worker 线程按 `window_id` `retain` 掉本窗名下的全部 `WebView`（在 **worker 线程** remove → drop → 原生子窗口随之销毁），防泄漏。
+- 锁序：`sync_html_for_view` / `close_html_for_view` **须在释放 `VIEW_REGISTRY` 写锁之后调用**（内部再取 VIEW 读锁 + widget_registry + windows，持写锁调用会自死锁）。
+
+**feature 门控**：`sys-webview` 默认关闭。core `[features]` 有 `sys-webview = []`（不加入 `default`）；`huiyu-gui-platform-desktop` / `-ios` 的 `sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry", ..]`（桌面额外 `dep:windows` + `dep:raw-window-handle`，供 worker 线程的消息泵与原生句柄重建）；门面 `huiyu-gui` 透出 `webview = ["huiyu-gui-platform-desktop?/sys-webview", "huiyu-gui-platform-ios?/sys-webview"]`（`?` 仅当对应 optional dep 已启用才转发）。关闭时不注入槽，Html 纯占位渲染，桌面零回归；`cargo tree` 已验证 feature 关闭时 core 不拉入 wry / webview2。
+
+**渲染与交互**：`html.rs` 的 `render` 只画占位底色矩形；`is_interactive()` 恒 false（webview 自身捕获鼠标键盘，事件穿过软件画布无意义）。
+
+**各平台实现矩阵**：
+
+| 平台 | 注入体 | 后端 | 真嵌 |
+|------|--------|------|:---:|
+| 桌面（Win / macOS / Linux-X11） | `webview.rs::DesktopWebview`（投主线程）+ `dispatch_from_main` → **worker 线程 `huiyu-webview`**（`webview.rs`） | wry child webview（`build_as_child` + `set_bounds(Rect)`，独占于自带消息泵的 worker 线程） | ✅ |
+| Web（wasm32） | `web_platform.rs::WebWebview`（thread_local iframe 表） | 绝对定位 `<iframe>`（url→`src`、html→`srcdoc`） | ✅ |
+| iOS | `webview.rs::IosWebview`（与桌面同构） | wry（WKWebView） | ⚠ 真机不支持子窗口 / 边界时 warn 退化占位 |
+| Android | `android_platform.rs::AndroidWebview` | NativeActivity 无 Java View 宿主，5 方法全 no-op 桩 | ❌ 仅占位；真嵌需换 tao / 自定义 Activity（后续里程碑） |
+
+**叠加模型固有限制**：webview 恒在最上层、不能被任何 HuiYu 组件遮挡、不受圆角 / [Mask](huiyu-gui/documents/mask.md) 遮罩影响、不参与 [ScrollView](huiyu-gui/documents/scrollview.md) 裁剪 / 滚动。请把 Html 视作一块**固定位置**的嵌入区域。
+
+**可运行示例**：`assets/ac/html.ui` + `huiyu-gui-example/src/view/html.rs`（启动中心「Html 网页」卡片，`HtmlView`），演示建树后自动叠加、按句柄 `platform::html_evaluate` 改写网页内容、`html_set_visible` 显隐。完整属性 / 生命周期 / API 见分文档 [html.md](huiyu-gui/documents/html.md)。
 
 ### 8.4 浮层组件
 

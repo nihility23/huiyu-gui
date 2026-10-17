@@ -8,6 +8,7 @@
 //! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （Window 根，Canvas 绘图示例）
 //! - `ac/launcher` → MouseArea 交互 `ac/mouse_area`         （Window 根，仿 QML MouseArea 覆盖层示例）
 //! - `ac/launcher` → 摄像头预览   `ac/camera`              （Window 根，Camera + Surface 示例）
+//! - `ac/launcher` → 网页嵌入     `ac/html`                （Window 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
 //!
 //! 为保持单窗口一致体验，各入口统一使用 `navigate_to_view_in_place`：
@@ -45,6 +46,7 @@ impl Launcher {
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
     #[callback] pub async fn goto_mouse_area(&mut self) { enter("ac/mouse_area"); }
     #[callback] pub async fn goto_camera(&mut self) { enter("ac/camera"); }
+    #[callback] pub async fn goto_html(&mut self) { enter("ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
 

@@ -1,0 +1,226 @@
+//! 桌面 Html 组件后端：基于 [wry](https://docs.rs/wry) 的系统 WebView 叠加层。
+//!
+//! 仅在 feature `sys-webview` 下编译。core 只定义 [`WebviewOps`] 抽象槽，本模块提供桌面注入体，
+//! 结构与 [`huiyu_gui_platform_ios::webview`] 逐行同构（共用同一 wry 版本与 core 事件协议）：
+//!
+//! - [`DesktopWebview`]：注入 core 能力槽的 `WebviewOps` 实现。**本身不含 WebView**，只把每次调用
+//!   打包成 owned [`HtmlCommand`] 经 `event_loop_proxy` 投递回**主线程**（`DesktopApp::user_event`）执行。
+//!   原因：`wry::WebView` 是 `!Send`；Windows 的 WebView2 更硬性要求 controller 创建须与父窗口
+//!   同一 UI 线程，跨线程 `build_as_child` 会得到空白子窗。`DesktopWebview` 仅持 `EventLoopProxy`
+//!   （`Send + Sync`），满足槽的 trait 约束。
+//! - [`apply_html_command`]：主线程回调里据命令对真实 `WebView`(WebView2) 增删改查，`WebView` 存于
+//!   `DesktopApp::webviews`（以 `(window_id, handle)` 为键），随窗口关闭而 drop 销毁，防泄漏。
+//!   parent 直接使用 winit `Window`——winit 0.30 的 `Window` 自身 `impl HasWindowHandle`，同线程
+//!   同父，WebView2 合法。
+//!
+//! ## 关于「重入泵」的历史顾虑
+//!
+//! 上一版本曾在 `WebViewBuilder::build_as_child` 内部 `wait_with_pump`（嵌套泵 Win32 消息）与
+//! 不可重入 winit 循环之间"互锁"的推测下，把 WebView 搬到独立 worker 线程。**该推测错误**：
+//! 真机「整窗卡死」的实际根因是 `.ui` 词法器对空注释行 panic 打死了 UI 线程，与 wry 无关；
+//! worker 线程方案反而因跨线程 parent 让 WebView2 得到空白子窗。故本版本回退为主线程模型，
+//! 与 iOS 后端保持一致。若后续真机在主线程 build 中观察到重入挂死，再迁 tao（可重入事件循环）。
+//!
+//! 叠加模型：webview 恒在最上层，不参与软件画布的裁剪/滚动/z-order，只按 Html 组件矩形整块叠加。
+//! 逻辑像素坐标经窗口 `scale_factor` 换算成物理像素喂给 `WebView::set_bounds`。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use winit::event_loop::EventLoopProxy;
+use winit::window::Window as WinitWindow;
+
+use huiyu_gui_core::app::app::{Application, HtmlCommand, UserEvent};
+use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
+
+/// 注入 core 能力槽的桌面 `WebviewOps` 实现：发射后不管地把指令投递回主线程。
+pub struct DesktopWebview {
+    proxy: Arc<EventLoopProxy<UserEvent>>,
+}
+
+impl DesktopWebview {
+    pub fn new(proxy: Arc<EventLoopProxy<UserEvent>>) -> Self {
+        Self { proxy }
+    }
+
+    fn send(&self, cmd: HtmlCommand) {
+        // 消息泵已运行时投递成功；极端早期（泵尚未就绪）失败则静默丢弃——随后建树/resize 的
+        // `sync_html_for_view` 会重新幂等 upsert 补上，不丢最终状态。
+        let _ = self.proxy.send_event(UserEvent::HtmlOp(cmd));
+    }
+}
+
+impl WebviewOps for DesktopWebview {
+    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32) {
+        self.send(HtmlCommand::Upsert {
+            handle: handle.to_string(),
+            window_id,
+            content: content.clone(),
+            x,
+            y,
+            w,
+            h,
+        });
+    }
+
+    fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32) {
+        self.send(HtmlCommand::SetBounds {
+            handle: handle.to_string(),
+            window_id,
+            x,
+            y,
+            w,
+            h,
+        });
+    }
+
+    fn set_visible(&self, handle: &str, window_id: u64, visible: bool) {
+        self.send(HtmlCommand::SetVisible {
+            handle: handle.to_string(),
+            window_id,
+            visible,
+        });
+    }
+
+    fn evaluate(&self, handle: &str, window_id: u64, js: &str) {
+        self.send(HtmlCommand::Evaluate {
+            handle: handle.to_string(),
+            window_id,
+            js: js.to_string(),
+        });
+    }
+
+    fn close(&self, handle: &str, window_id: u64) {
+        self.send(HtmlCommand::Close {
+            handle: handle.to_string(),
+            window_id,
+        });
+    }
+}
+
+/// 逻辑像素矩形 → wry 物理像素 [`wry::Rect`]（按窗口 `scale_factor` 换算，负/零尺寸钳到 0）。
+fn to_rect(x: f32, y: f32, w: f32, h: f32, scale: f32) -> wry::Rect {
+    let px = (x * scale).round() as i32;
+    let py = (y * scale).round() as i32;
+    let pw = (w * scale).round().max(0.0) as u32;
+    let ph = (h * scale).round().max(0.0) as u32;
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(px, py).into(),
+        size: wry::dpi::PhysicalSize::new(pw, ph).into(),
+    }
+}
+
+/// 取指定窗口 id 对应的 winit 窗口句柄快照（Arc clone 后即释放 windows/窗口锁）。
+///
+/// 主线程回调为同步上下文，用 `blocking_read` 桥接 tokio 异步 `RwLock`（与 handler 的
+/// Occluded/Focused 分支同款）；UI 线程从不在此刻反向等待主线程，故不会构成死锁。
+fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>> {
+    let windows = app.windows.blocking_read();
+    let win = windows.get(&window_id)?.lock().unwrap().winit_window.clone();
+    Some(win)
+}
+
+/// 主线程：据 [`HtmlCommand`] 创建/更新/显隐/执行 JS/销毁真实 `WebView`。
+///
+/// `webviews` 表由 `DesktopApp` 持有（键 `(window_id, handle)`）。`WebView` 的所有操作方法均为
+/// `&self`，故更新分支只需只读取表项；仅 Upsert 的创建与 Close 的销毁需可变访问表本身。
+///
+/// ⚠ Upsert 的创建分支会调用 `build_as_child`，其内部 `wait_with_pump` 在本线程泵消息时**可能**
+/// 重入 `DesktopApp::user_event` 的 HtmlOp 分支（同 key 的重复 Upsert）。历史上未观察到实际挂死
+/// （上一版本的卡死被证实为 tokenizer panic 所致），故暂不加重入锁；若真机复现，再引入
+/// `HashSet<(u64,String)>` 的 `creating` 集合，配合 `WEBVIEWS.with` 只瞬时借用即可。
+pub fn apply_html_command(
+    app: &Application,
+    webviews: &mut HashMap<(u64, String), wry::WebView>,
+    cmd: HtmlCommand,
+) {
+    match cmd {
+        HtmlCommand::Upsert {
+            handle,
+            window_id,
+            content,
+            x,
+            y,
+            w,
+            h,
+        } => {
+            let key = (window_id, handle.clone());
+            let arc_win = match snapshot_window(app, window_id) {
+                Some(win) => win,
+                None => {
+                    tracing::debug!("HtmlOp::Upsert: window {} 不存在，跳过 handle {}", window_id, handle);
+                    return;
+                }
+            };
+            let scale = arc_win.scale_factor() as f32;
+            let rect = to_rect(x, y, w, h, scale);
+            match webviews.get(&key) {
+                // 已存在：更新内容 + 校正位置（幂等）。这些调用不泵消息，可安全持有借用。
+                Some(webview) => {
+                    match &content {
+                        HtmlContent::Url(u) => {
+                            let _ = webview.load_url(u);
+                        }
+                        HtmlContent::Html(s) => {
+                            let _ = webview.load_html(s);
+                        }
+                    }
+                    let _ = webview.set_bounds(rect);
+                }
+                // 不存在：作为 winit 窗口的子窗口创建（同线程 parent，WebView2 合法）。
+                None => {
+                    let builder = wry::WebViewBuilder::new().with_bounds(rect);
+                    let builder = match &content {
+                        HtmlContent::Url(u) => builder.with_url(u.clone()),
+                        HtmlContent::Html(s) => builder.with_html(s.clone()),
+                    };
+                    match builder.build_as_child(&*arc_win) {
+                        Ok(webview) => {
+                            webviews.insert(key, webview);
+                        }
+                        Err(e) => tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e),
+                    }
+                }
+            }
+        }
+        HtmlCommand::SetBounds {
+            handle,
+            window_id,
+            x,
+            y,
+            w,
+            h,
+        } => {
+            if webviews.contains_key(&(window_id, handle.clone())) {
+                if let Some(arc_win) = snapshot_window(app, window_id) {
+                    let scale = arc_win.scale_factor() as f32;
+                    if let Some(webview) = webviews.get(&(window_id, handle)) {
+                        let _ = webview.set_bounds(to_rect(x, y, w, h, scale));
+                    }
+                }
+            }
+        }
+        HtmlCommand::SetVisible {
+            handle,
+            window_id,
+            visible,
+        } => {
+            if let Some(webview) = webviews.get(&(window_id, handle)) {
+                let _ = webview.set_visible(visible);
+            }
+        }
+        HtmlCommand::Evaluate {
+            handle,
+            window_id,
+            js,
+        } => {
+            if let Some(webview) = webviews.get(&(window_id, handle)) {
+                let _ = webview.evaluate_script(&js);
+            }
+        }
+        HtmlCommand::Close { handle, window_id } => {
+            // remove → drop WebView → 原生子窗口随之销毁，防泄漏。
+            webviews.remove(&(window_id, handle));
+        }
+    }
+}

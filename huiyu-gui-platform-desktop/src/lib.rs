@@ -21,6 +21,8 @@
 
 mod executor;
 mod handler;
+#[cfg(feature = "sys-webview")]
+mod webview;
 pub mod dpi_awareness;
 
 use huiyu_gui_core::app::app::{Application, UserEvent};
@@ -48,6 +50,12 @@ pub fn run() {
 
     let app = huiyu_gui_core::common::global_api::get_instance();
     app.event_loop_proxy = Some(proxy.clone());
+
+    // 注入桌面 WebView 能力槽（feature sys-webview）：`DesktopWebview` 只持 proxy，把指令投递
+    // 回主线程；真正的 `wry::WebView` 由主线程 `DesktopApp::webviews` 持有与操作（WebView2 硬性
+    // 要求 controller 与父窗口同一 UI 线程创建）。core 便捷函据此走真实叠加。
+    #[cfg(feature = "sys-webview")]
+    huiyu_gui_core::platform::set_webview_ops(Arc::new(webview::DesktopWebview::new(proxy.clone())));
 
     let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
     app.ui_sender = Some(ui_sender.clone());
@@ -116,6 +124,10 @@ pub fn run() {
 
     event_loop.set_control_flow(ControlFlow::Wait);
     // 原生（桌面/Android）：阻塞式 run_app，回调内可 block_on（独立于 tokio worker 的线程）。
-    let mut desktop = DesktopApp { executor };
+    let mut desktop = DesktopApp {
+        executor,
+        #[cfg(feature = "sys-webview")]
+        webviews: std::collections::HashMap::new(),
+    };
     event_loop.run_app(&mut desktop).unwrap();
 }

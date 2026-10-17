@@ -62,16 +62,45 @@ pub trait FilePickerOps: Send + Sync {
     fn pick_open(&self, title: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>>;
 }
 
+/// Html 组件要展示的内容：外链 URL 或内联 HTML 字符串。
+#[derive(Clone, Debug)]
+pub enum HtmlContent {
+    /// 加载远程/本地 URL。
+    Url(String),
+    /// 直接渲染内联 HTML 片段。
+    Html(String),
+}
+
+/// 系统 WebView 抽象（Html 组件后端）。
+///
+/// 与剪贴板/文件选择同款：core 只定义 trait 与调用入口，真实实现由各平台 backend 注入。
+/// 方法均为**同步、发射后不管**：桌面 `WebView` 是 `!Send`、只能在持有消息泵的主线程创建/操作，
+/// 故桌面实现把这些调用经 `event_loop_proxy` 投递回主线程执行；web 直接操作 DOM（单线程）。
+/// `bounds`（`x/y/w/h`）为**窗口客户区逻辑像素**，实现内部按窗口 `scale_factor` 换算物理像素。
+pub trait WebviewOps: Send + Sync {
+    /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
+    fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32);
+    /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
+    fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32);
+    /// 显示/隐藏 webview（widget 不可见时隐藏，避免叠加层残留）。
+    fn set_visible(&self, handle: &str, window_id: u64, visible: bool);
+    /// 在 webview 内执行一段 JS。
+    fn evaluate(&self, handle: &str, window_id: u64, js: &str);
+    /// 销毁 webview（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
+    fn close(&self, handle: &str, window_id: u64);
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
     picker: Option<Arc<dyn FilePickerOps>>,
+    webview: Option<Arc<dyn WebviewOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -84,6 +113,56 @@ pub fn set_clipboard_ops(ops: Arc<dyn ClipboardOps>) {
 pub fn set_file_picker_ops(ops: Arc<dyn FilePickerOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.picker = Some(ops);
+}
+
+/// 注入 WebView 实现（平台 backend 启动时调用）。
+pub fn set_webview_ops(ops: Arc<dyn WebviewOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.webview = Some(ops);
+}
+
+fn webview_ops() -> Option<Arc<dyn WebviewOps>> {
+    slots().lock().expect("platform slots lock poisoned").webview.clone()
+}
+
+/// 是否存在可用的 WebView 后端（决定 Html 组件走真实叠加还是仅占位渲染）。
+pub fn webview_available() -> bool {
+    webview_ops().is_some()
+}
+
+/// 幂等创建/更新一个 Html 叠加层。未注入后端时为安全 no-op。
+pub fn html_upsert(handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32) {
+    if let Some(ops) = webview_ops() {
+        ops.upsert(handle, window_id, content, x, y, w, h);
+    }
+}
+
+/// 更新既有 Html 叠加层的位置尺寸。未注入后端时 no-op。
+pub fn html_set_bounds(handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32) {
+    if let Some(ops) = webview_ops() {
+        ops.set_bounds(handle, window_id, x, y, w, h);
+    }
+}
+
+/// 显示/隐藏 Html 叠加层。未注入后端时 no-op。
+pub fn html_set_visible(handle: &str, window_id: u64, visible: bool) {
+    if let Some(ops) = webview_ops() {
+        ops.set_visible(handle, window_id, visible);
+    }
+}
+
+/// 在 Html 叠加层内执行 JS。未注入后端时 no-op。
+pub fn html_evaluate(handle: &str, window_id: u64, js: &str) {
+    if let Some(ops) = webview_ops() {
+        ops.evaluate(handle, window_id, js);
+    }
+}
+
+/// 销毁 Html 叠加层。未注入后端时 no-op。
+pub fn html_close(handle: &str, window_id: u64) {
+    if let Some(ops) = webview_ops() {
+        ops.close(handle, window_id);
+    }
 }
 
 fn clipboard_ops() -> Option<Arc<dyn ClipboardOps>> {

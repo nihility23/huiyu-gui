@@ -39,6 +39,11 @@ const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 /// iOS ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct IosApp {
     pub(crate) executor: Executor,
+    /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
+    /// 只能在持有消息泵的主线程（本壳各回调）创建/操作，故由壳直接持有；随窗口关闭而 drop
+    /// 销毁。仅 feature `sys-webview` 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) webviews: std::collections::HashMap<(u64, String), wry::WebView>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -329,6 +334,14 @@ impl ApplicationHandler<UserEvent> for IosApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Html 组件 webview 指令：本回调运行于主线程（UIKit 强制），可安全创建/操作 `!Send` 的 `wry::WebView`。
+            // feature 关闭时不持有 webviews 表，兜底丢弃（core 便捷函数此时已 no-op，正常不会有此事件）。
+            UserEvent::HtmlOp(cmd) => {
+                #[cfg(feature = "sys-webview")]
+                crate::webview::apply_html_command(app, &mut self.webviews, cmd);
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = cmd; }
+            }
         }
     }
 
@@ -339,6 +352,10 @@ impl ApplicationHandler<UserEvent> for IosApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
+                // 窗口关闭：先销毁该窗主线程持有的全部 Html WebView（drop 即销毁原生子窗口），
+                // 再走后续的视图 on_view_leave / windows 移除，防子窗口泄漏悬挂。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
                 self.executor.block_on(async {
                     let view_id = {
                         let windows = app.windows.read().await;

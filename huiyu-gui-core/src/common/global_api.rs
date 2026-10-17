@@ -314,6 +314,20 @@ pub fn notification(
     Application::notification(title, message, message_type, duration_ms)
 }
 
+/// 显示全局通知并指定弹出位置（六向，转发 [`Application::notification_with_position`]）。
+///
+/// `position` 取 [`NotificationPosition`] 枚举（TopRight/BottomRight/TopLeft/
+/// BottomLeft/TopCenter/BottomCenter）。
+pub fn notification_with_position(
+    title: &str,
+    message: &str,
+    message_type: MessageType,
+    duration_ms: u64,
+    position: crate::component::widget::notification::NotificationPosition,
+) {
+    Application::notification_with_position(title, message, message_type, duration_ms, position)
+}
+
 /// 获取当前窗口所绑定视图的逻辑尺寸 `(宽, 高)`（转发 [`Application::get_current_view_size`]）。
 pub fn get_current_view_size() -> Option<(f32, f32)> {
     Application::get_current_view_size()

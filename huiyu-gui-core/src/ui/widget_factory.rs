@@ -1544,6 +1544,66 @@ impl WidgetFactory {
         view_id
     }
 
+    /// 遍历指定视图内全部 Html 组件，取其绑定窗口 id，逐个幂等 `html_upsert` 校正 webview
+    /// 叠加区域的位置/尺寸，并按 `visible` 同步显隐。
+    ///
+    /// 未注入 WebView 后端（`sys-webview` 关闭）时 [`crate::platform::webview_available`]
+    /// 为 false，直接早退，桌面行为零回归、零额外开销。
+    ///
+    /// 调用契约：**必须在释放 `VIEW_REGISTRY` 写锁之后调用**——本函数内部会重新取
+    /// `VIEW_REGISTRY` 读锁（经 `get_widget_registry_sync`）与 `Application::windows` 锁，
+    /// 若调用方仍持写锁则自死锁。锁序：VIEW(读,瞬时) → widget_registry → windows，均为
+    /// 取快照后即释放，无跨锁嵌套。与 canvas/媒体叠加层的位置同步钩子同构（建树/resize/
+    /// 局部刷新后各调一次，幂等）。
+    pub fn sync_html_for_view(view_id: ViewId) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        // 阶段1：短读锁快照该视图的 Html 叠加参数后立即释放 widget_registry 锁。
+        let ops = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry.collect_html_ops()
+        };
+        if ops.is_empty() {
+            return;
+        }
+        // 阶段2：解析该视图绑定的窗口 id（未绑窗则跳过，孤儿视图/尚未登记的窗口不叠加）。
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else {
+            tracing::debug!("sync_html_for_view: view {} 尚未绑定窗口，跳过 Html 叠加", view_id);
+            return;
+        };
+        // 阶段3：锁外逐个幂等 upsert（内部据 handle 决定创建/更新），并校正显隐。
+        for (handle, content, x, y, w, h, visible) in ops {
+            crate::platform::html_upsert(&handle, window_id, &content, x, y, w, h);
+            crate::platform::html_set_visible(&handle, window_id, visible);
+        }
+    }
+
+    /// 关闭指定视图内全部 Html 叠加层（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
+    /// 与 [`sync_html_for_view`] 同款锁序，须在释放 `VIEW_REGISTRY` 写锁前调用（视图仍存活时收集 handle）。
+    pub fn close_html_for_view(view_id: ViewId) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        let handles = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry
+                .collect_html_ops()
+                .into_iter()
+                .map(|(handle, _, _, _, _, _, _)| handle)
+                .collect::<Vec<_>>()
+        };
+        if handles.is_empty() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else { return };
+        for handle in handles {
+            crate::platform::html_close(&handle, window_id);
+        }
+    }
+
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
         // 先在任何锁之前快照编程式全局快捷键，避免回注时与 VIEW/widget 锁形成嵌套。
         // 下面 callback_handlers.clear() 会抹掉合成 id 的回调路由，需在重建后据此回注。
@@ -1757,6 +1817,10 @@ impl WidgetFactory {
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
+        // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
+        // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
+        drop(view_registry);
+        Self::sync_html_for_view(view_id);
     }
 
     pub async fn reload_view(view_id: ViewId) -> bool {
@@ -2242,6 +2306,8 @@ impl WidgetFactory {
     }
 
     pub async fn unregister_view(view_id: ViewId) {
+        // 视图移除前先关掉其内全部 Html 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
+        Self::close_html_for_view(view_id);
         let view_info = {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.unregister(view_id)
@@ -2268,6 +2334,8 @@ impl WidgetFactory {
     /// 模型 `Arc`，若走 `unregister_view` 会在仍存活的窗口模型上误触发销毁钩子。此处只丢弃孤儿的组件树
     /// （其 `ViewInfo` 随 `unregister` 返回后 drop，模型 `Arc` 仍由窗口视图持有而不被释放）。
     pub fn remove_orphan_view(view_id: ViewId) {
+        // 孤儿视图通常未绑窗（close 内部取不到 window_id 自然 no-op），此处仅为防漏兜底。
+        Self::close_html_for_view(view_id);
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.unregister(view_id);
     }
@@ -2475,6 +2543,9 @@ impl WidgetFactory {
         }
 
         tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
+        // 释放 VIEW_REGISTRY 写锁后同步 Html：局部刷新可能增删/移动插槽内的 Html 组件。
+        drop(view_registry);
+        Self::sync_html_for_view(view_id);
         true
     }
 
