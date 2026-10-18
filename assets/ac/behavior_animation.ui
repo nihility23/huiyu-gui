@@ -7,6 +7,8 @@
 #   ① 一源多目标：滚动 ba_scroll（scroll-y）同时驱动 ba_header 高度折叠 + ba_progress 宽度增长
 #   ② 反向 + 缓动：ba_header height 120..48（滚动越多越矮），curve ease-in-out
 #   ③ 滑块驱动：拖动 ba_slider（value）驱动 ba_panel 高度 40..200，curve ease-out
+#   ④ 跨 ScrollView 穿透：外层 BA 以 ba_slider 为源，驱动 ba_scroll 内部子件 ba_inner_bar 宽度（跨边界解析，无需滚动即可观察）
+#     （ba_inner_bar 置于列表顶部保持可见；拖动下方滑块即可看到它跨 ScrollView 边界变宽/变窄）
 VLayout {
     width: match_parent
     height: match_parent
@@ -46,6 +48,9 @@ VLayout {
             height: wrap_content
             space: 8px
             padding: 12px
+            # ↓ 穿透演示：本条位于嵌套 ScrollView(ba_scroll) 内部（置于顶部保持可见），
+            # 由外层 BehaviorAnimation 以 ba_slider 为源跨边界驱动宽度（拖动滑块即变）。
+            Label { id: "ba_inner_bar" text: "外层跨 ScrollView 驱动我变宽" font-size: 13px color: #ffffff background-color: #9254DE width: 120px height: 40px v-align: center }
             Label { text: "滚动条目 A" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
             Label { text: "滚动条目 B" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
             Label { text: "滚动条目 C" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
@@ -63,7 +68,7 @@ VLayout {
     # 滑块与面板纵向堆叠（各占一行）：Slider 的 show-value 数值盒绘制在自身宽度右侧之外
     # （slider.rs: x+width+6 起、30px 宽），若与相邻组件横向并排且 space 不足会被数值盒压住，
     # 故此处避免水平并列——面板在下一行，滑块右侧留空，互不重叠。
-    Label { text: "② 滑块联动：value → 面板 height（40→200）" font-size: 14px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "② 滑块联动：value → 面板 height（40→200）+ 穿透驱动上方列表内紫色条 width（120→320）" font-size: 14px font-weight: bold color: #303133 width: match_parent height: 24px }
     Slider { id: "ba_slider" min: 0 max: 100 value: 30 step: 1 orientation: "horizontal" show-value: true width: 320px height: 40px }
     Label { id: "ba_panel" text: "面板（高度随滑块变化）" font-size: 14px color: #ffffff background-color: #E6A23C border-radius: 8px width: 320px height: 40px v-align: center }
 
@@ -96,5 +101,17 @@ VLayout {
         target-property: "height"
         target-range: "40..200"
         curve: "ease-out"
+    }
+    # 穿透演示：source=ba_slider（本容器叶子），target=ba_inner_bar（在嵌套 ba_scroll 内部子件）
+    # → 跨 ScrollView 边界解析，验证 apply_target_by_binding 递归内层作用域。
+    # 用滑块（而非 ba_scroll 自身滚动）作源：拖动即变、ba_inner_bar 常驻列表顶部可见，避免自遮挡。
+    BehaviorAnimation {
+        source: "ba_slider"
+        source-property: "value"
+        source-range: "0..100"
+        target: "ba_inner_bar"
+        target-property: "width"
+        target-range: "120..320"
+        curve: "linear"
     }
 }

@@ -532,6 +532,126 @@ impl ScrollView {
         }
     }
 
+    /// 穿透式解析 source：按 binding 名（DSL `id`）在本容器内容子树读取采集量。
+    /// 先查本容器 `anim_targets`（含作为叶子登记的嵌套 ScrollView 自身）；未命中则递归进入
+    /// 内容里的每个嵌套 ScrollView 询问其内部子件（内层子件不在本容器扁平集合中）。
+    /// 使 BehaviorAnimation 的 source 可跨 ScrollView 嵌套边界解析（同级组件的子孙亦可命中）。
+    pub fn read_source_by_binding(
+        &self,
+        name: &str,
+        sp: crate::component::widget::behavior_animation::SourceProperty,
+    ) -> Option<f32> {
+        use crate::component::widget::behavior_animation::read_source_value;
+        // 本容器命中：直接读源控件采集量。
+        if let Some((cid, _, _, _, _)) = self.anim_targets.borrow().get(name).cloned() {
+            if let Some(wp) = self.cached_widget_map.borrow().get(&cid).cloned() {
+                if let Ok(g) = wp.lock() {
+                    return Some(read_source_value(&**g, sp));
+                }
+            }
+        }
+        // 穿透：递归内层 ScrollView（先确保其子件集合已构建，再在其作用域内查同名 binding）。
+        let inners: Vec<WidgetPtr> = self
+            .cached_widgets
+            .borrow()
+            .iter()
+            .filter(|c| c.tag == "ScrollView")
+            .map(|c| c.widget.clone())
+            .collect();
+        for wp in inners {
+            if let Ok(g) = wp.lock() {
+                if let Some(inner) = g.as_any().downcast_ref::<ScrollView>() {
+                    inner.ensure_content_widgets();
+                    if let Some(v) = inner.read_source_by_binding(name, sp) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 穿透式应用 target：按 binding 名把 BehaviorAnimation 的目标属性写回。
+    /// 命中本容器则本地写回/覆盖；否则递归进入嵌套 ScrollView，在其自身作用域内应用
+    /// （内层负责回写自身模板属性、失效自身布局、覆盖自身 anim_rects），并把该内层
+    /// ScrollView 标脏 + 置整容器重绘，使内层重排结果冒泡到宿主绘制。返回是否命中并应用。
+    pub fn apply_target_by_binding(
+        &self,
+        name: &str,
+        tp: crate::component::widget::behavior_animation::TargetProperty,
+        val: f32,
+    ) -> bool {
+        // 本容器命中。
+        if let Some((cid, bx, by, bw, bh)) = self.anim_targets.borrow().get(name).cloned() {
+            self.apply_target_local(cid, bx, by, bw, bh, tp, val);
+            return true;
+        }
+        // 穿透内层 ScrollView。
+        let inners: Vec<WidgetPtr> = self
+            .cached_widgets
+            .borrow()
+            .iter()
+            .filter(|c| c.tag == "ScrollView")
+            .map(|c| c.widget.clone())
+            .collect();
+        for wp in inners {
+            let hit = if let Ok(g) = wp.lock() {
+                if let Some(inner) = g.as_any().downcast_ref::<ScrollView>() {
+                    inner.ensure_content_widgets();
+                    inner.apply_target_by_binding(name, tp, val)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if hit {
+                // 内层已在其作用域写回并置内层 needs_full_redraw；宿主标脏该内层子件区域以触发重绘。
+                self.mark_child_dirty(&wp);
+                self.needs_full_redraw.set(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 在本容器作用域内把 target 属性写回：Height/Width 走模板属性回写 + 布局失效触发重排
+    /// （下方兄弟补位），X/Y/Opacity 走 anim_rects 覆盖矩形（仅改自身渲染矩形）。置整容器重绘。
+    fn apply_target_local(
+        &self,
+        cid: u64,
+        bx: f32,
+        by: f32,
+        bw: f32,
+        bh: f32,
+        tp: crate::component::widget::behavior_animation::TargetProperty,
+        new_val: f32,
+    ) {
+        use crate::component::widget::behavior_animation::TargetProperty as TP;
+        let reflow_key = match tp {
+            TP::Height => Some("height"),
+            TP::Width => Some("width"),
+            _ => None,
+        };
+        let did_reflow = match reflow_key {
+            Some(key) => self.set_template_size_attr(cid, key, new_val),
+            None => false,
+        };
+        if did_reflow {
+            self.cached_layout.replace(None);
+        } else {
+            let rect = match tp {
+                TP::X => (new_val, by, bw, bh),
+                TP::Y => (bx, new_val, bw, bh),
+                TP::Width => (bx, by, new_val, bh),
+                TP::Height => (bx, by, bw, new_val),
+                TP::Opacity => (bx, by, bw, bh),
+            };
+            self.anim_rects.borrow_mut().insert(cid, rect);
+        }
+        self.needs_full_redraw.set(true);
+    }
+
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
     fn collect_all_widgets(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<CachedWidget> {
         let mut widgets = Vec::new();
@@ -3936,50 +4056,24 @@ impl ScrollView {
                     continue;
                 }
                 // M10·BehaviorAnimation（ScrollView 内部）：帧同步轮询 source 采集量 →
-                // 区间映射 + 缓动 → 以 anim_rects 覆盖 target 渲染矩形（与内部 PropertyAnimation 同机制，
-                // render_template_content 会据此 set_size）。source/target 均按 binding 名在本容器
-                // 子件集内解析（顶层驱动只能看到顶层 widgets，组件示例页片段被塞进 ScrollView 时走此处）。
+                // 区间映射 + 缓动 → 写 target 属性。source/target 均按 binding 名解析，且可
+                // 穿透嵌套 ScrollView（read_source_by_binding / apply_target_by_binding 递归内层），
+                // 故同级组件的子孙、乃至跨一层滚动容器内子件都能联动。Height/Width 触发内层重排、
+                // X/Y/Opacity 走 anim_rects 覆盖矩形（详见 apply_target_local）。
                 if let Some(ba) = w.as_any_mut().downcast_mut::<crate::component::widget::behavior_animation::BehaviorAnimation>() {
                     let src_name = ba.source.clone();
                     let tgt_name = ba.target.clone();
                     let sp = ba.source_property;
                     let tp = ba.target_property;
                     if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
-                        // 读取源控件当前采集量（源控件锁独立于当前 ba 的 w，不冲突）
-                        let src_val_opt: Option<f32> = self.anim_targets.borrow().get(&src_name).cloned()
-                            .and_then(|(cid, _, _, _, _)| self.cached_widget_map.borrow().get(&cid).cloned())
-                            .and_then(|sw| sw.lock().ok().map(|g| crate::component::widget::behavior_animation::read_source_value(&**g, sp)));
+                        // 读取源控件当前采集量（本容器命中或穿透内层；源锁独立于当前 ba 的 w，不冲突）
+                        let src_val_opt: Option<f32> = self.read_source_by_binding(&src_name, sp);
                         if let Some(src_val) = src_val_opt {
                             let new_val = ba.resolve(src_val);
                             if ba.needs_apply(new_val) {
                                 ba.last_target_value = new_val;
-                                if let Some((cid, bx, by, bw, bh)) = self.anim_targets.borrow().get(&tgt_name).cloned() {
-                                    use crate::component::widget::behavior_animation::TargetProperty as TP;
-                                    // Height/Width 目标：把动画后的尺寸写回模板对应属性并失效内部布局缓存，
-                                    // 令 prepare_layout 重算 → 同容器下方兄弟节点随之补位（顶栏折叠时下方上移，
-                                    // 不再只缩自身矩形而留空白）。X/Y/Opacity 无重排语义，沿用 anim_rects 覆盖矩形。
-                                    let reflow_key = match tp {
-                                        TP::Height => Some("height"),
-                                        TP::Width => Some("width"),
-                                        _ => None,
-                                    };
-                                    let did_reflow = match reflow_key {
-                                        Some(key) => self.set_template_size_attr(cid, key, new_val),
-                                        None => false,
-                                    };
-                                    if did_reflow {
-                                        self.cached_layout.replace(None);
-                                    } else {
-                                        let rect = match tp {
-                                            TP::X => (new_val, by, bw, bh),
-                                            TP::Y => (bx, new_val, bw, bh),
-                                            TP::Width => (bx, by, new_val, bh),
-                                            TP::Height => (bx, by, bw, new_val),
-                                            TP::Opacity => (bx, by, bw, bh),
-                                        };
-                                        self.anim_rects.borrow_mut().insert(cid, rect);
-                                    }
-                                    self.needs_full_redraw.set(true);
+                                // 应用目标（本容器命中或穿透内层）；命中即已标脏/置整容器重绘
+                                if self.apply_target_by_binding(&tgt_name, tp, new_val) {
                                     any = true;
                                 }
                             }

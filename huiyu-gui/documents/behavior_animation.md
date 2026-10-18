@@ -32,16 +32,27 @@ BehaviorAnimation 靠 **binding 名（控件的 `id`）** 解析 `source` 与 `t
 | 顶层注册表 | `tick_loading_widgets`（widget_trait.rs） | `get_widget_id_by_binding` + 顶层 `widgets` | source、target、BehaviorAnimation **都是顶层控件** |
 | ScrollView 内部 | `tick_animations`（scrollview.rs） | 本容器 `anim_targets`（binding→组件）+ `cached_widget_map` | source、target、BehaviorAnimation **都在同一个 ScrollView 的内容子树里** |
 
-**铁律：驱动件（BehaviorAnimation）、源控件（source）、目标控件（target）三者必须处于同一作用域。**
+**铁律：驱动件（BehaviorAnimation）、源控件（source）、目标控件（target）三者必须处于同一「引擎」作用域。**
 
 - 三者都在**顶层**（窗口的直接控件树、非任何 ScrollView 内容内）→ 走顶层引擎。
-- 三者都在**同一个 `ScrollView` 的内容里** → 走该 ScrollView 的内部引擎。
-- **跨作用域无效**：顶层的 BehaviorAnimation **驱动不了** ScrollView 内部的 target（反之亦然），
-  因为每套引擎只解析自己作用域内的 binding 名，找不到就静默不生效。
+- 三者都在**同一个 `ScrollView` 的内容子树里** → 走该 ScrollView 的内部引擎。
+- **跨引擎无效**：顶层的 BehaviorAnimation **驱动不了** ScrollView 内部的 target（反之亦然），
+  因为顶层引擎按 `{{字段}}` 绑定名解析、且 ScrollView 内部子件不进顶层 registry，两套引擎互不可见。
+
+### 内部引擎支持跨嵌套 ScrollView「穿透」解析
+
+在内部引擎里，`source` / `target` 按 binding 名（`id`）解析时**会递归穿透内容里的嵌套 `ScrollView`**：
+只要驱动件位于某个 `ScrollView` 的内容子树中，它的 source/target 可以是该子树里**任意深度**的控件——
+包括**同级组件的子孙**、乃至被**再内层 `ScrollView` 包裹**的子件（`read_source_by_binding` / `apply_target_by_binding`）。
+
+- **解析顺序**：先查本容器 `anim_targets`（含作为叶子登记的嵌套 ScrollView 自身）；未命中则递归进入
+  每个嵌套 `ScrollView`，在其自身作用域内继续按名查找。
+- **落地方式**：若目标在内层 ScrollView 里，写回/重排都在**内层作用域**完成（内层回写自身模板属性、
+  失效自身布局、覆盖自身 `anim_rects`），再由宿主把该内层 ScrollView 标脏 + 整容器重绘，使结果冒泡到绘制。
 
 > 组件示例页（把 `.ui` 片段塞进 `content_slot` 这个 ScrollView）里的 BehaviorAnimation 片段，
-> 其 `header` / `main_scroll` / `BehaviorAnimation` 全部位于该 ScrollView 内容子树中，
-> 因此实际由**内部引擎**驱动，而非顶层引擎。编写此类联动动画时，务必把三者放在同一容器内。
+> 其源/目标/驱动件全部位于该 ScrollView 内容子树中，因此实际由**内部引擎**驱动；片段内的联动、
+> 甚至驱动到片段里**再嵌套的 ScrollView 内部子件**，都能生效。编写时仍需保证三者同在内部引擎（或同在顶层）。
 
 ### 目标属性如何「生效」
 
