@@ -1,16 +1,31 @@
-# 片段：M10 BehaviorAnimation 行为联动动画
-# ScrollView 的纵向滚动偏移经区间映射驱动顶栏高度折叠（scroll-y 0..200 → header height 120..48）。
-# BehaviorAnimation 为非可视组件，帧同步轮询 source 采集量并写入 target 属性（仅变化时重绘）。
+# 片段：M10 BehaviorAnimation 行为联动动画（多示例）
+# 本片段被注入组件示例库的 content_slot(ScrollView)，其全部子件（源/目标/驱动件）同处该
+# ScrollView 内容子树 → 由 ScrollView 内部引擎（tick_animations）逐帧轮询驱动。
+# BehaviorAnimation 为非可视组件：每帧读取 source 采集量 → 区间映射 + 缓动 → 写 target 属性（仅变化时重绘）。
+#
+# 演示覆盖：
+#   ① 一源多目标：滚动 ba_scroll（scroll-y）同时驱动 ba_header 高度折叠 + ba_progress 宽度增长
+#   ② 反向 + 缓动：ba_header height 120..48（滚动越多越矮），curve ease-in-out
+#   ③ 滑块驱动：拖动 ba_slider（value）驱动 ba_panel 高度 40..200，curve ease-out
+#   ④ 跨 ScrollView 穿透：外层 BA 以 ba_slider 为源，驱动 ba_scroll 内部子件 ba_inner_bar 宽度（跨边界解析，无需滚动即可观察）
+#     （ba_inner_bar 置于列表顶部保持可见；拖动下方滑块即可看到它跨 ScrollView 边界变宽/变窄）
 VLayout {
     width: match_parent
     height: match_parent
-    space: 0
-    padding: 0
+    space: 12px
+    padding: 20px
 
+    Label { text: "BehaviorAnimation 行为联动" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "向下滚动下方列表：顶栏折叠、进度条增长；再拖动滑块改变面板高度。" font-size: 13px color: #606266 width: match_parent height: 22px }
+
+    # ===== 演示 ①：滚动驱动（一源多目标 + 反向折叠）=====
+    Label { text: "① 滚动联动：scroll-y → 顶栏 height（120→48）+ 进度条 width（0→300）" font-size: 14px font-weight: bold color: #303133 width: match_parent height: 24px }
+
+    # 目标 1：顶栏，高度被 ba_scroll 滚动折叠
     Label {
-        id: "header"
+        id: "ba_header"
         text: "顶栏（随下方滚动折叠）"
-        font-size: 18px
+        font-size: 16px
         font-weight: bold
         color: #ffffff
         background-color: #409EFF
@@ -19,41 +34,84 @@ VLayout {
         v-align: center
     }
 
-    ScrollView {
-        id: "main_scroll"
-        width: match_parent
-        height: 0
-        weight: 1
-        space: 0
-        @scroll: "on_content_scroll"
+    # 目标 2：进度条，宽度随滚动增长（初始 width 0）
+    Label { id: "ba_progress" text: "" background-color: #67C23A width: 0 height: 6px }
 
+    # 源：可滚动的长列表（固定高度，内容超出即可滚动）
+    ScrollView {
+        id: "ba_scroll"
+        width: match_parent
+        height: 220px
+        space: 0
         VLayout {
             width: match_parent
             height: wrap_content
             space: 8px
-            padding: 20px
-            Label { text: "BehaviorAnimation 行为联动" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
-            Label { text: "向下滚动下方内容，顶部蓝色栏高度会从 120px 线性折叠到 48px。" font-size: 14px color: #606266 width: match_parent height: 26px }
-            Label { text: "滚动条目 A" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 B" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 C" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 D" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 E" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 F" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 G" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 H" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 I" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
-            Label { text: "滚动条目 J" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            padding: 12px
+            # ↓ 穿透演示：本条位于嵌套 ScrollView(ba_scroll) 内部（置于顶部保持可见），
+            # 由外层 BehaviorAnimation 以 ba_slider 为源跨边界驱动宽度（拖动滑块即变）。
+            Label { id: "ba_inner_bar" text: "外层跨 ScrollView 驱动我变宽" font-size: 13px color: #ffffff background-color: #9254DE width: 120px height: 40px v-align: center }
+            Label { text: "滚动条目 A" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 B" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 C" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 D" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 E" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 F" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 G" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 H" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 I" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
+            Label { text: "滚动条目 J" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 48px v-align: center }
         }
     }
 
+    # ===== 演示 ②：滑块驱动面板高度 =====
+    # 滑块与面板纵向堆叠（各占一行）：Slider 的 show-value 数值盒绘制在自身宽度右侧之外
+    # （slider.rs: x+width+6 起、30px 宽），若与相邻组件横向并排且 space 不足会被数值盒压住，
+    # 故此处避免水平并列——面板在下一行，滑块右侧留空，互不重叠。
+    Label { text: "② 滑块联动：value → 面板 height（40→200）+ 穿透驱动上方列表内紫色条 width（120→320）" font-size: 14px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Slider { id: "ba_slider" min: 0 max: 100 value: 30 step: 1 orientation: "horizontal" show-value: true width: 320px height: 40px }
+    Label { id: "ba_panel" text: "面板（高度随滑块变化）" font-size: 14px color: #ffffff background-color: #E6A23C border-radius: 8px width: 320px height: 40px v-align: center }
+
+    # ===== 非可视驱动件（与源/目标同作用域）=====
+    # 一源（ba_scroll）驱动两目标：顶栏高度折叠（反向 + 缓动）+ 进度条宽度增长
     BehaviorAnimation {
-        source: "main_scroll"
+        source: "ba_scroll"
         source-property: "scroll-y"
         source-range: "0..200"
-        target: "header"
+        target: "ba_header"
         target-property: "height"
         target-range: "120..48"
+        curve: "ease-in-out"
+    }
+    BehaviorAnimation {
+        source: "ba_scroll"
+        source-property: "scroll-y"
+        source-range: "0..200"
+        target: "ba_progress"
+        target-property: "width"
+        target-range: "0..300"
+        curve: "linear"
+    }
+    # 滑块值驱动面板高度
+    BehaviorAnimation {
+        source: "ba_slider"
+        source-property: "value"
+        source-range: "0..100"
+        target: "ba_panel"
+        target-property: "height"
+        target-range: "40..200"
+        curve: "ease-out"
+    }
+    # 穿透演示：source=ba_slider（本容器叶子），target=ba_inner_bar（在嵌套 ba_scroll 内部子件）
+    # → 跨 ScrollView 边界解析，验证 apply_target_by_binding 递归内层作用域。
+    # 用滑块（而非 ba_scroll 自身滚动）作源：拖动即变、ba_inner_bar 常驻列表顶部可见，避免自遮挡。
+    BehaviorAnimation {
+        source: "ba_slider"
+        source-property: "value"
+        source-range: "0..100"
+        target: "ba_inner_bar"
+        target-property: "width"
+        target-range: "120..320"
         curve: "linear"
     }
 }
