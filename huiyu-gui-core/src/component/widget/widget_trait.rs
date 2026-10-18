@@ -10490,6 +10490,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 scroll.border_radius = border_radius;
             }
+            // 滚轮滚动速度倍率（默认 1.0）：乘到本容器及其内部 List/Tree/Table/TextArea 的滚轮增量上。
+            if let Some(speed) = get_attr_float(component, "scroll-speed") {
+                scroll.scroll_speed = speed.max(0.0);
+            }
 
             // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），
             // 复用 ScrollView 内部的 VLayout 布局机制进行垂直堆叠

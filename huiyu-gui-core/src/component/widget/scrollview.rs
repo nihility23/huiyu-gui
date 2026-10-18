@@ -118,6 +118,12 @@ pub struct ScrollView {
     /// 横向滑块拖拽抓取偏移（鼠标按下处距离滑块左缘的距离）
     pub thumb_drag_grab_offset_x: f32,
 
+    /// 滚轮滚动速度倍率（默认 1.0），由 DSL `scroll-speed` 属性配置。
+    /// 作用于本容器自身滚轮滚动量，以及其内部 List/Tree/Table/TextArea/RichEditor 的
+    /// 滚轮滚动量（共用同一倍率）；嵌套内层 ScrollView 用其自身倍率（递归时传原始增量）。
+    /// 仅影响鼠标滚轮，不影响拖动滚动条滑块（后者恒为内容位置 1:1 映射）。
+    pub scroll_speed: f32,
+
     /// 背景颜色
     pub background_color: Option<ColorStyle>,
     /// 边框颜色
@@ -259,6 +265,7 @@ impl ScrollView {
             content_total_width: Cell::new(0.0),
             is_thumb_dragging_x: false,
             thumb_drag_grab_offset_x: 0.0,
+            scroll_speed: 1.0,
             background_color: None,
             border_color: None,
             border_width: None,
@@ -1228,10 +1235,10 @@ impl ScrollView {
         }
     }
 
-    /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）
+    /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）；乘以本容器 scroll_speed 倍率后落位。
     pub fn handle_scroll(&mut self, delta: f32) {
         self.prepare_layout();
-        self.set_scroll_offset(self.scroll_offset + delta);
+        self.set_scroll_offset(self.scroll_offset + delta * self.scroll_speed);
     }
 
     /// 处理滚轮，优先转发给内部 List/Tree/Table/TextArea，否则自身滚动
@@ -1291,7 +1298,10 @@ impl ScrollView {
             }
             // 入参 delta 约定「正值=向下滚」，而 List/Tree/Table 的 scroll_by 约定「正值=向上」
             // （TextArea 的 scroll_y 随正值增大），故转发时需取反，否则内部组件滚轮方向相反。
+            // 内部 List/Tree/Table/TextArea/RichEditor 的滚轮量共用宿主 ScrollView 的 scroll_speed
+            // 倍率（与自身滚动同一语义）；MouseArea @wheel / Scene3D 缩放属语义事件/非滚动，不乘倍率。
             let up_delta = -delta;
+            let speed = self.scroll_speed;
             let mut inner_scrolled = false;
             if let Ok(mut w) = widget_ptr.lock() {
                 // D2：Scene3D 滚轮缩放——orbit 开启且命中视口矩形时独占本次滚轮
@@ -1321,19 +1331,19 @@ impl ScrollView {
                     }
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    list.scroll_by(up_delta);
+                    list.scroll_by(up_delta * speed);
                     inner_scrolled = true;
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    tree.scroll_by(up_delta);
+                    tree.scroll_by(up_delta * speed);
                     inner_scrolled = true;
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.scroll_by(up_delta);
+                    table.scroll_by(up_delta * speed);
                     inner_scrolled = true;
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    textarea.scroll_y = (textarea.scroll_y + delta).max(0.0);
+                    textarea.scroll_y = (textarea.scroll_y + delta * speed).max(0.0);
                     inner_scrolled = true;
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    rich.scroll_y = (rich.scroll_y + delta).max(0.0);
+                    rich.scroll_y = (rich.scroll_y + delta * speed).max(0.0);
                     inner_scrolled = true;
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     // 标签条横向滚动：光标在标签条带内且标签条已溢出时，滚轮推动标签条（正值=向下=向右）。
