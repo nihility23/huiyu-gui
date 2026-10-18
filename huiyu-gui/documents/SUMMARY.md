@@ -11,6 +11,7 @@
 - [include 引入](include.md)
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
+- [行为联动动画 behaviorAnimation](behavior_animation.md)
 
 # 布局与容器
 

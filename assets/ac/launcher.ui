@@ -112,7 +112,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                             Label { text: "件" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                         Label { text: "组件示例库" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "全部 DSL 组件导航与演示" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "全部 DSL 组件导航与演示" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_ac_home" }
                         }
@@ -125,7 +125,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #e8f7f5 border-radius: 10px h-align: center v-align: center
                             Label { text: "蒙" font-size: 20px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
                         Label { text: "奇偶填充蒙版" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #17c2a6 border-width: 0 border-radius: 6px :hover { background-color: #4fd8c0 } @click: "goto_evenodd_mask" }
                         }
@@ -138,7 +138,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #fef0f0 border-radius: 10px h-align: center v-align: center
                             Label { text: "富" font-size: 20px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
                         Label { text: "富文本编辑器" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "goto_richtext" }
                         }
@@ -151,7 +151,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                             Label { text: "布" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                         Label { text: "布局属性绑定" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "width/padding 随模型实时重排" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "width/padding 随模型实时重排" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_layout_bind" }
                         }
@@ -164,7 +164,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #eef0ff border-radius: 10px h-align: center v-align: center
                             Label { text: "摄" font-size: 20px font-weight: bold color: #5b6bd8 width: wrap_content height: wrap_content } }
                         Label { text: "摄像头实时预览" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #5b6bd8 border-width: 0 border-radius: 6px :hover { background-color: #7a86e8 } @click: "goto_camera" }
                         }
@@ -184,7 +184,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                             Label { text: "标" font-size: 20px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                         Label { text: "MouseArea 鼠标交互" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_mouse_area" }
                         }
@@ -197,7 +197,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #fdf6ec border-radius: 10px h-align: center v-align: center
                             Label { text: "检" font-size: 20px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
                         Label { text: "健康体检系统" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "体检医生与导检员工作台" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "体检医生与导检员工作台" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "goto_exam_home" }
                         }
@@ -210,7 +210,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
                             Label { text: "网" font-size: 20px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
                         Label { text: "Html 网页嵌入" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 6px :hover { background-color: #6aa6e6 } @click: "goto_html" }
                         }
@@ -223,7 +223,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
                             Label { text: "框" font-size: 20px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
                         Label { text: "无边框窗口" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "新窗打开 →" width: 112px height: 34px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "goto_borderless_window" }
                         }
@@ -236,7 +236,7 @@ Window {
                         BoxLayout { width: 44px height: 44px background-color: #e8f8f2 border-radius: 10px h-align: center v-align: center
                             Label { text: "屉" font-size: 20px font-weight: bold color: #2fa476 width: wrap_content height: wrap_content } }
                         Label { text: "侧滑抽屉 Drawer" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "placement 贴边滑出 · 遮罩 · 内容表单交互" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        Label { text: "placement 贴边滑出 · 遮罩 · 内容表单交互" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #2fa476 border-width: 0 border-radius: 6px :hover { background-color: #4cb98d } @click: "goto_drawer_window" }
                         }

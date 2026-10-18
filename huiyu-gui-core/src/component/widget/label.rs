@@ -316,7 +316,10 @@ impl Label {
             // 额外 +2px 余量容纳抗锯齿边缘与末字形 side bearing。
             let fam = _theme.font_family.clone();
             let bold = matches!(self.font_weight, FontWeight::Bold);
-            let draw_w = if self.text.is_empty() {
+            let draw_w = if self.text.is_empty() || self.multiline {
+                // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
+                // 不能再走下面「max(整段文本单行实测宽)」——那会把背景撑成未换行的整行宽度而横向溢出父容器。
+                // （该 max 逻辑仅服务于单行动态文本变短时擦除右侧残留，对多行无意义。）
                 self.width
             } else {
                 self.width.max(render.get_text_width_font(&self.text, self.font_size, &fam, bold, false) + 2.0)
@@ -459,8 +462,27 @@ impl Label {
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         use huiyu_gui_ui::style::font::Font;
         let theme = crate::theme::get_theme();
-        
-        let lines: Vec<&str> = self.text.split('\n').collect();
+
+        // 先按显式换行符 \n 分段，再对每段按控件宽度做字符级软换行：
+        // 逐字符累加宽度，超过 self.width 即断行（CJK 逐字天然可断；拉丁单词一般不超宽，
+        // 极少出现单词中间断开）。仅 multiline=true 时生效，不影响默认单行 Label。
+        let max_w = self.width.max(1.0);
+        let mut lines: Vec<String> = Vec::new();
+        for seg in self.text.split('\n') {
+            let mut cur = String::new();
+            let mut cur_w = 0.0f32;
+            for ch in seg.chars() {
+                let mut buf = [0u8; 4];
+                let cw = render.get_text_width(ch.encode_utf8(&mut buf), self.font_size);
+                if !cur.is_empty() && cur_w + cw > max_w {
+                    lines.push(std::mem::take(&mut cur));
+                    cur_w = 0.0;
+                }
+                cur.push(ch);
+                cur_w += cw;
+            }
+            lines.push(cur); // 收尾当前行（空段也保留为空行，维持 \n 语义）
+        }
         let line_height = self.font_size + 4.0;
         let total_text_height = lines.len() as f32 * line_height;
         
@@ -472,7 +494,7 @@ impl Label {
 
         for (i, line) in lines.iter().enumerate() {
             let line_y = start_y + (i as f32) * line_height;
-            let line_width = render.get_text_width(line, self.font_size);
+            let line_width = render.get_text_width(line.as_str(), self.font_size);
 
             let text_x = match self.h_align {
                 HAlign::Left => self.x,
@@ -487,13 +509,13 @@ impl Label {
                     color.blue / 2,
                     self.opacity / 2
                 );
-                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.to_string())
+                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.clone())
                     .with_font(Font::new(theme.font_family.clone(), self.font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
 
-            let text = Text::new(text_x as i32, line_y as i32, line.to_string())
+            let text = Text::new(text_x as i32, line_y as i32, line.clone())
                 .with_font(Font::new(theme.font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));

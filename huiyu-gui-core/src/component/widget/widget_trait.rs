@@ -8361,7 +8361,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             label.border_width = border_width;
             label.border_color = border_color;
             label.border_radius = border_radius.unwrap_or(0.0);
-            
+
+            // 多行/自动换行开关：为 true 时按控件宽度对文本软换行（见 Label::render_multiline）。
+            if let Some(multiline) = get_attr_bool(component, "multiline") {
+                label.multiline = multiline;
+            }
+
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 label.set_background_style(bg_color);
             }
