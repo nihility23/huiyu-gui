@@ -240,6 +240,8 @@ pub struct Viewport3DEntry {
     pub background: [f32; 4],
     /// M8·C4：解析式渐变天空环境光（intensity=0 时不参与着色）
     pub env: EnvSky,
+    /// M8·C3：方向光阴影映射开关（false=不建 shadow pass、着色不采样，零回归）
+    pub shadow_enabled: bool,
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。

@@ -362,6 +362,9 @@ pub struct Scene3D {
     pub env_horizon: [u8; 3],
     pub env_ground: [u8; 3],
     pub env_intensity: f32,
+    /// M8·C3：方向光阴影映射（shadow map + 3×3 PCF）。`shadow: false`（默认）时
+    /// 完全跳过 shadow pass，既有页面零回归；开启后仅第一盏方向光投影。
+    pub shadow: bool,
     /// D2：交互轨道相机开关（`orbit: true`）。开启后相机位置由 yaw/pitch/distance 球坐标
     /// 决定（初值从当前 camera_position 反推），camera-position 不再直接生效。
     pub orbit_enabled: bool,
@@ -406,6 +409,7 @@ impl Scene3D {
             env_horizon: [200, 203, 216],
             env_ground: [74, 66, 58],
             env_intensity: 0.0,
+            shadow: false,
             orbit_enabled: false,
             orbit_yaw: 0.0,
             orbit_pitch: 0.0,
@@ -585,6 +589,10 @@ impl Scene3D {
             "env-intensity" | "env_intensity" => {
                 if let Ok(v) = value.parse::<f32>() { self.env_intensity = v.max(0.0); }
             }
+            // M8·C3：方向光阴影映射（默认 false=关闭，零回归）
+            "shadow" | "shadow-enabled" | "shadow_enabled" => {
+                self.shadow = value == "true" || value == "1";
+            }
             "light-direction" | "light_direction" => {
                 if let Some(d) = parse_tri(value) {
                     if self.lights.is_empty() {
@@ -707,6 +715,7 @@ impl Scene3D {
                 ground: srgb_to_linear(self.env_ground),
                 intensity: self.env_intensity,
             },
+            shadow_enabled: self.shadow,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);
@@ -728,6 +737,7 @@ impl Scene3D {
             entities: Vec::new(),
             background: [0.0; 4],
             env: EnvSky::default(),
+            shadow_enabled: false,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);

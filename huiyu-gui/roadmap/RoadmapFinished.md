@@ -68,5 +68,16 @@ present 按视口 id 合并防部分重收集帧闪烁、演示材质选型订�
 **第三档（C4，2026-10 交付）**：解析式渐变天空 IBL——`env-top/env-horizon/env-ground` 三色 +
 `env-intensity`（0=完全跳过，零回归）；片元内 three-color sky 解析采样（不建 cubemap/额外 pass，
 规避 GL 后端多 pass 不稳），漫反射项 sky(N)×diffuse×(1−F) + 镜面项 sky(粗化反射方向)×F（Karis
-粗糙度混合），根治 metallic=1 视口近黑（依据：headless 回读 metallic_entity_lit_by_env_ibl
+粗糙度混合），根治 metallic=1 视口近黑（依据：headless 回读测试 metallic_entity_lit_by_env_ibl
 复现关闭态近黑/开启态点亮，render3d+scene3d 23/23，三配置 check 零警告；金属反照观感待用户实机确认）
+
+**第四档（C3，2026-10 交付）**：方向光阴影映射——`shadow: true`（默认 false 零回归）时
+每视口 PBR pass 前先跑 depth-only shadow pass 渲进 1024² Depth32Float shadow map（按视口
+槽位缓存；光空间正交投影 ±8，光向近竖直 up 切 Z 防退化；不触碰 swapchain 不违单 pass 约束），
+片元内对第一盏方向光 3×3 PCF（`textureLoad` 整数纹素——naga 拒 depth 纹理+textureSampleLevel
+组合、wgpu 禁向 Depth32Float write_texture，均改 render-pass clear 方案绕开）；法线偏移 0.03 +
+深度 bias 0.0025；shadow pass 绑 1×1 占位图独立绑定组避开同纹理单 pass 既写又采样的
+usage-scope 冲突；`scene_pool` 键扩为 `(视口序号, shadow_on)` 防开关切换旧绑定冻结（依据：
+headless 回读 directional_shadow_darks_occluded_region 球影投地差异可测且均亮下降 +
+shadow_light_matrix 纯函数单测 + uniforms 开关打包单测，render3d+scene3d 26/26，三配置 check
+零警告；阴影观感（PCF 柔度/bias 无条纹）待用户实机确认）

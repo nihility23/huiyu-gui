@@ -99,7 +99,7 @@ Window {
                 space: 20px
                 padding: 32px
 
-                # 行 1（组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定）
+                # 行 1（组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -156,13 +156,6 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_layout_bind" }
                         }
                     }
-                }
-
-                # 行 2（摄像头 / MouseArea / 健康体检系统 + 1 占位，保持四列对齐）
-                HLayout {
-                    width: match_parent
-                    height: 200px
-                    space: 20px
 
                     # 卡片：摄像头实时预览（Camera + Surface 示例）
                     VLayout {
@@ -176,6 +169,13 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #5b6bd8 border-width: 0 border-radius: 6px :hover { background-color: #7a86e8 } @click: "goto_camera" }
                         }
                     }
+                }
+
+                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 侧滑抽屉）
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 20px
 
                     # 卡片：MouseArea 鼠标交互（拖拽 / 滚轮 / 悬停示例）
                     VLayout {
@@ -215,12 +215,6 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 6px :hover { background-color: #6aa6e6 } @click: "goto_html" }
                         }
                     }
-                }
-                # 行 3（无边框窗口 + 侧滑抽屉 + 2 占位，保持四列对齐）
-                HLayout {
-                    width: match_parent
-                    height: 200px
-                    space: 20px
 
                     # 卡片：无边框窗口（Window borderless + 程序化关窗/拖动示例）
                     VLayout {
@@ -247,10 +241,6 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #2fa476 border-width: 0 border-radius: 6px :hover { background-color: #4cb98d } @click: "goto_drawer_window" }
                         }
                     }
-
-                    # 占位：维持四列网格对齐（不可见、无交互）
-                    VLayout { width: 0 height: match_parent weight: 1 }
-                    VLayout { width: 0 height: match_parent weight: 1 }
                 }
             }
         }

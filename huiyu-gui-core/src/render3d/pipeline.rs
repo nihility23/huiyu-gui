@@ -31,6 +31,9 @@ struct SceneUniform {
     _pad1: f32,
     env_ground: vec3<f32>,
     _pad2: f32,
+    // M8·C3：光空间 View*Proj 与阴影参数（x=开关 y=纹素 z=深度bias w=法线偏移）
+    light_view_proj: mat4x4<f32>,
+    shadow_params: vec4<f32>,
 };
 
 struct ModelUniform {
@@ -47,6 +50,11 @@ struct ModelUniform {
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniform;
+// M8·C3：shadow map（深度纹理）：PCF 用 textureLoad 整数纹素坐标显式采样
+// （naga 拒纹理 depth+textureSampleLevel 组合；textureLoad 为全后端基础能力）。
+// binding 4 sampler 槽保留以匹配 scene_bgl（shader 未引用合法，绑定多余允许）。
+@group(0) @binding(3) var shadow_tex: texture_depth_2d;
+@group(0) @binding(4) var shadow_samp: sampler;
 @group(1) @binding(0) var<uniform> model: ModelUniform;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(2) var albedo_samp: sampler;
@@ -72,6 +80,18 @@ fn vs_main(
     out.uv = uv * model.uv_tiling + model.uv_offset;
     out.clip_pos = scene.view_proj * vec4<f32>(world_pos, 1.0);
     return out;
+}
+
+// M8·C3：shadow pass 顶点入口——world → 光空间 clip（无片元阶段，只写深度）。
+// 顶点缓冲布局与主管线相同（position/normal/uv），后两个属性声明但不消费。
+@vertex
+fn vs_shadow(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> @builtin(position) vec4<f32> {
+    let world_pos = (model.model * vec4<f32>(position, 1.0)).xyz;
+    return scene.light_view_proj * vec4<f32>(world_pos, 1.0);
 }
 
 // GGX/Torrance-Sparrow 法线分布函数
@@ -116,6 +136,40 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
         return mix(scene.env_horizon, scene.env_top, sqrt(y));
     }
     return mix(scene.env_horizon, scene.env_ground, sqrt(-y));
+}
+
+// M8·C3：阴影可见度（3×3 PCF）：world→光空间→shadow map UV，逐纹素 textureLoad 比较深度。
+// 开关（shadow_params.x）为 0 时直接返回 1.0——与无阴影行为逐位一致（零回归）；
+// 法线偏移抗平面 acne，深度 bias 抗自遮蔽，光覆盖范围外不受影。
+fn shadow_factor(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (scene.shadow_params.x < 0.5) {
+        return 1.0;
+    }
+    let biased = world_pos + normal * scene.shadow_params.w;
+    let sp = scene.light_view_proj * vec4<f32>(biased, 1.0);
+    if (sp.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = sp.xyz / sp.w;
+    // NDC→UV：y 翻转（shadow pass 首行对应 ndc.y=+1）；wgpu 深度 ndc.z ∈ [0,1]
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(shadow_tex));
+    let base = vec2<i32>(uv * dims);
+    let lo = vec2<i32>(0, 0);
+    let hi = vec2<i32>(dims - vec2<f32>(1.0, 1.0));
+    let ref_z = ndc.z - scene.shadow_params.z;
+    var lit = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let coord = clamp(base + vec2<i32>(dx, dy), lo, hi);
+            let d = textureLoad(shadow_tex, coord, 0);
+            lit = lit + select(0.0, 1.0, ref_z <= d);
+        }
+    }
+    return lit / 9.0;
 }
 
 // 单盏光源的 Cook-Torrance 贡献（方向光与点光共用，radiance 已含衰减）。
@@ -176,6 +230,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         } else {
             // 方向光：uniform 存传播方向，取反得表面向光源方向
             light_dir = normalize(-lt.dir_or_pos.xyz);
+            // M8·C3：shadow map 由第一盏方向光投影，仅该光受遮蔽（点光/其余方向光无影）
+            if (i == 0u) {
+                radiance = radiance * shadow_factor(in.world_pos, normal);
+            }
         }
         lo = lo + light_contrib(normal, view_dir, light_dir, base, diffuse, f0, metallic, roughness, radiance);
     }
@@ -361,16 +419,36 @@ pub fn create_pbr_pipeline(
 
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("scene-uniform-bgl"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            // M8·C3：shadow map 深度纹理（非过滤采样 + shader 手动 PCF）
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // M8·C3：非过滤 sampler（depth 纹理不可线性过滤，Nearest 比较即可）
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                count: None,
+            },
+        ],
     });
 
     let model_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -456,6 +534,55 @@ pub fn create_pbr_pipeline(
     });
 
     PipelineBundle { pipeline, scene_bgl, model_bgl }
+}
+
+/// 构建 M8·C3 阴影深度管线：复用主管线的 scene/model bind group layout 与顶点缓冲
+/// 布局（同一份绑定组直接共用），无片元阶段只写深度；投影矩阵取 SceneUniform.light_view_proj。
+///
+/// layout 必须传入 `create_pbr_pipeline` 返回的那份（约束：管线与外部绑定同一实例）。
+pub fn create_shadow_pipeline(
+    device: &wgpu::Device,
+    depth_format: wgpu::TextureFormat,
+    scene_bgl: &wgpu::BindGroupLayout,
+    model_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pbr-3d-shader"),
+        source: wgpu::ShaderSource::Wgsl(PBR_SHADER.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow-layout"),
+        bind_group_layouts: &[Some(scene_bgl), Some(model_bgl)],
+        ..Default::default()
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::desc())],
+        },
+        // 深度-only：无颜色目标、无片元阶段
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// 构建 3D 场景级 bind group layout（供外部创建 bind group 使用）。

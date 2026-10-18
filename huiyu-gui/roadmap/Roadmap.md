@@ -50,7 +50,6 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 **未完成**
 
 - [ ] B3 法线贴图 + metallic-roughness 贴图（需 TBN 矩阵与多纹理槽扩展）
-- [ ] C3 方向光阴影映射（shadow map + PCF，需深度预 pass + 第二 render target）
 - [ ] D3 拾取与实体级事件（射线检测、@click 命中 Entity）
 - [ ] E1 实体变换动画（position/rotation/scale 接入 PropertyAnimation / ViewModel 驱动）
 - [ ] F2 z-order 可控（3D 视口与 2D 组件的叠放次序声明）
@@ -60,7 +59,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ C3 → B3 → D3 → F4 → 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ B3 → D3 → F4 → 其余按需。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。
@@ -134,6 +133,39 @@ B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
 
 **验收**：A 组以 diff-free 往返与一致性单测为准（无头可验）；B/C 组以设计器实机操作可用性为准
 （交用户确认）；D3 全流程通过即里程碑最低验收线。E 组不计入本期验收。
+
+---
+
+## M10 · 路径与滑动交互组件（P2）
+
+> 触发来源：用户诉求（2026-10）。四个全新 DSL 组件，现有代码零对应（已全库 grep 核实无
+> `PathAnimation`/`PathLayout`/`BehaviorAnimation`/`SwipeLayout` 及同义实现）；
+> 命名即 DSL tag。通用基础设施依赖：曲线采样/弧长参数化（路径两项共用）、
+> PropertyAnimation tick 驱动链、既有手势路由（抽屉/ScrollView 已验证的内容空间坐标惯例）。
+
+- [ ] PathAnimation 路径动画：组件沿声明式路径（SVG 风格 `"M... L... C... Q... A..."`）运动，
+      位置按弧长均速/缓动推进、可选朝向沿切线；属性 `path`/`duration`/`curve`/`rotate-along`/`repeat`，
+      进度由 tick 驱动（接入 PropertyAnimation 同族机制）。
+      验收 = 贝塞尔/圆弧采样与弧长参数化纯函数单测 + 示例页（小球沿 S 形/圆环轨迹运动）
+- [ ] PathLayout 路径布局：容器把子件按弧长沿路径**均匀分布**，位相可偏置、可选朝向跟随切线
+      （弧形菜单/环形排布场景）；布局为纯函数（路径+子件数→坐标/角度），重排仅写 position。
+      验收 = 分布计算单测（含封闭路径首尾不重叠）+ 示例页（半圆弧形图标菜单）
+- [ ] SwipeLayout 滑动操作容器：列表项级水平滑出动作面板（前/后缘各可挂一组按钮），
+      拖拽跟手、松手回弹/吸附展开、同时只允许一项处于展开态、点击动作项触发回调后自动收起；
+      与既有侧滑抽屉区别：条目内嵌而非窗口级。垂直滚动嵌套时水平手势判定走 slop 阈值。
+      验收 = 手势状态机单测（方向锁定/回弹判定）+ 示例页（待办列表左滑删除）
+- [ ] BehaviorAnimation 行为联动动画：**手势/滚动驱动的声明式属性联动**——一个组件的交互量
+      （拖拽距离/滚动偏移）映射到另一组件的属性（位移/高度/透明度），典型场景：顶栏折叠、
+      下拉刷新头缩放、视差。概念最抽象，首项先落方案设计（DSL 声明形式、驱动源采集点、
+      与 ScrollView 增量重绘链的接线），评审后实现。
+      验收 = 方案记录进本文件 + 顶栏折叠实例可实机演示
+
+**建议交付序**：PathAnimation → PathLayout（同基座，弧长库复用）→ SwipeLayout（独立手势栈，
+风险隔离）→ BehaviorAnimation（依赖面最广，最后做）。
+
+**验收总则**：沿用项目惯例——行为可见 + 纯函数/状态机单测 + 三配置 check 全绿；观感/手感项
+（动画平滑、滑动手势跟手度）单独交用户实机确认；各组件交付时同步 `documents/*.md` 与
+`assets/ac` 示例页（含 launcher 入口卡片）。
 
 ---
 

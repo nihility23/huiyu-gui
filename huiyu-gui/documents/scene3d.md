@@ -105,6 +105,7 @@ Scene3D {
 | ambient-intensity | 环境光强度（RGB 均等） | number | — | 0.3 |
 | env-top / env-horizon / env-ground | 渐变天空三段色：天顶/地平线/地面（sRGB 转线性后入 IBL） | string | 颜色值 | `#6EA8DC` / `#C8CBD8` / `#4A423A` |
 | env-intensity | 渐变天空 IBL 强度（0=完全关闭，既有页面零回归；>0 点亮金属/环境反照） | number | — | 0.0 |
+| shadow | 方向光阴影映射（shadow map 1024² + 3×3 PCF；仅第一盏方向光投影，false=跳过 shadow pass 零开销） | bool | `true` / `false` | `false` |
 | visible | 是否可见 | bool | `true` / `false` | `true` |
 
 > 标准 `width` / `height` / `id` 由布局系统消费；含逗号的值务必用引号包裹。
@@ -181,6 +182,12 @@ Scene3D {
   漫反射项 `sky(N) × diffuse × (1−F)`，镜面项 `sky(粗化反射方向) × F`（反射方向按
   `roughness²` 向法线混合的 Karis 经验近似，高粗糙度反照变宽变柔）；
   `env-intensity = 0`（默认）时着色器完全跳过该支路，与无此特性行为逐位一致；
+- **方向光阴影**（M8·C3，`shadow: true` 时启用）：每帧先跑 depth-only shadow pass 把全部实体渲进
+  1024² Depth32Float shadow map（光空间正交投影 ±8 视锥，光向近竖直时 up 轴自动切 Z 防退化），
+  片元内对第一盏方向光做 3×3 PCF（`textureLoad` 整数纹素显式采样，避开 GL 后端 comparison sampler
+  与 naga 对 depth+sampleLevel 组合的限制）；法线偏移 0.03 + 深度 bias 0.0025 抗自遮蔽/条纹；
+  光覆盖范围外、点光、其余方向光均不受影；`shadow: false`（默认）不分配 shadow map、着色器
+  完全跳过采样支路，与无此特性行为逐位一致；
 - **unlit 模式**（`unlit: true`）：跳过全部光照，直接输出 `base_color × 贴图`（仅 γ 校正）；
 - Reinhard 色调映射 + γ(1/2.2) 校色后输出。
 
@@ -267,7 +274,9 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
    本帧未被重收集的视口保持上帧姿态继续合成（避免部分重收集帧丢掉其它区域 3D 造成闪烁）；
    收集器为空且本帧未跑整树渲染时沿用缓存（防 hover 闪烁）；
 3. `GpuContext::render_offscreen`：逐视口渲染 PBR 到各自离屏目标（按 `(视口序号,宽,高)` 缓存复用），
-   背景按 `background` 属性清屏；
+   背景按 `background` 属性清屏；`shadow: true` 且第一盏为方向光时，PBR pass 前先跑 depth-only
+   shadow pass 写进按视口槽位缓存的 shadow map（注意：同一张深度纹理不可在单 pass 内既写又采样，
+   shadow pass 绑 1×1 占位图的独立绑定组）；
 4. **单个** swapchain render pass 内：`LoadOp::Clear` → 2D blit → `composite_into_pass`
    把每个视口的离屏结果作为矩形 quad（straight alpha 混合）叠加，逐视口按
    `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
@@ -275,7 +284,9 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 
 性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化
 （`scene_pool` / `model_pool` / `quad_pool`），每帧仅 `write_buffer` 更新数据，
-贴图/网格/尺寸变化换 key 自动重建；网格、贴图、离屏目标跨帧缓存。
+贴图/网格/尺寸变化换 key 自动重建；网格、贴图、离屏目标、shadow map 跨帧缓存。
+其中 `scene_pool` 键含阴影绑定态 `(视口序号, shadow_on)`：开关切换时绑定的深度纹理不同
+（真 shadow map vs 1×1 默认图），换 key 重建防旧绑定冻结。
 
 相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `pipeline` /
 `texture` / `gltf_loader` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，

@@ -44,6 +44,11 @@ pub struct SceneUniform {
     pub _pad1: f32,
     pub env_ground: [f32; 3],
     pub _pad2: f32,
+    /// M8·C3：第一盏方向光的光空间 View*Proj（正交投影），shadow pass 投影与
+    /// 片元 world→shadow UV 映射共用同一矩阵
+    pub light_view_proj: [[f32; 4]; 4],
+    /// M8·C3：x=开关(1=启用)，y=纹素尺寸(1/SHADOW_MAP_SIZE)，z=深度 bias，w=法线偏移
+    pub shadow_params: [f32; 4],
 }
 
 /// 单光源 GPU 布局。
@@ -60,6 +65,18 @@ pub struct GpuLight {
 
 /// 单视口最大光源数（与 WGSL 数组长度一致）。
 pub const MAX_LIGHTS: usize = 4;
+
+/// M8·C3：shadow map 固定分辨率（正方形，Depth32Float）。
+pub const SHADOW_MAP_SIZE: u32 = 1024;
+
+/// M8·C3：阴影光空间参数（CPU 侧载体，打包进 SceneUniform 尾部两字段）。
+#[derive(Copy, Clone, Debug, Default)]
+pub struct SceneShadow {
+    /// 光空间 View*Proj（由 render3d::shadow_light_matrix 计算）
+    pub light_view_proj: [[f32; 4]; 4],
+    /// 本帧是否启用（false → shadow_params 全零，着色器完全跳过采样）
+    pub enabled: bool,
+}
 
 /// 模型级 uniform（group 1, binding 0）：每个实体帧更新。
 #[repr(C)]
@@ -89,6 +106,7 @@ impl SceneUniform {
         lights: &[crate::render3d::types::Light],
         ambient: [f32; 3],
         env: &crate::render3d::types::EnvSky,
+        shadow: &SceneShadow,
     ) -> Self {
         use crate::render3d::types::LightKind;
         let vp = camera.view_proj();
@@ -105,6 +123,14 @@ impl SceneUniform {
             _pad1: 0.0,
             env_ground: env.ground,
             _pad2: 0.0,
+            light_view_proj: shadow.light_view_proj,
+            // 开关/纹素尺寸/深度 bias/法线偏移（后两值为经验常量，随开关一起生效）
+            shadow_params: [
+                shadow.enabled as u8 as f32,
+                1.0 / SHADOW_MAP_SIZE as f32,
+                0.0025,
+                0.03,
+            ],
         };
         for (slot, l) in out.lights.iter_mut().zip(lights.iter()) {
             let point = matches!(l.kind, LightKind::Point);
@@ -150,7 +176,10 @@ mod tests {
     #[test]
     fn uniform_struct_sizes() {
         assert_eq!(std::mem::size_of::<GpuLight>(), 48);
-        assert_eq!(std::mem::size_of::<SceneUniform>(), 64 + 16 + 16 + 48 * MAX_LIGHTS + 48);
+        assert_eq!(
+            std::mem::size_of::<SceneUniform>(),
+            64 + 16 + 16 + 48 * MAX_LIGHTS + 48 + 64 + 16
+        );
         assert_eq!(std::mem::size_of::<ModelUniform>(), 128);
         assert_eq!(std::mem::size_of::<QuadUniform>(), 32);
     }
@@ -173,7 +202,7 @@ mod tests {
             kind: crate::render3d::types::LightKind::Point,
             range: 8.0,
         };
-        let su = SceneUniform::from_scene(&cam, &[dir, point], [0.2, 0.2, 0.2], &crate::render3d::types::EnvSky::default());
+        let su = SceneUniform::from_scene(&cam, &[dir, point], [0.2, 0.2, 0.2], &crate::render3d::types::EnvSky::default(), &SceneShadow::default());
         assert_eq!(su.camera_pos, [0.0, 1.0, 4.0]);
         assert_eq!(su.light_count, 2.0);
         assert_eq!(su.ambient, [0.2, 0.2, 0.2]);
@@ -197,7 +226,7 @@ mod tests {
             ground: [0.1, 0.08, 0.06],
             intensity: 1.5,
         };
-        let su = SceneUniform::from_scene(&Camera::default(), &[], [0.0; 3], &env);
+        let su = SceneUniform::from_scene(&Camera::default(), &[], [0.0; 3], &env, &SceneShadow::default());
         assert_eq!(su.env_top, [0.2, 0.4, 0.9]);
         assert_eq!(su.env_horizon, [0.7, 0.7, 0.75]);
         assert_eq!(su.env_ground, [0.1, 0.08, 0.06]);
@@ -209,8 +238,30 @@ mod tests {
     fn scene_uniform_clamps_light_count() {
         let cam = Camera::default();
         let lights = vec![Light::default(); MAX_LIGHTS + 3];
-        let su = SceneUniform::from_scene(&cam, &lights, [0.0; 3], &crate::render3d::types::EnvSky::default());
+        let su = SceneUniform::from_scene(&cam, &lights, [0.0; 3], &crate::render3d::types::EnvSky::default(), &SceneShadow::default());
         assert_eq!(su.light_count, MAX_LIGHTS as f32);
+    }
+
+    /// M8·C3：阴影开关与光矩阵透传；关闭时 shadow_params.x 归零（着色器据此跳过）。
+    #[test]
+    fn scene_uniform_maps_shadow_switch() {
+        let m = glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0)).to_cols_array_2d();
+        let on = SceneUniform::from_scene(
+            &Camera::default(), &[], [0.0; 3],
+            &crate::render3d::types::EnvSky::default(),
+            &SceneShadow { light_view_proj: m, enabled: true },
+        );
+        assert_eq!(on.shadow_params[0], 1.0);
+        assert_eq!(on.light_view_proj, m);
+        // 纹素尺寸 = 1/分辨率，与 SHADOW_MAP_SIZE 一致
+        assert!((on.shadow_params[1] - 1.0 / SHADOW_MAP_SIZE as f32).abs() < 1e-7);
+        let off = SceneUniform::from_scene(
+            &Camera::default(), &[], [0.0; 3],
+            &crate::render3d::types::EnvSky::default(),
+            &SceneShadow::default(),
+        );
+        assert_eq!(off.shadow_params[0], 0.0);
+        assert_eq!(off.light_view_proj, [[0.0; 4]; 4]);
     }
 
     #[test]

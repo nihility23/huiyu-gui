@@ -10611,7 +10611,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 "auto-rotate", "rotation-speed", "rotation-axis",
                 "orbit",
                 "light-direction", "light-intensity", "ambient-intensity", "background",
-                "env-top", "env-horizon", "env-ground", "env-intensity"];
+                "env-top", "env-horizon", "env-ground", "env-intensity",
+                "shadow"];
             for key in &attr_keys {
                 if let Some(text) = attr_to_text(component.attributes.get(*key)) {
                     s3d.apply_attr(key, &text);
