@@ -51,8 +51,6 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 - [ ] B3 法线贴图 + metallic-roughness 贴图（需 TBN 矩阵与多纹理槽扩展）
 - [ ] C3 方向光阴影映射（shadow map + PCF，需深度预 pass + 第二 render target）
-- [ ] C4 IBL / 环境光贴图——兼解决高金属度材质可见性（当前无环境贴图，`metallic=1` 材质漫反射归零
-      视口近黑，见 scene3d.md 材质选型提示）
 - [ ] D3 拾取与实体级事件（射线检测、@click 命中 Entity）
 - [ ] E1 实体变换动画（position/rotation/scale 接入 PropertyAnimation / ViewModel 驱动）
 - [ ] F2 z-order 可控（3D 视口与 2D 组件的叠放次序声明）
@@ -62,7 +60,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：C4（解锁金属材质观感，用户可感知度最高）→ C3 → B3 → D3 → F4 → 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ C3 → B3 → D3 → F4 → 其余按需。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。

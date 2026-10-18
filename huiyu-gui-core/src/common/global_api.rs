@@ -93,6 +93,16 @@ pub fn show_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_dialog_by_ui_name(ui_name)
 }
 
+/// 通过 ui_name 显示 Drawer 侧滑抽屉（转发 [`WidgetFactory::show_drawer_by_ui_name`]）。
+pub fn show_drawer_by_ui_name(ui_name: &str) {
+    WidgetFactory::show_drawer_by_ui_name(ui_name)
+}
+
+/// 通过 ui_name 隐藏 Drawer 侧滑抽屉（转发 [`WidgetFactory::hide_drawer_by_ui_name`]）。
+pub fn hide_drawer_by_ui_name(ui_name: &str) {
+    WidgetFactory::hide_drawer_by_ui_name(ui_name)
+}
+
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
 pub fn show_message_box_by_ui_name(ui_name: &str) {
     WidgetFactory::show_message_box_by_ui_name(ui_name)

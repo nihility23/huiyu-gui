@@ -281,6 +281,8 @@ impl ApplicationHandler<UserEvent> for WebApp {
                     let _ = sender.send(UiMessage::UserInput(input));
                 }
             }
+            // 无边框窗口拖动为桌面概念；Web 页面窗口由浏览器管理，兜底忽略。
+            UserEvent::DragWindow(_) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));

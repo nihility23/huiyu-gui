@@ -509,6 +509,28 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 显示 Drawer（侧滑抽屉）
+    /// 遍历所有 view 查找包含 Drawer 的 widget_registry 并显示
+    pub(crate) fn show_drawer_by_ui_name(_ui_name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(drawer_id) = reg.find_drawer_id() {
+                reg.show_drawer(drawer_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Drawer（侧滑抽屉）
+    /// 遍历所有 view 查找包含 Drawer 的 widget_registry 并隐藏
+    pub(crate) fn hide_drawer_by_ui_name(_ui_name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(drawer_id) = reg.find_drawer_id() {
+                reg.hide_drawer(drawer_id);
+            }
+        }
+    }
+
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
@@ -2694,13 +2716,15 @@ impl WidgetFactory {
                 }
 
                 // 自动注册可见的浮动组件到 Overlay 层
-                if component.tag == "Popup" || component.tag == "Dialog" {
+                if component.tag == "Popup" || component.tag == "Dialog" || component.tag == "Drawer" {
                     if let Some(widget_ptr) = registry.get(layout.id) {
                         if let Ok(w) = widget_ptr.lock() {
                             let should_register = if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
                                 popup.is_visible
                             } else if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
                                 dialog.is_visible
+                            } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                                drawer.is_visible
                             } else {
                                 false
                             };
@@ -2712,6 +2736,9 @@ impl WidgetFactory {
                                         registry.register_overlay(overlay);
                                     } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                                         let overlay = dialog.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                                        let overlay = drawer.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
                                         registry.register_overlay(overlay);
                                     }
                                 }
@@ -2802,10 +2829,10 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
-            } else if component.tag == "Dialog" {
-                // Dialog 是浮层组件：内容子组件由 Dialog 内部创建并持有（不进主 registry、不走主递归），
+            } else if component.tag == "Dialog" || component.tag == "Drawer" {
+                // Dialog/Drawer 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
-                // 供事件下钻/绑定回推经 Dialog 的 set_inner_widget_attr / find_widget_by_id 命中。
+                // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
                 if !component.children.is_empty() {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
@@ -2826,7 +2853,7 @@ impl WidgetFactory {
             // FormItem：将其字段子控件与表单项关联，供失焦/变更自动校验与整体校验/重置使用。
             // 字段控件在注册表中的 id 即其 component.id（布局以其 id 落位）。
             if component.tag == "FormItem" {
-                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && c.tag != "Drawer") {
                     registry.register_form_item(layout.id, field.id);
                 }
             }

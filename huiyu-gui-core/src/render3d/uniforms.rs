@@ -37,6 +37,13 @@ pub struct SceneUniform {
     pub light_count: f32,
     /// 光源数组（方向光 + 点光混合，未用槽位全零即可）
     pub lights: [GpuLight; MAX_LIGHTS],
+    /// M8·C4：解析式渐变天空三段色（线性 0-1）+ 强度；每个 vec3 与紧跟标量配对凑 16B
+    pub env_top: [f32; 3],
+    pub env_intensity: f32,
+    pub env_horizon: [f32; 3],
+    pub _pad1: f32,
+    pub env_ground: [f32; 3],
+    pub _pad2: f32,
 }
 
 /// 单光源 GPU 布局。
@@ -81,6 +88,7 @@ impl SceneUniform {
         camera: &crate::render3d::types::Camera,
         lights: &[crate::render3d::types::Light],
         ambient: [f32; 3],
+        env: &crate::render3d::types::EnvSky,
     ) -> Self {
         use crate::render3d::types::LightKind;
         let vp = camera.view_proj();
@@ -91,6 +99,12 @@ impl SceneUniform {
             ambient,
             light_count: 0.0,
             lights: [GpuLight::default(); MAX_LIGHTS],
+            env_top: env.top,
+            env_intensity: env.intensity,
+            env_horizon: env.horizon,
+            _pad1: 0.0,
+            env_ground: env.ground,
+            _pad2: 0.0,
         };
         for (slot, l) in out.lights.iter_mut().zip(lights.iter()) {
             let point = matches!(l.kind, LightKind::Point);
@@ -136,7 +150,7 @@ mod tests {
     #[test]
     fn uniform_struct_sizes() {
         assert_eq!(std::mem::size_of::<GpuLight>(), 48);
-        assert_eq!(std::mem::size_of::<SceneUniform>(), 64 + 16 + 16 + 48 * MAX_LIGHTS);
+        assert_eq!(std::mem::size_of::<SceneUniform>(), 64 + 16 + 16 + 48 * MAX_LIGHTS + 48);
         assert_eq!(std::mem::size_of::<ModelUniform>(), 128);
         assert_eq!(std::mem::size_of::<QuadUniform>(), 32);
     }
@@ -159,7 +173,7 @@ mod tests {
             kind: crate::render3d::types::LightKind::Point,
             range: 8.0,
         };
-        let su = SceneUniform::from_scene(&cam, &[dir, point], [0.2, 0.2, 0.2]);
+        let su = SceneUniform::from_scene(&cam, &[dir, point], [0.2, 0.2, 0.2], &crate::render3d::types::EnvSky::default());
         assert_eq!(su.camera_pos, [0.0, 1.0, 4.0]);
         assert_eq!(su.light_count, 2.0);
         assert_eq!(su.ambient, [0.2, 0.2, 0.2]);
@@ -174,12 +188,28 @@ mod tests {
         assert_ne!(su.view_proj, [[0.0; 4]; 4]);
     }
 
+    /// M8·C4：渐变天空三段色与强度透传到 GPU 布局尾部。
+    #[test]
+    fn scene_uniform_maps_env_sky() {
+        let env = crate::render3d::types::EnvSky {
+            top: [0.2, 0.4, 0.9],
+            horizon: [0.7, 0.7, 0.75],
+            ground: [0.1, 0.08, 0.06],
+            intensity: 1.5,
+        };
+        let su = SceneUniform::from_scene(&Camera::default(), &[], [0.0; 3], &env);
+        assert_eq!(su.env_top, [0.2, 0.4, 0.9]);
+        assert_eq!(su.env_horizon, [0.7, 0.7, 0.75]);
+        assert_eq!(su.env_ground, [0.1, 0.08, 0.06]);
+        assert_eq!(su.env_intensity, 1.5);
+    }
+
     /// 超出 MAX_LIGHTS 的光源被截断，不会溢出数组。
     #[test]
     fn scene_uniform_clamps_light_count() {
         let cam = Camera::default();
         let lights = vec![Light::default(); MAX_LIGHTS + 3];
-        let su = SceneUniform::from_scene(&cam, &lights, [0.0; 3]);
+        let su = SceneUniform::from_scene(&cam, &lights, [0.0; 3], &crate::render3d::types::EnvSky::default());
         assert_eq!(su.light_count, MAX_LIGHTS as f32);
     }
 

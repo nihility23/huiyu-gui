@@ -193,6 +193,23 @@ impl Default for Light {
     }
 }
 
+// ================= 环境天空（M8·C4） =================
+
+/// 解析式渐变天空环境（三段色 IBL，线性空间 0-1）。
+/// 片元内直接按方向解析采样（天顶→地平线→地面），不建 cubemap/额外 pass，
+/// 规避 wgpu GL 后端多 pass 不稳；`intensity = 0` 时着色器完全跳过 IBL 支路（零回归）。
+#[derive(Copy, Clone, Debug, Default)]
+pub struct EnvSky {
+    /// 天顶色（dir.y=+1）
+    pub top: [f32; 3],
+    /// 地平线色（dir.y=0，漫反射与镜面采样的基准环带）
+    pub horizon: [f32; 3],
+    /// 地面色（dir.y=-1）
+    pub ground: [f32; 3],
+    /// 环境光强度（0=关闭 IBL，与无此特性行为逐位一致）
+    pub intensity: f32,
+}
+
 // ================= 3D 视口条目 =================
 
 /// Scene3D 组件在 render() 时向渲染上下文注册的 3D 视口条目。
@@ -221,6 +238,8 @@ pub struct Viewport3DEntry {
     pub entities: Vec<Entity3DData>,
     /// 离屏背景 RGBA（0-1 线性；alpha<1 时 3D 区域与 2D 底层透明合成）
     pub background: [f32; 4],
+    /// M8·C4：解析式渐变天空环境光（intensity=0 时不参与着色）
+    pub env: EnvSky,
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。

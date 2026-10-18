@@ -524,6 +524,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::pagination::Pagination>().is_some()
                     || any.downcast_ref::<crate::component::widget::badge::Badge>().is_some()
                     || any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
+                    || any.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
                 {
                     ids.push(*id);
@@ -600,6 +601,13 @@ impl WidgetRegistry {
                 // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.set_inner_widget_attr(id, attr_name, value) {
+                        self.pending_overlay_reregister.insert(*sid);
+                        return;
+                    }
+                }
+                // Drawer：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.set_inner_widget_attr(id, attr_name, value) {
                         self.pending_overlay_reregister.insert(*sid);
                         return;
                     }
@@ -1384,6 +1392,13 @@ impl WidgetRegistry {
                             } else {
                                 None
                             }
+                        } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                            // Drawer：同 Dialog，内容子组件状态变化 → 以新快照重注册 Overlay 全量重画面板
+                            if drawer.is_visible {
+                                Some(drawer.create_overlay_entry(id, self.window_width, self.window_height))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -1467,6 +1482,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1507,6 +1527,12 @@ impl WidgetRegistry {
                     if dialog.is_visible && dialog.tick_cursor() {
                         changed = true;
                         // 光标闪烁态存于共享子组件，仅需重绘 Overlay 层（不重注册，避免条目抖动）
+                        self.overlay_dirty = true;
+                    }
+                } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.tick_cursor() {
+                        changed = true;
+                        // 同 Dialog：光标闪烁仅需重绘 Overlay 层（不重注册，避免条目抖动）
                         self.overlay_dirty = true;
                     }
                 }
@@ -1987,6 +2013,24 @@ impl WidgetRegistry {
                                 // Still visible, update overlay (position may have changed due to dragging,
                                 // or a content child's visual state changed and needs a full panel redraw)
                                 let overlay = dialog.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
+                    // Drawer handling
+                    if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                        if drawer.is_visible {
+                            let result = drawer.handle_mouse_click(x, y, render);
+                            // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                            events.extend(drawer.take_pending_events());
+                            if let Some(_) = result {
+                                // Drawer closed：注销 Overlay 并派发 @click(value="close") + 语义化 @close
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                events.push(Event::new(EventType::Click, hit_source_id).with_value("close".to_string()));
+                                events.push(Event::new(EventType::Close, hit_source_id));
+                            } else if drawer.is_visible {
+                                // 仍显示：内容子件视觉状态变化需全量重画面板 → 重注册 Overlay
+                                let overlay = drawer.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
                                 overlay_action = Some(OverlayAction::Register(overlay));
                             }
                         }
@@ -2949,6 +2993,23 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        // Drawer handling
+                        if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                            if drawer.is_visible {
+                                let result = drawer.handle_mouse_click(x, y, render);
+                                // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                                events.extend(drawer.take_pending_events());
+                                if let Some(_) = result {
+                                    // Drawer closed：注销 Overlay 并派发 @click(value="close") + 语义化 @close
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                                    events.push(Event::new(EventType::Close, *id));
+                                } else if drawer.is_visible {
+                                    let overlay = drawer.create_overlay_entry(*id, self.window_width, self.window_height);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
+                            }
+                        }
                         // Popup handling
                         if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                             if popup.is_visible {
@@ -3200,6 +3261,9 @@ impl WidgetRegistry {
                 }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_release();
+                }
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.handle_mouse_release();
                 }
                 // TabControl: 转发 release 到内容组件（Splitter/Slider 等）；同时复位溢出滚动条滑块拖拽
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -3791,6 +3855,15 @@ impl WidgetRegistry {
                             let was_hovered = dialog.is_hovered;
                             dialog.handle_mouse_move(x, y);
                             if was_hovered != dialog.is_hovered {
+                                need_dirty = true;
+                            }
+                        }
+                    }
+                    if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                        if drawer.is_visible {
+                            let was_hovered = drawer.is_hovered;
+                            drawer.handle_mouse_move(x, y);
+                            if was_hovered != drawer.is_hovered {
                                 need_dirty = true;
                             }
                         }
@@ -4471,6 +4544,9 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_move(x, y);
                 }
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.handle_mouse_move(x, y);
+                }
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
@@ -4594,6 +4670,14 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_char_input(c) {
                         events.extend(dialog.take_pending_events());
+                        // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
+                // Drawer: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.handle_char_input(c) {
+                        events.extend(drawer.take_pending_events());
                         // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
                         self.pending_overlay_reregister.insert(*id);
                     }
@@ -4874,6 +4958,21 @@ impl WidgetRegistry {
                         } else if key == "Escape" {
                             dialog.result = crate::component::widget::dialog::DialogResult::Close;
                             dialog.hide();
+                            events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                            events.push(Event::new(EventType::Close, *id));
+                            // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
+                // Drawer: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭抽屉
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible {
+                        if drawer.handle_key_event(key, mods) {
+                            events.extend(drawer.take_pending_events());
+                            self.pending_overlay_reregister.insert(*id);
+                        } else if key == "Escape" {
+                            drawer.hide();
                             events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
                             events.push(Event::new(EventType::Close, *id));
                             // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
@@ -5329,6 +5428,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Drawer: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if let Some(ref t) = text {
+                        if drawer.is_visible && drawer.handle_ime_preedit(t) {
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -5380,6 +5487,13 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_ime_commit(text) {
                         events.extend(dialog.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
+                // Drawer: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.handle_ime_commit(text) {
+                        events.extend(drawer.take_pending_events());
                         self.pending_overlay_reregister.insert(*id);
                     }
                 }
@@ -5507,6 +5621,26 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Drawer 内容子组件同样不进主 widgets，其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定需回写模型
+                if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    for (cid, cw) in drawer.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -5566,27 +5700,34 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
-                // Dialog：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
-                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
-                    if let Some(inner_widget) = dialog.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            let mut matched = false;
-                            if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                                radio.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                                select.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_item_count(options.len());
-                                matched = true;
-                            }
-                            if matched {
-                                // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
-                                self.needs_full_render = true;
-                                return true;
-                            }
+                // Dialog/Drawer：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
+                let inner_widget = {
+                    if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                        dialog.find_widget_by_id(widget_id)
+                    } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                        drawer.find_widget_by_id(widget_id)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(inner_widget) = inner_widget {
+                    drop(w);
+                    if let Ok(mut inner_w) = inner_widget.lock() {
+                        let mut matched = false;
+                        if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                            radio.set_options(options.clone());
+                            matched = true;
+                        } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                            select.set_options(options.clone());
+                            matched = true;
+                        } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                            list.set_item_count(options.len());
+                            matched = true;
+                        }
+                        if matched {
+                            // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
+                            self.needs_full_render = true;
+                            return true;
                         }
                     }
                 }
@@ -6506,6 +6647,18 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找第一个 Drawer 类型的 widget id
+    pub fn find_drawer_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
     pub fn find_canvas_id(&self) -> Option<u64> {
         for (id, widget) in &self.widgets {
             if let Ok(w) = widget.lock() {
@@ -7312,6 +7465,40 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+        }
+    }
+
+    /// 显示 Drawer（注册 Overlay）
+    pub fn show_drawer(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.show();
+                    overlay_entry = Some(drawer.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Drawer（注销 Overlay）
+    pub fn hide_drawer(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.hide();
                     should_unregister = true;
                     self.dirty_widgets.insert(id);
                 }
@@ -9527,6 +9714,67 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible, dialog.show_buttons, dialog.content_children.len());
             Some(Arc::new(Mutex::new(Box::new(dialog) as Box<dyn Widget>)))
         }
+        "Drawer" => {
+            let mut drawer = crate::component::widget::drawer::Drawer::new(
+                layout.x, layout.y, layout.width, layout.height, ""
+            );
+
+            // 解析属性
+            if let Some(AttrValue::String(s)) = component.attributes.get("title") {
+                drawer.title = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("content") {
+                drawer.content = s.clone();
+            }
+            // 滑出方向：left / right / top / bottom（缺省 right）；坐标与贴边尺寸已由 locate 按 placement 算好
+            if let Some(AttrValue::String(s)) = component.attributes.get("placement") {
+                use crate::component::widget::drawer::DrawerPlacement;
+                drawer.placement = match s.to_lowercase().replace('_', "-").as_str() {
+                    "left" => DrawerPlacement::Left,
+                    "top" => DrawerPlacement::Top,
+                    "bottom" => DrawerPlacement::Bottom,
+                    _ => DrawerPlacement::Right,
+                };
+            }
+            // 布尔属性兼容两种写法：`visible: true`（Bool token）与 `visible: "true"`（字符串）
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => drawer.is_visible = *b,
+                Some(AttrValue::String(s)) => drawer.is_visible = s == "true" || s == "1",
+                _ => {}
+            }
+            match component.attributes.get("close-on-click-modal") {
+                Some(AttrValue::Bool(b)) => drawer.close_on_click_modal = *b,
+                Some(AttrValue::String(s)) => drawer.close_on_click_modal = s != "false" && s != "0",
+                _ => {}
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                drawer.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                drawer.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                drawer.border_width = Some(bw);
+            }
+            // 记录 Overlay 源 id（事件打标签用），= Drawer 的 component.id
+            drawer.drawer_id = component.id;
+            // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、面板底边之上，
+            // 左右各留 PAD。子件由 Drawer 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
+            {
+                const PAD: f32 = 20.0;
+                let cx = layout.x + PAD;
+                let cy = layout.y + drawer.title_bar_height;
+                let cw = (layout.width - 2.0 * PAD).max(0.0);
+                let ch = (layout.height - drawer.title_bar_height - PAD).max(0.0);
+                if !component.children.is_empty() {
+                    drawer.build_content_children(&component.children, cx, cy, cw, ch);
+                }
+            }
+
+            tracing::debug!("Created Drawer at ({}, {}) size ({}, {}), title='{}', visible={}, content_children={}",
+                layout.x, layout.y, layout.width, layout.height, drawer.title, drawer.is_visible, drawer.content_children.len());
+            Some(Arc::new(Mutex::new(Box::new(drawer) as Box<dyn Widget>)))
+        }
         "Popup" => {
             let mut popup = crate::component::widget::popup::Popup::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -10362,7 +10610,8 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 "camera-near", "camera-far",
                 "auto-rotate", "rotation-speed", "rotation-axis",
                 "orbit",
-                "light-direction", "light-intensity", "ambient-intensity", "background"];
+                "light-direction", "light-intensity", "ambient-intensity", "background",
+                "env-top", "env-horizon", "env-ground", "env-intensity"];
             for key in &attr_keys {
                 if let Some(text) = attr_to_text(component.attributes.get(*key)) {
                     s3d.apply_attr(key, &text);

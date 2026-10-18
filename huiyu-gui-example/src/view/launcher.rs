@@ -50,6 +50,16 @@ impl Launcher {
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
 
+    /// 无边框窗口演示：必须走 navigate_to_view（Window 根→另开新窗）——
+    /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。
+    #[callback] pub async fn goto_borderless_window(&mut self) {
+        debug!("launcher open new window: ac/borderless_window");
+        global_api::get_instance().navigate_to_view("ac/borderless_window");
+    }
+
+    /// 侧滑抽屉演示：原地导航即可（Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力）。
+    #[callback] pub async fn goto_drawer_window(&mut self) { enter("ac/drawer_window"); }
+
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
     #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }
     #[callback] pub async fn theme_gray(&mut self) { switch_theme("gray"); }

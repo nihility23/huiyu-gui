@@ -12,5 +12,7 @@ pub mod camera;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;
+pub mod borderless_window;
+pub mod drawer_window;
 pub mod all_components;
 pub mod exam;

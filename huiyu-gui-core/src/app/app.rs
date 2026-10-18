@@ -893,6 +893,46 @@ impl Application {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
+    /// 关闭指定 ID 的窗口：投递 [`UserEvent::CloseWindow`] 回 winit 主线程销毁窗口。
+    ///
+    /// 桌面端在主线程执行与点击标题栏关闭完全一致的销毁流程（含 webview 清理、
+    /// `on_view_leave` 回调、窗口表移除与**末窗退出事件循环**）；非桌面 backend 仅从
+    /// 窗口表移除。发送失败（事件循环已退出等）静默忽略，不会 panic。
+    pub fn close_window(window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::CloseWindow(window_id));
+        }
+    }
+
+    /// 关闭「当前活跃窗口」（优先焦点窗口，无焦点时回退首个窗口）。
+    /// 典型用法：无边框窗口自绘标题栏内的 ✕ 按钮回调里调用。
+    /// 返回是否成功解析到目标窗口并投递事件。
+    pub fn close_current_window() -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::close_window(window_id);
+            return true;
+        }
+        false
+    }
+
+    /// 发起系统级窗口拖动（跟随鼠标移动窗口）：投递 [`UserEvent::DragWindow`] 回主线程，
+    /// 仅对**可见且带鼠标按钮按下上下文**的窗口有效（无边框窗口自绘标题栏的 mousedown 回调）。
+    /// Windows/macOS/X11 支持；Wayland 及无窗口概念的平台静默无效。发送失败静默忽略。
+    pub fn drag_window(window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::DragWindow(window_id));
+        }
+    }
+
+    /// 拖动「当前活跃窗口」，目标窗口解析规则同 [`Application::close_current_window`]。
+    pub fn drag_current_window() -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::drag_window(window_id);
+            return true;
+        }
+        false
+    }
+
     /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
@@ -1636,6 +1676,11 @@ pub enum UserEvent {
     UserInput(String),
     /// 关闭窗口事件（携带目标窗口 ID）
     CloseWindow(u64),
+    /// 拖动窗口事件（携带目标窗口 ID）：专供无边框（borderless）窗口自绘标题栏后
+    /// 发起系统级窗口移动。因 `drag_window` 需在持有窗口的 winit 主线程调用，故由各
+    /// backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
+    /// 变体无条件定义（跨 target 类型一致）；无系统窗口概念的 backend（android/web）兜底忽略。
+    DragWindow(u64),
     /// Web(wasm32) 启动期异步注册完成后，回投以在持有 `ActiveEventLoop` 的回调里同步建窗。
     /// 变体无条件定义（跨 target 类型一致）；原生 backend 收到时兜底忽略。
     StartupWindowsReady,

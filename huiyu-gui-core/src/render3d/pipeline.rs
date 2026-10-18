@@ -24,6 +24,13 @@ struct SceneUniform {
     ambient: vec3<f32>,
     light_count: f32,
     lights: array<GpuLight, 4>,
+    // M8·C4：解析式渐变天空三段色（线性 0-1）+ 强度；与 uniforms.rs 尾部字段逐字节对齐
+    env_top: vec3<f32>,
+    env_intensity: f32,
+    env_horizon: vec3<f32>,
+    _pad1: f32,
+    env_ground: vec3<f32>,
+    _pad2: f32,
 };
 
 struct ModelUniform {
@@ -101,6 +108,16 @@ fn point_attenuation(dist: f32, range: f32) -> f32 {
     return t * t;
 }
 
+// M8·C4：解析式渐变天空采样（three-color sky）：天顶→地平线→地面按 dir.y 开方插值，
+// 地平线环带占比大符合真实大气分布；无高频细节，解析采样即物理充分（不建 cubemap）。
+fn sky_color(dir: vec3<f32>) -> vec3<f32> {
+    let y = clamp(dir.y, -1.0, 1.0);
+    if (y >= 0.0) {
+        return mix(scene.env_horizon, scene.env_top, sqrt(y));
+    }
+    return mix(scene.env_horizon, scene.env_ground, sqrt(-y));
+}
+
 // 单盏光源的 Cook-Torrance 贡献（方向光与点光共用，radiance 已含衰减）。
 // albedo 为基础色（含贴图）；diffuse 为金属度衰减后的漫反射色；f0 由基础色直接 mix（glTF 规范，两者不可共用）。
 fn light_contrib(normal: vec3<f32>, view_dir: vec3<f32>, light_dir: vec3<f32>,
@@ -165,6 +182,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let ambient = scene.ambient * diffuse * 0.1;
     var color = ambient + lo + model.emissive;
+
+    // M8·C4：渐变天空 IBL。intensity=0 时完全跳过（与无此特性行为逐位一致，零回归）。
+    // 漫反射项 = sky(N)×diffuse×(1−F)；镜面项 = sky(粗化反射方向)×F（能量守恒）。
+    // 纯金属 diffuse归零时仅剩镜面项——正是 metallic=1 材质此前视口近黑的根治手段。
+    if (scene.env_intensity > 0.0) {
+        let n_dot_v = max(dot(normal, view_dir), 0.0);
+        let f_env = fresnel_schlick(n_dot_v, f0);
+        let diff_env = sky_color(normal);
+        // 粗化近似（Karis 经验式）：高粗糙度时反射方向向法线混合，采样环带变宽
+        let reflect_dir = normalize(reflect(-view_dir, normal));
+        let spec_dir = normalize(mix(reflect_dir, normal, roughness * roughness));
+        let spec_env = sky_color(spec_dir);
+        color = color + scene.env_intensity * (diff_env * diffuse * (1.0 - f_env) + spec_env * f_env);
+    }
 
     // 简易 HDR 色调映射 (Reinhard)
     color = color / (color + vec3<f32>(1.0));

@@ -103,6 +103,8 @@ Scene3D {
 | light-direction | （单灯简写）方向光方向 | string | `"x,y,z"` | `"-0.5,-1.0,-0.3"` |
 | light-intensity | （单灯简写）方向光强度 | number | — | 1.0 |
 | ambient-intensity | 环境光强度（RGB 均等） | number | — | 0.3 |
+| env-top / env-horizon / env-ground | 渐变天空三段色：天顶/地平线/地面（sRGB 转线性后入 IBL） | string | 颜色值 | `#6EA8DC` / `#C8CBD8` / `#4A423A` |
+| env-intensity | 渐变天空 IBL 强度（0=完全关闭，既有页面零回归；>0 点亮金属/环境反照） | number | — | 0.0 |
 | visible | 是否可见 | bool | `true` / `false` | `true` |
 
 > 标准 `width` / `height` / `id` 由布局系统消费；含逗号的值务必用引号包裹。
@@ -174,15 +176,22 @@ Scene3D {
   （两者均由基础色独立导出，符合 glTF 规范）；
 - **多光源循环**：方向光统一方向；点光按表面→光源距离 smooth 窗口衰减 `clamp(1−d/r, 0, 1)²`；
 - **环境光** `ambient × diffuse × 0.1`、**自发光** emissive 在色调映射前叠加；
+- **渐变天空 IBL**（M8·C4，`env-intensity > 0` 时启用）：解析式 three-color sky 按方向采样
+  （天顶→地平线→地面 `sqrt|dir.y|` 插值，不建 cubemap/额外 pass）；
+  漫反射项 `sky(N) × diffuse × (1−F)`，镜面项 `sky(粗化反射方向) × F`（反射方向按
+  `roughness²` 向法线混合的 Karis 经验近似，高粗糙度反照变宽变柔）；
+  `env-intensity = 0`（默认）时着色器完全跳过该支路，与无此特性行为逐位一致；
 - **unlit 模式**（`unlit: true`）：跳过全部光照，直接输出 `base_color × 贴图`（仅 γ 校正）；
 - Reinhard 色调映射 + γ(1/2.2) 校色后输出。
 
 粗糙度钳制到最小 0.043 以避免除零高光爆炸。
 
 > **材质选型提示**：`metallic: 1.0` 时漫反射与环境光项整体归零（二者均乘 `(1−metallic)`），
-> 当前无环境贴图/IBL，高金属度 + 低粗糙度的曲面（如圆环）只剩针尖状 GGX 高光，
-> 视觉上接近全黑——这是物理正确的 PBR 行为而非渲染缺陷。演示需要清晰受光时取
-> `metallic ≤ 0.3` 的电介质材质，或配合 `emissive` 补亮。
+> 若不开 `env-intensity`，高金属度 + 低粗糙度曲面只剩针尖状 GGX 高光，视觉接近全黑——
+> 这是物理正确的 PBR 行为而非渲染缺陷。纯金属受光现由 **渐变天空 IBL**（M8·C4）提供：
+> 配 `env-intensity: 1.0`（可叠加自定义 `env-top/env-horizon/env-ground` 三色）即可用镜面环境项
+> 反照天光点亮金属面（headless 回读测试 `metallic_entity_lit_by_env_ibl` 钉住该行为）；
+> 不想要环境反照的旧页面保持默认 `env-intensity: 0` 即可，另可用 `emissive` 补亮。
 
 ## Rust API 动态操作
 

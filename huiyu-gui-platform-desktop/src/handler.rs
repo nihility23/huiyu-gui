@@ -325,7 +325,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     }
 
     /// 用户自定义事件回调：处理从外部线程注入的事件
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
@@ -334,8 +334,43 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 }
             }
             UserEvent::CloseWindow(window_id) => {
-                if let Some(sender) = &app.ui_sender {
-                    let _ = sender.send(UiMessage::CloseWindow(window_id));
+                // 程序化关窗（Application::close_window / close_current_window）：本回调运行于
+                // winit 主线程，故就地执行与 WindowEvent::CloseRequested 完全一致的销毁流程——
+                // winit Window 的 drop（Windows DestroyWindow）必须在创建线程进行，
+                // 仅转发 UiMessage 到 tokio 循环 remove 会让 OS 窗口悬挂、末窗无法退出事件循环。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
+                self.executor.block_on(async {
+                    let view_id = {
+                        let windows = app.windows.read().await;
+                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+
+                    if let Some(vid) = view_id {
+                        WidgetFactory::on_view_leave(vid).await;
+                    }
+
+                    let mut windows = app.windows.write().await;
+                    windows.remove(&window_id);
+                });
+                if self.executor.block_on(async {
+                    let windows = app.windows.read().await;
+                    windows.is_empty()
+                }) {
+                    event_loop.exit();
+                }
+            }
+            // 无边框窗口拖动（Application::drag_window / drag_current_window）：回投主线程执行
+            // winit drag_window()。锁序规范：先持窗口表读锁 clone Arc 句柄并立即释放读锁，
+            // 再锁窗口 clone winit Window 指针后立刻释放窗口 Mutex——drag_window 在 Windows 上
+            // 同步进入 OS modal 移动循环，持锁调用会让循环内重入的事件处理死锁。
+            UserEvent::DragWindow(window_id) => {
+                let handle = {
+                    app.windows.blocking_read().get(&window_id).cloned()
+                };
+                if let Some(w) = handle {
+                    let winit = { w.lock().unwrap().winit_window.clone() };
+                    let _ = winit.drag_window();
                 }
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。

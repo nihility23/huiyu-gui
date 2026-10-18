@@ -380,7 +380,7 @@ impl GpuContext {
             self.ensure_offscreen(idx, rw, rh);
 
             // 场景 uniform（多光源打包，超出上限截断）；G1 缓冲/绑定组池化复用
-            let scene_data = SceneUniform::from_scene(&vp.camera, &vp.lights, vp.ambient);
+            let scene_data = SceneUniform::from_scene(&vp.camera, &vp.lights, vp.ambient, &vp.env);
             let scene_bg = self.scene_bind(idx, &scene_data);
 
             // 锁定离屏缓存（pass 期间持有；ensure_* 已释放，不与其他锁交叉死锁）
@@ -540,7 +540,7 @@ impl GpuContext {
 #[cfg(test)]
 mod readback_tests {
     use super::*;
-    use crate::render3d::types::{Camera, Entity3DData, Light, LightKind, PbrMaterial, Viewport3DEntry};
+    use crate::render3d::types::{Camera, Entity3DData, EnvSky, Light, LightKind, PbrMaterial, Viewport3DEntry};
 
     fn headless_ctx() -> Option<GpuContext> {
         let instance = wgpu::Instance::default();
@@ -572,6 +572,7 @@ mod readback_tests {
             lights: vec![Light::default()],
             ambient: [0.3, 0.3, 0.3],
             background: [0.1, 0.1, 0.15, 1.0],
+            env: EnvSky::default(),
             entities: vec![Entity3DData {
                 mesh_type: "cube".to_string(),
                 mesh_id: 0,
@@ -828,5 +829,65 @@ mod readback_tests {
         eprintln!("左区 R={lr:.1} B={lb:.1}，右区 R={rr:.1} B={rb:.1}");
         assert!(lr > lb + 12.0, "左半球面应偏红（R={lr:.1} B={lb:.1}）");
         assert!(rb > rr + 12.0, "右半球面应偏蓝（R={rr:.1} B={rb:.1}）");
+    }
+
+    /// M8·C4 验收：metallic=1 纯金属立方体在无直射光、零环境光场景下，
+    /// env_intensity=0 时视口近黑（旧行为零回归复现）；开启渐变天空 IBL 后
+    /// 镜面环境项点亮金属面，立方体区域亮度显著抬升。
+    #[test]
+    fn metallic_entity_lit_by_env_ibl() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        // 全黑干扰源：无光源、零环境光、清屏全黑（线性），画面非黑像素只能来自 IBL
+        vp.lights = Vec::new();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.background = [0.0, 0.0, 0.0, 1.0];
+        vp.entities = vec![Entity3DData {
+            mesh_type: "cube".to_string(),
+            mesh_id: 0,
+            mesh_key: None,
+            texture_path: None,
+            material: PbrMaterial {
+                base_color: [0.9, 0.9, 0.95, 1.0],
+                metallic: 1.0,
+                roughness: 0.25,
+                ..Default::default()
+            },
+            model_matrix: glam::Mat4::IDENTITY,
+        }];
+
+        // 立方体正面投影覆盖区（仿 two_point_lights 取内部采样区，排除背景/边缘）
+        let bpr = (w * 4).next_multiple_of(256);
+        let face_mean = |data: &[u8]| -> f64 {
+            let mut s = 0f64;
+            let mut n = 0f64;
+            for y in 90..110u32 {
+                for x in 80..120u32 {
+                    let i = (y * bpr + x * 4) as usize;
+                    s += data[i] as f64 + data[i + 1] as f64 + data[i + 2] as f64;
+                    n += 1.0;
+                }
+            }
+            s / n / 3.0
+        };
+
+        // 关闭态：逐位复现旧行为（无 IBL 的任何贡献）→ 金属面应仍近黑
+        vp.env = EnvSky::default();
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_off = face_mean(&dark);
+
+        // 开启态：亮地平线天空被纯金属镜面反射点亮
+        vp.env = EnvSky {
+            top: [0.2, 0.35, 0.8],
+            horizon: [0.8, 0.8, 0.9],
+            ground: [0.1, 0.08, 0.06],
+            intensity: 1.0,
+        };
+        let lit = render_and_readback(&ctx, &vp, w, h);
+        let mean_on = face_mean(&lit);
+        eprintln!("C4 金属 IBL：关闭均亮={mean_off:.1}，开启均亮={mean_on:.1}");
+        assert!(mean_off < 10.0, "env_intensity=0 应保持旧行为近黑（mean={mean_off:.1}）");
+        assert!(mean_on > 60.0, "渐变天空 IBL 应显著点亮纯金属面（mean={mean_on:.1}）");
     }
 }

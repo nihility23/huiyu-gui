@@ -64,3 +64,9 @@ present 按视口 id 合并防部分重收集帧闪烁、演示材质选型订�
 - F1/F3 视口裁剪与滚动跟随（hidden 清位、条带旁路、嵌套递归驱动、增量帧 id-MERGE）、透明合成
 - G1 uniform/绑定组按稳定 key 池化；G3 隐藏页 tick 天然停摆（裁决不再单做）
 - H1–H3 文档/示例/测试矩阵（scene3d.md 全量重写、scene3d.ui 全能力演示、回归门禁常态化）
+
+**第三档（C4，2026-10 交付）**：解析式渐变天空 IBL——`env-top/env-horizon/env-ground` 三色 +
+`env-intensity`（0=完全跳过，零回归）；片元内 three-color sky 解析采样（不建 cubemap/额外 pass，
+规避 GL 后端多 pass 不稳），漫反射项 sky(N)×diffuse×(1−F) + 镜面项 sky(粗化反射方向)×F（Karis
+粗糙度混合），根治 metallic=1 视口近黑（依据：headless 回读 metallic_entity_lit_by_env_ibl
+复现关闭态近黑/开启态点亮，render3d+scene3d 23/23，三配置 check 零警告；金属反照观感待用户实机确认）

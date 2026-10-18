@@ -37,7 +37,7 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::Widget;
 
 #[cfg(feature = "3d")]
-use crate::render3d::types::{Camera, Entity3DData, Light, LightKind, PbrMaterial, Viewport3DEntry};
+use crate::render3d::types::{Camera, Entity3DData, EnvSky, Light, LightKind, PbrMaterial, Viewport3DEntry};
 
 // ============ 全局 3D 视口收集器 ============
 
@@ -356,6 +356,12 @@ pub struct Scene3D {
     pub rotation_axis: [f32; 3],
     /// 离屏背景 RGBA（0-255 sRGB；alpha<1 时 3D 区域与 2D 底层透明合成）
     pub background: [u8; 4],
+    /// M8·C4：渐变天空环境三段色（0-255 sRGB，收集时转线性）与强度；
+    /// `env-intensity = 0`（默认）时 IBL 完全关闭，既有页面零回归。
+    pub env_top: [u8; 3],
+    pub env_horizon: [u8; 3],
+    pub env_ground: [u8; 3],
+    pub env_intensity: f32,
     /// D2：交互轨道相机开关（`orbit: true`）。开启后相机位置由 yaw/pitch/distance 球坐标
     /// 决定（初值从当前 camera_position 反推），camera-position 不再直接生效。
     pub orbit_enabled: bool,
@@ -395,6 +401,11 @@ impl Scene3D {
             rotation_axis: [0.0, 1.0, 0.0],
             // 与旧版离屏清屏色 (0.1,0.1,0.15) 视觉一致（≈26,26,38 sRGB）
             background: [26, 26, 38, 255],
+            // M8·C4：缺省即一套天蓝渐变（仅 env-intensity>0 时生效；也可三色全自配）
+            env_top: [110, 168, 220],
+            env_horizon: [200, 203, 216],
+            env_ground: [74, 66, 58],
+            env_intensity: 0.0,
             orbit_enabled: false,
             orbit_yaw: 0.0,
             orbit_pitch: 0.0,
@@ -555,6 +566,25 @@ impl Scene3D {
             "ambient-intensity" | "ambient_intensity" => {
                 if let Ok(v) = value.parse::<f32>() { self.ambient_intensity = v; }
             }
+            // M8·C4：渐变天空 IBL（三色 + 强度；强度 0=关闭，默认值零回归）
+            "env-top" | "env_top" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.env_top = [c.red, c.green, c.blue];
+                }
+            }
+            "env-horizon" | "env_horizon" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.env_horizon = [c.red, c.green, c.blue];
+                }
+            }
+            "env-ground" | "env_ground" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.env_ground = [c.red, c.green, c.blue];
+                }
+            }
+            "env-intensity" | "env_intensity" => {
+                if let Ok(v) = value.parse::<f32>() { self.env_intensity = v.max(0.0); }
+            }
             "light-direction" | "light_direction" => {
                 if let Some(d) = parse_tri(value) {
                     if self.lights.is_empty() {
@@ -671,6 +701,12 @@ impl Scene3D {
             ambient: [self.ambient_intensity; 3],
             entities,
             background: [bg_linear[0], bg_linear[1], bg_linear[2], self.background[3] as f32 / 255.0],
+            env: EnvSky {
+                top: srgb_to_linear(self.env_top),
+                horizon: srgb_to_linear(self.env_horizon),
+                ground: srgb_to_linear(self.env_ground),
+                intensity: self.env_intensity,
+            },
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);
@@ -691,6 +727,7 @@ impl Scene3D {
             ambient: [0.0; 3],
             entities: Vec::new(),
             background: [0.0; 4],
+            env: EnvSky::default(),
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);

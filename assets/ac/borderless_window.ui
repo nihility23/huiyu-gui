@@ -1,0 +1,78 @@
+# 无边框窗口示例（borderless）
+# 从启动中心卡片进入：Window 根声明 borderless: true，建窗时去掉系统标题栏与边框装饰
+# （解析为 WindowConfig.decorations=false → 各平台 with_decorations(false)）。
+# 无边框后窗口移动与关闭均由内容自理：
+# - 标题条左侧覆盖 MouseArea，@mousedown 里调 Application::drag_current_window() 发起系统级拖动；
+# - 右侧 ✕ 按钮 @click 里调 Application::close_current_window() 程序化关窗（末窗时退出事件循环）。
+# 逻辑见 view/borderless_window.rs（BorderlessWindow）。
+# 注意：必须经 navigate_to_view 以「新窗口」方式打开——原地导航复用旧窗口，无法改变系统边框。
+
+Window {
+    title: "Huiyu GUI - 无边框窗口"
+    borderless: true
+    width: 720px
+    height: 460px
+    min-width: 520px
+    min-height: 360px
+    background-color: #f5f7fa
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+
+        # ===== 自绘标题条：BoxLayout 叠放，内容层 + 拖动捕获层 =====
+        BoxLayout {
+            width: match_parent
+            height: 48px
+            background-color: #2f4b7c
+
+            HLayout {
+                width: match_parent
+                height: match_parent
+                space: 10px
+                padding-left: 16px
+                padding-right: 8px
+                v-align: center
+                Label { text: "⬜" font-size: 16px color: #ffffff width: wrap_content height: wrap_content }
+                Label { text: "无边框窗口 · 按住此条可拖动" font-size: 14px color: #dfe7f3 width: 0 height: wrap_content weight: 1 }
+                Button { text: "✕" width: 36px height: 30px font-size: 15px color: #ffffff background-color: #c43e3e border-width: 0 border-radius: 6px :hover { background-color: #e54a4a } @click: "on_close_click" }
+            }
+
+            # 拖动捕获层：仅覆盖标题条左侧 420px（避开右侧 ✕ 按钮），声明在内容层之后
+            # 故 z 序更高、拦截其上的鼠标事件；按下即回调 on_titlebar_mousedown 发起窗口拖动
+            MouseArea {
+                id: titlebar_drag
+                width: 420px
+                height: 48px
+                accepted-buttons: "left"
+                @mousedown: "on_titlebar_mousedown"
+            }
+        }
+
+        # ===== 正文：用法说明 =====
+        VLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 14px
+            padding: 28px
+
+            Label { text: "本窗口演示 Window 的无边框属性与程序化关窗/拖动 API：" font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+            Label { text: "1. DSL 属性 borderless: true（别名 frameless，等价 decorations: false），建窗时移除系统标题栏与边框。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+            Label { text: "2. 自绘标题条按住即拖动：MouseArea @mousedown 回调里调 Application::drag_current_window()。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+            Label { text: "3. ✕ 按钮关窗：回调里调 Application::close_current_window()；在主线程销毁本窗口，若是最后一个窗口则退出应用。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+            Label { text: "4. 亦可按窗口 ID 精确操作：Application::close_window(id) / Application::drag_window(id)。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+            Label { text: "关闭本窗口后会自动回到仍开着的启动中心窗口。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+
+            BoxLayout {
+                width: match_parent
+                height: 0
+                weight: 1
+                v-align: bottom
+                h-align: center
+                Button { text: "关闭本窗口" width: 132px height: 38px font-size: 14px color: #ffffff background-color: #c43e3e border-width: 0 border-radius: 6px :hover { background-color: #e54a4a } @click: "on_close_click" }
+            }
+        }
+    }
+}

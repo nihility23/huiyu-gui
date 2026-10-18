@@ -331,6 +331,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     let _ = sender.send(UiMessage::UserInput(input));
                 }
             }
+            // 无边框窗口拖动为桌面概念；iOS 无系统窗口可拖，兜底忽略。
+            UserEvent::DragWindow(_) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));

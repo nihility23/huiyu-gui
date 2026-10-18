@@ -72,6 +72,7 @@
 # 弹窗与通知
 
 - [对话框 dialog](dialog.md)
+- [侧滑抽屉 drawer](drawer.md)
 - [完整案例：动物对话框](animal_dialog.md)
 - [消息对话框 messageBox](message_dialog.md)
 - [进度对话框 progressDialog](progress_dialog.md)
@@ -82,6 +83,7 @@
 # 动画与多媒体
 
 - [画布 canvas](canvas.md)
+- [鼠标交互层 mouseArea](mouse_area.md)
 - [轮播图 carousel](carousel.md)
 - [精灵动画 spriteAnimation](sprite_animation.md)
 - [帧动画 frameAnimation](frame_animation.md)

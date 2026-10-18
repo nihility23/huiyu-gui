@@ -19,6 +19,7 @@ pub mod image;
 pub mod switch;
 pub mod slider;
 pub mod dialog;
+pub mod drawer;
 pub mod list;
 pub mod tab;
 pub mod scrollview;
