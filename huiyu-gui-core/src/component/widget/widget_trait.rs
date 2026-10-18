@@ -7398,6 +7398,73 @@ impl WidgetRegistry {
         false
     }
 
+    /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体、改属性等）。
+    /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成新快照。先查主注册表，
+    /// 未命中再穿透插槽 ScrollView 内部缓存（与 Tree/List/MenuBar 同一惯例）。
+    /// 仅 `3d` feature 下存在（Scene3D 本体受该门控）。
+    #[cfg(feature = "3d")]
+    pub fn with_scene3d_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+    {
+        // 1. 主注册表
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
+                    if s.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    f(s);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 插槽 ScrollView 内部缓存
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::scene3d::Scene3D>()
+                                .map(|s| s.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    f(s);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 按 `name` 命中一个 ContextMenu 并执行回调（动态 set_items / 增删子项）。
     /// 命中后标脏；若菜单正可见则重建其 Overlay 以即时反映新菜单树。返回是否命中。
     pub fn with_context_menu_by_name<F>(&mut self, name: &str, mut f: F) -> bool
@@ -10617,6 +10684,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
         "Scene3D" => {
             use crate::component::widget::scene3d::{EntityDesc, LightDesc, Scene3D};
             let mut s3d = Scene3D::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 200.0 });
+            // M8·F4：字符串 id 供 WidgetFactory::with_scene3d_by_id 命令式定位（参照 Tree）。
+            if let Some(s3d_id) = get_attr_string(component, "id") {
+                s3d.id = s3d_id;
+            }
             // 子标签先解析：<Entity3D>/<Light> 存在时丢弃未被定制的隐式实体/默认光占位
             for child in &component.children {
                 if child.tag == "Entity3D" {

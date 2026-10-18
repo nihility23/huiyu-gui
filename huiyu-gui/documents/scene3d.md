@@ -238,6 +238,80 @@ s3d.add_light(l);
 自旋转由动画 tick 驱动：`auto-rotate: true` 时，每帧 `tick()` 递增各实体转角并把组件标脏，
 触发 `present` 重新渲染 3D 视口。关闭后场景静止，属性变化需让组件重新标脏才会重绘。
 
+## 命令式 API 与数据绑定（M8·F4）
+
+### DSL 属性绑定（顶层）
+
+与 2D 组件同一套 `{{field}}` 机制：Scene3D **顶层属性**可直接绑定 View 字段，事件回调后
+`apply_attr_bindings → set_widget_attr → apply_attr` 自动推送。推送到实体级属性（`color`/`metallic`/
+`roughness`/`emissive`/`texture`/`unlit`/`uv-tiling` 等）时，`apply_attr` 的 `_ =>` 分支会**广播到全部实体**，\n适合“统一换肤”；推送到场景级属性（`camera-*`/`auto-rotate`/`background`/`env-*`/`shadow`/`orbit`）时，
+仅更新 Scene3D 自身字段、不触及实体。
+
+```qml
+Scene3D {
+    id: main_scene
+    color: {{accent}}           // 广播到所有实体的基础色
+    metallic: {{metallic}}
+    rotation-speed: {{spin}}
+    env-intensity: {{env}}
+    Entity3D { name: "cube"  mesh: "cube"   position: "-2.6,0,0" }
+    Entity3D { name: "torus" mesh: "torus"  position: "2.6,0,0" }
+}
+```
+
+> 回调里 `self.accent = "#FF6600".into();` 后，框架自动推送使两个实体同时变为橙色。
+
+**已知限制**：`<Entity3D>` 子标签内部的属性 (`position` / `name` 等) **尚不支持 `{{field}}` 绑定**（工厂 `attr_to_text`
+不识别 Interpolation，需为子实体建立独立 widget_id 穿透机制，属后续批次）；现阶段子标签内一律静态声明，
+动态属性走下面“命令式 API”。
+
+### 命令式实体增删
+
+工厂从 DSL `id: "…"` 写入 `Scene3D.id`，业务侧按字符串 id 定位实例并闭包修改；命中后框架自动
+`mark_dirty`，下帧 present 重新收集视口合成（与 Tree/List/MenuBar 同惯例）。方法链：
+
+```rust
+use huiyu_gui_core::common::global_api;
+use huiyu_gui_core::component::widget::scene3d::EntityDesc;
+
+// 新增一个实体
+global_api::with_scene3d_by_id("main_scene", |s| {
+    let mut e = EntityDesc::default();
+    e.name = "new".into();
+    e.mesh_type = "sphere".into();
+    e.position = [2.0, 0.0, 0.0];
+    s.add_entity(e);
+});
+
+// 命中名字定向改属性（不新建）
+global_api::with_scene3d_by_id("main_scene", |s| {
+    s.set_entity_attr_by_name("new", "color", "#F56C6C");
+});
+
+// 删除
+global_api::with_scene3d_by_id("main_scene", |s| {
+    s.remove_by_name("new");       // 命中名字删除一个
+    // s.remove_entity(0);         // 下标删除
+    // s.clear_entities();         // 清空（下帧 3D 区域仅背景清屏）
+});
+```
+
+**可用方法一览**（均 `pub`）：
+
+| 方法 | 行为 |
+|------|------|
+| `entity_count()` | 当前实体数量 |
+| `find_by_name(name)` | 首次命中的下标（空串永远 None） |
+| `add_entity(EntityDesc)` | 追加；隐式默认实体未被定制过时自动丢弃 |
+| `remove_entity(index)` | 按下标删除，越界返回 None |
+| `remove_by_name(name)` | 按名删除，不命中返回 false |
+| `clear_entities()` | 清空全部（幂等） |
+| `set_entity_attr_by_name(name, key, value)` | 命中单实体定向写属性（与 DSL 同 set_attr入口） |
+| `set_entity_attr_by_index(index, key, value)` | 按下标定向写属性 |
+
+定位入口三层同名转发：`WidgetRegistry::with_scene3d_by_id` (本视图) → `WidgetFactory::with_scene3d_by_id`
+(当前活动视图) → `global_api::with_scene3d_by_id` (跨视图扫首个命中)，均仅 `3d` feature 下存在。
+
 ## 轨道交互相机（`orbit: true`）
 
 `orbit` 开启后相机完全由球坐标驱动（yaw/pitch/距离，中心为 `camera-target`），交互惯例：

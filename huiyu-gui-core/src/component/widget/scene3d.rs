@@ -135,7 +135,7 @@ pub fn orbit_angles_from(position: [f32; 3], target: [f32; 3]) -> (f32, f32, f32
 
 /// 单个 3D 实体描述（`<Entity3D>` 子标签数据；顶层属性隐式作用于隐式单实体）。
 #[cfg(feature = "3d")]
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct EntityDesc {
     /// 实体名（`<Entity3D name="...">`）：M8·D3 拾取命中后作为 `@click` 事件 value。
     pub name: String,
@@ -327,6 +327,10 @@ pub struct Scene3D {
     pub width: f32,
     pub height: f32,
     pub visible: bool,
+    /// DSL 字符串 `id`（`Scene3D { id: "my_scene" }`）：供 [`WidgetFactory::with_scene3d_by_id`]
+    /// 命令式定位实例（M8·F4）。与 `viewport_id`（u64 全局递增）无关，后者仅用于 present 侧
+    /// 增量帧合并。
+    pub id: String,
     /// 视口唯一序号（全局递增）：present 增量帧按此 id 合并视口缓存，
     /// 使未被本帧重收集的视口保持上帧姿态继续合成而非被整体替换丢弃。
     pub viewport_id: u64,
@@ -389,6 +393,7 @@ impl Scene3D {
             width,
             height,
             visible: true,
+            id: String::new(),
             viewport_id: NEXT_VIEWPORT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entities: vec![EntityDesc::default()],
             lights: Vec::new(),
@@ -431,6 +436,66 @@ impl Scene3D {
 
     pub fn add_light(&mut self, l: LightDesc) {
         self.lights.push(l);
+    }
+
+    // ============ M8·F4 命令式实体增删 ============
+
+    /// 当前实体数量（包含隐式默认实体）。顶层无 `<Entity3D>` 时至少为 1。
+    pub fn entity_count(&self) -> usize {
+        self.entities.len()
+    }
+
+    /// 按名字查找实体下标（首个命中）；空串或不命中返回 None。
+    pub fn find_by_name(&self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
+        self.entities.iter().position(|e| e.name == name)
+    }
+
+    /// 按下标移除实体，返回被移除的 EntityDesc；下标越界返回 None（无副作用）。
+    /// 注意：允许将 entities 清空至 0（下一帧 present 无实体可绘，合法）。
+    pub fn remove_entity(&mut self, index: usize) -> Option<EntityDesc> {
+        if index >= self.entities.len() {
+            return None;
+        }
+        Some(self.entities.remove(index))
+    }
+
+    /// 按名字移除首个命中实体；命中返回 true 并删除，否则不动。名字空串不命中（避免多未命名项意外删除）。
+    pub fn remove_by_name(&mut self, name: &str) -> bool {
+        if let Some(i) = self.find_by_name(name) {
+            self.entities.remove(i);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 清空全部实体（含隐式默认）；无实体后下帧 3D 区域仅背景清屏。
+    pub fn clear_entities(&mut self) {
+        self.entities.clear();
+    }
+
+    /// 命令式按名定位单实体并写属性（M8·F4）：与 DSL `<Entity3D>` 子标签同一 set_attr 入口，
+    /// 保证属性名称/形式与静态声明一致。命中返回 true，否则 false（不隐式新建）。
+    pub fn set_entity_attr_by_name(&mut self, name: &str, key: &str, value: &str) -> bool {
+        if let Some(i) = self.find_by_name(name) {
+            self.entities[i].set_attr(key, value);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 命令式按下标定位单实体并写属性；下标越界返回 false。用于拾取命中后回退下标定位。
+    pub fn set_entity_attr_by_index(&mut self, index: usize, key: &str, value: &str) -> bool {
+        if let Some(e) = self.entities.get_mut(index) {
+            e.set_attr(key, value);
+            true
+        } else {
+            false
+        }
     }
 
     /// 推进动画（auto-rotate tick 调用）。
@@ -613,6 +678,8 @@ impl Scene3D {
             "visible" => {
                 self.visible = value != "false" && value != "0";
             }
+            // M8·F4：DSL 字符串 id 不落入“实体广播”，避免与 with_scene3d_by_id 同名字段冲突。
+            "id" => self.id = value.to_string(),
             // 实体级属性 → 作用于全部顶层实体（无 <Entity3D> 时即唯一隐式实体；
             // 有子标签时顶层颜色等语义上广播给所有实体，便于统一换肤）
             _ => {
@@ -1051,5 +1118,143 @@ mod pick_tests {
         assert!(!s.note_pick_press(410.1, 100.0));
         assert!(!s.note_pick_press(100.0, 320.1));
         assert_eq!(s.pick_press, None);
+    }
+}
+
+// ============ M8·F4 命令式 API + 属性广播单测 ============
+
+#[cfg(all(test, feature = "3d"))]
+mod cmd_tests {
+    use super::*;
+
+    fn ent(name: &str, mesh: &str, pos: [f32; 3]) -> EntityDesc {
+        let mut e = EntityDesc::default();
+        e.name = name.to_string();
+        e.mesh_type = mesh.to_string();
+        e.position = pos;
+        e.auto_rotate = false;
+        e
+    }
+
+    /// 多实体场景：移除隐式默认后推入三个命名实体，广播/定位类测试都基于它。
+    fn multi() -> Scene3D {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.entities.clear();
+        s.entities.push(ent("red", "cube", [-2.0, 0.0, 0.0]));
+        s.entities.push(ent("blue", "sphere", [0.0, 0.0, 0.0]));
+        s.entities.push(ent("green", "torus", [2.0, 0.0, 0.0]));
+        s
+    }
+
+    #[test]
+    fn top_level_attr_broadcasts_to_all_entities() {
+        // 验证 “绑定推送→广播” 行为：绑定链最终经 set_widget_attr 到达 apply_attr，
+        // 实体级属性（color/metallic）语义上广播到全部实体（与 DSL 顶层同义）。
+        let mut s = multi();
+        s.apply_attr("color", "#FF0000");
+        assert_eq!(s.entities[0].color, [255, 0, 0, 255]);
+        assert_eq!(s.entities[1].color, [255, 0, 0, 255]);
+        assert_eq!(s.entities[2].color, [255, 0, 0, 255]);
+        s.apply_attr("metallic", "0.9");
+        for e in &s.entities {
+            assert!((e.metallic - 0.9).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn scene_level_attr_does_not_touch_entities() {
+        // 场景级属性（camera-fov / shadow / env-intensity）仅改自身、不应“误广播”到实体。
+        let mut s = multi();
+        let before = s.entities.clone();
+        s.apply_attr("camera-fov", "60");
+        s.apply_attr("shadow", "true");
+        s.apply_attr("env-intensity", "1.5");
+        assert!((s.camera_fov - 60.0).abs() < 1e-6);
+        assert!(s.shadow);
+        assert!((s.env_intensity - 1.5).abs() < 1e-6);
+        assert_eq!(s.entities, before, "场景级属性不应改变任何实体字段");
+    }
+
+    #[test]
+    fn apply_attr_id_writes_scene_id() {
+        // M8·F4：Scene3D.id 与 DSL `id` 同名字段，不落入实体广播。
+        let mut s = multi();
+        let before = s.entities.clone();
+        s.apply_attr("id", "scene_a");
+        assert_eq!(s.id, "scene_a");
+        assert_eq!(s.entities, before, "id 不应误广播为实体的 name");
+    }
+
+    #[test]
+    fn add_entity_replaces_implicit_default() {
+        // 初始隐式单实体（未定制）→ add_entity 后它被自动丢弃。
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(s.entities.len(), 1);
+        s.add_entity(ent("ball", "sphere", [0.0, 0.0, 0.0]));
+        assert_eq!(s.entities.len(), 1, "隐式默认应被新实体顶替");
+        assert_eq!(s.entities[0].name, "ball");
+    }
+
+    #[test]
+    fn remove_by_name_hit_and_miss() {
+        let mut s = multi();
+        assert!(s.remove_by_name("blue"));
+        assert_eq!(s.entity_count(), 2);
+        assert_eq!(s.find_by_name("blue"), None);
+        assert!(!s.remove_by_name("blue"), "重复删除不命中");
+        // 空串不命中，避免多未命名项意外删除
+        assert!(!s.remove_by_name(""));
+        // 未命名项 find_by_name("") 也永远 None
+        s.entities.push(ent("", "cube", [9.0, 0.0, 0.0]));
+        assert_eq!(s.find_by_name(""), None);
+    }
+
+    #[test]
+    fn remove_entity_by_index_bounds() {
+        let mut s = multi();
+        let removed = s.remove_entity(1).expect("下标 1 存在");
+        assert_eq!(removed.name, "blue");
+        assert_eq!(s.entity_count(), 2);
+        assert!(s.remove_entity(99).is_none(), "越界返回 None 无副作用");
+        assert_eq!(s.entity_count(), 2);
+    }
+
+    #[test]
+    fn clear_entities_leaves_empty() {
+        let mut s = multi();
+        s.clear_entities();
+        assert_eq!(s.entity_count(), 0);
+        // 幂等：重复 clear 不 panic
+        s.clear_entities();
+        assert_eq!(s.entity_count(), 0);
+    }
+
+    #[test]
+    fn find_by_name_returns_position() {
+        let s = multi();
+        assert_eq!(s.find_by_name("red"), Some(0));
+        assert_eq!(s.find_by_name("blue"), Some(1));
+        assert_eq!(s.find_by_name("green"), Some(2));
+        assert_eq!(s.find_by_name("missing"), None);
+    }
+
+    #[test]
+    fn set_entity_attr_by_name_targets_only_one() {
+        // 命名单实体定向改属性，不误改其他。
+        let mut s = multi();
+        assert!(s.set_entity_attr_by_name("blue", "scale", "2.5"));
+        assert!((s.entities[1].scale - 2.5).abs() < 1e-6);
+        assert!((s.entities[0].scale - 1.0).abs() < 1e-6);
+        assert!((s.entities[2].scale - 1.0).abs() < 1e-6);
+        // 不命中的名字 → false不新建
+        assert!(!s.set_entity_attr_by_name("missing", "scale", "9"));
+    }
+
+    #[test]
+    fn set_entity_attr_by_index_bounds() {
+        let mut s = multi();
+        assert!(s.set_entity_attr_by_index(0, "color", "#00FF00"));
+        assert_eq!(s.entities[0].color, [0, 255, 0, 255]);
+        assert!(!s.set_entity_attr_by_index(99, "color", "#0000FF"));
     }
 }

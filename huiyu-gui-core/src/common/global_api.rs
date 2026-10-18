@@ -257,6 +257,22 @@ where
     WidgetFactory::with_menu_bar_by_id(id, f)
 }
 
+/// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（转发
+/// [`WidgetFactory::with_scene3d_by_id`]）。仅 `3d` feature 下存在。
+/// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。
+/// ```ignore
+/// global_api::with_scene3d_by_id("main_scene", |s| {
+///     s.remove_by_name("red");
+/// });
+/// ```
+#[cfg(feature = "3d")]
+pub fn with_scene3d_by_id<F>(id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+{
+    crate::ui::widget_factory::WidgetFactory::with_scene3d_by_id(id, f)
+}
+
 /// 按 `name` 命中一个 ContextMenu 并执行回调（转发 [`WidgetFactory::with_context_menu_by_name`]）。
 pub fn with_context_menu_by_name<F>(name: &str, f: F) -> bool
 where

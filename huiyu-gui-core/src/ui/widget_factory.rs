@@ -869,6 +869,31 @@ impl WidgetFactory {
         false
     }
 
+    /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体/改属性）。
+    /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。仅 `3d` feature 下存在。
+    /// ```ignore
+    /// WidgetFactory::with_scene3d_by_id("main_scene", |s| {
+    ///     use huiyu_gui_core::component::widget::scene3d::EntityDesc;
+    ///     let mut e = EntityDesc::default();
+    ///     e.name = "new".to_string();
+    ///     e.position = [2.0, 0.0, 0.0];
+    ///     s.add_entity(e);
+    /// });
+    /// ```
+    #[cfg(feature = "3d")]
+    pub(crate) fn with_scene3d_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_scene3d_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 按 `name` 命中一个 ContextMenu 并执行回调（动态改写菜单树 items），命中后自动标脏。
     pub(crate) fn with_context_menu_by_name<F>(name: &str, mut f: F) -> bool
     where

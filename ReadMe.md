@@ -1633,8 +1633,9 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 - **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案实现已交付，待编译验证与真机验收）
 - **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
 - **M8 · Scene3D（P2，进行中）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
-  + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）已交付；
-  剩余实体变换动画/数据绑定等
+  + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
+  + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）已交付；
+  剩余实体变换动画等
 - **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
   无损往返与代码生成、工程化接入四大域 14 子项
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、

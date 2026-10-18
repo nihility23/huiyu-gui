@@ -51,13 +51,12 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 - [ ] E1 实体变换动画（position/rotation/scale 接入 PropertyAnimation / ViewModel 驱动）
 - [ ] F2 z-order 可控（3D 视口与 2D 组件的叠放次序声明）
-- [ ] F4 命令式 API 与数据绑定（属性 `{{field}}` 绑定、运行时增删实体）
 - [ ] F5 多窗口健壮性（视口收集器按 window_id 路由；单窗不受影响，维持已知限制）
 - [ ] G2 可选 MSAA（`msaa: 1|4`；基础设施已在 OffscreenTargets，GL 后端 resolve 兼容性需真机矩阵）
 - [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ F4 → 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ ~~F4~~（已交付 → RoadmapFinished M8 第七档）→ 其余按需。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。
