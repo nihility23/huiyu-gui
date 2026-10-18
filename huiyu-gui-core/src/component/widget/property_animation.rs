@@ -103,6 +103,16 @@ pub enum AnimatableProperty {
     Height,
     /// 透明度 (0.0 ~ 1.0)
     Opacity,
+    /// M8·E1：3D 实体世界坐标 X（需配合 `target: "<Scene3D id>"` + `entity: "<name>"`）
+    PositionX,
+    /// M8·E1：3D 实体世界坐标 Y
+    PositionY,
+    /// M8·E1：3D 实体世界坐标 Z
+    PositionZ,
+    /// M8·E1：3D 实体均匀缩放（写入 `EntityDesc::scale`）
+    Scale,
+    /// M8·E1：3D 实体固定欧拉转角（度，写入 `EntityDesc::rotation_offset`，与 auto-rotate 叠加）
+    Rotate,
 }
 
 impl AnimatableProperty {
@@ -113,8 +123,28 @@ impl AnimatableProperty {
             "width" | "w" => Some(AnimatableProperty::Width),
             "height" | "h" => Some(AnimatableProperty::Height),
             "opacity" | "alpha" => Some(AnimatableProperty::Opacity),
+            // M8·E1：Scene3D 实体变换（别名包含大小写不敏感 + 常见写法）
+            "position-x" | "position_x" | "px" => Some(AnimatableProperty::PositionX),
+            "position-y" | "position_y" | "py" => Some(AnimatableProperty::PositionY),
+            "position-z" | "position_z" | "pz" => Some(AnimatableProperty::PositionZ),
+            "scale" => Some(AnimatableProperty::Scale),
+            "rotate" | "rotation" | "rotation-offset" | "rotation_offset" => Some(AnimatableProperty::Rotate),
             _ => None,
         }
+    }
+
+    /// M8·E1：判定当前属性是否为 Scene3D 实体变换属性。
+    /// 路由侧顶层 `tick_loading_widgets` 与 ScrollView `tick_animations` 共用，
+    /// 命中时不走 set_position/set_size/anim_rects 而是直接写入实体字段。
+    pub fn is_entity3d(&self) -> bool {
+        matches!(
+            self,
+            AnimatableProperty::PositionX
+                | AnimatableProperty::PositionY
+                | AnimatableProperty::PositionZ
+                | AnimatableProperty::Scale
+                | AnimatableProperty::Rotate
+        )
     }
 }
 
@@ -150,6 +180,9 @@ pub struct PropertyAnimation {
     pub target: Option<String>,
     /// 要动画化的属性
     pub property: AnimatableProperty,
+    /// M8·E1：Scene3D 内目标实体名（`entity: "ball"`），仅当 `property.is_entity3d()`
+    /// 时生效；为 None 或空串时路由侧回退为隐式实体 index 0。
+    pub entity: Option<String>,
 
     // ---- 动画参数 ----
     /// 起始值
@@ -190,6 +223,7 @@ impl PropertyAnimation {
             x, y, width, height,
             target: None,
             property: AnimatableProperty::X,
+            entity: None,
             from: 0.0,
             to: 100.0,
             duration_ms: 300,
@@ -312,6 +346,9 @@ impl PropertyAnimation {
             AnimatableProperty::Opacity => {
                 // TODO: Widget trait 暂不支持 opacity，预留
             }
+            // M8·E1：Scene3D 实体变换由路由侧（widget_trait.rs / scrollview.rs）
+            // 直接写实体字段，不经过本方法（目标不是 Box<dyn Widget> 的几何 API）。
+            _ => {}
         }
     }
 }
@@ -345,5 +382,65 @@ impl Widget for PropertyAnimation {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+/// M8·E1：AnimatableProperty 新增 3D 变体的 from_str / is_entity3d 行为测试。
+#[cfg(test)]
+mod e1_tests {
+    use super::AnimatableProperty as AP;
+
+    #[test]
+    fn legacy_2d_names_still_parse() {
+        // 回归：X/Y/W/H/Opacity 保留旧名不变。
+        assert_eq!(AP::from_str("x"), Some(AP::X));
+        assert_eq!(AP::from_str("y"), Some(AP::Y));
+        assert_eq!(AP::from_str("width"), Some(AP::Width));
+        assert_eq!(AP::from_str("w"), Some(AP::Width));
+        assert_eq!(AP::from_str("height"), Some(AP::Height));
+        assert_eq!(AP::from_str("h"), Some(AP::Height));
+        assert_eq!(AP::from_str("opacity"), Some(AP::Opacity));
+        assert_eq!(AP::from_str("alpha"), Some(AP::Opacity));
+    }
+
+    #[test]
+    fn new_3d_names_parse() {
+        // 3D 实体变换属性名，支持 -/_ 分隔与简写 px/py/pz。
+        assert_eq!(AP::from_str("position-x"), Some(AP::PositionX));
+        assert_eq!(AP::from_str("position_x"), Some(AP::PositionX));
+        assert_eq!(AP::from_str("px"), Some(AP::PositionX));
+        assert_eq!(AP::from_str("position-y"), Some(AP::PositionY));
+        assert_eq!(AP::from_str("py"), Some(AP::PositionY));
+        assert_eq!(AP::from_str("position-z"), Some(AP::PositionZ));
+        assert_eq!(AP::from_str("pz"), Some(AP::PositionZ));
+        assert_eq!(AP::from_str("scale"), Some(AP::Scale));
+        assert_eq!(AP::from_str("rotate"), Some(AP::Rotate));
+        assert_eq!(AP::from_str("rotation"), Some(AP::Rotate));
+        assert_eq!(AP::from_str("rotation-offset"), Some(AP::Rotate));
+        assert_eq!(AP::from_str("rotation_offset"), Some(AP::Rotate));
+        // 大小写不敏感
+        assert_eq!(AP::from_str("Position-Y"), Some(AP::PositionY));
+        assert_eq!(AP::from_str("SCALE"), Some(AP::Scale));
+    }
+
+    #[test]
+    fn unknown_name_returns_none() {
+        assert_eq!(AP::from_str(""), None);
+        assert_eq!(AP::from_str("bogus"), None);
+        assert_eq!(AP::from_str("position"), None, "未带轴后缀 → 拒绝");
+    }
+
+    #[test]
+    fn is_entity3d_partitions_correctly() {
+        assert!(!AP::X.is_entity3d());
+        assert!(!AP::Y.is_entity3d());
+        assert!(!AP::Width.is_entity3d());
+        assert!(!AP::Height.is_entity3d());
+        assert!(!AP::Opacity.is_entity3d());
+        assert!(AP::PositionX.is_entity3d());
+        assert!(AP::PositionY.is_entity3d());
+        assert!(AP::PositionZ.is_entity3d());
+        assert!(AP::Scale.is_entity3d());
+        assert!(AP::Rotate.is_entity3d());
     }
 }

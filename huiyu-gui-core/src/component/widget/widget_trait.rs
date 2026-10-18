@@ -1075,8 +1075,8 @@ impl WidgetRegistry {
         let mut events = Vec::new();
 
         // 收集 PropertyAnimation 的属性变更（延迟应用，避免借用冲突）
-        // (target_ui_name, property, value, anim_id, just_finished, on_finished)
-        let mut prop_changes: Vec<(String, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
+        // (target_ui_name, entity_name, property, value, anim_id, just_finished, on_finished)
+        let mut prop_changes: Vec<(String, Option<String>, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
 
         // 只遍历动画组件，避免遍历所有 widgets
         let anim_ids: Vec<u64> = self.anim_widget_ids.iter().copied().collect();
@@ -1120,6 +1120,7 @@ impl WidgetRegistry {
                             if let Some(ref target) = pa.target {
                                 prop_changes.push((
                                     target.clone(),
+                                    pa.entity.clone(),
                                     pa.property,
                                     pa.current_value,
                                     id,
@@ -1136,6 +1137,7 @@ impl WidgetRegistry {
                             if let Some(ref handler) = pa.on_finished {
                                 prop_changes.push((
                                     String::new(), // 不需要应用属性
+                                    None,
                                     pa.property,
                                     pa.current_value,
                                     id,
@@ -1200,13 +1202,36 @@ impl WidgetRegistry {
         }
 
         // 应用 PropertyAnimation 的属性变更到目标控件
-        for (target_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+        for (target_name, entity_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+            // M8·E1：`entity_name` 仅在 3d 构建下参与 Scene3D 实体变换旁路；
+            // 非 3d 时不消费，以下 cfg 提醒编译器保持无告警。
+            #[cfg(not(feature = "3d"))]
+            let _ = entity_name;
             if !just_finished {
                 // 查找目标控件并应用属性
                 if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
                     if target_id != *anim_id {
                         if let Some(target_widget) = self.widgets.get(&target_id) {
                             if let Ok(mut tw) = target_widget.lock() {
+                                // M8·E1：Scene3D 实体变换旁路——直接写入实体字段，
+                                // 不走 set_position/set_size（Widget 几何 API），也不需 anim_rects
+                                // 覆盖（Scene3D render 每帧从 entities 重新采集，下帧自然推新视口）。
+                                #[cfg(feature = "3d")]
+                                if property.is_entity3d() {
+                                    if let Some(s3d) = tw
+                                        .as_any_mut()
+                                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                                    {
+                                        s3d.apply_entity3d_transform(
+                                            entity_name.as_deref(),
+                                            *property,
+                                            *value,
+                                        );
+                                        drop(tw);
+                                        self.dirty_widgets.insert(target_id);
+                                    }
+                                    continue;
+                                }
                                 match property {
                                     crate::component::widget::property_animation::AnimatableProperty::X => {
                                         let (_, y) = tw.get_position();
@@ -1227,6 +1252,8 @@ impl WidgetRegistry {
                                     crate::component::widget::property_animation::AnimatableProperty::Opacity => {
                                         // TODO: Widget trait 暂不支持 opacity
                                     }
+                                    // M8·E1：非 3d 构建下，Scene3D 不存在，实体变换属性无目标，自然 no-op
+                                    _ => {}
                                 }
                                 self.dirty_widgets.insert(target_id);
                             }
@@ -8773,6 +8800,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             // 目标控件
             if let Some(target) = get_attr_string(component, "target") {
                 pa.target = Some(target);
+            }
+
+            // M8·E1：Scene3D 实体名（仅当 property.is_entity3d() 时参与路由）
+            if let Some(entity) = get_attr_string(component, "entity") {
+                pa.entity = Some(entity);
             }
 
             // 动画属性

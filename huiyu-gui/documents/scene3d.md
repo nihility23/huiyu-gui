@@ -312,6 +312,87 @@ global_api::with_scene3d_by_id("main_scene", |s| {
 定位入口三层同名转发：`WidgetRegistry::with_scene3d_by_id` (本视图) → `WidgetFactory::with_scene3d_by_id`
 (当前活动视图) → `global_api::with_scene3d_by_id` (跨视图扫首个命中)，均仅 `3d` feature 下存在。
 
+## 实体变换动画（M8·E1）
+
+直接复用 `PropertyAnimation` 非可视组件——扩展 `AnimatableProperty` 枚举新增 5 个 3D 变体，
+路由侧旁路 Widget 几何 API（`set_position/set_size/anim_rects`）直写实体字段，
+避免与“绝对坐标语义”相互干扰。
+
+### DSL 写法
+
+```qml
+Scene3D { id: "main_scene"
+    Entity3D { name: "ball"  mesh: "sphere" position: "0,-3,0" }
+    Entity3D { name: "box"   mesh: "cube"   position: "2,0,0" }
+}
+
+// 弹跳：ball 实体沿世界 Y 轴从 -3 到 3 循环
+PropertyAnimation {
+    target: "main_scene"      // Scene3D 的 DSL id
+    entity: "ball"             // 目标实体 name（不写时回退到隐式 index 0）
+    property: "position-y"    // 可选：position-x/position-y/position-z/scale/rotate
+    from: -3.0
+    to: 3.0
+    duration: 1500
+    easing: "ease-in-out"
+    loop: true
+    auto-start: true
+}
+
+// 旋转 + 缩放：box 实体 45°/s 自转 + 呼吸缩放
+PropertyAnimation {
+    target: "main_scene"; entity: "box"; property: "rotate"
+    from: 0; to: 360; duration: 8000; loop: true; auto-start: true
+}
+PropertyAnimation {
+    target: "main_scene"; entity: "box"; property: "scale"
+    from: 0.8; to: 1.2; duration: 2000; easing: "ease-in-out"
+    loop: true; reverse: true; auto-start: true
+}
+```
+
+**属性名映射**（`AnimatableProperty::from_str`）：
+
+| DSL 属性名 | 枚举变体 | 写入字段 | 单位 |
+|-----------|-----------|-----------|------|
+| `position-x` / `position_x` / `px` | `PositionX` | `EntityDesc::position[0]` | 世界坐标 |
+| `position-y` / `position_y` / `py` | `PositionY` | `EntityDesc::position[1]` | 世界坐标 |
+| `position-z` / `position_z` / `pz` | `PositionZ` | `EntityDesc::position[2]` | 世界坐标 |
+| `scale` | `Scale` | `EntityDesc::scale` | 均匀缩放因子 |
+| `rotate` / `rotation` / `rotation-offset` / `rotation_offset` | `Rotate` | `EntityDesc::rotation_offset` | 欧拉角（度） |
+
+### 行为要点
+
+- **写入目标**：`target` 定位 Scene3D，`entity` 定位实体（未写或空串时回退 index 0，与
+  无子标签隐式单实体旧页面自然兼容）；名字不存在时 `apply_entity3d_transform` 返回 false，
+  不会隐式新建也不影响其它实体。
+- **与 auto-rotate 共存**：`rotate` 动画写 `rotation_offset`（固定欧拉初值），`auto-rotate` tick
+  累加 `angle`（自转角），两个字段互不干扰，渲染侧将叠加一同一转轴上。
+- **不走 `anim_rects`**：Scene3D 本体屏幕几何不变（仅实体字段刷新），不需“渲染循环
+  set_position 被后续渲染复位”的覆盖矩形机制；Scene3D `render()` 每帧从 `entities` 重新采集
+  → `present` 按 `viewport_id` MERGE 合成新姿态（与 D3/B3/F4 同一链）。
+- **顶层 + ScrollView 内双路径**：顶层 `tick_loading_widgets` 命中后 `dirty_widgets.insert(scene_id)`；
+  ScrollView 内 `tick_animations` 旁路命中后 `needs_full_redraw=true`（带动子树 Scene3D 重新 render），
+  与既有 `anim_rects` 2D 路径隔离。
+
+### Rust 侧入口
+
+`PropertyAnimation` 新增字段 `pub entity: Option<String>`；`AnimatableProperty` 新增 5 个变体与
+`is_entity3d()` 判定。`Scene3D` 提供集中式写入入口：
+
+```rust
+pub fn apply_entity3d_transform(
+    &mut self,
+    entity: Option<&str>,
+    prop: AnimatableProperty,
+    value: f32,
+) -> bool
+```
+
+非 实体变换属性（传入 X/Y/W/H/Opacity）返回 false；`entity` 名字不命中也返回 false（不新建）；
+命中时写对应字段并返回 true。业务侧可搭 `with_scene3d_by_id` 手动推一帧（与动画 tick 无差异），
+也可在回调里直接写 `entities[i].position/scale/rotation_offset` 后标脏。
+
 ## 轨道交互相机（`orbit: true`）
 
 `orbit` 开启后相机完全由球坐标驱动（yaw/pitch/距离，中心为 `camera-target`），交互惯例：

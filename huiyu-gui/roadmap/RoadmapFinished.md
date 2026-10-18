@@ -142,3 +142,29 @@ remove by-name 命中/未命中/空串/重复删、remove by-index 越界、clea
 set-by-name 定向不误改、set-by-index 越界 false；scene3d 全量 19/19（含已有 4 pick + 已有 5 旧测）、
 core 全量 79/79，三配置（`--features 3d` / `--features gpu` / 默认）check 零警告；命令式增删/广播换肤
 观感待实机确认）
+
+**第八档（E1，2026-10 交付）**：实体变换动画（PropertyAnimation 拓展）——
+直接复用 `PropertyAnimation` 非可视组件，不新建动画 widget：
+`AnimatableProperty` 新增 5 个 3D 变体 `PositionX/Y/Z`/`Scale`/`Rotate`（枚举无门控，
+写入入口 `#[cfg(feature="3d")]`）；`AnimatableProperty::from_str` 接入别名
+`position-x`/`position_x`/`px`/`position-y`/`py`/`position-z`/`pz`/`scale`/`rotate`/`rotation`/
+`rotation-offset`/`rotation_offset`（均大小写不敏感）；`is_entity3d()` 判定。`PropertyAnimation`
+新增 `pub entity: Option<String>`（目标实体名），工厂分支 `get_attr_string(component, "entity")`
+写入。`Scene3D` 新增 `apply_entity3d_transform(entity, prop, value) -> bool` 集中式入口：
+名字为空回退 index 0（隐式单实体页面直接可用）、不命中名字返回 false 不新建；写入
+`EntityDesc::position[axis]`/`scale`/`rotation_offset`。路由双路径均旁路 2D `anim_rects` 机制：
+顶层 `tick_loading_widgets` 中 `prop_changes` tuple 拓展携 `entity_name`，命中 `is_entity3d()`
+时 downcast Scene3D → `apply_entity3d_transform` → `dirty_widgets.insert(target_id)` → `continue`
+（非 3d 构建下 `#[cfg(not(feature = "3d"))] let _ = entity_name;` 保持零告警）；ScrollView 内
+`tick_animations` 同样先判 `is_entity3d`，命中后从 `anim_targets` 取 cid → `cached_widget_map` 取
+WidgetPtr → downcast → 写实体 → `needs_full_redraw=true` 带动子树 Scene3D 重新 render 推新
+视口 → `present` 按 `viewport_id` MERGE（与 D3/B3/F4 同一链）。Rotate 与 auto-rotate 隔离：
+动画写 `rotation_offset`（固定欧拉初值），auto-rotate tick 写 `angle`（自转累加），两个字段互不
+干扰，渲染侧同一转轴上叠加。【零回归】既有 2D X/Y/W/H/Opacity 行为不变（`_ => {}` 兑底保留
+编译穷尽）；非 3d 构建下枚举新变体存在但无 Scene3D 目给，自然 no-op。
+（依据：`property_animation::e1_tests` 4 测——旧 2D 名保留、新 3D 名解析、未知名拒收、
+`is_entity3d()` 分区正确；`scene3d::e1_transform_tests` 6 测——三轴写入不误改他轴、
+scale/rotate 对应字段、None/空串回退 index 0、不命中名字无副作用、非实体变换属性拒绝、
+空实体集不 panic、Rotate 与 auto-rotate 字段隔离；scene3d 全量 25/25（已有 10 cmd + 4 pick + 11 旧）、
+core 全量 89/89，三配置（`--features 3d` / `--features gpu` / 默认）check 零警告；实体弹跳/
+旋转/缩放观感待实机确认）

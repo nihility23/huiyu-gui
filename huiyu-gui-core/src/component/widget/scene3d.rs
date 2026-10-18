@@ -498,6 +498,45 @@ impl Scene3D {
         }
     }
 
+    /// M8·E1：实体变换动画写入入口。
+    /// - `entity`：目标实体名（None / 空串 回退为隐式实体 index 0）；
+    /// - `prop`：必须是 `AnimatableProperty::is_entity3d()` 的五个变体之一，否则返回 false；
+    /// - `value`：当前帧插值（世界坐标单位 / 缩放因子 / 欧拉角度）。
+    /// 命中且写入成功返回 true；实体名不存在或实体列表为空返回 false，无任何副作用。
+    pub fn apply_entity3d_transform(
+        &mut self,
+        entity: Option<&str>,
+        prop: crate::component::widget::property_animation::AnimatableProperty,
+        value: f32,
+    ) -> bool {
+        use crate::component::widget::property_animation::AnimatableProperty as AP;
+        if !prop.is_entity3d() {
+            return false;
+        }
+        // 名字为空时回退 index 0（隐式单实体页面直接可用）；否则按名定位。
+        let idx: usize = match entity {
+            None => 0,
+            Some("") => 0,
+            Some(name) => match self.find_by_name(name) {
+                Some(i) => i,
+                None => return false,
+            },
+        };
+        let e = match self.entities.get_mut(idx) {
+            Some(e) => e,
+            None => return false,
+        };
+        match prop {
+            AP::PositionX => e.position[0] = value,
+            AP::PositionY => e.position[1] = value,
+            AP::PositionZ => e.position[2] = value,
+            AP::Scale => e.scale = value,
+            AP::Rotate => e.rotation_offset = value,
+            _ => return false,
+        }
+        true
+    }
+
     /// 推进动画（auto-rotate tick 调用）。
     pub fn tick(&mut self) {
         if self.auto_rotate {
@@ -1256,5 +1295,117 @@ mod cmd_tests {
         assert!(s.set_entity_attr_by_index(0, "color", "#00FF00"));
         assert_eq!(s.entities[0].color, [0, 255, 0, 255]);
         assert!(!s.set_entity_attr_by_index(99, "color", "#0000FF"));
+    }
+}
+
+/// M8·E1：实体变换动画写入入口（apply_entity3d_transform）行为钉住。
+#[cfg(all(test, feature = "3d"))]
+mod e1_transform_tests {
+    use super::*;
+    use crate::component::widget::property_animation::AnimatableProperty as AP;
+
+    fn ent(name: &str, pos: [f32; 3]) -> EntityDesc {
+        let mut e = EntityDesc::default();
+        e.name = name.to_string();
+        e.position = pos;
+        e.auto_rotate = false;
+        e
+    }
+
+    fn multi() -> Scene3D {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.entities.clear();
+        s.entities.push(ent("red", [-2.0, 0.0, 0.0]));
+        s.entities.push(ent("blue", [0.0, 0.0, 0.0]));
+        s.entities.push(ent("green", [2.0, 0.0, 0.0]));
+        s
+    }
+
+    #[test]
+    fn position_axis_writes_only_target_axis() {
+        let mut s = multi();
+        assert!(s.apply_entity3d_transform(Some("blue"), AP::PositionY, 3.5));
+        // 仅 Y 变，X/Z 保持
+        assert_eq!(s.entities[1].position, [0.0, 3.5, 0.0]);
+        // 不误改其它实体
+        assert_eq!(s.entities[0].position, [-2.0, 0.0, 0.0]);
+        assert_eq!(s.entities[2].position, [2.0, 0.0, 0.0]);
+
+        assert!(s.apply_entity3d_transform(Some("red"), AP::PositionX, -9.0));
+        assert_eq!(s.entities[0].position, [-9.0, 0.0, 0.0]);
+
+        assert!(s.apply_entity3d_transform(Some("green"), AP::PositionZ, 1.25));
+        assert_eq!(s.entities[2].position, [2.0, 0.0, 1.25]);
+    }
+
+    #[test]
+    fn scale_and_rotate_write_corresponding_fields() {
+        let mut s = multi();
+        assert!(s.apply_entity3d_transform(Some("blue"), AP::Scale, 2.5));
+        assert!((s.entities[1].scale - 2.5).abs() < 1e-6);
+        assert!((s.entities[0].scale - 1.0).abs() < 1e-6, "不误改其它实体 scale");
+
+        assert!(s.apply_entity3d_transform(Some("blue"), AP::Rotate, 45.0));
+        assert!((s.entities[1].rotation_offset - 45.0).abs() < 1e-6);
+        // Rotate 写 rotation_offset，不触碰 auto-rotate 累加的 angle
+        assert!((s.entities[1].angle - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn empty_or_missing_entity_name_falls_back_or_noops() {
+        // None / 空串 → index 0（隐式单实体页面直接可用）
+        let mut s = multi();
+        assert!(s.apply_entity3d_transform(None, AP::Scale, 3.0));
+        assert!((s.entities[0].scale - 3.0).abs() < 1e-6);
+
+        let mut s2 = multi();
+        assert!(s2.apply_entity3d_transform(Some(""), AP::Scale, 4.0));
+        assert!((s2.entities[0].scale - 4.0).abs() < 1e-6);
+
+        // 名字不存在 → false，无任何副作用
+        let before = s2.entities.clone();
+        assert!(!s2.apply_entity3d_transform(Some("missing"), AP::Scale, 9.0));
+        assert_eq!(s2.entities, before, "不命中时不写任何字段");
+    }
+
+    #[test]
+    fn non_entity3d_property_returns_false() {
+        // 传入 2D 属性 (X/Y/W/H/Opacity) 时拒绝，避免误路由。
+        let mut s = multi();
+        let before = s.entities.clone();
+        assert!(!s.apply_entity3d_transform(Some("blue"), AP::X, 1.0));
+        assert!(!s.apply_entity3d_transform(Some("blue"), AP::Y, 1.0));
+        assert!(!s.apply_entity3d_transform(Some("blue"), AP::Width, 1.0));
+        assert!(!s.apply_entity3d_transform(Some("blue"), AP::Height, 1.0));
+        assert!(!s.apply_entity3d_transform(Some("blue"), AP::Opacity, 1.0));
+        assert_eq!(s.entities, before);
+    }
+
+    #[test]
+    fn empty_scene_has_no_target_no_panic() {
+        // 完全无实体时（clear_entities 后）：命中名字/回退 index 0 都安全返回 false。
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.clear_entities();
+        assert!(!s.apply_entity3d_transform(None, AP::Scale, 2.0));
+        assert!(!s.apply_entity3d_transform(Some("red"), AP::PositionX, 2.0));
+    }
+
+    #[test]
+    fn coexists_with_auto_rotate_field_isolation() {
+        // Rotate 动画 + auto-rotate 同实体并存：animation 写 rotation_offset（固定欧拉初值），
+        // auto-rotate 写 angle（自转累加），两者互不干扰，渲染侧将叠加。
+        let mut s = multi();
+        s.auto_rotate = true;
+        s.rotation_speed = 0.01;
+        s.entities[1].auto_rotate = true;
+        s.entities[1].angle = 0.5;
+
+        assert!(s.apply_entity3d_transform(Some("blue"), AP::Rotate, 30.0));
+        assert!((s.entities[1].rotation_offset - 30.0).abs() < 1e-6);
+        assert!((s.entities[1].angle - 0.5).abs() < 1e-6, "Rotate 不动 auto-rotate 累加的 angle");
+
+        s.tick();
+        assert!((s.entities[1].angle - 0.51).abs() < 1e-6, "auto-rotate tick 只动 angle");
+        assert!((s.entities[1].rotation_offset - 30.0).abs() < 1e-6, "tick 不动 rotation_offset");
     }
 }

@@ -3697,6 +3697,47 @@ impl ScrollView {
                 if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
                     let advanced = pa.tick(now_ms);
                     let running = pa.is_running();
+                    // M8·E1：Scene3D 实体变换旁路——不走 anim_rects 覆盖矩形（Scene3D 本体
+                    // 几何不变，仅实体字段刷新）；以 needs_full_redraw 带动子树 Scene3D
+                    // 重新 render 推新视口 → present 侧 MERGE 合成新姿态。
+                    #[cfg(feature = "3d")]
+                    if (advanced || running) && pa.property.is_entity3d() {
+                        let info = pa.target.clone().map(|target_name| {
+                            (
+                                target_name,
+                                pa.entity.clone(),
+                                pa.property,
+                                pa.current_value,
+                            )
+                        });
+                        if let Some((target_name, entity, prop, value)) = info {
+                            if let Some((cid, _, _, _, _)) =
+                                self.anim_targets.borrow().get(&target_name).cloned()
+                            {
+                                if let Some(tp) =
+                                    self.cached_widget_map.borrow().get(&cid).cloned()
+                                {
+                                    if let Ok(mut tw) = tp.lock() {
+                                        if let Some(s3d) = tw.as_any_mut().downcast_mut::<
+                                            crate::component::widget::scene3d::Scene3D,
+                                        >() {
+                                            s3d.apply_entity3d_transform(
+                                                entity.as_deref(),
+                                                prop,
+                                                value,
+                                            );
+                                        }
+                                    }
+                                }
+                                self.needs_full_redraw.set(true);
+                                any = true;
+                            }
+                        }
+                        if running {
+                            any = true;
+                        }
+                        continue;
+                    }
                     // 在借用 pa 的当前帧值后释放，避免与后续 anim_targets/cached_widget_map 借用冲突
                     let target_info = if advanced || running {
                         pa.target.clone().and_then(|target_name| {
@@ -3711,6 +3752,9 @@ impl ScrollView {
                                         AP::Width => (bx, by, value, bh),
                                         AP::Height => (bx, by, bw, value),
                                         AP::Opacity => (bx, by, bw, bh),
+                                        // M8·E1：上面 3d 旁路已 continue 到不了这里；非 3d 构建时
+                                        // 实体变换属性无目标，保持静态矩形 no-op。
+                                        _ => (bx, by, bw, bh),
                                     };
                                     (cid, rect)
                                 },
