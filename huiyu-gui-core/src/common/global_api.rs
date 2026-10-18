@@ -93,6 +93,16 @@ pub fn show_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_dialog_by_ui_name(ui_name)
 }
 
+/// 通过 ui_name 显示 Drawer 侧滑抽屉（转发 [`WidgetFactory::show_drawer_by_ui_name`]）。
+pub fn show_drawer_by_ui_name(ui_name: &str) {
+    WidgetFactory::show_drawer_by_ui_name(ui_name)
+}
+
+/// 通过 ui_name 隐藏 Drawer 侧滑抽屉（转发 [`WidgetFactory::hide_drawer_by_ui_name`]）。
+pub fn hide_drawer_by_ui_name(ui_name: &str) {
+    WidgetFactory::hide_drawer_by_ui_name(ui_name)
+}
+
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
 pub fn show_message_box_by_ui_name(ui_name: &str) {
     WidgetFactory::show_message_box_by_ui_name(ui_name)
@@ -247,6 +257,22 @@ where
     WidgetFactory::with_menu_bar_by_id(id, f)
 }
 
+/// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（转发
+/// [`WidgetFactory::with_scene3d_by_id`]）。仅 `3d` feature 下存在。
+/// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。
+/// ```ignore
+/// global_api::with_scene3d_by_id("main_scene", |s| {
+///     s.remove_by_name("red");
+/// });
+/// ```
+#[cfg(feature = "3d")]
+pub fn with_scene3d_by_id<F>(id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+{
+    crate::ui::widget_factory::WidgetFactory::with_scene3d_by_id(id, f)
+}
+
 /// 按 `name` 命中一个 ContextMenu 并执行回调（转发 [`WidgetFactory::with_context_menu_by_name`]）。
 pub fn with_context_menu_by_name<F>(name: &str, f: F) -> bool
 where
@@ -312,6 +338,20 @@ pub fn notification(
     duration_ms: u64,
 ) {
     Application::notification(title, message, message_type, duration_ms)
+}
+
+/// 显示全局通知并指定弹出位置（六向，转发 [`Application::notification_with_position`]）。
+///
+/// `position` 取 [`NotificationPosition`] 枚举（TopRight/BottomRight/TopLeft/
+/// BottomLeft/TopCenter/BottomCenter）。
+pub fn notification_with_position(
+    title: &str,
+    message: &str,
+    message_type: MessageType,
+    duration_ms: u64,
+    position: crate::component::widget::notification::NotificationPosition,
+) {
+    Application::notification_with_position(title, message, message_type, duration_ms, position)
 }
 
 /// 获取当前窗口所绑定视图的逻辑尺寸 `(宽, 高)`（转发 [`Application::get_current_view_size`]）。

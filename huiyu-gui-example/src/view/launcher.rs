@@ -8,6 +8,7 @@
 //! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （Window 根，Canvas 绘图示例）
 //! - `ac/launcher` → MouseArea 交互 `ac/mouse_area`         （Window 根，仿 QML MouseArea 覆盖层示例）
 //! - `ac/launcher` → 摄像头预览   `ac/camera`              （Window 根，Camera + Surface 示例）
+//! - `ac/launcher` → 网页嵌入     `ac/html`                （Window 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
 //!
 //! 为保持单窗口一致体验，各入口统一使用 `navigate_to_view_in_place`：
@@ -45,8 +46,19 @@ impl Launcher {
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
     #[callback] pub async fn goto_mouse_area(&mut self) { enter("ac/mouse_area"); }
     #[callback] pub async fn goto_camera(&mut self) { enter("ac/camera"); }
+    #[callback] pub async fn goto_html(&mut self) { enter("ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
+
+    /// 无边框窗口演示：必须走 navigate_to_view（Window 根→另开新窗）——
+    /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。
+    #[callback] pub async fn goto_borderless_window(&mut self) {
+        debug!("launcher open new window: ac/borderless_window");
+        global_api::get_instance().navigate_to_view("ac/borderless_window");
+    }
+
+    /// 侧滑抽屉演示：原地导航即可（Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力）。
+    #[callback] pub async fn goto_drawer_window(&mut self) { enter("ac/drawer_window"); }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
     #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }

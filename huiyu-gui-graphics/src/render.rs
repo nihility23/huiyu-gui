@@ -77,6 +77,27 @@ pub trait Render: Send + Sync {
     /// 清除指定矩形区域的渲染内容（用背景色填充）
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
 
+    /// 在像素缓冲中把指定逻辑矩形**擦为全透明**（预乘 RGBA 全 0），与
+    /// [`clear_rect`](Self::clear_rect) 的区别是不铺底色而是写 alpha=0，使下层（如
+    /// 先合成的 3D）能穿透显示。供 Scene3D `z-order=below` 在 2D 层打洞（M8·F2）。
+    /// 默认 no-op：不支持透明打洞的渲染器保持既有行为（below 退化为被 2D 遮盖）。
+    fn punch_transparent(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+
+    /// 本渲染器归属的**窗口标识**（M8·F5 多窗口健壮性）。
+    ///
+    /// 3D 视口在 `Scene3D.render()`（2D 光栅化阶段，持本渲染器）注册进全局收集器，
+    /// 又在 `WgpuSurface.present()`（持**同一**渲染器）drain 合成。以渲染器自带的
+    /// window_id 为分流键，采集侧与合成侧天然一致（同一 Window 的 render/surface 同
+    /// 属一个窗口），无需依赖跨线程的「当前窗口」全局，多窗口互不串扰。
+    /// 默认 0：未显式置位的平台（含非 3D / softbuffer 路径）走同一分桶、行为不变；
+    /// 3D 仅在桌面 wgpu present 生效，由建窗处 [`set_window_id`](Self::set_window_id) 赋真实 id。
+    fn window_id(&self) -> u64 {
+        0
+    }
+
+    /// 设置本渲染器归属的窗口标识（见 [`window_id`](Self::window_id)）。默认 no-op。
+    fn set_window_id(&mut self, _id: u64) {}
+
     /// 当前像素缓冲区是否仍完整保留着"上一帧已呈现的画面"。
     ///
     /// 增量渲染依赖该前提：只重绘发生变化的组件，其余像素直接沿用。首帧、`clear()`
@@ -169,6 +190,14 @@ pub trait Render: Send + Sync {
 
     /// 弹出裁剪区域，恢复之前的裁剪状态
     fn pop_clip(&mut self);
+
+    /// 当前生效的裁剪窗（裁剪栈所有矩形的交集，逻辑像素 x/y/w/h）；未设置任何裁剪时
+    /// 返回 `None`（等价于整幅画布）。供需要把自身绘制区折算为「屏幕实际可见部分」
+    /// 的组件读取（如 3D 视口合成裁剪，F1）。默认 `None`：不支持裁剪查询的渲染器
+    /// 保持既有行为（调用方退化为全量区域）。
+    fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
+        None
+    }
 
     /// 返回自身引用的 Any 类型，用于向下转型
     fn as_any(&self) -> &dyn std::any::Any;

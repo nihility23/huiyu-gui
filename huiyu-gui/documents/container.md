@@ -19,6 +19,53 @@ Window {
 }
 ```
 
+#### 无边框窗口（`borderless`）
+
+在 Window 根声明 `borderless: true`（别名 `frameless`，等价 `decorations: false`），**建窗时**移除系统标题栏与边框装饰。无边框后窗口的移动与关闭需自绘标题栏并经 API 自理：
+
+```qml
+Window {
+    title: "无边框窗口"
+    borderless: true            # 别名 frameless；等价 decorations: false
+    width: 720px
+    height: 460px
+
+    BoxLayout {                 # 自绘标题条：内容层 + 拖动捕获层叠放
+        width: match_parent
+        height: 48px
+        HLayout {
+            width: match_parent height: match_parent
+            Label { text: "按住此条可拖动" width: 0 weight: 1 }
+            Button { text: "✕" @click: "on_close_click" }
+        }
+        MouseArea {             # 只盖标题条左侧，避开 ✕ 按钮
+            width: 420px height: 48px
+            @mousedown: "on_titlebar_mousedown"
+        }
+    }
+}
+```
+
+```rust
+#[callback] async fn on_close_click(&mut self) {
+    Application::close_current_window();  // 主线程销毁窗口；末窗则退出应用
+}
+#[callback] async fn on_titlebar_mousedown(&mut self, _event: &Event) {
+    Application::drag_current_window();   // 系统级拖动（Windows/macOS/X11 有效）
+}
+```
+
+窗口操作 API（`Application` 关联函数，任意线程可调、内部回投 winit 主线程执行）：
+
+| API | 说明 |
+|------|------|
+| `close_window(window_id)` | 关闭指定 ID 窗口；桌面端在主线程走与点击系统关闭按钮一致的销毁流程 |
+| `close_current_window() -> bool` | 关闭当前活跃窗口（优先焦点窗，无焦点回退首窗） |
+| `drag_window(window_id)` | 对指定窗口发起系统级拖动，需处于鼠标按下上下文 |
+| `drag_current_window() -> bool` | 拖动当前活跃窗口，配合无边框自绘标题栏的 `@mousedown` |
+
+> ⚠ 无边框属系统窗口装饰，**仅建窗时生效**：须经 `navigate_to_view` 以 Window 根视图另开新窗；原地导航（`navigate_to_view_in_place`）复用旧窗口，边框配置不会应用。可运行演示见示例应用 `ac/borderless_window`（启动中心「无边框窗口」卡片）。
+
 ### HLayout / VLayout（线性布局）
 
 ```qml

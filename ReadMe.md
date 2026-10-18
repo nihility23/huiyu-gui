@@ -16,7 +16,7 @@
 5. [数据绑定](#5-数据绑定)
 6. [事件与回调](#6-事件与回调)
 7. [布局系统](#7-布局系统)
-8. [组件详解](#8-组件详解)
+8. [动画驱动模型](#8-动画驱动模型)
 9. [典型模式小结](#9-典型模式小结)
 10. [打包发布](#10-打包发布)
 11. [Roadmap](#11-roadmap)
@@ -32,7 +32,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用；
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用（2D
+  图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
   桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
 ---
@@ -83,12 +84,14 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
 | 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
 | 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
-| 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | 见 [MouseArea](#mousearea鼠标交互覆盖层)                         |
+| 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/html.md)） | [html.md](huiyu-gui/documents/html.md)                       |
+| 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/mouse_area.md)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
 | 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
 | 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md)                           |
 | 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
+| 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/drawer.md)                         |
 | 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
 | 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md)             |
 | 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md)               |
@@ -247,6 +250,103 @@ flowchart TD
 > `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
 > `huiyu-gui-platform-ios/src/metal_surface.rs`。
 
+### 3.6 2D 图层模型与渲染管线
+
+§3.4/§3.5 讲「一帧怎么**上屏**」，本节讲一帧怎么**画出来**。2D 侧不是 GPU 多层合成架构，
+而是「**延迟显示列表 + 持久像素画布 + 脏矩形记账 + 浮层背景快照**」的 CPU 单管线：
+光栅全部由 `huiyu-gui-render-tiny-skia` 的 `TinySkiaRender` 完成，帧调度状态机在
+`huiyu-gui-core/src/app/app.rs` 的 `render_dirty_window()`。
+
+```mermaid
+flowchart TD
+    A["组件树 render 阶段<br/>widget.render() 不直接写像素"] -->|"draw_shape / draw_image<br/>压入时烘焙当前裁剪交集"| B["显示列表 layers[0]<br/>Shape 图元（矩形/多边形/圆/线/文本/位图…）"]
+    B -->|"present 时随 render_to_buffer / render_to_rgba 回放<br/>或 save_background 快照前显式 flush_shapes()"| C["tiny-skia CPU 逐图元光栅化<br/>登记脏区"]
+    C --> D["持久 pixmap 画布<br/>（帧间不清空、不交换）"]
+    D --> E["脏区记账 present_rects<br/>None＝全量 / Some(空)＝跳过 / Some(rects)＝局部"]
+    E --> F["呈现层上屏（§3.4 / §3.5）<br/>softbuffer / wgpu / Metal"]
+```
+
+#### 图层＝单层显示列表（延迟光栅化）
+
+`Layer`（`huiyu-gui-graphics/src/layer.rs`）= 一组 `Shape` 图元 + 尺寸；渲染器的 `layers`
+是图层栈类型，但**当前全管线只用 `layers[0]` 单层**——组件 `render()` 阶段只把图元按绘制
+顺序追加进列表，真正的像素写入推迟到回放（`flush_shapes()`，或呈现时
+`render_to_buffer`/`render_to_rgba` 内嵌的同构 dispatch）。因此：
+
+- **z-order 由声明/绘制顺序决定**（后画的盖先画的），不存在独立图层序——`Surface` 的
+  `z-order-on-top` 只是合成提示，`Html` 原生 WebView 叠加是例外（系统合成器负责）。
+- 位图（含每帧视频）也封装成 `Shape::Image` 入列延迟合成，而非即时写 pixmap，保证脏区
+  记账、裁剪、预乘转换在一处统一处理。
+- 文本经 cosmic-text shaping + swash 栅格化，测量宽度与字形位图各有缓存，
+  `scale_factor` 变化时统一失效。
+
+#### 裁剪：压入时烘焙、回放时按 mask 复用
+
+渲染器维护逻辑坐标的 `clip_stack`（组件 `push_clip`/`pop_clip` 进出）。因回放时裁剪栈已
+变化，`draw_shape` 在**压入时**就把栈上全部矩形的**交集**烘焙进图元属性——嵌套容器
+（如 ScrollView 内 List）的子件永远受父视口约束，不会因子件自身 push 而「逃逸」。本框架
+裁剪区恒为轴对齐矩形，回放矢量图元时把矩形物化成 tiny-skia `Mask` 参与 fill/stroke；
+mask 按「裁剪窗矩形签名」**单槽缓存**：同一父视口下的多个子件直接复用，跳过逐图元重建
+全屏 mask（曾是「只重绘一小块动画却耗时数毫秒」的主因）。滚动条带的裁剪边界按
+**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
+
+#### 持久画布与滚动原地平移
+
+`pixmap` 跨帧**不清空、无双缓冲交换**（换缓冲方案会让未重绘组件隔帧回退、且每帧多一次
+整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走 `blit_scroll()`：
+直接在 pixmap 上把可视区按位移**逐行 memmove 原地平移**（按位移方向反向行序拷贝防
+覆盖），源区与目标区都登记为脏，随后只补绘新露出的条带；嵌套 ScrollView 与顶层共用该
+逻辑（父先平移，子在当前画面上自我平移）。resize 重建缓冲当帧标记 `frame_reusable = false`
+强制全量提交，之后恢复增量。
+
+#### 脏区记账与提交决策
+
+每个光栅操作即时登记脏区（矢量图元集中在 `draw_path` 一处：包围盒含用户变换、描边宽度
+外扩、并与裁剪窗求交）。`full_damage` 原子标记覆盖首帧、resize、`clear()`、主题底色变化
+等整屏场景。呈现时（`render_to_buffer` 写 softbuffer `&[u32]`，`render_to_rgba` 写 wgpu
+staging `Vec<u8>`，两者同构）取脏区并归并为三态：
+
+| present_rects | 语义 |
+|---------------|------|
+| `Some(空)` | 画面无变化 → 呈现层**整帧跳过提交** |
+| `None` | 全量提交（`full_damage`，或脏区总面积超窗口 **60%** 时升级为全量，逐块反而更慢） |
+| `Some(rects)` | 只提交脏矩形（softbuffer `present_with_damage` / wgpu 局部上传记账） |
+
+#### 浮层的「分层」：背景快照式两段合成
+
+Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础层与浮层的合成由
+`render_dirty_window()` 状态机借一次全幅像素拷贝完成（`save_background` = clone pixmap，
+`restore_background` = 整幅拷回并置 `full_damage`）：
+
+1. **浮层弹出帧**：先脏组件重绘 + `flush_shapes()` 落像素（顺序不能反，否则快照存到
+   clear 后的纯色底，收起浮层后整页变黑）→ `save_background()` → 叠画 overlay 与
+   Notification（通知永远最顶）→ present。
+2. **浮层悬停/动画帧**：`restore_background()` 还原干净基础层 → 只重画 overlay → present，
+   **不重绘任何基础层组件**——这是浮层交互不掉帧的关键。
+3. **浮层关闭帧**：还原背景 → 只补绘因浮层移除而变脏的组件（如 Select 收起的箭头）。
+
+整树重绘（切页 / `needs_full_render`）则清背景快照走全量分支，避免旧页快照残留。
+
+#### 自绘组件与视频：共用同一管线
+
+- **Video**：解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
+  自己的渲染通道。
+- **Surface**：持有独立的 Shape 命令双缓冲（back/front buffer，仿 Android SurfaceView），
+  但提交后仍在同一管线回放，最终与其它组件一样按声明顺序合成。
+- **Canvas 静态层**：失效重烘焙时经 `rasterize_static_bitmap()` 把一批图元离屏光栅成
+  一张预乘位图——临时把真实 pixmap 换出、装入透明 scratch 走相同 draw_* 路径，进出时
+  暂存/还原脏区，**不污染真实画面**；此后每帧只 blit 这张位图。
+
+> 源码锚点：显示列表/裁剪栈/脏区/持久画布与全部光栅实现见
+> `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`；`Layer`/`Shape` 定义见
+> `huiyu-gui-graphics/src/layer.rs`、`shape.rs`；帧调度状态机见
+> `huiyu-gui-core/src/app/app.rs` 的 `render_dirty_window`；浮层注册渲染见
+> `widget_registry` 的 `render_overlays` / `render_notifications`。
+>
+> `3d` feature 的 Scene3D 离屏合成不改变本节 2D 管线：它只发生在 wgpu 呈现层
+> `present()` 内（2D blit 之后同 pass 合成 3D 视口），详见
+> [scene3d.md](huiyu-gui/documents/scene3d.md)。
+
 ---
 
 ## 4. `.ui` 文件语法
@@ -308,7 +408,7 @@ VLayout {
 
 #### 浮层组件的百分比与 `position`
 
-`Popup` / `Dialog` / `MessageBox` / `ProgressDialog` / `FileDialog` / `AnimalDialog` / `ContextMenu` 等**浮层组件**不参与父容器排布，其 `width` / `height` 同样支持百分比（基准为**窗口**尺寸）。此外浮层专属支持 `position` 九宫格定位，自动计算居中/贴边坐标：
+`Popup` / `Dialog` / `MessageBox` / `ProgressDialog` / `FileDialog` / `AnimalDialog` / `ContextMenu` 等**浮层组件**不参与父容器排布，其 `width` / `height` 同样支持百分比（基准为**窗口**尺寸）。此外浮层专属支持 `position` 九宫格定位，自动计算居中/贴边坐标（例外：`Drawer` 不走九宫格，由 `placement: left/right/top/bottom` 贴边定位，左右全高、上下全宽，见 [drawer.md](huiyu-gui/documents/drawer.md)）：
 
 ```qml
 Dialog {
@@ -532,7 +632,7 @@ pub struct ZooTreeData {
 | `globalkeydown` | `GlobalKeyDown` | **应用内全局**按键（与焦点无关，见 §6.10） |
 | `globalkeyup` | `GlobalKeyUp` | 同上，全局松键 |
 
-> `@finished`（PropertyAnimation）、`@hover` 等**不在** `EventType` 中，不会经通用回调分发触发——`PropertyAnimation::@finished` 由动画组件内部按方法名直接调用（见 [§8 动画](#8-组件详解)）。
+> `@finished`（PropertyAnimation）、`@hover` 等**不在** `EventType` 中，不会经通用回调分发触发——`PropertyAnimation::@finished` 由动画组件内部按方法名直接调用（见 [§8 动画驱动模型](#8-动画驱动模型)）。
 
 ### 6.2 事件绑定语法
 
@@ -904,6 +1004,8 @@ Window {
 
 整个应用的顶层容器，可包含布局、组件，以及**浮层类组件**（`Popup` / `Dialog` 放在 `Window` 下，不随 ScrollView 滚动）。
 
+支持 `borderless: true`（别名 `frameless`）无边框属性（仅建窗时生效），配合 `Application::close_current_window` / `drag_current_window` 实现自绘标题栏的关窗与拖动：属性、API 与注意事项详见 [container.md](huiyu-gui/documents/container.md)，可运行演示见示例应用 `ac/borderless_window`。
+
 ### 7.2 `HLayout` / `VLayout` / `BoxLayout` / `GridLayout`
 
 ```qml
@@ -977,7 +1079,7 @@ Tab {
 | `ScrollView` | 纵向 + 横向 | 内容超出可视区 | 通用滚动容器；最外层纵向滚动条挂窗口右边缘统一管理；支持嵌套 ScrollView（滚轮边界转发） |
 | `List` | 纵向 | 行总高超出组件高度 | 轨道/滑块色取 `theme.list_scrollbar_color`；支持滚轮与滑块拖拽 |
 | `Tree` | 纵向 | 展开节点总高超出组件高度 | 同取 `theme.list_scrollbar_color` |
-| `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（见 §8 Table）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
+| `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（详见 [table.md](huiyu-gui/documents/table.md)）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
 | `TextArea` | 纵向 | 文本行数超出可视高度 | 滚动条可拖拽（`scrollbar_geom` / `begin_scrollbar_drag`），滚轮亦可 |
 | `RichEditor` | 纵向 | 富文本内容超出可视高度 | 同 TextArea，滑块支持拖拽 |
 | `Tab` | 纵向（内容区）+ 横向（标签条） | 当前页内容总高超出内容区；标签总宽超出 Tab 宽度 | 内容区轨道/滑块为内置固定色（非主题键），支持滚轮滚动；标签条溢出时在条带底缘叠加一条**横向滚动条**（轨道色取 `theme.list_scrollbar_color`），滑块可拖拽、轨道可点跳；溢出时 `addable` 的 `+` 按钮**钉在条带右缘**不随标签滚出（同锁定列语义），标签可视区相应让出按钮宽；光标落在标签条上时滚轮**独占给标签条**横向推动（不再穿透外层 ScrollView），点击/新增标签自动滚入视口 |
@@ -991,764 +1093,7 @@ Tab {
 
 ---
 
-## 8. 组件详解
-
-> 每个组件列出：`.ui` 示例、可写属性、**源码默认值**、支持事件。属性名严格取自 `create_widget`。
-> 按类别分组：**基础 → 表单 → 数据展示 → 浮层 → 动画**。
-
-### 8.1 基础组件
-
-#### Button（按钮）
-
-```qml
-Button {
-    text: "Button"
-    width: 100px
-    height: 36px
-    font-size: 14px
-    background-color: #409eff
-    color: #ffffff
-    border-width: 1
-    border-color: #409eff
-    border-radius: 4px
-    hover-background-color: #66b1ff    # hover 态
-    @click: "on_button_click"
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `text` | `""` | 按钮文字 |
-| `font-size` | `14` | 字号 |
-| `background-color` | 主题 | 背景色 |
-| `color` | 主题 | 文字色 |
-| `border-width` / `border-color` | — | 边框 |
-| `border-radius` | `0` | 圆角 |
-| `hover-background-color` / `hover-border-color` / `hover-color` | — | 悬停态样式 |
-
-- 事件：`@click`。
-
-#### Link（文字链接）
-
-```qml
-Link { text: "查看更多" width: 90px height: 32px type: "primary" underline: true @click: "on_link_click" }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `text` | `""` | 链接文字 |
-| `font-size` | `14` | 字号 |
-| `type` | default | 语义色：`default` / `primary` / `success` / `info` / `danger` / `warning`（`LinkType::from_str`） |
-| `underline` | 组件默认（true） | 下划线（仅 `Bool` 字面量生效） |
-| `disabled` | false | 禁用（置灰、不可点击） |
-| `href` | — | 跳转地址（仅数据记录，业务在回调处理） |
-| `icon` | — | 文字前图标字形 |
-| `color` | — | 显式文字色（覆盖 `type`） |
-
-- 事件：`@click`（禁用不触发）。
-
-#### Label（文本标签）
-
-```qml
-Label { text: "Label" font-size: 14px color: #e0e0e0 width: 120px height: 36px h-align: center v-align: center }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `text` | `""` | 文本 |
-| `font-size` | `14` | 字号 |
-| `color` | `theme.label_text_color` | 文字色 |
-| `background-color` | 继承祖先底色 | 背景色；不写时自动铺「最近纯色祖先」底（无祖先则回退主题 surface），见 §6.8 |
-| `border-width` / `border-color` | — | 边框 |
-| `border-radius` | `0` | 圆角 |
-| `h-align` | left | `left` / `center` / `right` |
-| `v-align` | top | `top` / `center` / `bottom` |
-| `hover-background-color` / `hover-color` | — | 悬停态 |
-
-- 事件：可绑定 `@click`（作为可点文本时）。
-
-#### Image（图片）
-
-```qml
-Image { width: 160px height: 120px src: "assets/a.jpg" fit: cover border-radius: 8px }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `src` | — | 图片路径 |
-| `fit` | fill | `contain` / `cover` / `fill` / `fit-width` / `fit-height` / `scale-down` / `none` |
-| `border-radius` | — | 圆角 |
-| `background-color` / `border-color` | — | 背景 / 边框 |
-
-#### Divider（分割线）
-
-```qml
-Divider { width: match_parent height: 20px orientation: horizontal style: dashed text: "或" color: #888 thickness: 1 margin: 8 }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `orientation` | horizontal | `horizontal` / `vertical` |
-| `style` | solid | `solid` / `dashed` / `dotted` |
-| `color` | 组件默认 | 线色 |
-| `thickness` | 组件默认 | 线宽 |
-| `margin` | 组件默认 | 端部留白 |
-| `text` | — | 中线文字 |
-
-#### Tooltip（工具提示）
-
-```qml
-Tooltip { text: "提示信息" direction: top delay: 500 gap: 8 max-width: 200 font-size: 12 }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `text` | 组件默认 | 提示内容 |
-| `direction` | 组件默认 | 弹出方位（`TooltipDirection::from_str`） |
-| `delay` | 组件默认 | 悬停延迟（毫秒，`delay_ms`） |
-| `gap` | 组件默认 | 与目标间距 |
-| `max-width` | 组件默认 | 最大宽度 |
-| `font-size` | 组件默认 | 字号 |
-
-#### Badge（徽标，包裹型）
-
-把任意内容子组件写进 `Badge { }`，标记叠加在内容右上角。子组件由 Badge 内部创建渲染、不进入全局 `WidgetRegistry`，事件经 Badge 转发。
-
-```qml
-Badge {
-    width: 60px height: 36px
-    value: "128"
-    max: 99              # 超过显示 "99+"
-    type: danger         # primary / success / warning / info / danger
-    is-dot: false
-    show-zero: true
-    Label { text: "Inbox" width: match_parent height: match_parent h-align: center v-align: center }
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `value` | `""` | 徽标内容，可 `{{}}` 绑定；空且非 dot 时不显示标记 |
-| `max` | — | 数字上限（超出显示 `{max}+`） |
-| `is-dot` | `false` | 小圆点模式（忽略 value） |
-| `hidden` | `false` | 隐藏标记（内容仍显示） |
-| `type` | — | 主题色，未指定为 `danger` 红 |
-| `show-zero` | `true` | value 为 0 时是否显示 |
-| `color` | — | 自定义背景色（覆盖 `type`） |
-| `font-size` | 组件默认 | 标记字号 |
-| `background-color` | — | 区域背景（清除残影） |
-
-- 与相邻组件建议保留 ≥ 40px 间距，避免标记重叠兄弟组件。
-
-#### QrCode（二维码）
-
-```qml
-QrCode { width: 160px height: 160px data: "https://example.com" level: M quiet-zone: 2 color: #000000 background-color: #ffffff }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `data`（回退 `value` / `text`） | — | 编码内容（最后设置，按最终等级编码） |
-| `level` | M | 纠错等级 `L` / `M` / `Q` / `H` |
-| `quiet-zone` | 组件默认 | 留白模块数 |
-| `color` / `background-color` | 组件默认 | 前景 / 背景色 |
-
-#### Barcode（条形码）
-
-```qml
-Barcode { width: 240px height: 80px data: "123456789012" show-text: true font-size: 12 }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `data`（回退 `value` / `text`） | — | 编码内容 |
-| `show-text` | 组件默认 | 是否显示码文 |
-| `font-size` | 组件默认 | 码文字号 |
-| `color` / `background-color` | 组件默认 | 前景 / 背景色 |
-
-### 8.2 表单组件
-
-#### Input（单行输入）
-
-```qml
-Input {
-    width: 200px
-    height: 36px
-    placeholder: "请输入"
-    value: {{form.name}}
-    clearable: true
-    maxlength: 20
-    @change: "on_input_change"
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `placeholder` | 组件默认 | 占位提示 |
-| `value` | `""` | 初始值（可 `{{}}` 绑定） |
-| `font-size` | 组件默认（仅设置时生效） | 字号 |
-| `prefix-icon` / `suffix-icon` | — | 前 / 后置图标（URL） |
-| `prefix-icon-width` / `-height`、`suffix-icon-width` / `-height` | — | 图标尺寸 |
-| `clearable` | 组件默认 | 可一键清空 |
-| `readonly` / `disabled` | 组件默认 | 只读 / 禁用 |
-| `password` / `show-password` | 组件默认 | 密码框 / 显隐切换 |
-| `maxlength` / `minlength` | — | 长度限制 |
-| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
-| `background-color` / `color` | 组件默认 | 背景 / 文字色 |
-| `placeholder-font-color` / `placeholder-font-size` | 组件默认 | 占位符样式 |
-| `hover-background-color` / `hover-border-color` | — | 悬停态 |
-
-- 事件：`@change`、`@input`、`@focus`、`@blur`、`@clear`。
-
-#### TextArea（多行输入）
-
-```qml
-TextArea { width: 200px rows: 3 line-height: 22 wrap: true placeholder: "多行输入" @change: "on_ta_change" }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `placeholder` | 组件默认 | 占位 |
-| `value` | `""` | 初始文本 |
-| `font-size` | 组件默认 | 字号 |
-| `readonly` | 组件默认 | 只读 |
-| `line-height` | 组件默认 | 行高（像素） |
-| `rows` | 组件默认 | 显示行数（会据此计算高度） |
-| `wrap` | 组件默认 | 是否自动换行 |
-| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
-
-- 事件：`@change`、`@input`、`@focus`、`@blur`。
-
-#### CheckBox（复选框）
-
-```qml
-CheckBox { text: "同意" checked: true font-size: 16 color: #409eff @change: "on_checkbox_change" }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `text` | `""` | 右侧文字 |
-| `checked` | `false` | 是否勾选 |
-| `font-size` | `16` | 字号 |
-| `font-family` | `微软雅黑` | 字体 |
-| `font-weight` | `normal` | 字重 |
-| `size` | `medium` | 尺寸：`small` / `medium` / `large`（`CheckBoxSize::from_str`） |
-| `disabled` | `false` | 禁用 |
-| `color` | — | 勾选色 |
-| `border-width` / `border-color` / `border-radius` | — | 外框 |
-
-- 事件：`@change`。
-
-#### Radio / RadioGroup（单选组）
-
-```qml
-RadioGroup {
-    width: 200px
-    height: 36px
-    direction: horizontal      # horizontal / vertical
-    spacing: 20
-    font-size: 14
-    Radio { label: "选项 A" value: "1" }
-    Radio { label: "选项 B" value: "2" }
-    @change: "on_radio_change"
-}
-```
-
-- `Radio` 与 `RadioGroup` 均构造为同一个 `RadioGroup`；子节点 `Radio` / `Option` 作为选项。
-- 选项文字：`label`（回退 `text` → `value`）；选项值：`value`（回退 `key` → `label`），建议用字符串。
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `font-size` | 组件默认 | 字号 |
-| `direction` | horizontal | 排列方向 |
-| `item-height` | 组件默认 | 单项高度 |
-| `radio-size` | 组件默认 | 圆点尺寸 |
-| `spacing` | 组件默认 | 选项间距 |
-| `border-color` | — | 边框色 |
-
-- 事件：`@change`（选中变化）。
-
-#### Select（下拉选择器）
-
-```qml
-# 方式一：绑定模型（Vec<SelectOption>）
-Select { width: 180px height: 36px options: {{options}} filterable: true @change: "on_select_change" }
-
-# 方式二：内联 Option 子节点
-Select {
-    width: 180px
-    Option { label: "北京" value: "bj" }
-    Option { label: "上海" value: "sh" }
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `options` | 空 | `{{Vec<SelectOption>}}` 绑定 |
-| `Option`（子节点） | — | 内联项：`label`（回退 `text` → `value`）+ `value`（回退 `key` → `label`） |
-| `background-color` | — | 背景色 |
-| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
-| `filterable` | 组件默认 | 可搜索过滤（等价 `searchable`） |
-| `hover-background-color` | — | 悬停态 |
-
-- 事件：`@change`、`@select`、`@filter`（filterable）。
-
-#### Switch（开关）
-
-胶囊形开关：点击在「开 / 关」两态间切换，比 `CheckBox` 更强调当前状态。开启态轨道填充主题色（或 `color` 指定的 `active_color`）、圆形滑块靠右；关闭态轨道置灰、滑块靠左；悬停时轨道颜色提亮。实际绘制尺寸按布局盒的 `宽 × 2/3`、`高 × 1/2` 计算并在盒内居中。
-
-```qml
-Switch { width: 60px height: 36px checked: false color: #409eff @change: "on_switch_change" }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `checked` | `false` | 初始开关状态（`"true"` / `"1"` 视为开启） |
-| `color` | 主题 `primary_color` | 开启态轨道填充色（`active_color`） |
-| `width` / `height` | — | 布局盒尺寸（绘制时取 2/3 宽、1/2 高并居中） |
-
-- 事件：仅 `@change`——点击后 `checked` **确实发生改变**才派发，`event.value.as_bool()` 为新状态；**无 `@click` / `@focus` / `@blur`**。
-- 无 `disabled` 拦截：点击总会 `toggle()`，如需禁用请在回调内自行判断并回写状态。
-- 可作 `Form` 字段控件参与校验 / 重置（`get_field_value`、`reset_form_fields_by_ui_name` 均支持 Switch）。
-- 命令式：`set_checked(bool)` / `toggle()` 改变状态；`set_widget_attr(id, "color", "#...")` 动态换开启色。
-
-#### Slider（滑块）
-
-```qml
-Slider {
-    width: 200px
-    height: 40px
-    min: 0
-    max: 100
-    value: 50
-    step: 1
-    show-value: true
-    fill-color: #409eff
-    @change: "on_slider_change"
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `min` + `max` | 组件默认 | **需同时给出**才 `set_range` |
-| `value` | 组件默认 | 当前值 |
-| `step` | 组件默认 | 步长 |
-| `orientation` | horizontal | `horizontal` / `vertical` |
-| `show-value` | 组件默认 | 显示数值 |
-| `icon` / `hover-icon` / `active-icon` | — | 手柄正常 / 悬停 / 拖拽图标 |
-| `track-color` / `fill-color` / `handle-color` | 组件默认 | 轨道 / 填充 / 手柄色（经 `set_attr`） |
-| `handle-width` / `handle-height` | 组件默认 | 手柄尺寸 |
-| `track-thickness` | 组件默认 | 轨道厚度 |
-
-- 事件：`@change`（`event.value.as_f32()` 取值）。属性可 `{{}}` 绑定，实现运行时换色换图。
-
-#### Form / FormItem（表单）
-
-`Form` 负责标签宽度 / 位置 / 行内排列等下发；`FormItem` 渲染单个字段的标签、必填星号、校验错误并包裹一个输入控件。
-
-```qml
-Form {
-    width: 400px height: wrap_content
-    label-width: 90px
-    label-position: right
-    FormItem {
-        label: "名称" prop: "name" required: true
-        Input { width: match_parent height: 36px placeholder: "请输入名称" }
-    }
-    FormItem {
-        label: "邮箱" prop: "email" type: "email"
-        Input { width: match_parent height: 36px }
-    }
-    FormItem {
-        label: "年龄" prop: "age" type: "number" min: 0 max: 150 message: "年龄需在 0~150 之间"
-        Input { width: match_parent height: 36px }
-    }
-}
-```
-
-| 层级 | 属性 | 默认值 | 说明 |
-|------|------|--------|------|
-| `FormItem` | `label` | `""` | 标签文字 |
-| `FormItem` | `label-width` | `80` | 标签区宽（下发给项） |
-| `FormItem` | `label-position` | — | `left` / `right` / `top`（`LabelPosition::from_str`） |
-| `FormItem` | `prop` | — | 字段绑定名 |
-| `FormItem` | `required` | `false` | 必填（兼容字符串 `true`） |
-| `FormItem` | `show-message` / `hide-required-asterisk` | 组件默认 | 错误提示 / 星号开关 |
-| `FormItem` | `font-size` | 组件默认 | 字号 |
-| `FormItem` | `min` / `max` | — | 数值 / 长度范围 |
-| `FormItem` | `min-length`（回退 `minlength`）/ `max-length`（回退 `maxlength`） | — | 字符长度范围 |
-| `FormItem` | `pattern` | — | 正则 |
-| `FormItem` | `type` | — | 类型校验 `number` / `email` / `url` / `phone` / `date` |
-| `FormItem` | `message` | — | 自定义错误消息 |
-
-```rust
-#[callback]
-async fn on_submit(&mut self) {
-    let ok = huiyu_gui_core::ui::widget_factory::WidgetFactory::validate_form_by_ui_name(&self.ui_name);
-    debug!("[form] validate = {}", ok);
-}
-#[callback]
-async fn on_reset(&mut self) {
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
-}
-```
-
-- 自动校验：字段 `@blur` / `@change` 时按规则校验并在字段下方显示红字，同时在 `FormItem` 派发 `@validate`（`event.value` 是否通过、`event.item_data` 为 prop、`event.old_value` 为错误消息）。
-- 命令式 API：`validate_form_by_ui_name`、`reset_form_fields_by_ui_name`、`clear_form_validate_by_ui_name`。支持字段控件：`Input` / `TextArea` / `Select` / `CheckBox` / `Switch`。
-
-### 8.3 数据展示组件
-
-#### List（列表）
-
-```qml
-List {
-    width: match_parent height: 260px
-    item-height: 40
-    background-color: #26262b
-    border: 1px solid #444
-    data: {{data}}
-    ListItemLayout {
-        HLayout { height: 40px
-            Label { text: $index }
-            Label { text: $name weight: 1 }
-            Button { text: "View" @click: "click_list_item" }
-        }
-    }
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `item-count`（回退 `count`） | 组件默认 | 条目数量 |
-| `item-height` | 组件默认 | 行高 |
-| `background-color` | — | 背景 |
-| `border-width` / `border-color` / `border-radius` | 组件默认 | 边框 |
-| `hover-background-color` | — | 悬停行色 |
-| `data` | — | `{{Vec<T>}}` 绑定（`#[derive(FieldAccessor)]`） |
-| `ListItemLayout` | — | 行模板；内部首个子节点作为模板根 |
-
-- 事件：模板内组件可 `@click`，回调 `(index: usize, item_value: ItemValue<T>)`。
-
-> **List 的 `@click` 语义：每次点击都触发，不去重「重复选中同一项」。**
-> 源码（`WidgetRegistry::handle_inner_event` 的 List 分支）每次命中条目都会**无条件** `selected_index = Some(index)` 并派发一个 `EventType::Click`，即便点的就是当前已选中项也一样。这与 **Tab** / **RadioGroup** 不同——后者只在 `selected_index != old_index`（选中项**发生变化**）时才派发 `@change`，重复点当前项被忽略。
->
-> 因此把 List 用作**分类 / 导航侧栏**（点击切换右侧内容）时，重复点击同一分类会触发多次回调；若回调里再做 `update_region` 整树重建，快速连点会排队多条重建消息、反复重建同一子树（曾表现为「切到自绘曲面页时波形被重建为空白」）。两种应对：
->
-> - **应用层去重（推荐，不改框架语义）**：视图模型记录当前页码，切换回调开头对「页码未变」直接返回。示例见 `huiyu-gui-example` 的 `ac/all_components`：`apply_category(index)` 开头 `if index == self.current_page { return; }`，仅在真正切换分类时才 `update_region` 并更新 `current_page`。
-> - **框架层对齐（改动更大）**：给 List 增加一个仅在索引变化时派发的 `@select` 语义事件（与 Tab/Radio 一致），导航类列表改用 `@select` 而非 `@click`。当前 List 的 `@click` 刻意保持「每次都发」，以兼容「把列表当按钮网格、需要对同一项重复操作」的场景。
-
-#### Table（表格）
-
-```qml
-Table {
-    width: match_parent height: 240px
-    row-height: 36 header-height: 40
-    background-color: #26262b
-    hover-bg-color: #33333a
-    data: {{table_data}}
-    Column { field: "name" title: "Name" width: 150 fixed: "left" }
-    Column { field: "age"  header: "Age" width: 80 editable: true }
-    Column { field: "city" title: "City" width: 200 }
-    Column { field: "op"   title: "操作" width: 90 fixed: "right" }
-}
-```
-
-| 层级 | 属性 | 默认值 | 说明 |
-|------|------|--------|------|
-| `Table` | `row-height` / `header-height` | 组件默认 | 行高 / 表头高 |
-| `Table` | `background-color` / `border-color` / `border-width` | 组件默认 | 样式 |
-| `Table` | `hover-bg-color` | — | 悬停行色 |
-| `Table` | `data` | — | `{{Vec<T>}}` 行数据 |
-| `Column` / `TableColumnLayout` | `field` | `""` | 数据字段名 |
-| `Column` | `title`（回退 `header`） | `""` | 列标题 |
-| `Column` | `width` | `100` | 列宽 |
-| `Column` | `editable` | `false` | 可编辑 |
-| `Column` | `fixed` | 不锁定 | 锁定列：`"left"` / `"right"`（`true`/`1` 等同 `left`），不随横向滚动 |
-| `TableRowLayout` | — | — | 行模板（取首个子节点） |
-
-- **锁定列（fixed）**：声明 `fixed: "left"/"right"` 的列固定在表格左/右缘，横向滚动只作用于其余列；锁定带以不透明底色叠画遮挡滚到其下方的可滚列，命中（排序/点击/双击/悬停）与横向滚动条轨道均按锁定/可滚分区计算。无锁定列时行为与旧版完全一致。
-  已知边界：`span-method` 合并不应跨越锁定/可滚分区边界；`TableRowLayout` 模板行模式不支持锁定列。
-- **宽度用 `match_parent`，不要把表格宽度写成固定像素**：Table 自身已处理列溢出（自绘横向滚动条），若同时被包在 `ScrollView` 内且表宽超出视口，会出现外层横条 + 表格横条**两条并存**，而表格那条的一部分被外层裁掉——观感即「横向滚动条不好使/拖不动」。
-- **滚动条拖拽必须双链路接通**：Table 的滚动条拖拽态记在组件内部（`is_dragging_scrollbar_x/y`，公开只读判定 `is_scrollbar_dragging()`），
-  而鼠标移动事件由宿主派发——顶层走 `dragging_widget_id` 快速/慢速路径，被包在 `ScrollView` 内时走 `find_drag_candidates` + `handle_content_drag`。
-  组件放进滚动容器后“看得见滚动条却拖不动”，通常就是这两处之一漏登记（详见 §7.6）。
-- **横纵偏移均跨重建保留**：`scroll_offset_x` 与 `scroll_offset_y` 一起进 `get_all_scroll_offsets()` / `restore_scroll_offsets()`，恢复入口 `restore_scroll_offset_x` 按新表宽下的 `max_scroll_x()` 钳制（窗口变宽、溢出量变小时越界部分自动截掉）。
-
-#### Tree（树形）
-
-```qml
-Tree {
-    width: match_parent height: 220px
-    row-height: 32 indent-width: 20
-    checkable: true
-    data: {{tree_data}}
-    TreeItemLayout { HLayout { Label { text: $name } } }
-    @click: "click_tree_item"
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `row-height` | 组件默认 | 行高 |
-| `indent-width` | 组件默认 | 缩进宽度 |
-| `checkable` | `false` | 复选框（兼容 `Bool` / 字符串 `true` / `1` / 数字非 0） |
-| `background-color` / `border-width` / `border-color` / `border-radius` | 组件默认 | 样式 |
-| `hover-background-color` | — | 悬停行色 |
-| `data` | — | 含 `children`、`#[key]` 的树数据 |
-| `TreeItemLayout` | — | 节点模板 |
-
-- 事件：`@click`，回调 `(key: Value, item_value: ItemValue<T>)`。
-
-#### Collapse（折叠面板）
-
-```qml
-Collapse {
-    width: match_parent
-    mode: accordion          # accordion / multiple
-    header-height: 40
-    CollapseItem { title: "面板1" content: "内容1" expanded: true }
-    CollapseItem { title: "面板2" content: "内容2" disabled: false }
-}
-```
-
-| 层级 | 属性 | 默认值 | 说明 |
-|------|------|--------|------|
-| `Collapse` | `mode` | multiple | `accordion`（互斥）/ 其它为 multiple |
-| `Collapse` | `header-height` | 组件默认 | 头部高度 |
-| `CollapseItem` / `Item` | `title` | `""` | 面板标题 |
-| `CollapseItem` / `Item` | `content`（回退 `text`） | `""` | 面板内容 |
-| `CollapseItem` / `Item` | `expanded` | `false` | 默认展开（兼容 `true` 字符串） |
-| `CollapseItem` / `Item` | `disabled` | `false` | 禁用 |
-
-#### Progress（进度条）
-
-```qml
-Progress { width: 200px height: 20px min: 0 max: 100 value: 60 show-percentage: true status: success }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `min` + `max` | 组件默认 | **需同时给出**才 `set_range` |
-| `value` | 组件默认 | 当前进度 |
-| `show-percentage` | 组件默认 | 显示百分比文字 |
-| `indeterminate` | 组件默认 | 不确定（忙碌）模式 |
-| `orientation` | horizontal | `horizontal` / `vertical` |
-| `status` | normal | `success` / `warning` / `error` / `normal` |
-| `fill-color` / `track-color` | 组件默认 | 进度 / 轨道色 |
-| `bar-thickness` | 组件默认 | 进度条厚度 |
-
-- 每次渲染全量重绘固定轨道矩形，无拖影。
-
-#### Loading（加载指示器）
-
-```qml
-Loading { width: 60px height: 50px size: medium text: "加载中" show-text: false color: #409eff }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `size` | medium | `small` / `medium` / `large` |
-| `text` | — | 加载文字 |
-| `show-text` | 组件默认 | 是否显示文字 |
-| `color` | 组件默认 | 指示色 |
-
-- 由帧循环（`UiMessage::LoadingTick`）驱动旋转动画，无需事件。
-
-#### Calendar（日历）
-
-```qml
-Calendar { width: 300px height: 280px year: 2026 month: 9 selected-day: 30 first-day-of-week: 1 }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `year` / `month` | 当前年 / 月 | 初始浏览年月 |
-| `selected-day` | — | 初始选中日 |
-| `first-day-of-week` | 组件默认 | 周起始日 |
-
-#### DatePicker（日期选择器）
-
-```qml
-DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 30 placeholder: "选择日期" @change: "on_date_change" }
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `year` / `month` / `day` | 组件默认 | 初始年月日（给 `day` 会生成 `yyyy-MM-dd` 显示文本） |
-| `placeholder` | 组件默认 | 占位 |
-
-- 事件：`@change`（选定日期后）。面板浏览月与选中日期自动对齐。
-
-#### Carousel（轮播）
-
-```qml
-Carousel {
-    width: match_parent height: 200px
-    autoplay: true interval: 3000
-    CarouselItem { content: "幻灯片 1" }
-    CarouselItem { text: "幻灯片 2" }
-}
-```
-
-| 层级 | 属性 | 默认值 | 说明 |
-|------|------|--------|------|
-| `Carousel` | `autoplay` | 组件默认 | 自动播放 |
-| `Carousel` | `interval` | 组件默认 | 切换间隔（毫秒） |
-| `CarouselItem` | `content`（回退 `text`） | `""` | 幻灯片内容 |
-
-#### Canvas（自绘画布）
-
-自绘组件，内容不随数据绑定自动更新，重绘时机 / 路径 / resize 复原由宿主视图在 `on_update` 里按契约实现。完整属性与范式见 [§2.3 自绘组件重绘契约](#23-自绘组件重绘契约-canvas--surface) 与 [canvas.md](huiyu-gui/documents/canvas.md)。
-
-#### MouseArea（鼠标交互覆盖层）
-
-仿 QML `MouseArea`：一个**本身不可见**（可选调试底色/边框）的矩形区域，专门**捕获并转发鼠标交互信号**，不承担绘制职责。典型用法是叠加在 `Canvas` / 内容之上（放进 `BoxLayout`——堆叠布局，两子件均 `match_parent` 即叠于同一矩形，`MouseArea` 声明在后 z 序更高、透明但拦截鼠标），由应用层 `#[callback]` 据信号维护交互状态。
-
-与 `Canvas` 复用同一套「区域 → 局部坐标」鼠标派发机制：`@mousedown`/`@mousedrag`/`@mouseup`/`@mousemove` 的 `value` 统一为**区域左上角局部坐标** `"x,y"`（`@wheel` 额外携带增量 `"x,y,delta"`，delta 正=向上；`@click` 在抬起仍位于区域内时补发；`@doubleclick` 命中区域即触发）。`MouseArea` 结构体近似无状态，仅记录按下态与 `containsMouse` 供事件序列判定。
-
-```qml
-# BoxLayout 为堆叠布局：Canvas 打底绘制，MouseArea 透明覆盖其上捕获全部鼠标事件
-BoxLayout {
-    width: match_parent
-    height: 0
-    weight: 1
-
-    Canvas { id: "ma_canvas" width: match_parent height: match_parent background-color: #eef3fb }
-
-    MouseArea {
-        id: "ma_overlay"
-        width: match_parent
-        height: match_parent
-        hover-enabled: "true"       # 开启 @mouseenter/@mouseleave/@mousemove
-        accepted-buttons: "left"    # left / right / all（决定按下/点击/拖拽/抬起信号）
-        event-throttle: "16"        # @mousedrag/@mousemove 前缘节流（毫秒，0=不节流）
-        @mousedown:   "on_area_down"
-        @mousedrag:   "on_area_drag"
-        @mouseup:     "on_area_up"
-        @click:       "on_area_click"
-        @doubleclick: "on_area_double"   # 别名 @dblclick
-        @wheel:       "on_area_wheel"
-        @mouseenter:  "on_area_enter"    # 别名 @entered
-        @mouseleave:  "on_area_leave"    # 别名 @exited
-        @mousemove:   "on_area_move"
-    }
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `x` / `y` / `width` / `height` | 布局给定 | 区域矩形（局部坐标基准；命中判定 `is_inside` 以此为准） |
-| `enabled` | `true` | 为 `false` 时不派发任何按下/拖拽/抬起/点击/双击/滚轮/悬停信号（QML `enabled`） |
-| `hover-enabled` | `false` | 是否开启悬停信号 `@mousemove`/`@mouseenter`/`@mouseleave`（QML `hoverEnabled`） |
-| `accepted-buttons` | `"left"` | 接受的鼠标按键 `"left"` / `"right"` / `"all"`（仅决定按下/点击/拖拽/抬起；右键恒经 `@contextmenu` 全局派发） |
-| `event-throttle` | `0` | 高频 `@mousedrag`/`@mousemove` 前缘节流间隔（毫秒，`0`=不节流） |
-| `background-color` / `border-*` | 空（透明） | 可选调试底色/边框，用于可视化命中区域；默认完全不可见 |
-
-- 事件（QML 信号对齐）：`@mousedown`(pressed)、`@mousedrag`(positionChanged·拖拽)、`@mouseup`(released)、`@click`(clicked)、`@doubleclick`/`@dblclick`(doubleClicked)、`@wheel`(wheel)、`@mouseenter`/`@entered`(entered)、`@mouseleave`/`@exited`(exited)、`@mousemove`(positionChanged·悬停)、`@contextmenu`(右键)。
-- `containsMouse`（QML 同名）：进入/离开时分别触发 `@mouseenter`/`@mouseleave`，应用侧可据此维护高亮态。
-
-**可运行示例**：启动中心「MouseArea 鼠标交互」卡片（`assets/ac/mouse_area.ui` + `huiyu-gui-example/src/view/mouse_area_demo.rs`）演示了**覆盖层拖拽**（把小球拖到光标处）、滚轮缩放半径、双击复位居中、悬停进入/离开高亮描边与实时光标坐标回报。回调中解析局部坐标的范式：
-
-```rust
-// 从 "x,y" 局部坐标字符串解析
-fn parse_xy(event: &Event) -> Option<(f32, f32)> {
-    let s = event.value.as_ref().and_then(|v| v.as_str())?;
-    let (a, b) = s.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-}
-
-// @mousedrag：拖拽态下把绘制目标跟随到当前光标局部坐标，重绘 Canvas
-#[callback]
-async fn on_area_drag(&mut self, event: &Event) {
-    if let Some((lx, ly)) = parse_xy(event) {
-        // 交互态（小球位置 / 半径 / 是否拖拽）受 #[view] 字段类型限制，用 thread_local 承载
-        BALL.with(|b| b.set((lx, ly)));
-        self.status_label = format!("拖拽中 @ ({:.0}, {:.0})", lx, ly);
-        self.repaint();   // WidgetFactory::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
-    }
-}
-```
-
-> 与 `Canvas` 鼠标交互的区别：`Canvas` 既绘制又接收鼠标；`MouseArea` **只接收鼠标、不绘制**，适合把「交互层」与「可视内容」解耦（如覆盖在任意组件树 / 图片 / 表格上方做框选、拖放、手势热区）。改 `.ui` 资源后需 `cargo clean -p huiyu-gui-example` 强制重烤。
-
-### 8.4 浮层组件
-
-#### Dialog（对话框）
-
-```qml
-Dialog {
-    x: 300 y: 200 width: 360 height: 240
-    title: "提示"
-    content: "这是一段对话框内容。"
-    modal: true
-    visible: false
-    @confirm: "on_dialog_ok"
-    @cancel: "on_dialog_cancel"
-    @close: "on_dialog_close"
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `title` | `""` | 标题 |
-| `content` | `""` | 内容 |
-| `modal` | 组件默认 | 模态（兼容 `Bool` 与字符串 `false` / `0`） |
-| `visible` | 组件默认（常设 `false`） | 可见（兼容字符串 `true` / `1`） |
-
-- 显示（Rust）：`WidgetFactory::show_dialog_by_ui_name(&self.ui_name)`。事件：`@confirm` / `@cancel` / `@close`。
-
-#### Popup（弹出面板）
-
-```qml
-Popup {
-    x: 300 y: 200 width: 280 height: 160
-    content: "点击外部关闭。"
-    shadow: true
-    close-on-click-outside: true
-    padding: 12
-    visible: false
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `content` | `""` | 内容文本 |
-| `close-on-click-outside` | 组件默认 | 点击外部关闭（兼容字符串） |
-| `shadow` | 组件默认 | 阴影（兼容字符串） |
-| `visible` | 组件默认（常设 `false`） | 可见 |
-| `padding` | 组件默认 | 内边距（字符串数字） |
-
-- 显示（Rust）：`WidgetFactory::show_popup_by_ui_name(&self.ui_name)`。`Popup` / `Dialog` 置于 `Window` 下作为浮层，不随滚动偏移。
-
-#### Notification（通知）
-
-`.ui` 中可声明（默认作为浮层配置），更常用 Rust 命令式弹出：
-
-```rust
-#[callback]
-async fn notify_info(&mut self) {
-    huiyu_gui_core::app::app::Application::notification(
-        "Info", "这是一条信息通知",
-        huiyu_gui_core::component::widget::common::MessageType::Info,
-        3000, // 时长（毫秒）
-    );
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `title` / `message` | `""` | 标题 / 内容 |
-| `type` | info | `warning` / `error` / `success` / `info`（含 `warn` / `err` / `ok` 简写） |
-| `duration` | 组件默认 | 显示时长（毫秒） |
-| `position` | top-right | `top-right` / `top-left` / `bottom-right` / `bottom-left` / `top-center` / `bottom-center` |
-| `show-close` | 组件默认 | 关闭按钮 |
-| `visible` | 组件默认 | 是否可见 |
-
-- 事件：`@close`；按钮可 `@click`。
-
-### 8.5 动画组件
-
-#### 动画驱动模型（线程归属）
+## 8. 动画驱动模型
 
 **结论：动画的推进与渲染既不在 winit GUI 主线程、也不在任何独立「渲染线程」，而是由 tokio UI 消息循环（后台异步任务）以 33ms 定时器节拍驱动并就地完成重绘。**
 
@@ -1758,12 +1103,17 @@ async fn notify_info(&mut self) {
 33ms interval 任务（tokio worker 线程）
   └─ 投递 UiMessage::LoadingTick（≈30fps，见 platform-desktop/src/lib.rs）
        └─ UI 消息循环任务 handle_ui_message(LoadingTick)
-            ├─ registry.tick_loading_widgets()：推进 Loading / SpriteAnimation /
-            │   FrameAnimation / PropertyAnimation / ScrollView 内 Carousel 自动播放，
-            │   并把变化组件标脏（cursor 闪烁亦在此分支单独驱动）
-            ├─ FrameAnimation @triggered / PropertyAnimation @finished 产出的事件
-            │   经 trigger_event_with_callback() 回到 View 回调（同一任务内）
-            └─ render_dirty_window()：脏区增量合成 + present 上传（仍在该 tokio 任务内）
+            ├─ Camera::tick_paint_all()：摄像头帧上屏驱动（多窗全局一次）
+            ├─ 逐窗口：
+            │   ├─ registry.tick_cursor_blink()：聚焦输入组件光标闪烁（独立于动画）
+            │   ├─ registry.has_animation_widgets() → tick_loading_widgets()
+            │   │   ├─ 顶层动画组件（anim_widget_ids）逐一遍历推进
+            │   │   └─ 顶层 ScrollView → scroll.tick_animations()
+            │   │       └─ 遍历 anim_children（内部动画子集缓存）逐一遍历推进
+            │   ├─ 有动画推进/光标变/摄像头新帧 → render_dirty_window()
+            │   └─ FrameAnimation @triggered / PropertyAnimation @finished 事件
+            │       → trigger_event_with_callback → render_dirty_window()
+            └─ 最终 present()：上传到屏幕（内联在同一 tokio 任务）
 ```
 
 | 角色 | 所在线程 | 说明 |
@@ -1772,83 +1122,98 @@ async fn notify_info(&mut self) {
 | 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
 | 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
 | winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
-| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
-要点：
+#### 动画组件注册与识别
 
-- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
-- **想让动画跑就在动画组件视图里放即可**——`Loading` / `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation`、`Carousel autoplay`、聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
+系统通过**两条路径**识别哪些组件需要每帧推进：
+
+**路径 1：顶层注册表**（`WidgetRegistry::anim_widget_ids`）
+
+当组件构建完成后写入 `WidgetRegistry::insert(id, widget)` 时，内部按 `downcast` 检测组件类型，命中以下 7 类则把 `id` 加入 `anim_widget_ids: HashSet<u64>`：
+
+| 组件 | 动画内容 | 启动方式 |
+|------|----------|----------|
+| `Loading` | 旋转圈角度 | 构造即可见即自动转动 |
+| `SpriteAnimation` | 逐帧图片/精灵图切换 | `auto-play: true` 构造即播；否则 `play()` API |
+| `FrameAnimation` | 内部帧号 +1 | `running: true` 构造即启动 |
+| `PropertyAnimation` | from→to 插值 | `auto-start: true` 构造即启动 |
+| `Video` | 解码线程产帧读取 | `auto-play: true` 构造即播 |
+| `Audio` | 播放进度检测 | `auto-play: true` 构造即播 |
+| `Scene3D` (3d) | 自旋转角度 | `auto-rotate: true` 构造即转 |
+
+删除组件时 (`remove`) 同步从 `anim_widget_ids` 移除，保证不空转。
+
+**路径 2：ScrollView 内部动画子集**（`anim_children`）
+
+ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存内部管理），故需单独筛选与驱动。
+
+在 `ensure_content_widgets()`（内容首次构建 / `update_region` 重建时调用）内按 `tag` 筛选并缓存为 `anim_children: Vec<(WidgetPtr, u64)>`：
+
+| tag 匹配 | 额外条件 | 动画内容 |
+|----------|----------|----------|
+| `Loading` | — | 旋转圈 |
+| `Carousel` | — | 自动播放切片 |
+| `SpriteAnimation` | — | 逐帧图片 |
+| `PropertyAnimation` | — | 属性插值（写 `anim_rects`） |
+| `FrameAnimation` | — | 帧驱动 + `@triggered` 冒泡 |
+| `Video` | — | 解码帧读取 |
+| `Progress` | `indeterminate: true` | 不确定态滑动条纹 |
+| `Scene3D` | `cfg!(feature = "3d")` | 3D 自旋转 |
+
+`has_animation()` 仅判断 `!anim_children.is_empty()`，供顶层 `has_animation_widgets()` 确定 LoadingTick 是否需要驱动该滚动容器。
+
+#### LoadingTick 每帧推进流程（`tick_loading_widgets`）
+
+源码：`huiyu-gui-core/src/component/widget/widget_trait.rs` 约 L1057–L1271
+
+```
+1. 遍历 anim_widget_ids（顶层）：
+   ├─ Loading → tick() + mark_dirty(id)
+   ├─ SpriteAnimation → tick(now_ms) + 帧切换时 mark_dirty
+   ├─ FrameAnimation → tick() + 产出 @triggered Event
+   ├─ PropertyAnimation → tick(now_ms) + 把插值写入 target 组件几何 + mark_dirty(target_id)
+   ├─ Video → tick() + 新帧时 mark_dirty + 产出 @time/@ended
+   ├─ Audio → tick() + 产出 @time/@ended
+   └─ Scene3D(3d) → tick() + mark_dirty
+
+2. 遍历顶层 ScrollView 组件：
+   ├─ scroll.tick_animations()（内部同逻辑对 anim_children 逐组件推进）
+   ├─ scroll.take_pending_events()（FrameAnimation @triggered 冒泡）
+   └─ advanced = true → mark_dirty(scroll_id)（让增量渲染重绘该滚动区）
+
+3. 返回 (has_anim, events)：
+   ├─ has_anim = true → 调用 render_dirty_window() 触发增量渲染 + present
+   └─ events 非空 → trigger_event_with_callback() + 再次 render_dirty_window
+```
+
+#### ScrollView 内部动画的特殊处理
+
+- **mark_child_dirty**：与顶层不同，ScrollView 内部动画组件变化不直接登记主 `dirty_widgets`，而是记入 `dirty_children`——渲染时只重绘该子组件所在矩形，避免整页重绘。
+- **PropertyAnimation**：插值写入 `anim_rects`（组件 id → 覆盖矩形），渲染模板内容时以此矩形替代布局位置绘制，并置 `needs_full_redraw`（动画改变了组件的可见位置，需确保旧位置像素被父背景覆盖）。
+- **FrameAnimation**：`@triggered` 事件不能即时派发（在 ScrollView 渲染循环内会递归加锁），故缓存到 `pending_events`，由外层 `take_pending_events()` 在 tick 后统一取出并冒泡。
+- **Scene3D（3d feature，自动开启 gpu）**：tick 推进旋转角 + `mark_child_dirty` 触发本帧重绘 → `Scene3D.render` 推入新姿态到全局视口收集器 → `present()` drain 收集器并离屏渲染 + 合成。若 Scene3D 不在 anim_children 中则只画 2D 占位底色、不产生 3D 画面。
+
+#### 光标闪烁
+
+独立于动画组件体系，由 `LoadingTick` 处理内 `registry.tick_cursor_blink()` 单独驱动。只要存在聚焦的输入组件（Input / TextArea / RichEditor）就每帧推进计数器，达到 `cursor_blink_interval`（约 500ms）时切换光标可见性、置 `cursor_changed=true` 触发增量重绘。
+
+#### 摄像头帧驱动
+
+`Camera::tick_paint_all()` 在 `LoadingTick` 处理**最开头**、窗循环**外**调用（多窗共持 `painted_seq`，放入窗循环会重复消耗新帧序号）。命中的曲面已在内部标脏，随动画路径一同渲染上屏。
+
+#### 通知淡出
+
+独立定时器（100ms）：仅在有通知活跃时投递 `UiMessage::NotificationTick`，按帧逐步减小 `opacity`，动画结束后自动关闭定时器。与动画组件共用 `render_dirty_window` 增量渲染路径。
+
+#### 要点
+
+- **想让动画跑就在视图里放对应组件即可**——上表全部动画组件及聚焦输入框光标闪烁共用同一个 33ms 节拍，无需应用侧自建定时器。
 - **更高帧率 / 外部逐帧动画**（如 ECG）不要挤占该 30fps 节拍，应走 `update_all_canvases_incremental` + 自建消息投递（见 §6.7）。
+- **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
 
-#### SpriteAnimation（精灵 / 逐帧动画）
-
-```qml
-SpriteAnimation {
-    width: 120px height: 120px
-    src: "assets/run.png" columns: 8 rows: 1 total-frames: 8
-    fps: 12 loop: true auto-play: true
-}
-# 或逐帧图片：frame-paths: "assets/f1.png,assets/f2.png,assets/f3.png"
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `src` + `columns` / `cols` + `rows` + `total-frames` / `frames` | — | 精灵图切片 |
-| `frame-paths` | — | 逗号分隔的逐帧图片路径 |
-| `fps` | 组件默认 | 帧率 |
-| `loop` | 组件默认 | 循环播放 |
-| `auto-play` | 组件默认 | 自动播放（为真时构造即 `play()`） |
-| `flip-horizontal` / `flip-vertical` | 组件默认 | 翻转 |
-
-#### FrameAnimation（帧驱动器，非可视）
-
-用于在 Rust 侧以"每帧一次"驱动自定义逻辑，常与 `Progress` / `Label` 联动：
-
-```qml
-FrameAnimation {
-    running: true
-    @triggered: "on_frame_tick"     # 或 @trigger
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `running` | 组件默认 | 是否运行（仅此一属性） |
-
-- 事件：`@triggered`（别名 `@trigger`）。每帧使内部帧号 +1，派发 `Event(Triggered).with_value(frame)`；回调中用 `event.value.as_f64()` 读取帧号，再 `set_widget_attr` 驱动其它组件。
-
-#### PropertyAnimation（属性动画，非可视）
-
-对目标组件的几何 / 透明度属性做 `from → to` 插值：
-
-```qml
-PropertyAnimation {
-    target: "progressBar"     # 目标组件的 {{binding}} / id
-    property: "width"         # x / y / width / height / opacity
-    from: 20
-    to: 520
-    duration: 2000
-    easing: ease-in-out       # linear / ease-in / ease-out / ease-in-out / out-bounce / in-out-cubic
-    loop: false
-    reverse: false
-    auto-start: true
-    @finished: "on_pa_finished"   # 组件内部按方法名直接调用
-}
-```
-
-| 属性 | 默认值 | 说明 |
-|------|--------|------|
-| `target` | — | 目标组件（绑定名 / 标识） |
-| `property` | 组件默认 | `x` / `y` / `width` / `height` / `opacity`（`AnimatableProperty::from_str`） |
-| `from` / `to` | 组件默认 | 起止值 |
-| `duration` | 组件默认 | 时长（毫秒，`duration_ms`） |
-| `easing` | 组件默认 | 缓动曲线（`EasingCurve::from_str`） |
-| `loop` | 组件默认 | 循环 |
-| `reverse` | 组件默认 | 反向 |
-| `auto-start` | 组件默认 | 自动开始（为真时构造即 `start()`） |
-
-- **重要**：`@finished` 不经过通用 `EventType` 分发（`from_str("finished")` 返回 `None`），由动画组件在到达终点时按其保存的方法名直接回调；`loop` 到终点会重置续播、不触发 finished。
+> `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation` 三个动画组件的属性、事件与用法详见分文档：[sprite_animation.md](huiyu-gui/documents/sprite_animation.md)、[frame_animation.md](huiyu-gui/documents/frame_animation.md)、[property_animation.md](huiyu-gui/documents/property_animation.md)。注意：`@finished` 不经通用 `EventType` 分发，由动画组件按保存的方法名直接回调；`loop` 到终点会重置续播、不触发 finished。
 
 ---
 
@@ -1858,9 +1223,9 @@ PropertyAnimation {
 2. **列表 / 表格数据**：Rust 侧 `Vec<T>` + `#[derive(FieldAccessor)]`，UI 里 `data: {{字段}}`，模板中 `$字段` / `$index`。
 3. **选择器 / 单选选项**：`Vec<SelectOption>` + `#[derive(SelectOption)]`（`#[label]` / `#[value]`），`options: {{字段}}`；或内联 `Option` / `Radio` 子节点。
 4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
-5. **弹窗 / 通知**：`Dialog` / `Popup` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name`；通知用 `Application::notification(...)`。
+5. **弹窗 / 通知**：`Dialog` / `Popup` / `Drawer` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name` / `show_drawer_by_ui_name`（反操作 `hide_*`）；通知用 `Application::notification(...)`。
 6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片 / 精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
-7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `assets/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [MouseArea](#mousearea鼠标交互覆盖层)）。
+7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `assets/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
 
 ---
 
@@ -2259,11 +1624,25 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 
 ## 11. Roadmap
 
-完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，里程碑概览：
+完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，
+已完成基线与已关闭里程碑归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
 
 - **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
-  —— 已全部处理完毕，收拢进 Roadmap「已完成基线」表
-- **M5 · 生态（P3，远期）**：组件文档站点化、`.ui` 可视化设计器、图表等高级组件扩充
+  —— 已全部处理完毕，归档于 RoadmapFinished「已完成基线」表
+- **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
+- **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案实现已交付，待编译验证与真机验收）
+- **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
+- **M8 · Scene3D（P2，进行中）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
+  + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
+  + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）
+  + 实体变换动画（E1，PropertyAnimation 拓展 5 个 3D 变体）
+  + z-order 可控双层合成（F2，blit 预乘 alpha 混合 + 2D 打透明洞使 3D 穿透）
+  + 多窗口健壮性（F5，视口收集器按 window_id 路由，window_id 流经 Render 单源）已交付；
+  剩余 可选 MSAA（G2）/ 分数缩放实机回归（G4）等
+- **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
+  无损往返与代码生成、工程化接入四大域 14 子项
+- **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
+  SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

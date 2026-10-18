@@ -1,0 +1,835 @@
+//! Drawer 侧滑抽屉组件
+//! 从窗口边缘（left/right/top/bottom）滑出的面板，通过 Overlay 层渲染：
+//! 全窗半透明遮罩 + 贴边面板 + 标题栏（含 ✕ 关闭按钮）+ 自定义内容子组件。
+//! 镜像 Dialog 的「容器持真实子件 + 事件下钻 + Overlay 合成」范式，
+//! 差异仅在：面板贴边定位（由 locate 按 placement 算好）、无内置确定/取消按钮、
+//! 无标题栏拖动，关闭途径 = ✕ / 点遮罩（可关）/ Esc，统一派发 @close。
+
+use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr};
+// 内容子组件条目结构字段无 Dialog 专有语义（widget/id/基准坐标/尺寸/tag/@click handler），直接复用
+use crate::component::widget::dialog::DialogChild;
+use crate::event::event::{Event, EventType};
+use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::color_style::ColorStyle;
+use huiyu_gui_ui::style::font::Font;
+
+/// 抽屉滑出方向（贴边轴）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DrawerPlacement {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// 通用侧滑抽屉结构体
+pub struct Drawer {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub title: String,
+    pub content: String,
+    pub is_visible: bool,
+    /// 滑出方向：left/right 全高、top/bottom 全宽（矩形由 locate 按 placement 预先算好）
+    pub placement: DrawerPlacement,
+    /// 点击遮罩（面板外部区域）是否关闭抽屉（`close-on-click-modal: false` 禁用）
+    pub close_on_click_modal: bool,
+
+    pub is_pressed: bool,
+    pub is_hovered: bool,
+
+    /// 标题栏高度
+    pub title_bar_height: f32,
+
+    pub background_color: Option<ColorStyle>,
+    pub border_color: Option<String>,
+    pub border_width: Option<f32>,
+
+    /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
+    pub content_children: Vec<DialogChild>,
+    /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
+    pub content_rect: (f32, f32, f32, f32),
+    /// Overlay 源 id（事件打标签用，= Drawer 的 component.id）
+    pub drawer_id: u64,
+    /// 当前聚焦的内容子组件（Input/TextArea 打字/按键转发目标）
+    focused_child: Option<WidgetPtr>,
+    /// 内容子组件冒泡的语义事件（@click/@change/@input，供 registry 取出后派发）
+    pending_events: Vec<Event>,
+}
+
+impl Drawer {
+    pub fn new(x: f32, y: f32, width: f32, height: f32, title: &str) -> Self {
+        Self {
+            x, y, width, height,
+            title: title.to_string(),
+            content: String::new(),
+            is_visible: false,
+            placement: DrawerPlacement::Right,
+            close_on_click_modal: true,
+            is_pressed: false,
+            is_hovered: false,
+            title_bar_height: 36.0,
+            background_color: None,
+            border_color: None,
+            border_width: None,
+            content_children: Vec::new(),
+            content_rect: (0.0, 0.0, 0.0, 0.0),
+            drawer_id: 0,
+            focused_child: None,
+            pending_events: Vec::new(),
+        }
+    }
+
+    pub fn set_content(&mut self, content: &str) {
+        self.content = content.to_string();
+    }
+
+    pub fn show(&mut self) {
+        self.is_visible = true;
+        // 显示时按当前面板原点重排内容子组件绝对坐标（首次布局或上次隐藏后坐标复位）
+        self.position_children();
+    }
+
+    pub fn hide(&mut self) {
+        self.is_visible = false;
+        // 关闭时清除内容子组件的输入焦点，避免残留在隐藏面板里
+        self.clear_focus();
+    }
+
+    /// 处理鼠标点击，返回 Some(()) 表示抽屉已关闭，None 表示保持显示
+    /// `render` 供内容子组件（Input/TextArea）按点击位置测量文本宽度以定位光标
+    pub fn handle_mouse_click(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> Option<()> {
+        if !self.is_visible {
+            return None;
+        }
+
+        self.is_pressed = true;
+
+        // 检查关闭按钮区域（右上角 X，标题栏 chrome，恒定可用）
+        let close_x = self.x + self.width - 30.0;
+        let close_y = self.y + 5.0;
+        if mx >= close_x && mx <= close_x + 25.0 && my >= close_y && my <= close_y + 25.0 {
+            self.hide();
+            return Some(());
+        }
+
+        // 命中内容区子件：换算到子件绝对矩形，downcast 分发（镜像 Dialog::hit_content_child）
+        if self.hit_content_child(mx, my, render) {
+            return None; // 内容交互不关闭抽屉
+        }
+
+        // 点击面板外部（遮罩区域）：按 close_on_click_modal 决定是否关闭
+        let inside_panel = mx >= self.x && mx <= self.x + self.width
+            && my >= self.y && my <= self.y + self.height;
+        if !inside_panel {
+            if self.close_on_click_modal {
+                self.hide();
+                return Some(());
+            }
+            return None; // 遮罩不可关：吞掉点击，保持抽屉显示
+        }
+
+        None
+    }
+
+    /// 命中并分发内容子组件点击。返回 true 表示命中某个子件（无论是否关闭）。
+    fn hit_content_child(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> bool {
+        // 先按矩形定位命中子件的索引（免锁），再只对命中者加锁分发
+        let hit_idx = self.content_children.iter().position(|dc| {
+            let cx = self.x + dc.base_x;
+            let cy = self.y + dc.base_y;
+            mx >= cx && mx <= cx + dc.w && my >= cy && my <= cy + dc.h
+        });
+        let idx = match hit_idx {
+            Some(i) => i,
+            None => return false,
+        };
+        let wp = self.content_children[idx].widget.clone();
+        let handler = self.content_children[idx].click_handler.clone();
+        let cid = self.content_children[idx].id;
+        // 点击内容子件前先清除其它输入的聚焦态（同一时刻只有一个输入源）
+        {
+            if let Ok(w) = wp.lock() {
+                let is_input = w.as_any()
+                    .downcast_ref::<crate::component::widget::input::Input>().is_some()
+                    || w.as_any()
+                        .downcast_ref::<crate::component::widget::textarea::TextArea>().is_some();
+                if is_input {
+                    drop(w);
+                    self.clear_focus_except(Some(&wp));
+                }
+            }
+        }
+        if let Ok(mut w) = wp.lock() {
+            use crate::operation::clickable::Clickable;
+            // Input：聚焦并按点击位置定位光标
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if !input.is_disabled {
+                    if input.is_clear_button_clicked(mx, my) {
+                        input.clear_text();
+                    } else {
+                        input.set_focused(true);
+                        input.set_cursor_from_click(mx, render);
+                        input.start_drag_selection(render);
+                        input.clear_selection();
+                        self.focused_child = Some(wp.clone());
+                    }
+                    return true;
+                }
+            }
+            // TextArea：聚焦并开始拖拽选区
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if !textarea.is_readonly {
+                    textarea.set_focused(true);
+                    textarea.start_drag_selection(mx, my, render);
+                    self.focused_child = Some(wp.clone());
+                    return true;
+                }
+            }
+            // Button：置按下态并以 @click handler 名冒泡（value=handler，走事件 value 兜底路由）
+            if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                btn.is_pressed = true;
+                if let Some(h) = handler {
+                    self.pending_events.push(
+                        Event::new(EventType::Click, cid)
+                            .with_value(h)
+                            .with_item_data(btn.label.clone()),
+                    );
+                }
+                return true;
+            }
+            // CheckBox：切换勾选并冒泡 @change
+            // 事件 value 用 bool（与顶层 CheckBox 点击路径一致），不能用 "true"/"" 字符串：
+            // 字符串会被 trigger_event_with_callback 的「handler 名兜底」当成处理函数名，
+            // 进而在按下时立即触发 apply_attr_bindings，把尚未回写（MouseRelease 才 sync）的
+            // 陈旧模型值 checked:{{...}} 推回组件，导致勾选被复位、表现为「点不中」。
+            if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                checkbox.toggle();
+                self.pending_events.push(
+                    Event::new(EventType::Change, cid).with_value(checkbox.checked),
+                );
+                return true;
+            }
+            // Switch：切换并冒泡 @change（同上，value 用 bool 避免按下即被陈旧模型回推复位）
+            if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                switch.toggle();
+                self.pending_events.push(
+                    Event::new(EventType::Change, cid).with_value(switch.checked),
+                );
+                return true;
+            }
+            // RadioGroup：点选并冒泡 @change
+            if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                radio.handle_mouse_click(mx, my);
+                self.pending_events.push(
+                    Event::new(EventType::Change, cid).with_value(radio.get_selected_value().unwrap_or("")),
+                );
+                return true;
+            }
+            // Slider：按下定位并冒泡 @change
+            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
+                if slider.handle_mouse_click(mx, my) {
+                    self.pending_events.push(
+                        Event::new(EventType::Change, cid).with_value(slider.value),
+                    );
+                    return true;
+                }
+            }
+            // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误关闭）
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_mouse_release(&mut self) {
+        self.is_pressed = false;
+        // 内容子组件的按下态复位（Button 按住高亮 / Input 选区拖拽 / Slider 拖拽）
+        for dc in self.content_children.iter() {
+            if let Ok(mut w) = dc.widget.lock() {
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    btn.is_pressed = false;
+                }
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_dragging {
+                        input.end_drag_selection();
+                    }
+                }
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_dragging {
+                        textarea.end_drag_selection();
+                    }
+                }
+            }
+        }
+    }
+
+    /// 处理鼠标移动：仅更新 hover 状态（抽屉贴边固定，无面板拖动）
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        if !self.is_visible {
+            return;
+        }
+        self.is_hovered = mx >= self.x && mx <= self.x + self.width
+            && my >= self.y && my <= self.y + self.height;
+    }
+
+    /// 创建 Overlay 条目（show 时调用）。抽屉恒为模态语义：
+    /// bounds 覆盖全窗（点遮罩也能命中），click_fn 恒 true（registry 走 hover-only 移动路径）
+    pub fn create_overlay_entry(&self, source_id: u64, window_width: f32, window_height: f32) -> OverlayEntry {
+        let bounds = (0.0, 0.0, window_width, window_height);
+
+        // 克隆渲染所需数据
+        let x = self.x;
+        let y = self.y;
+        let width = self.width;
+        let height = self.height;
+        let title = self.title.clone();
+        let content = self.content.clone();
+        let title_bar_height = self.title_bar_height;
+        // 面板背景/边框：支持纯色与渐变（渐变时边框改走一次描边）。
+        let bg_opt = self.background_color.clone();
+        let border_opt = self.border_color.clone();
+        let bw_opt = self.border_width;
+        // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
+        let children: Vec<WidgetPtr> = self.content_children.iter()
+            .map(|dc| dc.widget.clone())
+            .collect();
+
+        let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
+            let theme = crate::theme::get_theme();
+
+            // 全窗半透明遮罩 - 使用渲染器的实际逻辑尺寸，确保覆盖整个窗口
+            let (rw, rh) = render.get_logical_size();
+            let mask_rect = Rectangle::new(0, 0, rw as i32, rh as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.dialog_mask_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
+
+            // 抽屉面板主体
+            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.dialog_bg_color));
+            let panel_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(bg_style));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(panel_rect, draw_attr)));
+
+            // 边框（纯色走 4 矩形；渐变走一次描边，端点由后端按包围盒计算）
+            let border_style = border_opt.as_ref()
+                .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
+                .unwrap_or(ColorStyle::Color(theme.border_color));
+            let bw = bw_opt.unwrap_or(1.0);
+            match border_style {
+                ColorStyle::Color(bc) => {
+                    let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                }
+                ColorStyle::Gradient(g) => {
+                    let stroke_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect, DrawAttr::new().stroke_attr(StrokeAttr::new().line_width((bw.max(1.0)) as u32).color_style(ColorStyle::Gradient(g))))));
+                }
+                ColorStyle::None => {}
+            }
+
+            // 标题栏背景
+            let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(60, 60, 68)))))));
+
+            // 标题文本
+            let title_text = Text::new((x + 12.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())
+                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            render.draw_shape(Shape::Text(ShapeAttr(title_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+
+            // 关闭按钮 (X)
+            let close_x = x + width - 30.0;
+            let close_y = y + (title_bar_height - 16.0) / 2.0;
+            let close_size = 5.0_f32;
+            let close_cx = close_x + 12.0;
+            let close_cy = close_y + 8.0;
+            let line_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(theme.on_surface_color)));
+            let line1 = Line {
+                p1: Point::new((close_cx - close_size) as i32, (close_cy - close_size) as i32),
+                p2: Point::new((close_cx + close_size) as i32, (close_cy + close_size) as i32),
+                width: 2.0,
+                color: theme.on_surface_color,
+            };
+            let line2 = Line {
+                p1: Point::new((close_cx + close_size) as i32, (close_cy - close_size) as i32),
+                p2: Point::new((close_cx - close_size) as i32, (close_cy + close_size) as i32),
+                width: 2.0,
+                color: theme.on_surface_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(line1, line_draw_attr.clone())));
+            render.draw_shape(Shape::Line(ShapeAttr(line2, line_draw_attr)));
+
+            // 内容文本（无自定义子件时的纯文本展示）
+            if !content.is_empty() {
+                let content_text = Text::new((x + 20.0) as i32, (y + title_bar_height + 15.0) as i32, content.clone())
+                    .with_font(Font::new(theme.font_family.clone(), 14.0));
+                render.draw_shape(Shape::Text(ShapeAttr(content_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+            }
+
+            // 自定义内容子组件：按绝对坐标在 Overlay 内自绘（子件已含自身 x/y，无需再偏移）。
+            // 在遮罩/面板/标题栏之后绘制，确保内容显示在半透明遮罩之上。
+            for child in &children {
+                if let Ok(w) = child.lock() {
+                    w.render(render);
+                }
+            }
+        });
+
+        // 点击检测回调：模态语义，全窗命中
+        let click_fn: OverlayClickFn = Box::new(move |_mx: f32, _my: f32| -> bool { true });
+
+        OverlayEntry {
+            source_id,
+            render_fn,
+            click_fn,
+            bounds,
+        }
+    }
+
+    // ======================== 自定义内容子组件 ========================
+
+    /// 由 DSL 子节点构建内容子组件。
+    ///
+    /// Drawer 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
+    /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
+    /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
+    ///   记录相对面板原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
+    pub fn build_content_children(&mut self, children: &[Component], cx: f32, cy: f32, cw: f32, ch: f32) {
+        self.content_rect = (cx, cy, cw, ch);
+        self.content_children.clear();
+        if children.is_empty() {
+            return;
+        }
+        // 单子容器：以容器自身 space/padding 布局其子；多子：把整片视为隐式 VLayout
+        if children.len() == 1 && Self::is_layout_container(&children[0].tag) {
+            self.emit_subtree(&children[0], cx, cy, cw, ch, &mut Vec::new());
+        } else {
+            // 隐式竖排：space 默认 8，逐个子件按 VLayout 布局
+            self.emit_vertical(children, cx, cy, cw, ch, 8.0, &mut Vec::new());
+        }
+        self.position_children();
+    }
+
+    /// 递归展开一棵子树：容器 → 布局其子；叶子 → create_widget 并登记内容子件条目。
+    fn emit_subtree(&mut self, c: &Component, x: f32, y: f32, w: f32, h: f32, _chain: &mut Vec<String>) {
+        let tag = c.tag.as_str();
+        if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
+            let space = Self::attr_px(c, "space").unwrap_or(0.0);
+            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            self.emit_vertical(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+        } else if tag == "HLayout" {
+            let space = Self::attr_px(c, "space").unwrap_or(0.0);
+            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            self.emit_horizontal(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+        } else {
+            // 叶子：创建子件（沿用其自身 width/height，缺失则铺满）
+            let leaf_w = if Self::is_match_parent(c, "width") { w } else { Self::attr_px(c, "width").unwrap_or(w) };
+            let leaf_h = if Self::is_match_parent(c, "height") { h } else { Self::attr_px(c, "height").unwrap_or(h) };
+            self.create_and_push(c, x, y, leaf_w, leaf_h);
+        }
+    }
+
+    /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
+    fn emit_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+        let n = kids.len();
+        let mut total_weight = 0.0f32;
+        let mut fixed_height = 0.0f32;
+        for kid in kids {
+            if Self::is_match_parent(kid, "height") {
+                // match_parent 不参与权重/固定累加
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                total_weight += wt;
+            } else {
+                fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
+            }
+        }
+        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        let weight_available = (h - fixed_height - gaps).max(0.0);
+        let mut child_y = y;
+        for (i, kid) in kids.iter().enumerate() {
+            let child_h = if Self::is_match_parent(kid, "height") {
+                h
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
+            } else {
+                Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
+            };
+            let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            self.emit_subtree(kid, x, child_y, child_w, child_h, chain);
+            child_y += child_h + if i < n - 1 { space } else { 0.0 };
+        }
+    }
+
+    /// 横排布局（HLayout 语义）：space + weight / match_parent 分宽，剩余宽度按 match_parent 平分
+    fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+        let n = kids.len();
+        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        let mut fixed_width = 0.0f32;
+        let mut total_weight = 0.0f32;
+        let mut match_count = 0usize;
+        for kid in kids {
+            if Self::is_match_parent(kid, "width") {
+                match_count += 1;
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                total_weight += wt;
+            } else {
+                fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
+            }
+        }
+        let remaining = (w - fixed_width - gaps).max(0.0);
+        let mut child_x = x;
+        for (i, kid) in kids.iter().enumerate() {
+            let child_w = if Self::is_match_parent(kid, "width") {
+                if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                if total_weight > 0.0 { remaining * wt / total_weight } else { 0.0 }
+            } else {
+                Self::attr_px(kid, "width").unwrap_or(80.0)
+            };
+            let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            self.emit_subtree(kid, child_x, y, child_w, child_h, chain);
+            child_x += child_w + if i < n - 1 { space } else { 0.0 };
+        }
+    }
+
+    /// 创建单个叶子子件并按面板原点记录基准坐标
+    fn create_and_push(&mut self, c: &Component, x: f32, y: f32, w: f32, h: f32) {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        let layout = LayoutResult {
+            id: c.id,
+            name: c.tag.clone(),
+            x, y, width: w, height: h,
+            children: Vec::new(),
+        };
+        if let Some(widget) = create_widget(c, &layout, 1.0) {
+            let click_handler = match c.attributes.get("@click") {
+                Some(AttrValue::String(s)) => Some(s.clone()),
+                _ => None,
+            };
+            self.content_children.push(DialogChild {
+                widget,
+                id: c.id,
+                base_x: x - self.x,
+                base_y: y - self.y,
+                w, h,
+                tag: c.tag.clone(),
+                click_handler,
+            });
+        }
+    }
+
+    /// 把内容子组件按当前面板原点重排到绝对坐标（show / resize 重建后调用）
+    pub fn position_children(&mut self) {
+        let ox = self.x;
+        let oy = self.y;
+        for dc in self.content_children.iter_mut() {
+            let ax = ox + dc.base_x;
+            let ay = oy + dc.base_y;
+            if let Ok(mut w) = dc.widget.lock() {
+                w.set_position(ax, ay);
+            }
+        }
+    }
+
+    /// 取出并清空内容子组件冒泡的语义事件（供 registry 在派发点击/打字后消费）
+    pub fn take_pending_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// 通过 component id 在内容子组件中查找 widget（供数据绑定/属性下钻）
+    pub fn find_widget_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        self.content_children.iter().find(|dc| dc.id == widget_id).map(|dc| dc.widget.clone())
+    }
+
+    /// 返回所有内容子组件的 (id, widget) 列表（供 registry 重建时收集数据绑定）
+    pub fn inner_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        self.content_children.iter().map(|dc| (dc.id, dc.widget.clone())).collect()
+    }
+
+    /// 下钻设置内容子组件属性（{{}} 绑定推送到 Drawer 内部组件时经 registry 兜底调用）
+    pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
+        if let Some(dc) = self.content_children.iter_mut().find(|dc| dc.id == widget_id) {
+            if let Ok(mut w) = dc.widget.lock() {
+                w.set_attr(attr_name, value);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 清除内容子组件的输入焦点
+    fn clear_focus(&mut self) {
+        self.clear_focus_except(None);
+    }
+
+    /// 清除除 `keep` 外所有内容子组件的输入焦点（同一时刻只有一个输入源）
+    fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) {
+        for dc in self.content_children.iter() {
+            if let Some(k) = keep {
+                if std::sync::Arc::ptr_eq(&k, &dc.widget) {
+                    continue;
+                }
+            }
+            if let Ok(mut w) = dc.widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    input.set_focused(false);
+                }
+                if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    ta.set_focused(false);
+                }
+            }
+        }
+        if keep.is_none() {
+            self.focused_child = None;
+        }
+    }
+
+    /// 转发字符输入到聚焦的内容子组件（Input/TextArea）。返回是否命中。
+    pub fn handle_char_input(&mut self, c: char) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        let cid = self.content_children.iter().find(|dc| std::sync::Arc::ptr_eq(&dc.widget, &wp)).map(|dc| dc.id).unwrap_or(0);
+        if let Ok(mut w) = wp.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused && !input.is_readonly && !input.is_disabled {
+                    input.insert_char(c);
+                    if cid != 0 {
+                        self.pending_events.push(
+                            Event::new(EventType::Input, cid).with_value(input.text.clone()),
+                        );
+                    }
+                    return true;
+                }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused && !ta.is_readonly {
+                    if c == '\n' || c == '\r' {
+                        ta.insert_newline();
+                    } else {
+                        ta.insert_char(c);
+                    }
+                    if cid != 0 {
+                        self.pending_events.push(
+                            Event::new(EventType::Input, cid).with_value(ta.text.clone()),
+                        );
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发按键事件到聚焦的内容子组件。返回是否命中。
+    pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        let cid = self.content_children.iter().find(|dc| std::sync::Arc::ptr_eq(&dc.widget, &wp)).map(|dc| dc.id).unwrap_or(0);
+        if let Ok(mut w) = wp.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused && !input.is_readonly && !input.is_disabled {
+                    if key == "Enter" {
+                        if cid != 0 {
+                            self.pending_events.push(
+                                Event::new(EventType::Confirm, cid).with_value(input.text.clone()),
+                            );
+                        }
+                        return true;
+                    }
+                    let mut text_changed = false;
+                    let handled = match key {
+                        "Backspace" => { input.backspace(); text_changed = true; true }
+                        "Delete" => { input.delete(); text_changed = true; true }
+                        "ArrowLeft" => { input.move_cursor_left(); true }
+                        "ArrowRight" => { input.move_cursor_right(); true }
+                        "Home" => { input.move_cursor_home(); true }
+                        "End" => { input.move_cursor_end(); true }
+                        _ => false,
+                    };
+                    if handled {
+                        if text_changed && cid != 0 {
+                            self.pending_events.push(
+                                Event::new(EventType::Input, cid).with_value(input.text.clone()),
+                            );
+                        }
+                        return true;
+                    }
+                }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused {
+                    return ta.handle_key(key, mods);
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 预编辑到聚焦的内容子组件。返回是否命中。
+    pub fn handle_ime_preedit(&mut self, text: &str) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        if let Ok(mut w) = wp.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused {
+                    input.set_ime_preedit(Some(text.to_string()));
+                    return true;
+                }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused {
+                    ta.set_ime_preedit(Some(text.to_string()));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发 IME 提交到聚焦的内容子组件。返回是否命中。
+    pub fn handle_ime_commit(&mut self, text: &str) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        let cid = self.content_children.iter().find(|dc| std::sync::Arc::ptr_eq(&dc.widget, &wp)).map(|dc| dc.id).unwrap_or(0);
+        if let Ok(mut w) = wp.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused && !input.is_readonly && !input.is_disabled {
+                    input.commit_ime_text(text);
+                    if cid != 0 {
+                        self.pending_events.push(
+                            Event::new(EventType::Input, cid).with_value(input.text.clone()),
+                        );
+                    }
+                    return true;
+                }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused && !ta.is_readonly {
+                    ta.commit_ime_text(text);
+                    if cid != 0 {
+                        self.pending_events.push(
+                            Event::new(EventType::Input, cid).with_value(ta.text.clone()),
+                        );
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 当前聚焦的内容子组件是否为文本输入（供 registry 判定是否有输入焦点）
+    pub fn has_focused_input(&self) -> bool {
+        match self.focused_child.as_ref() {
+            Some(wp) => match wp.lock() {
+                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::input::Input>()
+                    .map(|i| i.is_focused).unwrap_or(false)
+                    || w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
+                        .map(|t| t.is_focused).unwrap_or(false),
+                Err(_) => false,
+            },
+            None => false,
+        }
+    }
+
+    /// 光标闪烁帧驱动（转发给聚焦的文本输入），返回是否有可见性变化需重绘
+    pub fn tick_cursor(&mut self) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        if let Ok(mut w) = wp.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused { return input.tick_cursor(); }
+            }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused { return ta.tick_cursor(); }
+            }
+        }
+        false
+    }
+
+    // ---- 属性读取辅助（镜像 dialog.rs 的 px/weight/match_parent 语义）----
+
+    fn is_layout_container(tag: &str) -> bool {
+        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout")
+    }
+
+    fn attr_px(c: &Component, key: &str) -> Option<f32> {
+        c.attributes.get(key).and_then(|v| match v {
+            AttrValue::Number(n, unit) => Some(match unit.as_deref() {
+                Some("dp") => *n * 96.0 / 160.0,
+                Some("pt") => *n * 96.0 / 72.0,
+                _ => *n,
+            }),
+            _ => None,
+        })
+    }
+
+    fn attr_weight(c: &Component, key: &str) -> Option<f32> {
+        c.attributes.get(key).and_then(|v| match v {
+            AttrValue::Weight(n) => Some(*n as f32),
+            _ => None,
+        })
+    }
+
+    fn is_match_parent(c: &Component, key: &str) -> bool {
+        matches!(c.attributes.get(key), Some(AttrValue::MatchParent))
+    }
+}
+
+impl Widget for Drawer {
+    fn render(&self, _render: &mut dyn Render) {
+        // Drawer 主体不渲染，全部通过 Overlay 层渲染
+    }
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
+        None // Drawer uses custom click handling
+    }
+}

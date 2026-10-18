@@ -39,6 +39,15 @@ const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 /// iOS ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct IosApp {
     pub(crate) executor: Executor,
+    /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
+    /// 只能在持有消息泵的主线程（本壳各回调）创建/操作，故由壳直接持有；随窗口关闭而 drop
+    /// 销毁。仅 feature `sys-webview` 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
+    /// Upsert 创建分支的重入守卫集合（#10）：`build_as_child` 内部泵消息时可能重入本壳
+    /// `user_event` 的同 key Upsert；若该 `(window_id, handle)` 正在创建中则直接跳过。仅 sys-webview 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) creating: std::collections::HashSet<(u64, String)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -322,6 +331,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     let _ = sender.send(UiMessage::UserInput(input));
                 }
             }
+            // 无边框窗口拖动为桌面概念；iOS 无系统窗口可拖，兜底忽略。
+            UserEvent::DragWindow(_) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));
@@ -329,6 +340,23 @@ impl ApplicationHandler<UserEvent> for IosApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Html 组件 webview 指令：本回调运行于主线程（UIKit 强制），可安全创建/操作 `!Send` 的 `wry::WebView`。
+            // feature 关闭时不持有 webviews 表，兜底丢弃（core 便捷函数此时已 no-op，正常不会有此事件）。
+            UserEvent::HtmlOp(cmd) => {
+                #[cfg(feature = "sys-webview")]
+                crate::webview::apply_html_command(app, &mut self.webviews, &mut self.creating, cmd);
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = cmd; }
+            }
+            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult）：主线程
+            // 按句柄路由到对应组件的 DSL 回调。`dispatch_html_event` 为 core 恒可用函数。
+            UserEvent::HtmlEvent(msg) => {
+                self.executor.block_on(WidgetFactory::dispatch_html_event(
+                    msg.window_id,
+                    &msg.handle,
+                    msg.kind,
+                ));
+            }
         }
     }
 
@@ -339,6 +367,10 @@ impl ApplicationHandler<UserEvent> for IosApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
+                // 窗口关闭：先销毁该窗主线程持有的全部 Html WebView（drop 即销毁原生子窗口），
+                // 再走后续的视图 on_view_leave / windows 移除，防子窗口泄漏悬挂。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
                 self.executor.block_on(async {
                     let view_id = {
                         let windows = app.windows.read().await;

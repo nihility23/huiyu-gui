@@ -1,0 +1,1346 @@
+//! 3D 渲染子系统（feature "gpu" 门控）。
+//!
+//! 提供 GpuContext（共享 wgpu 设备/管线）与离屏渲染目标管理，
+//! 供 Scene3D 组件与 WgpuSurface 统一渲染管线使用。
+
+pub mod types;
+pub mod uniforms;
+pub mod primitives;
+pub mod pipeline;
+pub mod texture;
+pub mod gltf_loader;
+pub mod pick;
+pub mod tangents;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use wgpu::util::DeviceExt;
+
+use types::{Mesh, Viewport3DEntry};
+use texture::TextureHandle;
+use uniforms::{ModelUniform, QuadUniform, SceneShadow, SceneUniform, SHADOW_MAP_SIZE};
+
+/// 离屏渲染目标（3D pass 输出）：MSAA color + depth，并附带单采样 resolve 纹理供合成采样。
+pub struct OffscreenTargets {
+    /// 多重采样 color 纹理（PBR pass 写入；非 MSAA 时即为最终可采样结果）
+    pub color_texture: wgpu::Texture,
+    pub color_view: wgpu::TextureView,
+    /// 单采样 resolve 纹理（仅 MSAA 时创建，供 quad 管线采样）
+    pub resolve_texture: wgpu::Texture,
+    pub resolve_view: wgpu::TextureView,
+    /// 多重采样 depth 纹理
+    pub depth_texture: wgpu::Texture,
+    pub depth_view: wgpu::TextureView,
+    /// 是否启用 MSAA（决定 render pass 的 resolve_target 与合成时采样的视图）
+    pub msaa: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl OffscreenTargets {
+    /// 供合成 quad 采样的视图：MSAA 时取 resolve 结果，否则直接取 color。
+    pub fn sample_view(&self) -> &wgpu::TextureView {
+        if self.msaa {
+            &self.resolve_view
+        } else {
+            &self.color_view
+        }
+    }
+}
+
+
+impl OffscreenTargets {
+    /// 创建指定尺寸的离屏 color(MSAA)+resolve+depth 纹理组。
+    pub fn new(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Self {
+        let color_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d-offscreen-color"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: color_format,
+            // 非 MSAA 时 color 纹理既是渲染目标又是合成采样源，需 TEXTURE_BINDING；
+            // COPY_SRC 供无头回读测试诊断几何是否光栅化（生产不拷贝，开销可忽）。
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let resolve_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d-offscreen-resolve"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d-offscreen-depth"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: depth_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let resolve_view = resolve_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { color_texture, color_view, resolve_texture, resolve_view, depth_texture, depth_view, msaa: sample_count > 1, width, height }
+    }
+}
+
+/// 池化的「均匀缓冲 + 绑定组」对（M8·G1）：同 key 帧间复用同一 buffer/bind group，
+/// 每帧仅 `queue.write_buffer` 更新数据，消除逐帧 create_buffer_init/create_bind_group。
+struct PooledBind {
+    buf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
+/// M8·C3：为方向光构建光空间正交投影矩阵（View*Proj）：沿光线反方向距离原点 30
+/// 单位处看向原点，覆盖 ±8 正交视锥（near 0.1 / far 60，场景惯例实体居中 ±4）。
+/// 光向接近竖直时 up 切换到 Z 防 look_at 退化。纯函数供单测钉住。
+pub fn shadow_light_matrix(direction: glam::Vec3) -> glam::Mat4 {
+    let dir = direction.normalize_or_zero();
+    let up = if dir.y.abs() > 0.99 { glam::Vec3::Z } else { glam::Vec3::Y };
+    let eye = -dir * 30.0;
+    let view = glam::Mat4::look_at_rh(eye, glam::Vec3::ZERO, up);
+    let proj = glam::Mat4::orthographic_rh(-8.0, 8.0, -8.0, 8.0, 0.1, 60.0);
+    proj * view
+}
+
+/// GPU 3D 渲染上下文：持有设备、管线、共享资源。
+/// 由 WgpuSurface 创建，通过 Arc 共享；内部可变缓存用 `Mutex` 以支持 `&self` 渲染
+/// 并满足 `Send`（UI 单线程语义下仅作类型层面载体）。
+pub struct GpuContext {
+    /// wgpu 设备（与 WgpuSurface 共享同一逻辑设备）
+    pub device: wgpu::Device,
+    /// wgpu 队列
+    pub queue: wgpu::Queue,
+    /// PBR 渲染管线
+    pub pipeline: wgpu::RenderPipeline,
+    /// M8·C3：阴影深度管线（复用同一份 scene/model layout，无片元阶段）
+    pub shadow_pipeline: wgpu::RenderPipeline,
+    /// M8·C3：shadow map 采样器（Nearest + ClampToEdge，shader 手动 3×3 PCF）
+    pub shadow_sampler: wgpu::Sampler,
+    /// M8·C3：1×1 默认深度图（恒为 1.0=无遮挡）；阴影关闭时占坑绑定，
+    /// 保证 scene bind group 在任意开关态都满足 layout（GL 后端零风险）
+    pub default_shadow_view: wgpu::TextureView,
+    /// M8·C3：shadow map 缓存（视口序号 → (纹理, 视图)），固定分辨率不随视口尺寸
+    pub shadow_cache: Mutex<HashMap<u32, (wgpu::Texture, wgpu::TextureView)>>,
+    /// 视口 quad 合成管线（把 3D 离屏贴到 swapchain）
+    pub quad_pipeline: wgpu::RenderPipeline,
+    /// 3D 离屏目标颜色纹理格式（与 swapchain 一致）
+    pub color_format: wgpu::TextureFormat,
+    /// 深度纹理格式
+    pub depth_format: wgpu::TextureFormat,
+    /// 全局 sampler（线性过滤 + Repeat 寻址：材质 uv_tiling>1 即平铺贴图）
+    pub sampler: wgpu::Sampler,
+    /// 默认 1x1 白色纹理（无贴图时绑定；Arc 便于写入实体绑定池）
+    pub default_texture: Arc<TextureHandle>,
+    /// M8·B3：默认 1×1 中性法线纹理 (128,128,255,255 ≈ (0.5,0.5,1))——
+    /// 无法线贴图时绑定，TBN 扰动后回退几何法线（零回归）。
+    pub default_normal_texture: Arc<TextureHandle>,
+    /// M8·B3：默认 1×1 metallic-roughness 占位纹理（mr_enabled=0 时不采样，仅保证绑定完整性）。
+    pub default_mr_texture: Arc<TextureHandle>,
+    /// 场景级 bind group layout
+    pub scene_bgl: wgpu::BindGroupLayout,
+    /// 模型级 bind group layout
+    pub model_bgl: wgpu::BindGroupLayout,
+    /// 视口 quad 合成的 bind group layout
+    pub quad_bgl: wgpu::BindGroupLayout,
+    /// 程序化网格缓存（mesh_type → Mesh），首次使用时惰性注册。
+    /// 用 `Mutex` 而非 `RefCell`：WgpuSurface 需满足 `PresentSurface: Send`（要求内部
+    /// `Arc<GpuContext>: Sync`），而 wgpu 资源均为 `Send`，Mutex 可提供 Sync。
+    mesh_cache: Mutex<HashMap<String, Mesh>>,
+    /// glTF 自定义网格缓存（资源路径 → GPU Mesh），CPU 数据来自 gltf_loader 全局缓存。
+    custom_mesh_cache: Mutex<HashMap<String, Mesh>>,
+    /// Albedo 贴图缓存（资源路径 → GPU 纹理），首次使用时经 AssetProvider + image 解码上传。
+    texture_cache: Mutex<HashMap<String, Arc<TextureHandle>>>,
+    /// 离屏目标缓存（(视口序号,宽,高) → OffscreenTargets），按视口槽位+尺寸复用。
+    /// 必须含视口序号：多个同尺寸视口（如两个 320×240）若仅按尺寸作键会共用同一张
+    /// 目标，后一个 `LoadOp::Clear` 覆盖前一个，导致所有 quad 都采样最后渲染的内容。
+    offscreen_cache: Mutex<HashMap<(u32, u32, u32), OffscreenTargets>>,
+    /// G1 池：场景 uniform 缓冲+绑定组（按 (视口序号, 阴影绑定态)）——阴影开关切换
+    /// 时绑定的深度纹理不同（真 shadow map vs 1×1 默认），换 key 重建防旧绑定冻结。
+    scene_pool: Mutex<HashMap<(u32, bool), PooledBind>>,
+    /// G1 池：模型 uniform 缓冲+绑定组（按 (视口序号, 实体序号, 网格类型, 贴图路径, 法线贴图路径, MR 贴图路径)）——
+    /// 材质参数变化仅走 write_buffer；贴图/网格/法线/MR 贴图切换换 key 自动重建绑定。
+    model_pool: Mutex<HashMap<(u32, u32, String, String, String, String), PooledBind>>,
+    /// G1 池：合成 quad uniform+绑定组（按 (视口序号,宽,高)，尺寸变即换 key）
+    quad_pool: Mutex<HashMap<(u32, u32, u32), PooledBind>>,
+}
+
+/// 离屏渲染目标采样数。设为 1 关闭 MSAA：wgpu 的 OpenGL 后端对
+/// 「多重采样 color + resolve_target 到可采样纹理」支持不稳（resolve 可能不生效
+/// → 合成只读到 clear 色），且嵌入式小视口对 MSAA 需求低。改回 >1 即启用 MSAA。
+const MSAA_SAMPLE_COUNT: u32 = 1;
+
+impl GpuContext {
+    /// 从已有的 wgpu Device/Queue 创建 3D 上下文。
+    /// 由 WgpuSurface::new() 在初始化成功后调用。
+    pub fn from_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+    ) -> Self {
+        let depth_format = wgpu::TextureFormat::Depth32Float;
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("3d-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            // Repeat 寻址：配合材质 uv_tiling/uv_offset，tiling>1 即平铺（M8·B2）。
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
+
+        let bundle = pipeline::create_pbr_pipeline(&device, color_format, depth_format, MSAA_SAMPLE_COUNT);
+        let pipeline = bundle.pipeline;
+        let scene_bgl = bundle.scene_bgl;
+        let model_bgl = bundle.model_bgl;
+
+        // M8·C3：阴影管线复用主管线同一份 layout 实例（绑定组共用，不变量 3）
+        let shadow_pipeline =
+            pipeline::create_shadow_pipeline(&device, depth_format, &scene_bgl, &model_bgl);
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("3d-shadow-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        // 1×1 默认深度图：wgpu 禁止向 Depth32Float 做宿主拷贝（write_texture forbidden），
+        // 改用 depth-only clear pass 初始化为 1.0（无遮挡）→ 采样比较恒通过
+        let default_shadow = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d-shadow-default"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: depth_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let default_shadow_view = default_shadow.create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut enc = device.create_command_encoder(&Default::default());
+            let init_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("3d-shadow-default-init"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &default_shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            drop(init_pass);
+            queue.submit(std::iter::once(enc.finish()));
+        }
+
+        let quad_bundle = pipeline::create_quad_pipeline(&device, color_format);
+        let quad_pipeline = quad_bundle.pipeline;
+        let quad_bgl = quad_bundle.bgl;
+
+        let default_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 255, 255, 255, 255));
+        // M8·B3：中性法线 1×1（切空间 +Z），无 normal-texture 时绑定→零回归
+        let default_normal_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 128, 128, 255, 255));
+        // M8·B3：MR 占位 1×1（mr_enabled=0 不采样，值无关）
+        let default_mr_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 0, 0, 0, 255));
+
+        Self {
+            device,
+            queue,
+            pipeline,
+            shadow_pipeline,
+            shadow_sampler,
+            default_shadow_view,
+            shadow_cache: Mutex::new(HashMap::new()),
+            quad_pipeline,
+            color_format,
+            depth_format,
+            sampler,
+            default_texture,
+            default_normal_texture,
+            default_mr_texture,
+            scene_bgl,
+            model_bgl,
+            quad_bgl,
+            mesh_cache: Mutex::new(HashMap::new()),
+            custom_mesh_cache: Mutex::new(HashMap::new()),
+            texture_cache: Mutex::new(HashMap::new()),
+            offscreen_cache: Mutex::new(HashMap::new()),
+            scene_pool: Mutex::new(HashMap::new()),
+            model_pool: Mutex::new(HashMap::new()),
+            quad_pool: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 惰性注册程序化网格（按 mesh_type 去重，M8·A1 图元扩充）。
+    fn ensure_mesh(&self, mesh_type: &str) {
+        if mesh_type == "gltf" {
+            return; // glTF 走 ensure_custom_mesh
+        }
+        if self.mesh_cache.lock().unwrap().contains_key(mesh_type) {
+            return;
+        }
+        // 与 CPU 拾取共用同一 mesh_type→几何映射（单一事实源，分段数不漂移）。
+        let Some((vertices, indices)) = primitives::primitive_cpu_mesh(mesh_type) else {
+            return;
+        };
+        let mesh = Mesh::new(&self.device, &vertices, &indices);
+        self.mesh_cache.lock().unwrap().insert(mesh_type.to_string(), mesh);
+    }
+
+    /// 惰性上传 glTF 自定义网格（按资源路径去重）；CPU 数据取自 gltf_loader 全局缓存。
+    fn ensure_custom_mesh(&self, path: &str) {
+        if self.custom_mesh_cache.lock().unwrap().contains_key(path) {
+            return;
+        }
+        let Some(cpu) = gltf_loader::cpu_mesh(path) else { return };
+        let mesh = Mesh::new(&self.device, &cpu.vertices, &cpu.indices);
+        self.custom_mesh_cache.lock().unwrap().insert(path.to_string(), mesh);
+    }
+
+    /// 确保贴图已上传并返回其 GPU 纹理句柄（Arc 复用）；路径无效/解码失败返回 None
+    /// （调用回退绑定白色 1×1，M8·B1）。
+    fn ensure_texture(&self, path: &str) -> Option<Arc<TextureHandle>> {
+        if let Some(hit) = self.texture_cache.lock().ok()?.get(path) {
+            return Some(Arc::clone(hit));
+        }
+        let decoded = crate::common::asset_image::load_rgba(path)?;
+        let handle = Arc::new(TextureHandle::from_rgba(
+            &self.device,
+            &self.queue,
+            decoded.width,
+            decoded.height,
+            &decoded.data,
+        ));
+        self.texture_cache
+            .lock()
+            .ok()
+            .map(|mut c| c.insert(path.to_string(), Arc::clone(&handle)));
+        Some(handle)
+    }
+
+    /// G1：取/建视口场景绑定组，并把本帧 SceneUniform 写入复用缓冲。
+    /// key 含阴影绑定态：开关切换时绑定的深度纹理不同，换 key 重建绑定组。
+    fn scene_bind(&self, idx: u32, data: &SceneUniform, shadow_view: &wgpu::TextureView, shadow_on: bool) -> wgpu::BindGroup {
+        let key = (idx, shadow_on);
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.scene_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&key) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene-bg-pool"),
+            layout: &self.scene_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                // M8·C3：shadow map（或 1×1 默认全亮图）+ 非过滤 sampler
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+            ],
+        });
+        pool.insert(key, PooledBind { buf, bg: bg.clone() });
+        bg
+    }
+
+    /// G1：取/建实体模型绑定组（key 含网格类型与贴图路径，切换即重建），
+    /// 材质/变换数据每帧写入复用缓冲。
+    fn model_bind(&self, vp_idx: u32, entity_idx: u32, entity: &types::Entity3DData, data: &ModelUniform) -> wgpu::BindGroup {
+        let tex_key = entity.texture_path.clone().unwrap_or_default();
+        let normal_key = entity.normal_texture_path.clone().unwrap_or_default();
+        let mr_key = entity.mr_texture_path.clone().unwrap_or_default();
+        let key = (vp_idx, entity_idx, entity.mesh_type.clone(), tex_key.clone(), normal_key.clone(), mr_key.clone());
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.model_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&key) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("model-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // B1 贴图接线：有路径且加载成功绑真实纹理，否则白色 1×1（乘 base_color 等价纯色）。
+        let texture = if tex_key.is_empty() {
+            Arc::clone(&self.default_texture)
+        } else {
+            self.ensure_texture(&tex_key).unwrap_or_else(|| Arc::clone(&self.default_texture))
+        };
+        // M8·B3：法线贴图——有路径绑真实切空间图，否则中性 1×1（TBN 回退几何法线）。
+        let normal_texture = if normal_key.is_empty() {
+            Arc::clone(&self.default_normal_texture)
+        } else {
+            self.ensure_texture(&normal_key).unwrap_or_else(|| Arc::clone(&self.default_normal_texture))
+        };
+        // M8·B3：metallic-roughness 贴图——有路径绑真实图（mr_enabled 由着色器据此开启），
+        // 否则默认占位图（不采样）。
+        let mr_texture = if mr_key.is_empty() {
+            Arc::clone(&self.default_mr_texture)
+        } else {
+            self.ensure_texture(&mr_key).unwrap_or_else(|| Arc::clone(&self.default_mr_texture))
+        };
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("model-bg-pool"),
+            layout: &self.model_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&normal_texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&mr_texture.view),
+                },
+            ],
+        });
+        pool.insert(key, PooledBind { buf, bg: bg.clone() });
+        bg
+    }
+
+    /// 确保指定视口槽位、指定尺寸的离屏目标存在（按 (序号,尺寸) 复用）。
+    fn ensure_offscreen(&self, idx: u32, width: u32, height: u32) {
+        let key = (idx, width, height);
+        if self.offscreen_cache.lock().unwrap().contains_key(&key) {
+            return;
+        }
+        let targets = OffscreenTargets::new(
+            &self.device,
+            width,
+            height,
+            self.color_format,
+            self.depth_format,
+            MSAA_SAMPLE_COUNT,
+        );
+        self.offscreen_cache.lock().unwrap().insert(key, targets);
+    }
+
+    /// M8·C3：确保视口序号对应的 shadow map 存在（固定 1024² Depth32Float，
+    /// RENDER_ATTACHMENT 供 shadow pass 写、TEXTURE_BINDING 供 PBR 采样）。
+    /// 按视口槽位而非尺寸缓存：阴影分辨率与视口大小解耦。
+    fn ensure_shadow(&self, idx: u32) {
+        if self.shadow_cache.lock().unwrap().contains_key(&idx) {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d-shadow-map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.depth_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.shadow_cache.lock().unwrap().insert(idx, (tex, view));
+    }
+
+    /// 先把本帧所有 3D 视口渲染到各自的离屏目标（非 MSAA 时 color 即可采样）。
+    ///
+    /// 每个视口一个独立 render pass（attachment 为离屏 color/depth），追加到调用方 encoder。
+    /// 必须在最终 swapchain pass（`composite_into_pass`）之前调用。
+    /// `scale` 为 DPI 缩放（逻辑→物理），视口 rect 以逻辑像素给出，离屏尺寸按物理像素。
+    pub fn render_offscreen(
+        &self,
+        viewports: &[Viewport3DEntry],
+        scale: f32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        // —— 逐视口渲染 3D 到离屏（每视口占独立离屏槽位，避免同尺寸相互覆盖）——
+        for (i, vp) in viewports.iter().enumerate() {
+            // F1：hidden/零尺寸视口（Scene3D 完全滚出宿主视口时注册的清位项）跳过离屏；
+            // enumerate 序号照常递进，与 composite_into_pass 的槽位对齐保持一致。
+            if vp.hidden || vp.rect[2] <= 0.0 || vp.rect[3] <= 0.0 {
+                continue;
+            }
+            let idx = i as u32;
+            let rw = (vp.rect[2] * scale).max(1.0) as u32;
+            let rh = (vp.rect[3] * scale).max(1.0) as u32;
+            if rw == 0 || rh == 0 {
+                continue;
+            }
+            // 惰性注册本视口用到的网格（程序化图元 / glTF 自定义）
+            for e in &vp.entities {
+                if e.mesh_type == "gltf" {
+                    if let Some(key) = e.mesh_key.as_deref() {
+                        self.ensure_custom_mesh(key);
+                    }
+                } else {
+                    self.ensure_mesh(&e.mesh_type);
+                }
+            }
+            self.ensure_offscreen(idx, rw, rh);
+
+            // M8·C3：shadow pass 规划——仅第一盏方向光（lights[0] 且 Directional）投影，
+            // 与着色器 i==0u 受遮蔽语义严格一致；关闭/无方向光时绑 1×1 默认深度图占坑
+            // （shadow_params.x=0 → 着色器完全跳过采样，与无阴影行为逐位一致）。
+            let first_dir = vp
+                .lights
+                .first()
+                .filter(|l| matches!(l.kind, types::LightKind::Directional))
+                .map(|l| l.direction);
+            let shadow_on = vp.shadow_enabled && first_dir.is_some();
+            let scene_shadow = match first_dir {
+                Some(d) if vp.shadow_enabled => SceneShadow {
+                    light_view_proj: shadow_light_matrix(d).to_cols_array_2d(),
+                    enabled: true,
+                },
+                _ => SceneShadow::default(),
+            };
+            if shadow_on {
+                self.ensure_shadow(idx);
+            }
+            let shadow_view: Option<wgpu::TextureView> = if shadow_on {
+                self.shadow_cache.lock().unwrap().get(&idx).map(|(_, v)| v.clone())
+            } else {
+                None
+            };
+
+            // 场景 uniform（多光源打包，超出上限截断）；G1 缓冲/绑定组池化复用
+            let scene_data =
+                SceneUniform::from_scene(&vp.camera, &vp.lights, vp.ambient, &vp.env, &scene_shadow);
+            let scene_bg = self.scene_bind(
+                idx,
+                &scene_data,
+                shadow_view.as_ref().unwrap_or(&self.default_shadow_view),
+                shadow_on,
+            );
+
+            // M8·C3：shadow map 先写入（depth-only pass），结束后再进原 PBR pass——
+            // 同一 encoder 内顺序提交。注意：shadow pass 内不能复用 scene_bg——它把
+            // 本帧要写深度的同一张纹理绑为采样源，触发 wgpu usage-scope 独占冲突
+            // （DEPTH_STENCIL_WRITE 与 RESOURCE 不可共存于单 pass）；改用键 (idx,false)
+            // 的池化绑定组（同一 uniform 缓冲内容、binding 3 绑 1×1 占位图），
+            // depth-only 管线无片元阶段，多余绑定不被采样，行为等价。
+            if let Some(sv) = shadow_view {
+                let shadow_pass_bg =
+                    self.scene_bind(idx, &scene_data, &self.default_shadow_view, false);
+                let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("3d-shadow-pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &sv,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                spass.set_pipeline(&self.shadow_pipeline);
+                spass.set_bind_group(0, &shadow_pass_bg, &[]);
+                let s_meshes = self.mesh_cache.lock().unwrap();
+                let s_customs = self.custom_mesh_cache.lock().unwrap();
+                for (ei, e) in vp.entities.iter().enumerate() {
+                    let Some(mesh) = (if e.mesh_type == "gltf" {
+                        e.mesh_key.as_deref().and_then(|k| s_customs.get(k))
+                    } else {
+                        s_meshes.get(&e.mesh_type)
+                    }) else {
+                        continue;
+                    };
+                    let mr_enabled = e.mr_texture_path.as_deref().is_some_and(|p| !p.is_empty());
+                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material, mr_enabled);
+                    let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
+                    spass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    spass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.set_bind_group(1, &model_bg, &[]);
+                    spass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
+            }
+
+            // 锁定离屏缓存（pass 期间持有；ensure_* 已释放，不与其他锁交叉死锁）
+            let offscreen = self.offscreen_cache.lock().unwrap();
+            let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
+            // C2/F3：背景色可配；alpha<1 时离屏透明，合成 quad 与 2D 底层 alpha 混合
+            let bg = vp.background;
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("3d-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.color_view,
+                        depth_slice: None,
+                        resolve_target: if targets.msaa { Some(&targets.resolve_view) } else { None },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: bg[0] as f64,
+                                g: bg[1] as f64,
+                                b: bg[2] as f64,
+                                a: bg[3] as f64,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &scene_bg, &[]);
+
+                let meshes = self.mesh_cache.lock().unwrap();
+                let customs = self.custom_mesh_cache.lock().unwrap();
+                for (ei, e) in vp.entities.iter().enumerate() {
+                    let Some(mesh) = (if e.mesh_type == "gltf" {
+                        e.mesh_key.as_deref().and_then(|k| customs.get(k))
+                    } else {
+                        meshes.get(&e.mesh_type)
+                    }) else {
+                        continue;
+                    };
+                    let mr_enabled = e.mr_texture_path.as_deref().is_some_and(|p| !p.is_empty());
+                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material, mr_enabled);
+                    let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    // M8·B3：第二顶点缓冲（逐顶点切线）供 TBN 法线采样
+                    pass.set_vertex_buffer(1, mesh.tangent_buffer.slice(..));
+                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(1, &model_bg, &[]);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
+            }
+            drop(offscreen);
+        }
+    }
+
+    /// G1：取/建合成 quad 的 uniform 缓冲+绑定组（key 含离屏尺寸，尺寸变即重建），
+    /// rect/目标尺寸每帧写入复用缓冲。
+    fn quad_bind(&self, idx: u32, w: u32, h: u32, view: &wgpu::TextureView, data: &QuadUniform) -> wgpu::BindGroup {
+        let key = (idx, w, h);
+        let bytes = bytemuck::bytes_of(data);
+        let mut pool = self.quad_pool.lock().unwrap();
+        if let Some(hit) = pool.get(&key) {
+            self.queue.write_buffer(&hit.buf, 0, bytes);
+            return hit.bg.clone();
+        }
+        let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("quad-uniform-pool"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("quad-bg-pool"),
+            layout: &self.quad_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+            ],
+        });
+        pool.insert(key, PooledBind { buf, bg: bg.clone() });
+        bg
+    }
+
+    /// 在已开始的 swapchain render pass 上，把每个视口的 3D 离屏结果作为矩形 quad 叠加绘制。
+    ///
+    /// 复用调用方的 pass（与 2D blit 同一 render pass、同一 color attachment），
+    /// 避免在 GL 等后端上对 swapchain 做跨 pass `Load`（上一 pass 结束后 FBO 内容
+    /// 可能被驱动丢弃 → 读到未定义值 → 白/花屏）。
+    pub fn composite_into_pass(
+        &self,
+        viewports: &[(u32, &Viewport3DEntry)],
+        scale: f32,
+        target_w: u32,
+        target_h: u32,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
+        pass.set_pipeline(&self.quad_pipeline);
+        let offscreen = self.offscreen_cache.lock().unwrap();
+        for (idx, vp) in viewports.iter() {
+            // F1：hidden/零尺寸视口不合成（序号与 render_offscreen 保持对齐）
+            if vp.hidden || vp.rect[2] <= 0.0 || vp.rect[3] <= 0.0 {
+                continue;
+            }
+            let idx = *idx;
+            let rw = (vp.rect[2] * scale).max(1.0) as u32;
+            let rh = (vp.rect[3] * scale).max(1.0) as u32;
+            let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
+            // F1：可见窗 = rect ∩ clip ∩ 屏幕（逻辑坐标）换算物理像素后 scissor。
+            // 离屏仍按全视口渲染（透视正确不畸变），仅裁剪显示区域；交集为空则整块
+            // 被遮挡，跳过本 quad。
+            let sx1 = (vp.rect[0].max(vp.clip[0]).max(0.0) * scale) as u32;
+            let sy1 = (vp.rect[1].max(vp.clip[1]).max(0.0) * scale) as u32;
+            let sx2 = ((vp.rect[0] + vp.rect[2])
+                .min(vp.clip[0] + vp.clip[2])
+                .min(target_w as f32)
+                .max(0.0)
+                * scale)
+                .ceil() as u32;
+            let sy2 = ((vp.rect[1] + vp.rect[3])
+                .min(vp.clip[1] + vp.clip[3])
+                .min(target_h as f32)
+                .max(0.0)
+                * scale)
+                .ceil() as u32;
+            if sx2 <= sx1 || sy2 <= sy1 {
+                continue;
+            }
+            pass.set_scissor_rect(sx1, sy1, sx2 - sx1, sy2 - sy1);
+            let quad_data = QuadUniform {
+                // rect 折算到物理像素（与 target_w/h、离屏尺寸同一坐标系）。
+                rect: [vp.rect[0] * scale, vp.rect[1] * scale, rw as f32, rh as f32],
+                size: [target_w as f32, target_h as f32],
+                _pad: [0.0; 2],
+            };
+            // G1：uniform 缓冲与绑定组按 (序号,尺寸) 池化，每帧仅写 rect/size
+            let quad_bg = self.quad_bind(idx, rw, rh, targets.sample_view(), &quad_data);
+            pass.set_bind_group(0, &quad_bg, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        // 恢复全屏 scissor（pass 后续若有其他绘制不受最后一个 quad 裁剪窗影响）。
+        pass.set_scissor_rect(0, 0, target_w, target_h);
+    }
+}
+
+/// 无头离屏回读测试：不依赖窗口/surface，直接验证 PBR pass 是否把几何光栅化进了
+/// 离屏 color 纹理（区分「PBR pass 没画」与「合成了但没贴对」两类黑底问题）。
+#[cfg(test)]
+mod readback_tests {
+    use super::*;
+    use crate::render3d::types::{Camera, Entity3DData, EnvSky, Light, LightKind, PbrMaterial, Viewport3DEntry};
+
+    fn headless_ctx() -> Option<GpuContext> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("3d-test"),
+            ..Default::default()
+        }))
+        .ok()?;
+        Some(GpuContext::from_device(device, queue, wgpu::TextureFormat::Bgra8Unorm))
+    }
+
+    /// 基线测试视口：全屏 rect + 前向相机 + 中心红立方体（clip 缺省＝全量可见）。
+    fn test_vp(w: u32, h: u32) -> Viewport3DEntry {
+        Viewport3DEntry {
+            id: 1,
+            rect: [0.0, 0.0, w as f32, h as f32],
+            clip: [0.0, 0.0, w as f32, h as f32],
+            hidden: false,
+            camera: Camera {
+                position: glam::Vec3::new(0.0, 0.0, 4.0),
+                target: glam::Vec3::ZERO,
+                up: glam::Vec3::Y,
+                fov_deg: 45.0,
+                near: 0.1,
+                far: 100.0,
+                aspect: 1.0,
+            },
+            lights: vec![Light::default()],
+            ambient: [0.3, 0.3, 0.3],
+            background: [0.1, 0.1, 0.15, 1.0],
+            env: EnvSky::default(),
+            shadow_enabled: false,
+            z_below: false,
+            entities: vec![Entity3DData {
+                name: String::new(),
+                mesh_type: "cube".to_string(),
+                mesh_id: 0,
+                mesh_key: None,
+                texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
+                material: PbrMaterial {
+                    base_color: [0.9, 0.2, 0.2, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    ..Default::default()
+                },
+                model_matrix: glam::Mat4::IDENTITY,
+            }],
+        }
+    }
+
+    /// 离屏渲染单视口并回读整幅 RGBA（行主序，stride=w*4）。
+    fn render_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut encoder);
+        ctx.queue.submit(std::iter::once(encoder.finish()));
+
+        let bpr = (w * 4).next_multiple_of(256);
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        {
+            let targets = ctx.offscreen_cache.lock().unwrap();
+            let t = targets.get(&(0, w, h)).expect("offscreen target missing");
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &t.color_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            ctx.queue.submit(std::iter::once(enc.finish()));
+        }
+
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().unwrap().expect("map");
+        let data = {
+            let view = slice.get_mapped_range().expect("mapped range");
+            view.to_vec()
+        };
+        buf.unmap();
+        data
+    }
+
+    #[test]
+    fn offscreen_renders_geometry() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let vp = test_vp(w, h);
+        let data = render_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
+
+        // 离屏 clear 色 (0.1,0.1,0.15) 在 Rgba8Unorm 下≈ (26,26,38)。
+        // 统计与 clear 明显不同的像素（几何应覆盖中心大块）。
+        let mut diff = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * bpr + x * 4) as usize;
+                let (r, g, b) = (data[i] as i32, data[i + 1] as i32, data[i + 2] as i32);
+                if (r - 26).abs() > 12 || (g - 26).abs() > 12 || (b - 38).abs() > 12 {
+                    diff += 1;
+                }
+            }
+        }
+        eprintln!("offscreen pixels differing from clear: {diff} / {}", w * h);
+        assert!(diff > 2000, "PBR pass 未向离屏写入几何（diff={diff}）");
+    }
+
+    /// 复刻 present() 的真实时序：同一 encoder 内先 render_offscreen、再在
+    /// 一个 swapchain 风格的 target 上 begin pass + composite_into_pass，回读 target。
+    /// target 初始 Clear 黑；若 quad 正常合成，应覆盖为离屏内容（navy+几何）。
+    fn composite_to_target_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+        let target = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("swap-like"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: ctx.color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let tview = target.create_view(&Default::default());
+
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut enc);
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("swap-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &tview,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            ctx.composite_into_pass(&[(0u32, vp)], 1.0, w, h, &mut pass);
+        }
+        ctx.queue.submit(std::iter::once(enc.finish()));
+
+        let bpr = (w * 4).next_multiple_of(256);
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rb2"),
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        {
+            let mut enc2 = ctx.device.create_command_encoder(&Default::default());
+            enc2.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) } },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            ctx.queue.submit(std::iter::once(enc2.finish()));
+        }
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        rx.recv().unwrap().expect("map");
+        let data = slice.get_mapped_range().expect("mapped range").to_vec();
+        buf.unmap();
+        data
+    }
+
+    #[test]
+    fn composite_renders_quad() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let vp = test_vp(w, h);
+        let data = composite_to_target_and_readback(&ctx, &vp, w, h);
+
+        // target 初始为黑；quad 合成后应非黑（离屏 navy 底 + 红立方体）。
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut nonblack = 0u32;
+        for px in data.chunks_exact(bpr as usize).flat_map(|row| row.chunks_exact(4)) {
+            if px[0] > 8 || px[1] > 8 || px[2] > 8 {
+                nonblack += 1;
+            }
+        }
+        eprintln!("composite target non-black pixels: {nonblack} / {}", w * h);
+        assert!(nonblack > 2000, "合成 quad 未贴出离屏内容（nonblack={nonblack}）");
+    }
+
+    /// F1：合成 quad 按 clip 窗 scissor——只要求可见半屏贴出，被裁剪侧保持 target 黑底。
+    #[test]
+    fn composite_scissor_respects_clip() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        // 左半可见（模拟 ScrollView 内容区只露出视口左半边）
+        vp.clip = [0.0, 0.0, (w / 2) as f32, h as f32];
+        let data = composite_to_target_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
+
+        let is_visible = |x: u32, y: u32| -> bool {
+            let i = (y * bpr + x * 4) as usize;
+            data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8
+        };
+        let left: u32 = (0..h).map(|y| (0..w / 2).filter(|x| is_visible(*x, y)).count() as u32).sum();
+        let right: u32 = (0..h).map(|y| (w / 2 + 4..w).filter(|x| is_visible(*x, y)).count() as u32).sum();
+        eprintln!("clip 合成：左半可见={left}，右半泄漏={right}");
+        assert!(left > 4000, "可见半屏应大面积贴出离屏内容（left={left}）");
+        assert!(right < 200, "被裁剪半屏泄漏合成内容（right={right}）");
+    }
+
+    /// C1 验收细化：两盏不同色点光分居左右，同一白立方体左半偏红、右半偏蓝，
+    /// 证明点光按位置独立逐盏参与着色（而非退化成一盂均光）。
+    #[test]
+    fn two_point_lights_are_distinguishable() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        vp.camera.position = glam::Vec3::new(0.0, 0.0, 6.0);
+        vp.ambient = [0.05, 0.05, 0.05];
+        vp.lights = vec![
+            Light {
+                direction: glam::Vec3::new(-2.5, 0.0, 2.0), // 点光：字段存光源位置
+                color: [1.0, 0.15, 0.15],
+                intensity: 6.0,
+                kind: LightKind::Point,
+                range: 20.0,
+            },
+            Light {
+                direction: glam::Vec3::new(2.5, 0.0, 2.0),
+                color: [0.15, 0.3, 1.0],
+                intensity: 6.0,
+                kind: LightKind::Point,
+                range: 20.0,
+            },
+        ];
+        vp.entities = vec![Entity3DData {
+            name: String::new(),
+            mesh_type: "cube".to_string(),
+            mesh_id: 0,
+            mesh_key: None,
+            texture_path: None,
+            normal_texture_path: None,
+            mr_texture_path: None,
+            material: PbrMaterial {
+                base_color: [0.8, 0.8, 0.8, 1.0],
+                metallic: 0.0,
+                roughness: 0.6,
+                ..Default::default()
+            },
+            model_matrix: glam::Mat4::IDENTITY,
+        }];
+        let data = render_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
+
+        // 立方体投影中 x∈[60,140]：取左右两块内部采样区均值（排除背景/边缘）。
+        // 离屏格式 Bgra8Unorm：回读 byte0=B、byte1=G、byte2=R（既有亮度类断言不受
+        // 通道序影响，本测试是首个区分 R/B 的，必须按 BGRA 解包否则红蓝颠倒）。
+        let region_mean = |x0: u32, x1: u32| -> (f64, f64, f64) {
+            let (mut r, mut g, mut b) = (0f64, 0f64, 0f64);
+            let mut n = 0f64;
+            for y in 80..120u32 {
+                for x in x0..x1 {
+                    let i = (y * bpr + x * 4) as usize;
+                    r += data[i + 2] as f64;
+                    g += data[i + 1] as f64;
+                    b += data[i] as f64;
+                    n += 1.0;
+                }
+            }
+            (r / n, g / n, b / n)
+        };
+        let (lr, _lg, lb) = region_mean(66, 90);
+        let (rr, _rg, rb) = region_mean(110, 134);
+        eprintln!("左区 R={lr:.1} B={lb:.1}，右区 R={rr:.1} B={rb:.1}");
+        assert!(lr > lb + 12.0, "左半球面应偏红（R={lr:.1} B={lb:.1}）");
+        assert!(rb > rr + 12.0, "右半球面应偏蓝（R={rr:.1} B={rb:.1}）");
+    }
+
+    /// M8·C4 验收：metallic=1 纯金属立方体在无直射光、零环境光场景下，
+    /// env_intensity=0 时视口近黑（旧行为零回归复现）；开启渐变天空 IBL 后
+    /// 镜面环境项点亮金属面，立方体区域亮度显著抬升。
+    #[test]
+    fn metallic_entity_lit_by_env_ibl() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        // 全黑干扰源：无光源、零环境光、清屏全黑（线性），画面非黑像素只能来自 IBL
+        vp.lights = Vec::new();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.background = [0.0, 0.0, 0.0, 1.0];
+        vp.entities = vec![Entity3DData {
+            name: String::new(),
+            mesh_type: "cube".to_string(),
+            mesh_id: 0,
+            mesh_key: None,
+            texture_path: None,
+            normal_texture_path: None,
+            mr_texture_path: None,
+            material: PbrMaterial {
+                base_color: [0.9, 0.9, 0.95, 1.0],
+                metallic: 1.0,
+                roughness: 0.25,
+                ..Default::default()
+            },
+            model_matrix: glam::Mat4::IDENTITY,
+        }];
+
+        // 立方体正面投影覆盖区（仿 two_point_lights 取内部采样区，排除背景/边缘）
+        let bpr = (w * 4).next_multiple_of(256);
+        let face_mean = |data: &[u8]| -> f64 {
+            let mut s = 0f64;
+            let mut n = 0f64;
+            for y in 90..110u32 {
+                for x in 80..120u32 {
+                    let i = (y * bpr + x * 4) as usize;
+                    s += data[i] as f64 + data[i + 1] as f64 + data[i + 2] as f64;
+                    n += 1.0;
+                }
+            }
+            s / n / 3.0
+        };
+
+        // 关闭态：逐位复现旧行为（无 IBL 的任何贡献）→ 金属面应仍近黑
+        vp.env = EnvSky::default();
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_off = face_mean(&dark);
+
+        // 开启态：亮地平线天空被纯金属镜面反射点亮
+        vp.env = EnvSky {
+            top: [0.2, 0.35, 0.8],
+            horizon: [0.8, 0.8, 0.9],
+            ground: [0.1, 0.08, 0.06],
+            intensity: 1.0,
+        };
+        let lit = render_and_readback(&ctx, &vp, w, h);
+        let mean_on = face_mean(&lit);
+        eprintln!("C4 金属 IBL：关闭均亮={mean_off:.1}，开启均亮={mean_on:.1}");
+        assert!(mean_off < 10.0, "env_intensity=0 应保持旧行为近黑（mean={mean_off:.1}）");
+        assert!(mean_on > 60.0, "渐变天空 IBL 应显著点亮纯金属面（mean={mean_on:.1}）");
+    }
+
+    /// M8·C3：光空间矩阵纯函数单测——原点应落在光空间 NDC 有效区（±8 正交视锥、
+    /// eye 距 30 在 [0.1,60] 内）；光向近竖直时 up 切 Z 防 look_at 退化，矩阵元素有限。
+    #[test]
+    fn shadow_light_matrix_maps_origin_into_ndc_range() {
+        for d in [
+            glam::Vec3::new(-0.4, -1.0, -0.5),
+            glam::Vec3::new(0.0, -1.0, 0.0),
+            glam::Vec3::new(0.0, 1.0, 0.0),
+            glam::Vec3::new(1.0, 0.2, -0.3),
+        ] {
+            let m = shadow_light_matrix(d);
+            for col in m.to_cols_array_2d() {
+                assert!(col.iter().all(|v| v.is_finite()), "光矩阵含非有限元素（look_at 退化）");
+            }
+            let p = m.project_point3(glam::Vec3::ZERO);
+            assert!(
+                p.x.abs() < 1.0 && p.y.abs() < 1.0,
+                "原点应落在光空间 XY 视锥内: {p}"
+            );
+            assert!(p.z > 0.0 && p.z < 1.0, "原点深度应落在 [0,1] 内: {}", p.z);
+        }
+    }
+
+    /// M8·C3 验收：方向光阴影映射。灰球悬浮于平面上方，斜向方向光把球影投到平面：
+    /// 开启后与关闭态回读对比——阴影区域像素显著变暗（差异像素达量级）且整体均亮
+    /// 下降；关闭态不分配 shadow map、行为逐位不变（开关打包另有 uniforms 单测钉住）。
+    #[test]
+    fn directional_shadow_darks_occluded_region() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        // 俯视机位：平面与悬浮球同时入镜
+        vp.camera.position = glam::Vec3::new(0.0, 6.0, 9.0);
+        vp.camera.target = glam::Vec3::ZERO;
+        vp.lights = vec![Light {
+            direction: glam::Vec3::new(0.35, -1.0, 0.15).normalize(),
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.2,
+            kind: LightKind::Directional,
+            range: 0.0,
+        }];
+        vp.ambient = [0.1, 0.1, 0.1];
+        let gray = PbrMaterial {
+            base_color: [0.75, 0.75, 0.78, 1.0],
+            metallic: 0.0,
+            roughness: 0.7,
+            ..Default::default()
+        };
+        vp.entities = vec![
+            Entity3DData {
+                name: String::new(),
+                mesh_type: "plane".to_string(),
+                mesh_id: 0,
+                mesh_key: None,
+                texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
+                material: gray,
+                model_matrix: glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.2, 0.0)),
+            },
+            Entity3DData {
+                name: String::new(),
+                mesh_type: "sphere".to_string(),
+                mesh_id: 0,
+                mesh_key: None,
+                texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
+                material: gray,
+                model_matrix: glam::Mat4::IDENTITY,
+            },
+        ];
+
+        // 关闭态基准（零回归路径）
+        vp.shadow_enabled = false;
+        let off = render_and_readback(&ctx, &vp, w, h);
+        // 开启态（shadow pass + PCF）
+        vp.shadow_enabled = true;
+        let on = render_and_readback(&ctx, &vp, w, h);
+
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut changed = 0u32;
+        let (mut s_off, mut s_on) = (0f64, 0f64);
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * bpr + x * 4) as usize;
+                let dmax = (off[i] as i32 - on[i] as i32)
+                    .abs()
+                    .max((off[i + 1] as i32 - on[i + 1] as i32).abs())
+                    .max((off[i + 2] as i32 - on[i + 2] as i32).abs());
+                if dmax > 12 {
+                    changed += 1;
+                }
+                s_off += off[i] as f64 + off[i + 1] as f64 + off[i + 2] as f64;
+                s_on += on[i] as f64 + on[i + 1] as f64 + on[i + 2] as f64;
+            }
+        }
+        let n = (w * h) as f64;
+        let mean_off = s_off / n / 3.0;
+        let mean_on = s_on / n / 3.0;
+        eprintln!("C3 阴影：差异像素={changed}，关闭均亮={mean_off:.2}，开启均亮={mean_on:.2}");
+        assert!(changed > 500, "球体应在平面上投出可见阴影（changed={changed}）");
+        assert!(
+            mean_on < mean_off - 0.2,
+            "阴影变暗应拉低整体均亮（off={mean_off:.2} on={mean_on:.2}）"
+        );
+    }
+
+    /// M8·B3 验收辅助：编码 1×1 RGBA PNG 字节（经 `image` PNG 编码器），
+    /// 注册为动态资产供 `ensure_texture` → `asset_image::load_rgba` 解码取回。
+    fn register_solid_tex(path: &str, rgba: [u8; 4]) -> String {
+        use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
+        let mut buf = Vec::new();
+        {
+            let mut cur = std::io::Cursor::new(&mut buf);
+            PngEncoder::new(&mut cur)
+                .write_image(&rgba, 1, 1, ExtendedColorType::Rgba8)
+                .expect("encode png");
+        }
+        huiyu_gui_common::asset::register_dynamic_asset(path, buf)
+    }
+
+    /// 取立方体正面投影中心区均亮（BGRA 顺序无关亮度）。
+    fn face_mean(data: &[u8], w: u32, bpr: u32) -> f64 {
+        let (mut s, mut n) = (0f64, 0f64);
+        for y in (h_range().0)..(h_range().1) {
+            for x in 90..110u32 {
+                let i = (y * bpr + x * 4) as usize;
+                s += data[i] as f64 + data[i + 1] as f64 + data[i + 2] as f64;
+                n += 1.0;
+            }
+        }
+        let _ = w;
+        s / n / 3.0
+    }
+    fn h_range() -> (u32, u32) {
+        (90, 110)
+    }
+
+    /// M8·B3 验收：反转发线贴图（切空间 (0,0,-1)）把正面世界法线翻到背面 →
+    /// n·l 钉 0 → 正面漫反射塔灭。取同于 tangent 符号，仅验证 TBN 采样链路生效。
+    #[test]
+    fn normal_map_inverted_darkens_front_face() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut vp = test_vp(w, h);
+        // 正面直射：沿 -Z 传播（向屏幕内），正面法线 +Z → to_light=+Z → n·l=1 亮基线；
+        // 关闭 env/ambient，消除旁路光照。
+        vp.env = EnvSky::default();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.lights = vec![Light {
+            direction: glam::Vec3::new(0.0, 0.0, -1.0),
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            kind: LightKind::Directional,
+            range: 0.0,
+        }];
+        vp.entities[0].material = PbrMaterial {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            ..Default::default()
+        };
+
+        // 基线：无反转发线贴图（默认中性）→ 正面亮
+        let bright = render_and_readback(&ctx, &vp, w, h);
+        let mean_bright = face_mean(&bright, w, bpr);
+
+        // 注入反转发线贴图 (128,128,0)→nts=(0,0,-1)→世界法线翻反→正面塔灭
+        let key = register_solid_tex("hy3d_test/normal_inv.png", [128, 128, 0, 255]);
+        vp.entities[0].normal_texture_path = Some(key);
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_dark = face_mean(&dark, w, bpr);
+
+        eprintln!("B3 反转发线：中性均亮={mean_bright:.1}，反向均亮={mean_dark:.1}");
+        assert!(mean_bright > 40.0, "中性基线正面应被直射点亮（mean={mean_bright:.1}）");
+        assert!(
+            mean_dark < mean_bright - 20.0,
+            "反转发线应显著塔灭正面（bright={mean_bright:.1} dark={mean_dark:.1}）"
+        );
+    }
+
+    /// M8·B3 验收：metallic-roughness 贴图——glTF 打包 g=粗糙度、b=金属度。
+    /// 注入 (0,255,255)→metallic=1、roughness=1 → 漫反射项归零、高粗糙镜面极暗 →
+    /// 正面显著压暗（与标量 metallic=0 亮基线对比），证明 b/g 双通道路由生效。
+    #[test]
+    fn mr_texture_metallic_darkens_front_face() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut vp = test_vp(w, h);
+        vp.env = EnvSky::default();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.lights = vec![Light {
+            direction: glam::Vec3::new(0.0, 0.0, -1.0),
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            kind: LightKind::Directional,
+            range: 0.0,
+        }];
+        vp.entities[0].material = PbrMaterial {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            ..Default::default()
+        };
+
+        // 基线：无 MR 贴图（mr_enabled=0）→ 用标量 metallic=0 → 漫反射亮
+        let bright = render_and_readback(&ctx, &vp, w, h);
+        let mean_bright = face_mean(&bright, w, bpr);
+
+        // 注入 MR 贴图 (0,255,255)→roughness=1、metallic=1 → 正面压暗
+        let key = register_solid_tex("hy3d_test/mr_metal.png", [0, 255, 255, 255]);
+        vp.entities[0].mr_texture_path = Some(key);
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_dark = face_mean(&dark, w, bpr);
+
+        eprintln!("B3 MR 金属：基线均亮={mean_bright:.1}，MR金属均亮={mean_dark:.1}");
+        assert!(mean_bright > 40.0, "基线正面应点亮（mean={mean_bright:.1}）");
+        assert!(
+            mean_dark < mean_bright - 20.0,
+            "MR 金属通道应显著压暗正面（bright={mean_bright:.1} dark={mean_dark:.1}）"
+        );
+    }
+}

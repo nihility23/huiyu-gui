@@ -6,18 +6,21 @@
 //! - [`WebPicker`]：优先 File System Access API（`showOpenFilePicker`），
 //!   不支持时回退隐藏 `<input type="file">` + change 监听；
 //!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
+//! - [`WebWebview`]：Html 组件的 iframe 叠加层（wasm 单线程直接操作 DOM，无需事件循环代理）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
+use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::JsValue;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Event, HtmlInputElement, Window};
+use web_sys::{Event, HtmlIFrameElement, HtmlInputElement, Window};
 
 // 与 core/lib 成员同款别名：oneshot 通道类型经 tokio_with_wasm 放宽 Send 约束。
 use tokio_with_wasm as tokio;
@@ -179,8 +182,157 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     ))
 }
 
-/// 构造 Web 剪贴板/选择器并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView 并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
+    huiyu_gui_core::platform::set_webview_ops(Arc::new(WebWebview));
+}
+
+// ---------------------------------------------------------------------------
+// WebView（Html 组件 iframe 叠加层）
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// handle -> 已挂载的 `<iframe>`。web 单线程、典型单窗口，按 handle 全局唯一即可，
+    /// 无需按 `window_id` 分桶（多窗口场景由 DOM body 的同一叠加层容纳，重叠由 widget 矩形决定）。
+    static WEBVIEWS: RefCell<HashMap<String, HtmlIFrameElement>> = const { RefCell::new(HashMap::new()) };
+}
+
+/// 把逻辑像素矩形写成 iframe 的 CSS 定位（画布为 `position:fixed; inset:0` 全屏，
+/// 故 widget 的逻辑坐标即等于视口 CSS 坐标，无需叠加画布偏移或乘 DPR）。
+fn apply_bounds(frame: &HtmlIFrameElement, x: f32, y: f32, w: f32, h: f32) {
+    let style = frame.style();
+    let _ = style.set_property("position", "fixed");
+    let _ = style.set_property("left", &format!("{}px", x.round() as i32));
+    let _ = style.set_property("top", &format!("{}px", y.round() as i32));
+    let _ = style.set_property("width", &format!("{}px", w.max(0.0).round() as i32));
+    let _ = style.set_property("height", &format!("{}px", h.max(0.0).round() as i32));
+    let _ = style.set_property("border", "none");
+    let _ = style.set_property("z-index", "1");
+}
+
+/// Html 组件 Web 后端：以绝对定位的 `<iframe>` 叠加在满屏画布之上，覆盖 Html 组件的逻辑矩形。
+/// `url` 走 `src`、内联 `html` 走 `srcdoc`。单线程 wasm 直接操作 DOM，方法同步、即时生效。
+pub struct WebWebview;
+
+impl WebviewOps for WebWebview {
+    fn upsert(&self, handle: &str, _window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, _new_window: &str, _hosts: &str) {
+        // Web 语义差异：`target=_blank` 由 iframe 的 sandbox `allow-popups` 自然处理（开浏览器新标签）；
+        // `hosts` 白名单不在本迭代强制（iframe 导航由同源策略/浏览器接管）。
+        let document = match web_sys::window().and_then(|w| w.document()) {
+            Some(d) => d,
+            None => return,
+        };
+        WEBVIEWS.with(|cell| {
+            let mut map = cell.borrow_mut();
+            let frame = match map.get(handle) {
+                Some(f) => f.clone(),
+                None => {
+                    let Ok(el) = document.create_element("iframe") else { return };
+                    let Ok(frame) = el.dyn_into::<HtmlIFrameElement>() else { return };
+                    // 隔离：不给脚本提权以外的能力，保持与桌面 child webview 等价的展示语义。
+                    frame.set_attribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups")
+                        .ok();
+                    apply_bounds(&frame, x, y, w, h);
+                    if let Some(body) = document.body() {
+                        let _ = body.append_child(&frame);
+                    }
+                    map.insert(handle.to_string(), frame.clone());
+                    frame
+                }
+            };
+            apply_bounds(&frame, x, y, w, h);
+            match content {
+                HtmlContent::Url(u) => {
+                    // src() 返回 String：仅在变化时重设，避免同内容重复触发导航。
+                    if frame.src().as_str() != u.as_str() {
+                        frame.set_src(u);
+                    }
+                }
+                HtmlContent::Html(s) => {
+                    // get_attribute 返回 Result<Option<String>>：取内层值再比较。
+                    let cur = frame.get_attribute("srcdoc").ok().flatten();
+                    if cur.as_deref() != Some(s.as_str()) {
+                        frame.set_srcdoc(s);
+                    }
+                }
+            }
+        });
+    }
+
+    fn set_bounds(&self, handle: &str, _window_id: u64, x: f32, y: f32, w: f32, h: f32) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                apply_bounds(frame, x, y, w, h);
+            }
+        });
+    }
+
+    fn set_visible(&self, handle: &str, _window_id: u64, visible: bool) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                let _ = frame.style().set_property("display", if visible { "block" } else { "none" });
+            }
+        });
+    }
+
+    fn evaluate(&self, handle: &str, _window_id: u64, js: &str) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(win) = frame.content_window() {
+                    let _ = win.eval(js);
+                }
+            }
+        });
+    }
+
+    fn evaluate_result(&self, handle: &str, window_id: u64, js: &str) {
+        // Web 无 wry 的 native→DSL 回传通道（iframe 脚本与宿主不同源），@evalresult 无法回传；
+        // 降级为与 evaluate 相同的“只写”语义，保持 API 一致不 panic。
+        self.evaluate(handle, window_id, js);
+    }
+
+    fn go_back(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(hist) = frame.content_window().and_then(|w| w.history().ok()) {
+                    let _ = hist.back();
+                }
+            }
+        });
+    }
+
+    fn go_forward(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(hist) = frame.content_window().and_then(|w| w.history().ok()) {
+                    let _ = hist.forward();
+                }
+            }
+        });
+    }
+
+    fn reload(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow().get(handle) {
+                if let Some(win) = frame.content_window() {
+                    let _ = win.location().reload();
+                }
+            }
+        });
+    }
+
+    fn query_history(&self, _handle: &str, _window_id: u64) {
+        // Web iframe 跨域无法查询内部导航历史，降级为 no-op。
+    }
+
+    fn close(&self, handle: &str, _window_id: u64) {
+        WEBVIEWS.with(|cell| {
+            if let Some(frame) = cell.borrow_mut().remove(handle) {
+                // HtmlIFrameElement 经 Deref 链到 Element::remove()，直接从 DOM 摘除。
+                frame.remove();
+            }
+        });
+    }
 }

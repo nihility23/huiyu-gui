@@ -1,0 +1,59 @@
+# 片段：M10 BehaviorAnimation 行为联动动画
+# ScrollView 的纵向滚动偏移经区间映射驱动顶栏高度折叠（scroll-y 0..200 → header height 120..48）。
+# BehaviorAnimation 为非可视组件，帧同步轮询 source 采集量并写入 target 属性（仅变化时重绘）。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    padding: 0
+
+    Label {
+        id: "header"
+        text: "顶栏（随下方滚动折叠）"
+        font-size: 18px
+        font-weight: bold
+        color: #ffffff
+        background-color: #409EFF
+        width: match_parent
+        height: 120px
+        v-align: center
+    }
+
+    ScrollView {
+        id: "main_scroll"
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        @scroll: "on_content_scroll"
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            padding: 20px
+            Label { text: "BehaviorAnimation 行为联动" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+            Label { text: "向下滚动下方内容，顶部蓝色栏高度会从 120px 线性折叠到 48px。" font-size: 14px color: #606266 width: match_parent height: 26px }
+            Label { text: "滚动条目 A" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 B" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 C" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 D" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 E" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 F" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 G" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 H" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 I" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+            Label { text: "滚动条目 J" font-size: 15px color: #303133 background-color: #f5f7fa width: match_parent height: 60px v-align: center }
+        }
+    }
+
+    BehaviorAnimation {
+        source: "main_scroll"
+        source-property: "scroll-y"
+        source-range: "0..200"
+        target: "header"
+        target-property: "height"
+        target-range: "120..48"
+        curve: "linear"
+    }
+}

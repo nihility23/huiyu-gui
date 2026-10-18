@@ -317,11 +317,30 @@ fn collect_update_ids(
                 }
             }
             ComponentChange::ChildrenChanged => {
-                // 子组件变化，需要重建此组件及其子组件
+                // 子树内存在变化。容器自身是否需重建取决于其属性有无变化：
+                // 属性变了→重建容器；仅后代变了→保留容器实例（子节点增删由递归处理）。
+                // 关键：不再无差别 collect_all_ids 整棵子树——那会把未变化的子组件也
+                // 计入重建，使深层树单个叶子改动被误判为 100% 变更、误触发 full_rebuild。
+                // 改为递归下钻 children diff，精确区分每个后代的重建/保留。
+                let self_attrs_changed = match (old_components.get(i), new_components.get(i)) {
+                    (Some(o), Some(n)) => {
+                        !attrs_equal(&o.attributes, &n.attributes)
+                            || !attrs_equal(&o.hover_attributes, &n.hover_attributes)
+                            || !attrs_equal(&o.clicked_attributes, &n.clicked_attributes)
+                            || !attrs_equal(&o.pressed_attributes, &n.pressed_attributes)
+                    }
+                    _ => true,
+                };
                 if let Some(new_comp) = new_components.get(i) {
-                    rebuild_ids.push(new_comp.id);
-                    collect_all_ids(&new_comp.children, rebuild_ids);
+                    if self_attrs_changed {
+                        rebuild_ids.push(new_comp.id);
+                    } else {
+                        preserved_ids.push(new_comp.id);
+                    }
                 }
+                let old_children = old_components.get(i).map(|c| c.children.as_slice()).unwrap_or(&[]);
+                let new_children = new_components.get(i).map(|c| c.children.as_slice()).unwrap_or(&[]);
+                collect_update_ids(old_children, new_children, &diff.children, rebuild_ids, preserved_ids);
             }
             ComponentChange::Replaced { .. } => {
                 // 标签替换，需要重建

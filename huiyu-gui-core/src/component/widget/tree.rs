@@ -878,6 +878,13 @@ impl Tree {
 
     /// 设置节点布局模板（从 UI 文件的 TreeItemLayout 解析而来）
     pub fn set_item_layout_template(&mut self, template: Component) {
+        // 行模板显式声明 height 时，以其为准同步 row_height。模板路径的渲染按 `get_attr_px(template, "height")`
+        // 排布每一行，而命中测试(get_clicked_node_info / is_click_on_checkbox / handle_mouse_move 的行号折算)
+        // 全用 self.row_height。若二者不一致（如模板 36px、默认 row_height 30），行号随深度累积偏移，
+        // 表现为点击“串”到相邻行。以模板高度为单一行距真源，渲染与命中即对齐。
+        if let Some(h) = self.get_attr_px(&template, "height") {
+            self.row_height = h;
+        }
         self.item_layout_template = Some(template);
     }
 
@@ -1974,7 +1981,9 @@ impl Tree {
 
         // 计算当前行的深度以确定内容起始 X 坐标（与渲染一致：箭头列 20px，勾选模式下再加复选框列 20px）
         let (path, _key, _) = self.get_node_at_row_index(row_index)?;
-        let depth = path.len();
+        // depth 与渲染 / 其余命中路径一致：根节点 path=[i]（len=1）对应渲染 depth=0，故取 len-1。
+        // 此前用 path.len() 会把行内容（如 @click 按钮）命中区整体右移一个 indent_width。
+        let depth = path.len().saturating_sub(1);
         let checkbox_offset = if self.checkable { 20.0 } else { 0.0 };
         let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0 + checkbox_offset;
         let content_w = self.width - (content_start_x - self.x);
@@ -2131,11 +2140,14 @@ impl Tree {
         let indent_x = item_x + (depth as f32) * self.indent_width;
         let arrow_offset = 20.0_f32; // 与渲染一致：始终预留箭头列
         let checkbox_x = indent_x + arrow_offset;
-        let box_size = 14.0;
-        let checkbox_y = item_y + (self.row_height - box_size) / 2.0;
-
-        mx >= checkbox_x && mx <= checkbox_x + box_size
-            && my >= checkbox_y && my <= checkbox_y + box_size
+        // 命中区放宽到「整个复选框列 + 整行高度」：列宽 = 方框(14) + 右间距(6) = 20（与 draw_checkbox
+        // 返回的占位列宽一致）。此前仅判定居中的 14×14 方框本体，鼠标在方框上下留白或右侧间距点击
+        // 会落入 handle_mouse_pressed 的 else 分支被当作展开/折叠，表现为“点复选框有时触发展开”。
+        // 箭头列 [indent_x, indent_x+20] 与本列互不重叠，展开仍可经箭头 / 行正文命中。
+        let box_size = 14.0_f32;
+        let col_w = box_size + 6.0;
+        mx >= checkbox_x && mx <= checkbox_x + col_w
+            && my >= item_y && my <= item_y + self.row_height
     }
 
     /// 绘制边框

@@ -29,9 +29,28 @@ fn resolve_number_px(value: f32, unit: Option<&str>, available: f32) -> f32 {
     }
 }
 
-/// 鍒ゆ柇缁勪欢鏄惁涓烘诞鍔ㄧ粍浠讹紙涓嶅弬涓庡竷灞€璁＄畻锛屽彧鍦?Overlay 灞傚畾浣嶅睍绀猴級
+/// 兼容解析布尔属性值：支持 Bool、字符串("true"/"1"/"false"/"0")、数字(非 0 视为真)
+fn attr_bool(value: &AttrValue) -> Option<bool> {
+    match value {
+        AttrValue::Bool(b) => Some(*b),
+        AttrValue::String(s) => match s.as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        },
+        AttrValue::Number(n, _) => Some(*n != 0.0),
+        _ => None,
+    }
+}
+
+/// 按属性名读取布尔属性并做兼容解析
+fn get_bool_attr(component: &Component, key: &str) -> Option<bool> {
+    component.attributes.get(key).and_then(attr_bool)
+}
+
+/// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
 fn is_floating_component(tag: &str) -> bool {
-    matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
+    matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -118,38 +137,45 @@ impl WindowConfig {
             .or_else(|| component.attributes.get("max-height")) {
             config.max_height = convert_to_px(*max_height, unit.as_deref()) as u32;
         }
-        if let Some(AttrValue::Bool(resizable)) = component.attributes.get("resizable") {
-            config.resizable = *resizable;
+        if let Some(v) = get_bool_attr(component, "resizable") {
+            config.resizable = v;
         }
-        if let Some(AttrValue::Bool(minimizable)) = component.attributes.get("minimizable") {
-            config.minimizable = *minimizable;
+        if let Some(v) = get_bool_attr(component, "minimizable") {
+            config.minimizable = v;
         }
-        if let Some(AttrValue::Bool(maximizable)) = component.attributes.get("maximizable") {
-            config.maximizable = *maximizable;
+        if let Some(v) = get_bool_attr(component, "maximizable") {
+            config.maximizable = v;
         }
-        if let Some(AttrValue::Bool(closeable)) = component.attributes.get("closeable") {
-            config.closeable = *closeable;
+        if let Some(v) = get_bool_attr(component, "closeable") {
+            config.closeable = v;
         }
-        if let Some(AttrValue::Bool(decorations)) = component.attributes.get("decorations") {
-            config.decorations = *decorations;
+        if let Some(v) = get_bool_attr(component, "decorations") {
+            config.decorations = v;
         }
-        if let Some(AttrValue::Bool(transparent)) = component.attributes.get("transparent") {
-            config.transparent = *transparent;
+        // borderless / frameless：无边框别名属性，为 true 时反推关闭系统边框装饰
+        for key in ["borderless", "frameless"] {
+            if let Some(v) = get_bool_attr(component, key) {
+                config.decorations = !v;
+            }
         }
-        if let Some(AttrValue::Bool(always_on_top)) = component.attributes.get("always_on_top") {
-            config.always_on_top = *always_on_top;
+        if let Some(v) = get_bool_attr(component, "transparent") {
+            config.transparent = v;
         }
-        if let Some(AttrValue::Bool(maximized)) = component.attributes.get("maximized") {
-            config.maximized = *maximized;
+        if let Some(v) = get_bool_attr(component, "always_on_top")
+            .or_else(|| get_bool_attr(component, "always-on-top")) {
+            config.always_on_top = v;
         }
-        if let Some(AttrValue::Bool(visible)) = component.attributes.get("visible") {
-            config.visible = *visible;
+        if let Some(v) = get_bool_attr(component, "maximized") {
+            config.maximized = v;
         }
-        if let Some(AttrValue::Bool(fullscreen)) = component.attributes.get("fullscreen") {
-            config.fullscreen = *fullscreen;
+        if let Some(v) = get_bool_attr(component, "visible") {
+            config.visible = v;
         }
-        if let Some(AttrValue::Bool(focused)) = component.attributes.get("focused") {
-            config.focused = *focused;
+        if let Some(v) = get_bool_attr(component, "fullscreen") {
+            config.fullscreen = v;
+        }
+        if let Some(v) = get_bool_attr(component, "focused") {
+            config.focused = v;
         }
         
         config
@@ -433,6 +459,11 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
 fn locate_component(component: &Component, context: &LayoutContext, _index: usize, depth: usize) -> LayoutResult {
     // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
+        // Drawer 特例：从窗口边缘滑出的侧滑面板，按 placement(left/right/top/bottom) 贴边定位，
+        // 不走 position 九宫格 / x/y 属性（左/右贴满全高，上/下贴满全宽）。
+        if component.tag == "Drawer" {
+            return locate_drawer(component, context);
+        }
         // 百分比宽度/高度支持：若单位是 %，按父容器（窗口）对应方向尺寸换算
         let fw = get_floating_dimension(component, "width", 200.0, context.parent_width);
         let fh = get_floating_dimension(component, "height", 150.0, context.parent_height);
@@ -548,6 +579,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
 
     if parent.tag == "Form" {
         return calculate_form_layout(parent, context, depth);
+    }
+
+    if parent.tag == "PathLayout" {
+        return calculate_path_layout(parent, context, depth);
     }
     
     let parent_borders = get_borders(parent);
@@ -1240,6 +1275,62 @@ fn get_attr_as_string(component: &Component, key: &str) -> Option<String> {
     }
 }
 
+/// M10·PathLayout 布局计算：子件沿路径均匀/间距分布。
+fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let parent_borders = get_borders(parent);
+    let padding = get_padding(parent);
+    let avail_w = (context.parent_width - padding.0 - padding.2 - parent_borders.0 - parent_borders.2).max(0.0);
+    let avail_h = (context.parent_height - padding.1 - padding.3 - parent_borders.1 - parent_borders.3).max(0.0);
+    let start_x = context.parent_x + padding.0 + parent_borders.0;
+    let start_y = context.parent_y + padding.1 + parent_borders.1;
+
+    // 解析路径属性（当前布局层用均匀线性近似分布，真正弧长参数化在 core 渲染侧完成）
+    let _path_str = match parent.attributes.get("path") {
+        Some(AttrValue::String(s)) => s.clone(),
+        _ => "M 0,0 L 100,0".to_string(),
+    };
+    // 简化版路径解析（此处不依赖 core crate，用纯 ui crate 类型实现基本直线分布）
+    // 实际的路径解析在 create_widget 中完成，布局层只需均匀分配子件位置
+    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+    if n == 0 {
+        return (Vec::new(), 0.0);
+    }
+
+    // 偏移量
+    let offset = get_attr_as_float(parent, "offset", 0.0);
+
+    let mut results = Vec::new();
+    for (i, child) in parent.children.iter().enumerate() {
+        if is_floating_component(&child.tag) {
+            results.push(locate_component(child, context, i, depth));
+            continue;
+        }
+        // 均匀分布：第 i 个子件在路径比例 (i + offset) / n 处
+        let frac = if n > 1 {
+            (i as f32 + offset) / (n as f32 - 1.0)
+        } else {
+            0.5
+        };
+        // 映射到容器内部坐标
+        let cx = start_x + (avail_w * frac).clamp(0.0, avail_w);
+        let cy = start_y;
+
+        let child_w = get_attr_as_float(child, "width", 40.0);
+        let child_h = get_attr_as_float(child, "height", 40.0);
+
+        let child_ctx = LayoutContext {
+            parent_x: cx - child_w / 2.0,
+            parent_y: cy - child_h / 2.0,
+            parent_width: child_w,
+            parent_height: child_h,
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
+        };
+        let r = locate_component(child, &child_ctx, results.len(), depth);
+        results.push(r);
+    }
+    (results, avail_h)
+}
+
 fn calculate_position_and_size(component: &Component, context: &LayoutContext) -> (f32, f32, f32, f32) {
     let padding = context.parent_padding;
     let margins = get_margins(component);
@@ -1421,6 +1512,46 @@ fn compute_floating_pos(pos: &str, w: f32, h: f32, ctx: &LayoutContext) -> (f32,
     let x = x_frac * (pw - w);
     let y = y_frac * (ph - h);
     (x.max(0.0), y.max(0.0))
+}
+
+/// Drawer 边缘定位：解析 `placement` 属性（left / right / top / bottom，缺省 right），
+/// 面板沿贴边轴占满窗口：左/右抽屉全高，宽由 `width` 属性决定（百分比按窗宽换算，缺省 30%）；
+/// 上/下抽屉全宽，高由 `height` 属性决定（百分比按窗高换算，缺省 30%）。
+fn locate_drawer(component: &Component, ctx: &LayoutContext) -> LayoutResult {
+    let placement = match component.attributes.get("placement") {
+        Some(AttrValue::String(s)) => s.to_lowercase().replace('_', "-"),
+        _ => "right".to_string(),
+    };
+    let pw = ctx.parent_width;
+    let ph = ctx.parent_height;
+    let (fw, fh, fx, fy) = match placement.as_str() {
+        "left" => {
+            let w = get_floating_dimension(component, "width", pw * 0.3, pw).max(1.0);
+            (w, ph, 0.0, 0.0)
+        }
+        "top" => {
+            let h = get_floating_dimension(component, "height", ph * 0.3, ph).max(1.0);
+            (pw, h, 0.0, 0.0)
+        }
+        "bottom" => {
+            let h = get_floating_dimension(component, "height", ph * 0.3, ph).max(1.0);
+            (pw, h, 0.0, (ph - h).max(0.0))
+        }
+        // right（缺省）：贴右缘，全高
+        _ => {
+            let w = get_floating_dimension(component, "width", pw * 0.3, pw).max(1.0);
+            (w, ph, (pw - w).max(0.0), 0.0)
+        }
+    };
+    LayoutResult {
+        id: component.id,
+        name: component.tag.clone(),
+        x: fx,
+        y: fy,
+        width: fw,
+        height: fh,
+        children: Vec::new(),
+    }
 }
 
 fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
@@ -1662,5 +1793,40 @@ Window {
         // center: x = (800-400)*0.5 = 200, y = (600-180)*0.5 = 210
         assert!(approx_eq(popup.x, 200.0), "expected x 200 got {}", popup.x);
         assert!(approx_eq(popup.y, 210.0), "expected y 210 got {}", popup.y);
+    }
+
+    /// Drawer 贴边定位：右抽屉全高、宽按百分比；下抽屉全宽、高按百分比。
+    #[test]
+    fn drawer_placement_pins_to_window_edges() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Drawer {
+        placement: right
+        width: 25%
+    }
+    Drawer {
+        placement: bottom
+        height: 40%
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        let layouts = locate(&tree);
+        let window = &layouts[0];
+        let right = &window.children[0];
+        assert_eq!(right.name, "Drawer");
+        // 宽 = 800*25% = 200，全高，贴右缘
+        assert!(approx_eq(right.width, 200.0), "expected 200 got {}", right.width);
+        assert!(approx_eq(right.height, 600.0), "expected 600 got {}", right.height);
+        assert!(approx_eq(right.x, 600.0), "expected x 600 got {}", right.x);
+        assert!(approx_eq(right.y, 0.0), "expected y 0 got {}", right.y);
+        let bottom = &window.children[1];
+        // 高 = 600*40% = 240，全宽，贴下缘
+        assert!(approx_eq(bottom.width, 800.0), "expected 800 got {}", bottom.width);
+        assert!(approx_eq(bottom.height, 240.0), "expected 240 got {}", bottom.height);
+        assert!(approx_eq(bottom.x, 0.0), "expected x 0 got {}", bottom.x);
+        assert!(approx_eq(bottom.y, 360.0), "expected y 360 got {}", bottom.y);
     }
 }

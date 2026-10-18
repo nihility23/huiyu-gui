@@ -1,13 +1,17 @@
 //! 图表控件模块
 //! 提供数据驱动的统计图表组件，支持柱状图(bar)、条形图(hbar)、折线图(line)、
-//! 雷达图(radar)、饼图(pie)、散点图(scatter)与柱线叠加图(bar-line)。
-//! 数据经 DSL 字符串属性（categories/values/values2/points/colors）声明，
+//! 雷达图(radar)、饼图(pie)、散点图(scatter)、柱线叠加图(bar-line)、
+//! 面积图(area)、环形图(donut)、仪表盘(gauge)、堆叠柱状图(stacked-bar)、
+//! 玫瑰图(rose)、漏斗图(funnel)、热力图(heatmap)、瀑布图(waterfall)、
+//! 气泡图(bubble)、K线图(kline)、堆叠面积图(stacked-area)与百分比堆叠柱(percent-bar)。
+//! 数据经 DSL 字符串属性（categories/values/values2/points/colors/matrix）声明，
 //! render 内部完成比例换算与全部绘制，无需宿主代码参与（自包含渲染，仿 Progress）。
 //! 各类型均可经 `show-value` 开关显示实际数值，并经 `value-position`
 //! （outside/inside）配置数值标签位置：柱状/条形可置于柱体上面或柱体里面，
-//! 其余图表在数据标记旁显示数值。
+//! 其余图表在数据标记旁显示数值。仪表盘/环形图支持 `center-text` 中心文字。
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::arc::Arc;
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::point::Point;
@@ -39,6 +43,30 @@ pub enum ChartType {
     Scatter,
     /// 柱状图与折线叠加图
     BarLine,
+    /// 面积图（折线+下方填充区域）
+    Area,
+    /// 环形图（中空饼图）
+    Donut,
+    /// 仪表盘（半圆弧指示器）
+    Gauge,
+    /// 堆叠柱状图（多系列叠加）
+    StackedBar,
+    /// 玫瑰图（等角扇区、半径随值变化的 Nightingale 图）
+    Rose,
+    /// 漏斗图（梯形层叠转化漏斗）
+    Funnel,
+    /// 热力图（matrix 矩阵数据色阶网格）
+    Heatmap,
+    /// 瀑布图（累计增减浮动条形图）
+    Waterfall,
+    /// 气泡图（散点 + 第三维数值映射气泡面积）
+    Bubble,
+    /// K线图（蜡烛图，matrix 每行 4 列 open/close/low/high，红涨绿跌）
+    Kline,
+    /// 堆叠面积图（values + values2 两系列纵向堆叠填充）
+    StackedArea,
+    /// 百分比堆叠柱状图（每柱归一为 100%）
+    PercentBar,
 }
 
 impl ChartType {
@@ -51,6 +79,18 @@ impl ChartType {
             "pie" => ChartType::Pie,
             "scatter" | "dot" => ChartType::Scatter,
             "bar-line" | "barline" | "overlay" => ChartType::BarLine,
+            "area" => ChartType::Area,
+            "donut" | "doughnut" | "ring" => ChartType::Donut,
+            "gauge" | "meter" | "dial" => ChartType::Gauge,
+            "stacked-bar" | "stackbar" | "stacked" => ChartType::StackedBar,
+            "rose" | "nightingale" | "polar-bar" => ChartType::Rose,
+            "funnel" => ChartType::Funnel,
+            "heatmap" | "heat" | "heat-map" => ChartType::Heatmap,
+            "waterfall" => ChartType::Waterfall,
+            "bubble" | "bubbles" => ChartType::Bubble,
+            "kline" | "candlestick" | "candle" | "k" => ChartType::Kline,
+            "stacked-area" | "areastack" | "area-stacked" => ChartType::StackedArea,
+            "percent-bar" | "percentage" | "percent" | "percent-stacked-bar" => ChartType::PercentBar,
             _ => ChartType::Bar,
         }
     }
@@ -124,8 +164,20 @@ pub struct Chart {
     pub series_name2: Option<String>,
     /// 是否在数据点旁显示数值文本
     pub show_value: bool,
-    /// 数值标签位置（柱体上面/条形右端=Outside，柱体里面/条形内部=Inside）
+    /// 数值标签位置（柱体上面/条形右端=Outside，柱体内部/条形内部=Inside）
     pub value_position: ValuePosition,
+    /// 环形图/仪表盘中心文字（可选）
+    pub center_text: Option<String>,
+    /// 仪表盘最小值（默认 0）
+    pub gauge_min: f32,
+    /// 仪表盘最大值（默认 100）
+    pub gauge_max: f32,
+    /// 热力图矩阵数据：行以 `;` 分隔、行内数值以 `,` 分隔（如 "1,2,3;4,5,6"）
+    pub matrix: Vec<Vec<f32>>,
+    /// 热力图行标签（categories-y 属性；缺省自动编号 R1..Rn）
+    pub categories_y: Vec<String>,
+    /// 气泡尺寸系列（bubble-size 属性，与 points 等长；缺省用 values，再缺省等径）
+    pub sizes: Vec<f32>,
 }
 
 impl Chart {
@@ -145,6 +197,12 @@ impl Chart {
             series_name2: None,
             show_value: true,
             value_position: ValuePosition::Outside,
+            center_text: None,
+            gauge_min: 0.0,
+            gauge_max: 100.0,
+            matrix: Vec::new(),
+            categories_y: Vec::new(),
+            sizes: Vec::new(),
         }
     }
 
@@ -365,6 +423,18 @@ impl Chart {
             ChartType::Pie => self.render_pie(render),
             ChartType::Scatter => self.render_scatter(render),
             ChartType::BarLine => self.render_bar(render, true),
+            ChartType::Area => self.render_area(render),
+            ChartType::Donut => self.render_donut(render),
+            ChartType::Gauge => self.render_gauge(render),
+            ChartType::StackedBar => self.render_stacked_bar(render),
+            ChartType::Rose => self.render_rose(render),
+            ChartType::Funnel => self.render_funnel(render),
+            ChartType::Heatmap => self.render_heatmap(render),
+            ChartType::Waterfall => self.render_waterfall(render),
+            ChartType::Bubble => self.render_bubble(render),
+            ChartType::Kline => self.render_kline(render),
+            ChartType::StackedArea => self.render_stacked_area(render),
+            ChartType::PercentBar => self.render_percent_bar(render),
         }
     }
 
@@ -686,8 +756,11 @@ impl Chart {
                 (self.palette(0), self.series_name.clone().unwrap_or_else(|| "柱状".to_string()), false),
                 (self.palette(1), self.series_name2.clone().unwrap_or_else(|| "折线".to_string()), true),
             ],
-            ChartType::Scatter => self.series_name.clone()
+            ChartType::Scatter | ChartType::Bubble => self.series_name.clone()
                 .map(|n| vec![(self.palette(0), n, false)])
+                .unwrap_or_default(),
+            ChartType::Area => self.series_name.clone()
+                .map(|n| vec![(self.palette(0), n, true)])
                 .unwrap_or_default(),
             _ => vec![],
         };
@@ -709,6 +782,648 @@ impl Chart {
             lx += gap;
         }
     }
+
+    // ================= M5 新增图表类型 =================
+
+    /// 面积图（折线 + 下方填充区域）
+    fn render_area(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let axis_max = self.axis_max(&self.values);
+        draw_cartesian(render, &plot, axis_max);
+
+        let centers: Vec<f32> = if n == 1 {
+            vec![plot.left + plot.w() / 2.0]
+        } else {
+            (0..n).map(|i| plot.left + plot.w() * i as f32 / (n as f32 - 1.0)).collect()
+        };
+        let ys: Vec<f32> = self.values.iter()
+            .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
+            .collect();
+
+        // 填充区域（折线下方到 X 轴基线）
+        let color = self.palette(0);
+        let fill_color = Self::alpha(color, 60);
+        let mut poly_pts: Vec<Point> = Vec::with_capacity(n + 2);
+        for (cx, cy) in centers.iter().zip(ys.iter()) {
+            poly_pts.push(Point::new(*cx as i32, *cy as i32));
+        }
+        poly_pts.push(Point::new(*centers.last().unwrap() as i32, plot.bottom as i32));
+        poly_pts.push(Point::new(*centers.first().unwrap() as i32, plot.bottom as i32));
+        fill_polygon(render, &poly_pts, fill_color);
+
+        // 折线 + 圆点标记
+        draw_polyline(render, &centers, &ys, color);
+
+        // 数值标签
+        if self.show_value {
+            for (i, v) in self.values.iter().enumerate() {
+                draw_text_center(render, centers[i], ys[i] - 16.0, fmt_num(*v), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 环形图（中空饼图 + 中心文字）
+    fn render_donut(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        let total: f32 = self.values.iter().map(|v| v.max(0.0)).sum();
+        if n == 0 || total <= 0.0 {
+            return;
+        }
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let legend_w = 150.0f32.min(self.width * 0.4);
+        let pie_w = self.width - legend_w - 16.0;
+        let cx = self.x + pie_w / 2.0 + 8.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) / 2.0;
+        let radius = (pie_w / 2.0 - 12.0).min((self.height - top_pad - 14.0) / 2.0 - 6.0).max(10.0);
+        let inner_radius = radius * 0.55;
+
+        let mut angle = std::f32::consts::FRAC_PI_2;
+        let lx = self.x + pie_w + 16.0;
+        let mut ly = self.y + top_pad + 4.0;
+        for (i, v) in self.values.iter().enumerate() {
+            let frac = v.max(0.0) / total;
+            if frac > 0.0 {
+                let start = angle;
+                let end = angle + frac * 2.0 * std::f32::consts::PI;
+                let sector = Sector::new(
+                    Point::new(cx as i32, cy as i32),
+                    radius as i32,
+                    start,
+                    end,
+                );
+                let color = self.palette(i);
+                let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+                render.draw_shape(Shape::Sector(ShapeAttr(sector, attr)));
+
+                // 图例
+                fill_rect(render, lx, ly, 10.0, 10.0, color);
+                let label = self.categories.get(i).cloned().unwrap_or_else(|| fmt_num(*v));
+                let text = format!("{} {:.1}%", label, frac * 100.0);
+                draw_text(render, lx + 16.0, ly - 2.0, text, 11.0, LABEL_COLOR);
+                ly += 22.0;
+            }
+            angle += frac * 2.0 * std::f32::consts::PI;
+        }
+
+        // 中心白色圆（creating 空洞效果）
+        let bg_circle = Circle::new(cx, cy, inner_radius);
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.background_color)));
+        render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_attr)));
+
+        // 中心文字
+        if let Some(ref ct) = self.center_text {
+            draw_text_center(render, cx, cy - 8.0, ct.clone(), 16.0, TITLE_COLOR);
+        } else {
+            // 默认显示总数
+            draw_text_center(render, cx, cy - 8.0, fmt_num(total), 16.0, TITLE_COLOR);
+        }
+    }
+
+    /// 仪表盘（270° 弧形指示器）
+    fn render_gauge(&self, render: &mut dyn Render) {
+        let value = self.values.first().copied().unwrap_or(0.0);
+        let range = (self.gauge_max - self.gauge_min).max(1.0);
+        let ratio = ((value - self.gauge_min) / range).clamp(0.0, 1.0);
+
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let cx = self.x + self.width / 2.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) * 0.55;
+        let radius = ((self.width - 40.0) / 2.0).min((self.height - top_pad - 30.0) * 0.7).max(20.0);
+
+        // 仪表盘弧度：从 -π/4 (右下) 经 0(右) → π/2(顶) → π(左) → 5π/4 (左下) 共 270°
+        let start_angle = -std::f32::consts::FRAC_PI_4; // 315°
+        let sweep = 3.0 * std::f32::consts::FRAC_PI_2; // 270°
+        let end_angle = start_angle + sweep;
+
+        let arc_width = (radius * 0.18).max(6.0).min(24.0);
+
+        // 背景弧（灰色）
+        let bg_arc = Arc {
+            center: Point::new(cx as i32, cy as i32),
+            radius: (radius - arc_width / 2.0) as u32,
+            start_angle,
+            end_angle,
+        };
+        let bg_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(arc_width as u32).color_style(ColorStyle::Color(GRID_COLOR)));
+        render.draw_shape(Shape::Arc(ShapeAttr(bg_arc, bg_attr)));
+
+        // 值弧（彩色）
+        if ratio > 0.001 {
+            let val_end = start_angle + ratio * sweep;
+            let val_arc = Arc {
+                center: Point::new(cx as i32, cy as i32),
+                radius: (radius - arc_width / 2.0) as u32,
+                start_angle,
+                end_angle: val_end,
+            };
+            let color = self.palette(0);
+            let val_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(arc_width as u32).color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Arc(ShapeAttr(val_arc, val_attr)));
+        }
+
+        // 中心文字
+        let display_text = if let Some(ref ct) = self.center_text {
+            ct.clone()
+        } else {
+            format!("{}%", (ratio * 100.0).round() as i32)
+        };
+        draw_text_center(render, cx, cy - 10.0, display_text, 22.0, TITLE_COLOR);
+
+        // 范围标签（最小/最大）
+        draw_text_center(render, cx - radius * 0.7, cy + radius * 0.55, fmt_num(self.gauge_min), 10.0, LABEL_COLOR);
+        draw_text_center(render, cx + radius * 0.7, cy + radius * 0.55, fmt_num(self.gauge_max), 10.0, LABEL_COLOR);
+    }
+
+    /// 堆叠柱状图（values + values2 两组数据堆叠在同一柱体）
+    fn render_stacked_bar(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        // 堆叠后总数据 = values + values2
+        let totals: Vec<f32> = (0..n).map(|i| {
+            let a = self.values.get(i).copied().unwrap_or(0.0);
+            let b = self.values2.get(i).copied().unwrap_or(0.0);
+            a + b
+        }).collect();
+        let axis_max = self.axis_max(&totals);
+        draw_cartesian(render, &plot, axis_max);
+
+        let slot = plot.w() / n as f32;
+        let bw = (slot * 0.6).min(64.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+
+        let color1 = self.palette(0);
+        let color2 = self.second_color();
+
+        for i in 0..n {
+            let bx = centers[i] - bw / 2.0;
+            let v1 = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
+            let v2 = self.values2.get(i).copied().unwrap_or(0.0).max(0.0);
+            let h1 = v1 / axis_max * plot.h();
+            let h2 = v2 / axis_max * plot.h();
+
+            // 底部系列
+            fill_rect(render, bx, plot.bottom - h1, bw, h1, color1);
+            // 顶部系列（堆叠在其上）
+            fill_rect(render, bx, plot.bottom - h1 - h2, bw, h2, color2);
+
+            // 总数标签
+            if self.show_value {
+                let total = v1 + v2;
+                draw_text_center(render, centers[i], plot.bottom - h1 - h2 - 14.0, fmt_num(total), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+
+        // 图例（双系列方块图例，与堆叠面积/百分比堆叠柱共用）
+        self.draw_two_series_legend(render, plot.right, "系列1", "系列2");
+    }
+
+    // ================= M5 第二批新增图表类型 =================
+
+    /// 玫瑰图（Nightingale：等角切分，扇区半径随数值变化）
+    fn render_rose(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let axis_max = self.axis_max(&self.values).max(1.0);
+        let top_pad = if self.title.is_some() { 38.0 } else { 16.0 };
+        let legend_w = 150.0f32.min(self.width * 0.4);
+        let pie_w = self.width - legend_w - 16.0;
+        let cx = self.x + pie_w / 2.0 + 8.0;
+        let cy = self.y + top_pad + (self.height - top_pad - 14.0) / 2.0;
+        let radius = (pie_w / 2.0 - 12.0).min((self.height - top_pad - 14.0) / 2.0 - 6.0).max(10.0);
+
+        // 角度约定与饼图一致：正上方起逆时针；等角切分，半径映射数值
+        let step = 2.0 * std::f32::consts::PI / n as f32;
+        let mut angle = std::f32::consts::FRAC_PI_2;
+        let lx = self.x + pie_w + 16.0;
+        let mut ly = self.y + top_pad + 4.0;
+        for (i, v) in self.values.iter().enumerate() {
+            let r = (v.max(0.0) / axis_max * radius).max(2.0);
+            let end = angle + step;
+            let sector = Sector::new(Point::new(cx as i32, cy as i32), r as i32, angle, end);
+            let color = self.palette(i);
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Sector(ShapeAttr(sector, attr)));
+
+            // 数值标签：沿扇区中角方向、半径 0.72 处（白字叠在色块上）
+            if self.show_value {
+                let mid = (angle + end) / 2.0;
+                let vx = cx + r * 0.72 * mid.cos();
+                let vy = cy - r * 0.72 * mid.sin() - 5.0;
+                draw_text_center(render, vx, vy, fmt_num(*v), 10.0, INSIDE_VALUE_COLOR);
+            }
+
+            // 图例：色块 + 类目（玫瑰图类目等角，图例按输入序对应扇区序）
+            fill_rect(render, lx, ly, 10.0, 10.0, color);
+            let label = self.categories.get(i).cloned().unwrap_or_else(|| fmt_num(*v));
+            draw_text(render, lx + 16.0, ly - 2.0, label, 11.0, LABEL_COLOR);
+            ly += 22.0;
+            angle = end;
+        }
+    }
+
+    /// 漏斗图（梯形层叠，顶宽 ∝ 当前值、底宽 ∝ 下一值）
+    fn render_funnel(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let vmax = self.axis_max(&self.values).max(1.0);
+        let top_pad = if self.title.is_some() { 40.0 } else { 18.0 };
+        let legend_w = 140.0f32.min(self.width * 0.36);
+        let body_w = (self.width - legend_w - 28.0).max(40.0);
+        let body_left = self.x + 12.0;
+        let body_top = self.y + top_pad;
+        let body_h = (self.height - top_pad - 16.0).max(24.0);
+        let cx = body_left + body_w / 2.0;
+        let layer_h = body_h / n as f32;
+
+        let lx = self.x + body_w + 24.0;
+        let mut ly = body_top;
+        for (i, v) in self.values.iter().enumerate() {
+            let top_w = v.max(0.0) / vmax * body_w;
+            // 末层收口：底边 = 自身值 ×0.4，形成漏斗尾部
+            let next = self.values.get(i + 1).copied().unwrap_or(v * 0.4);
+            let bot_w = next.max(0.0) / vmax * body_w;
+            let y0 = body_top + i as f32 * layer_h + 2.0;
+            let y1 = body_top + (i + 1) as f32 * layer_h - 2.0;
+            let pts = vec![
+                Point::new((cx - top_w / 2.0) as i32, y0 as i32),
+                Point::new((cx + top_w / 2.0) as i32, y0 as i32),
+                Point::new((cx + bot_w / 2.0) as i32, y1 as i32),
+                Point::new((cx - bot_w / 2.0) as i32, y1 as i32),
+            ];
+            let color = self.palette(i);
+            fill_polygon(render, &pts, color);
+
+            // 层内文字：类目 + 数值（白字，层高不足时省略）
+            if layer_h >= 16.0 {
+                let label = self.categories.get(i).cloned().unwrap_or_default();
+                let text = match (label.is_empty(), self.show_value) {
+                    (true, true) => fmt_num(*v),
+                    (true, false) => String::new(),
+                    (false, true) => format!("{} {}", label, fmt_num(*v)),
+                    (false, false) => label,
+                };
+                if !text.is_empty() {
+                    draw_text_center(render, cx, (y0 + y1) / 2.0 - 6.0, text, 11.0, INSIDE_VALUE_COLOR);
+                }
+            }
+
+            // 图例：色块 + 类目 + 占首层百分比（转化漏斗常用语义）
+            let first = self.values.first().copied().unwrap_or(1.0).max(1e-6);
+            fill_rect(render, lx, ly, 10.0, 10.0, color);
+            let label = self.categories.get(i).cloned().unwrap_or_default();
+            let legend = format!("{} {:.1}%", label, v.max(0.0) / first * 100.0);
+            draw_text(render, lx + 16.0, ly - 2.0, legend, 11.0, LABEL_COLOR);
+            ly += (layer_h.max(18.0)).min(26.0);
+        }
+    }
+
+    /// 热力图（matrix 矩阵 → 色阶网格；列名 categories、行名 categories-y）
+    fn render_heatmap(&self, render: &mut dyn Render) {
+        let rows = self.matrix.len();
+        if rows == 0 {
+            return;
+        }
+        let cols = self.matrix.iter().map(|r| r.len()).max().unwrap_or(0);
+        if cols == 0 {
+            return;
+        }
+        // 色阶映射区间：全矩阵 min/max
+        let mut vmin = f32::MAX;
+        let mut vmax = f32::MIN;
+        for row in &self.matrix {
+            for v in row {
+                vmin = vmin.min(*v);
+                vmax = vmax.max(*v);
+            }
+        }
+        let span = (vmax - vmin).max(1e-6);
+
+        let plot = self.plot_area(56.0, 26.0);
+        let cw = plot.w() / cols as f32;
+        let ch = plot.h() / rows as f32;
+        let base = self.palette(0);
+        // 单元格：系列色按 t 线性透明度（白底上呈浅→深色阶），1px 缝隙分隔
+        for (ri, row) in self.matrix.iter().enumerate() {
+            for (ci, v) in row.iter().enumerate() {
+                let t = (v - vmin) / span;
+                let alpha = (28.0 + t * 227.0) as u8;
+                let x0 = plot.left + ci as f32 * cw;
+                let y0 = plot.top + ri as f32 * ch;
+                fill_rect(render, x0, y0, (cw - 1.0).max(1.0), (ch - 1.0).max(1.0), Self::alpha(base, alpha));
+                if self.show_value && cw >= 26.0 && ch >= 14.0 {
+                    let tc = if t > 0.55 { INSIDE_VALUE_COLOR } else { LABEL_COLOR };
+                    draw_text_center(render, x0 + cw / 2.0, y0 + ch / 2.0 - 5.0, fmt_num(*v), 9.0, tc);
+                }
+            }
+            // 行标签（绘图区左侧右对齐；缺省自动编号）
+            let rlabel = self.categories_y.get(ri)
+                .cloned()
+                .unwrap_or_else(|| format!("R{}", ri + 1));
+            draw_text_right(render, plot.left - 6.0, plot.top + ri as f32 * ch + ch / 2.0 - 6.0, rlabel, 10.0, LABEL_COLOR);
+        }
+        // 列标签（复用类目轴抽稀逻辑）
+        let centers: Vec<f32> = (0..cols).map(|ci| plot.left + cw * (ci as f32 + 0.5)).collect();
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 瀑布图（values 为增减量，首尾浮动条逐段累计；正增/负减异色 + 衔接线）
+    fn render_waterfall(&self, render: &mut dyn Render) {
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        // 每根柱的 (起点, 终点) 累计区间
+        let mut cum = 0.0f32;
+        let bars: Vec<(f32, f32)> = self.values.iter().map(|v| { let s = cum; cum = s + v; (s, cum) }).collect();
+        // 数值轴范围：含 0 基线，上下界规整到 nice 数
+        let hi_raw = bars.iter().map(|b| b.0.max(b.1)).fold(0.0f32, f32::max);
+        let lo_raw = bars.iter().map(|b| b.0.min(b.1)).fold(0.0f32, f32::min);
+        let hi = nice_number(hi_raw.max(1.0));
+        let lo = if lo_raw < 0.0 { -nice_number(-lo_raw) } else { 0.0 };
+
+        let plot = self.plot_area(48.0, 26.0);
+        draw_cartesian_range(render, &plot, lo, hi);
+        let y_of = |v: f32| plot.bottom - (v - lo) / (hi - lo) * plot.h();
+
+        let slot = plot.w() / n as f32;
+        let bw = (slot * 0.55).min(56.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+        for (i, (s, e)) in bars.iter().enumerate() {
+            let v = self.values[i];
+            let bx = centers[i] - bw / 2.0;
+            let (top, bot) = (y_of(s.max(*e)), y_of(s.min(*e)));
+            // 正增量用主系列色、负增量用警示红（palette(3) #F56C6C）
+            let color = if v >= 0.0 { self.palette(0) } else { Color::rgb(245, 108, 108) };
+            fill_rect(render, bx, top, bw, (bot - top).max(1.0), color);
+            // 衔接线：上一柱终点高度水平延至本柱起点
+            if i > 0 {
+                stroke_line(render, centers[i - 1] + bw / 2.0, y_of(*s), bx, y_of(*s), AXIS_COLOR, 1.0);
+            }
+            if i == n - 1 {
+                stroke_line(render, centers[i] + bw / 2.0, y_of(*e), plot.right, y_of(*e), AXIS_COLOR, 1.0);
+            }
+            // 数值标签：正值柱顶上方、负值柱底下方
+            if self.show_value {
+                if v >= 0.0 {
+                    draw_text_center(render, centers[i], top - 14.0, fmt_num(v), 10.0, LABEL_COLOR);
+                } else {
+                    draw_text_center(render, centers[i], bot + 3.0, fmt_num(v), 10.0, LABEL_COLOR);
+                }
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 第二系列色：colors 显式指定时取 palette(1)，缺省用 Element 绿（堆叠类图历史行为）
+    fn second_color(&self) -> Color {
+        if !self.colors.is_empty() { self.palette(1) } else { Color::rgb(103, 194, 58) }
+    }
+
+    /// 顶部右对齐双系列方块图例（堆叠柱/堆叠面积/百分比堆叠柱共用）
+    fn draw_two_series_legend(&self, render: &mut dyn Render, right: f32, default1: &str, default2: &str) {
+        let gap = 110.0f32;
+        let ly = self.y + if self.title.is_some() { 10.0 } else { 6.0 };
+        let mut lx = (right - gap * 2.0).max(self.x + 8.0);
+        let name1 = self.series_name.clone().unwrap_or_else(|| default1.to_string());
+        let name2 = self.series_name2.clone().unwrap_or_else(|| default2.to_string());
+        fill_rect(render, lx, ly, 10.0, 10.0, self.palette(0));
+        draw_text(render, lx + 18.0, ly - 2.0, name1, 11.0, LABEL_COLOR);
+        lx += gap;
+        fill_rect(render, lx, ly, 10.0, 10.0, self.second_color());
+        draw_text(render, lx + 18.0, ly - 2.0, name2, 11.0, LABEL_COLOR);
+    }
+
+    // ================= M5 第三批新增图表类型 =================
+
+    /// 气泡图（散点同坐标系；第三维尺寸映射气泡面积，即半径 ∝ sqrt(size)）
+    fn render_bubble(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        // 数据点：points 优先；为空时退化为 (序号+1, values)（与散点图一致）
+        let data: Vec<(f32, f32)> = if !self.points.is_empty() {
+            self.points.clone()
+        } else {
+            self.values.iter().enumerate().map(|(i, v)| ((i + 1) as f32, *v)).collect()
+        };
+        if data.is_empty() {
+            return;
+        }
+        // 尺寸系列：bubble-size 优先；缺省用 y 值（变尺寸散点）
+        let sizes: Vec<f32> = if !self.sizes.is_empty() {
+            self.sizes.clone()
+        } else {
+            data.iter().map(|p| p.1).collect()
+        };
+        let smax = sizes.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
+        let x_raw = data.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let y_raw = data.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        let x_max = nice_number(x_raw);
+        let y_max = nice_number(y_raw);
+        draw_cartesian(render, &plot, y_max);
+        for i in 1..=4u32 {
+            let gx = plot.left + plot.w() * i as f32 / 4.0;
+            draw_text_center(render, gx, plot.bottom + 6.0, fmt_num(x_max * i as f32 / 4.0), 10.0, LABEL_COLOR);
+        }
+
+        // 大气泡先画、小气泡后画，避免小气泡被大面积覆盖
+        let mut order: Vec<usize> = (0..data.len()).collect();
+        order.sort_by(|a, b| {
+            let sa = sizes.get(*a).copied().unwrap_or(0.0);
+            let sb = sizes.get(*b).copied().unwrap_or(0.0);
+            sb.total_cmp(&sa)
+        });
+        let color = self.palette(0);
+        for i in order {
+            let (px, py) = data[i];
+            let sx = plot.left + (px.max(0.0) / x_max).min(1.0) * plot.w();
+            let sy = plot.bottom - (py.max(0.0) / y_max).min(1.0) * plot.h();
+            // 面积正比于值：r = sqrt(s/smax) × 最大半径（半透明叠色）
+            let s = sizes.get(i).copied().unwrap_or(0.0).max(0.0);
+            let r = (s / smax).sqrt() * 20.0 + 2.5;
+            fill_circle(render, sx, sy, r, Self::alpha(color, 120));
+            if self.show_value && r >= 11.0 {
+                draw_text_center(render, sx, sy - 6.0, fmt_num(s), 9.0, LABEL_COLOR);
+            }
+        }
+        if self.series_name.is_some() {
+            self.draw_legend(render, plot.right);
+        }
+    }
+
+    /// K线图（蜡烛图）：matrix 每行 4 列 [open, close, low, high]，categories 作时间轴标签；
+    /// 不足 4 列的行跳过；涨（close≥open）红/跌绿（A 股惯例），colors[0]/[1] 可覆盖涨跌色
+    fn render_kline(&self, render: &mut dyn Render) {
+        let rows = kline_rows(&self.matrix);
+        if rows.is_empty() {
+            return;
+        }
+        let plot = self.plot_area(48.0, 26.0);
+        // 数值轴：[low, high] 实际范围 ± 8% 留白（价格类数据不做 nice 规整以免压缩蜡烛体）
+        let hi_raw = rows.iter().map(|r| r[3]).fold(f32::MIN, f32::max);
+        let lo_raw = rows.iter().map(|r| r[2]).fold(f32::MAX, f32::min);
+        let span = (hi_raw - lo_raw).max(hi_raw.abs() * 0.02).max(1e-6);
+        let hi = hi_raw + span * 0.08;
+        let lo = (lo_raw - span * 0.08).max(0.0);
+        draw_cartesian_range(render, &plot, lo, hi);
+        let y_of = |v: f32| plot.bottom - ((v - lo) / (hi - lo).max(1e-6) * plot.h()).min(plot.h());
+
+        let n = rows.len();
+        let slot = plot.w() / n as f32;
+        let bw = (slot * 0.55).min(18.0).max(2.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+        let up_color = self.colors.get(0).copied().unwrap_or(Color::rgb(224, 86, 86));
+        let down_color = self.colors.get(1).copied().unwrap_or(Color::rgb(80, 170, 90));
+        for (i, r) in rows.iter().enumerate() {
+            let (open, close, low, high) = (r[0], r[1], r[2], r[3]);
+            let cx = centers[i];
+            let color = if close >= open { up_color } else { down_color };
+            // 影线 low—high
+            stroke_line(render, cx, y_of(high), cx, y_of(low), color, 1.0);
+            // 实体 open—close（平盘时退化为 1px 横线）
+            let top = y_of(open.max(close));
+            let body_h = (y_of(open.min(close)) - top).max(1.0);
+            fill_rect(render, cx - bw / 2.0, top, bw, body_h, color);
+            // 数值标签：收盘价（槽位足够宽才显示，避免密集重叠）
+            if self.show_value && slot >= 30.0 {
+                draw_text_center(render, cx, y_of(high) - 13.0, fmt_num(close), 9.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+    }
+
+    /// 堆叠面积图（values 底系列 + values2 顶系列纵向堆叠填充）
+    fn render_stacked_area(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        let v1: Vec<f32> = self.values.iter().map(|v| v.max(0.0)).collect();
+        let v2: Vec<f32> = (0..n).map(|i| self.values2.get(i).copied().unwrap_or(0.0).max(0.0)).collect();
+        let totals: Vec<f32> = (0..n).map(|i| v1[i] + v2[i]).collect();
+        let axis_max = self.axis_max(&totals);
+        draw_cartesian(render, &plot, axis_max);
+
+        let centers: Vec<f32> = if n == 1 {
+            vec![plot.left + plot.w() / 2.0]
+        } else {
+            (0..n).map(|i| plot.left + plot.w() * i as f32 / (n as f32 - 1.0)).collect()
+        };
+        let y_of = |v: f32| plot.bottom - v / axis_max * plot.h();
+
+        // 底系列：基线 → v1 线
+        let c1 = self.palette(0);
+        let mut poly: Vec<Point> = Vec::with_capacity(n + 2);
+        for i in 0..n {
+            poly.push(Point::new(centers[i] as i32, y_of(v1[i]) as i32));
+        }
+        poly.push(Point::new(centers[n - 1] as i32, plot.bottom as i32));
+        poly.push(Point::new(centers[0] as i32, plot.bottom as i32));
+        fill_polygon(render, &poly, Self::alpha(c1, 90));
+        let ys1: Vec<f32> = v1.iter().map(|v| y_of(*v)).collect();
+        draw_polyline(render, &centers, &ys1, c1);
+
+        // 顶系列：v1 线 → v1+v2 线（反向闭合多边形）
+        if v2.iter().any(|v| *v > 0.0) {
+            let c2 = self.second_color();
+            let mut poly2: Vec<Point> = Vec::with_capacity(2 * n);
+            for i in 0..n {
+                poly2.push(Point::new(centers[i] as i32, y_of(v1[i]) as i32));
+            }
+            for i in (0..n).rev() {
+                poly2.push(Point::new(centers[i] as i32, y_of(totals[i]) as i32));
+            }
+            fill_polygon(render, &poly2, Self::alpha(c2, 90));
+            let ys_top: Vec<f32> = totals.iter().map(|v| y_of(*v)).collect();
+            draw_polyline(render, &centers, &ys_top, c2);
+        }
+
+        // 总量标签（顶线上方）
+        if self.show_value {
+            for i in 0..n {
+                draw_text_center(render, centers[i], y_of(totals[i]) - 16.0, fmt_num(totals[i]), 10.0, LABEL_COLOR);
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+        self.draw_two_series_legend(render, plot.right, "系列1", "系列2");
+    }
+
+    /// 百分比堆叠柱（values + values2 每柱归一 100%，Y 轴固定 0-100，段内标百分比）
+    fn render_percent_bar(&self, render: &mut dyn Render) {
+        let plot = self.plot_area(48.0, 26.0);
+        let n = self.values.len();
+        if n == 0 {
+            return;
+        }
+        // Y 轴固定百分比量程（draw_cartesian 刻度 0/25/50/75/100）
+        draw_cartesian(render, &plot, 100.0);
+
+        let slot = plot.w() / n as f32;
+        let bw = (slot * 0.6).min(64.0);
+        let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
+        let c1 = self.palette(0);
+        let c2 = self.second_color();
+        for i in 0..n {
+            let v1 = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
+            let v2 = self.values2.get(i).copied().unwrap_or(0.0).max(0.0);
+            let total = (v1 + v2).max(1e-6);
+            let p1 = v1 / total;
+            let h1 = p1 * plot.h();
+            let bx = centers[i] - bw / 2.0;
+            // 底段 v1、顶段 v2 填满整柱（高 = plot.h - h1）
+            fill_rect(render, bx, plot.bottom - h1, bw, h1, c1);
+            fill_rect(render, bx, plot.top, bw, plot.h() - h1, c2);
+            // 段内百分比（段高足够才显示）
+            if self.show_value {
+                if h1 >= 16.0 {
+                    draw_text_center(render, centers[i], plot.bottom - h1 / 2.0 - 6.0,
+                        format!("{:.0}%", p1 * 100.0), 10.0, INSIDE_VALUE_COLOR);
+                }
+                let h2 = plot.h() - h1;
+                if h2 >= 16.0 {
+                    draw_text_center(render, centers[i], plot.top + h2 / 2.0 - 6.0,
+                        format!("{:.0}%", (1.0 - p1) * 100.0), 10.0, INSIDE_VALUE_COLOR);
+                }
+            }
+        }
+        draw_category_labels(render, &plot, &self.categories, &centers);
+        self.draw_two_series_legend(render, plot.right, "系列1", "系列2");
+    }
+}
+
+/// 带下界的双向数值轴（瀑布图用：支持 lo<0 的范围，4 级刻度 + 0 基线加粗）
+fn draw_cartesian_range(render: &mut dyn Render, plot: &PlotArea, lo: f32, hi: f32) {
+    let ticks = 4u32;
+    for i in 0..=ticks {
+        let t = i as f32 / ticks as f32;
+        let gy = plot.bottom - plot.h() * t;
+        let gv = lo + (hi - lo) * t;
+        if i > 0 {
+            stroke_line(render, plot.left, gy, plot.right, gy, GRID_COLOR, 1.0);
+        }
+        draw_text_right(render, plot.left - 6.0, gy - 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+    }
+    // 0 基线（范围跨负时显式绘出，浮动柱视觉上从基线生长）
+    if lo < 0.0 {
+        let zy = plot.bottom - (0.0 - lo) / (hi - lo) * plot.h();
+        stroke_line(render, plot.left, zy, plot.right, zy, AXIS_COLOR, 1.0);
+    }
+    stroke_line(render, plot.left, plot.top, plot.left, plot.bottom, AXIS_COLOR, 1.0);
+    stroke_line(render, plot.left, plot.bottom, plot.right, plot.bottom, AXIS_COLOR, 1.0);
 }
 
 impl Widget for Chart {
@@ -775,6 +1490,30 @@ impl Widget for Chart {
                 self.value_position = ValuePosition::from_str(value);
                 return;
             }
+            "center-text" | "center_text" => {
+                self.center_text = if value.is_empty() { None } else { Some(value.to_string()) };
+                return;
+            }
+            "gauge-min" | "gauge_min" => {
+                if let Ok(v) = value.parse::<f32>() { self.gauge_min = v; }
+                return;
+            }
+            "gauge-max" | "gauge_max" => {
+                if let Ok(v) = value.parse::<f32>() { self.gauge_max = v; }
+                return;
+            }
+            "matrix" => {
+                self.matrix = split_matrix(value);
+                return;
+            }
+            "categories-y" | "categories_y" => {
+                self.categories_y = split_list(value);
+                return;
+            }
+            "bubble-size" | "bubble_size" => {
+                self.sizes = split_numbers(value);
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -806,6 +1545,16 @@ pub fn split_points(s: &str) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// "1,2,3;4,5,6" → 热力图矩阵（`;` 分行、`,` 分列；空行过滤，非法项跳过）
+pub fn split_matrix(s: &str) -> Vec<Vec<f32>> {
+    s.split(';').map(split_numbers).filter(|row| !row.is_empty()).collect()
+}
+
+/// K线数据行：从 matrix 提取 [open, close, low, high] 四列齐全的行（不足 4 列跳过）
+pub fn kline_rows(matrix: &[Vec<f32>]) -> Vec<[f32; 4]> {
+    matrix.iter().filter(|r| r.len() >= 4).map(|r| [r[0], r[1], r[2], r[3]]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,6 +1570,31 @@ mod tests {
         assert_eq!(ChartType::from_str("scatter"), ChartType::Scatter);
         assert_eq!(ChartType::from_str("bar_line"), ChartType::BarLine);
         assert_eq!(ChartType::from_str("barline"), ChartType::BarLine);
+        assert_eq!(ChartType::from_str("area"), ChartType::Area);
+        assert_eq!(ChartType::from_str("donut"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("doughnut"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("ring"), ChartType::Donut);
+        assert_eq!(ChartType::from_str("gauge"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("meter"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("dial"), ChartType::Gauge);
+        assert_eq!(ChartType::from_str("stacked-bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_str("stacked_bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_str("stackbar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_str("rose"), ChartType::Rose);
+        assert_eq!(ChartType::from_str("nightingale"), ChartType::Rose);
+        assert_eq!(ChartType::from_str("polar_bar"), ChartType::Rose);
+        assert_eq!(ChartType::from_str("funnel"), ChartType::Funnel);
+        assert_eq!(ChartType::from_str("heatmap"), ChartType::Heatmap);
+        assert_eq!(ChartType::from_str("heat"), ChartType::Heatmap);
+        assert_eq!(ChartType::from_str("waterfall"), ChartType::Waterfall);
+        assert_eq!(ChartType::from_str("bubble"), ChartType::Bubble);
+        assert_eq!(ChartType::from_str("kline"), ChartType::Kline);
+        assert_eq!(ChartType::from_str("candlestick"), ChartType::Kline);
+        assert_eq!(ChartType::from_str("candle"), ChartType::Kline);
+        assert_eq!(ChartType::from_str("stacked_area"), ChartType::StackedArea);
+        assert_eq!(ChartType::from_str("areastack"), ChartType::StackedArea);
+        assert_eq!(ChartType::from_str("percent-bar"), ChartType::PercentBar);
+        assert_eq!(ChartType::from_str("percentage"), ChartType::PercentBar);
         assert_eq!(ChartType::from_str("unknown"), ChartType::Bar);
     }
 
@@ -838,6 +1612,14 @@ mod tests {
         assert_eq!(split_list("a, b ,,c"), vec!["a", "b", "c"]);
         assert_eq!(split_numbers("1, 2.5, x, 3"), vec![1.0, 2.5, 3.0]);
         assert_eq!(split_points("1,2; 3,4"), vec![(1.0, 2.0), (3.0, 4.0)]);
+        assert_eq!(split_matrix("1,2,3;4,x,5; ;6,7"), vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0], vec![6.0, 7.0]]);
+    }
+
+    #[test]
+    fn kline_rows_filters_short_rows() {
+        let m = split_matrix("10,12,9,13;3,4;20,21,19,22,extra");
+        assert_eq!(kline_rows(&m), vec![[10.0, 12.0, 9.0, 13.0], [20.0, 21.0, 19.0, 22.0]]);
+        assert!(kline_rows(&[]).is_empty());
     }
 
     #[test]

@@ -1,0 +1,28 @@
+# 片段：M10 SwipeLayout 滑动操作容器
+# 列表条目水平滑出后缘动作面板（跟手拖拽 + 松手吸附/回弹，同时只展开一项）。
+# 说明：SwipeLayout 将 Label 子件解析为内容行、Button 子件解析为动作项（自绘渲染）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "SwipeLayout 滑动操作" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "在条目上向左拖拽，超过阈值松手即吸附展开「删除」动作面板；点击「删除」触发 @click 回调" font-size: 15px color: #606266 width: match_parent height: 26px }
+
+    SwipeLayout {
+        id: "todo_list"
+        width: match_parent
+        height: 250px
+        item-height: 50px
+        action-width: 120px
+        background-color: #ffffff
+
+        Button { text: "删除" background-color: #F56C6C @click: "on_swipe_action" }
+
+        Label { text: "任务 1：整理需求文档" }
+        Label { text: "任务 2：实现路径动画组件" }
+        Label { text: "任务 3：联调滑动交互" }
+        Label { text: "任务 4：编写示例与验收" }
+        Label { text: "任务 5：提交评审" }
+    }
+}

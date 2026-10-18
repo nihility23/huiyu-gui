@@ -23,6 +23,12 @@ pub trait PresentSurface: Send {
     /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
     /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
     fn present(&mut self, render: &mut dyn Render);
+    /// 返回 3D GPU 渲染上下文（仅 `3d` feature + WgpuSurface 实现可用）。
+    /// 默认返回 None，表示无 3D 能力（含仅开 gpu 的纯 2D GPU 呈现）。
+    #[cfg(feature = "3d")]
+    fn gpu_context(&self) -> Option<&std::sync::Arc<crate::render3d::GpuContext>> {
+        None
+    }
 }
 
 /// softbuffer 呈现表面（桌面 / Android / Web）。iOS 目标下不编译（无 softbuffer 后端）。

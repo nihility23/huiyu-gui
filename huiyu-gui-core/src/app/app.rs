@@ -396,12 +396,6 @@ impl Application {
                 }
             }
             UiMessage::LoadingTick => {
-                {
-                    use std::time::Instant;
-                    static TICK_T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                    let t0 = *TICK_T0.get_or_init(Instant::now);
-                    Self::ui_diag(&format!("[DIAG tick] t={}ms", t0.elapsed().as_millis()));
-                }
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
@@ -458,7 +452,7 @@ impl Application {
                     }
                 }
             }
-            UiMessage::ShowNotification { title, message, message_type, duration_ms } => {
+            UiMessage::ShowNotification { title, message, message_type, duration_ms, position } => {
                 // 激活通知定时器
                 Application::get_instance().notification_timer_active.store(true, std::sync::atomic::Ordering::Relaxed);
                 
@@ -486,7 +480,7 @@ impl Application {
                                 message,
                                 message_type,
                                 duration_ms,
-                                crate::component::widget::notification::NotificationPosition::TopRight,
+                                position,
                             );
                         }
                         Self::render_dirty_window(windows, window_id).await;
@@ -561,9 +555,7 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
-                        Self::ui_diag(&format!("[DIAG nav] ui_name={ui_name} actual_window_id={actual_window_id} current_view_id={current_view_id:?}"));
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
-                            Self::ui_diag(&format!("[DIAG nav] OK -> new_view_id={new_view_id} is_new_window={is_new_window}"));
                             if is_new_window {
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
@@ -606,6 +598,14 @@ impl Application {
                                         win.present();
                                     }
                                 }
+
+                                // Html 叠加补同步：上方 L592 的 build_widgets_for_view_sync 内部虽已调
+                                // sync_html_for_view(new_view_id)，但那一刻本窗口的 view_id 仍是旧视图
+                                // （要到上面的写锁块才被改成 new_view_id），故 get_window_id_by_view_id
+                                // 查不到绑定而早退，webview 从未创建（表现为空白）。此处于 view_id 提交、
+                                // windows 写锁释放后补调一次，令 Html 组件真正叠加。新建窗口路径无此问题
+                                // （insert 时 view_id 已绑定）。sync 内部只取读锁，此处无锁持有，安全。
+                                WidgetFactory::sync_html_for_view(new_view_id);
                                 
                                 if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
                                     let mut v = vr.lock().await;
@@ -613,8 +613,6 @@ impl Application {
                                     WidgetFactory::set_first_render_done(new_view_id);
                                 }
                             }
-                        } else {
-                            Self::ui_diag("[DIAG nav] navigate_to_view returned NONE (导航失败/目标不存在)");
                         }
                     }
                 }
@@ -651,16 +649,6 @@ impl Application {
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
             }
-        }
-    }
-
-    /// 临时诊断：GUI 子系统无控制台，写入 target/camera_diag.log
-    #[inline]
-    fn ui_diag(msg: &str) {
-        use std::io::Write;
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/camera_diag.log");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = writeln!(f, "{msg}");
         }
     }
 
@@ -898,6 +886,46 @@ impl Application {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
+    /// 关闭指定 ID 的窗口：投递 [`UserEvent::CloseWindow`] 回 winit 主线程销毁窗口。
+    ///
+    /// 桌面端在主线程执行与点击标题栏关闭完全一致的销毁流程（含 webview 清理、
+    /// `on_view_leave` 回调、窗口表移除与**末窗退出事件循环**）；非桌面 backend 仅从
+    /// 窗口表移除。发送失败（事件循环已退出等）静默忽略，不会 panic。
+    pub fn close_window(window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::CloseWindow(window_id));
+        }
+    }
+
+    /// 关闭「当前活跃窗口」（优先焦点窗口，无焦点时回退首个窗口）。
+    /// 典型用法：无边框窗口自绘标题栏内的 ✕ 按钮回调里调用。
+    /// 返回是否成功解析到目标窗口并投递事件。
+    pub fn close_current_window() -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::close_window(window_id);
+            return true;
+        }
+        false
+    }
+
+    /// 发起系统级窗口拖动（跟随鼠标移动窗口）：投递 [`UserEvent::DragWindow`] 回主线程，
+    /// 仅对**可见且带鼠标按钮按下上下文**的窗口有效（无边框窗口自绘标题栏的 mousedown 回调）。
+    /// Windows/macOS/X11 支持；Wayland 及无窗口概念的平台静默无效。发送失败静默忽略。
+    pub fn drag_window(window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::DragWindow(window_id));
+        }
+    }
+
+    /// 拖动「当前活跃窗口」，目标窗口解析规则同 [`Application::close_current_window`]。
+    pub fn drag_current_window() -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::drag_window(window_id);
+            return true;
+        }
+        false
+    }
+
     /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
@@ -1094,6 +1122,18 @@ impl Application {
         None
     }
 
+    /// 根据窗口 ID 反查其绑定的视图 ID（`get_window_id_by_view_id` 的反向）。
+    ///
+    /// 锁序与前者同：持 `windows` 读锁仅克隆目标 `Arc<Mutex<Window>>` 后立即释放，再锁窗口读 `view_id`。
+    pub(crate) fn get_view_id_by_window_id(window_id: u64) -> Option<ViewId> {
+        let handle = {
+            let windows = Self::get_instance().windows.try_read().ok()?;
+            windows.get(&window_id).map(|w| w.clone())
+        };
+        let window = handle?;
+        window.lock().ok()?.view_id
+    }
+
     /// 获取所有窗口 ID 的列表
     pub(crate) fn get_all_window_ids() -> Vec<u64> {
         match Self::get_instance().windows.try_read() {
@@ -1126,12 +1166,34 @@ impl Application {
     /// App::notification("提示", "操作成功", MessageType::Success, 3000);
     /// ```
     pub(crate) fn notification(title: &str, message: &str, message_type: crate::component::widget::common::MessageType, duration_ms: u64) {
+        // 默认右上角，兼容旧调用；需自定义位置请走 notification_with_position。
+        Self::notification_with_position(
+            title,
+            message,
+            message_type,
+            duration_ms,
+            crate::component::widget::notification::NotificationPosition::TopRight,
+        );
+    }
+
+    /// 显示全局通知，并指定弹出位置（六向：上/下 × 左/中/右）。
+    ///
+    /// # 参数
+    /// - `position`: 通知相对窗口的显示位置
+    pub(crate) fn notification_with_position(
+        title: &str,
+        message: &str,
+        message_type: crate::component::widget::common::MessageType,
+        duration_ms: u64,
+        position: crate::component::widget::notification::NotificationPosition,
+    ) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::ShowNotification {
                 title: title.to_string(),
                 message: message.to_string(),
                 message_type,
                 duration_ms,
+                position,
             });
         }
     }
@@ -1607,7 +1669,133 @@ pub enum UserEvent {
     UserInput(String),
     /// 关闭窗口事件（携带目标窗口 ID）
     CloseWindow(u64),
+    /// 拖动窗口事件（携带目标窗口 ID）：专供无边框（borderless）窗口自绘标题栏后
+    /// 发起系统级窗口移动。因 `drag_window` 需在持有窗口的 winit 主线程调用，故由各
+    /// backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
+    /// 变体无条件定义（跨 target 类型一致）；无系统窗口概念的 backend（android/web）兜底忽略。
+    DragWindow(u64),
     /// Web(wasm32) 启动期异步注册完成后，回投以在持有 `ActiveEventLoop` 的回调里同步建窗。
     /// 变体无条件定义（跨 target 类型一致）；原生 backend 收到时兜底忽略。
     StartupWindowsReady,
+    /// Html 组件 webview 指令：因 `wry::WebView` 是 `!Send`、只能在持有消息泵的
+    /// 主线程（winit `run_app`）创建/操作，故各 backend 的 `WebviewOps` 实现把调用
+    /// 打包成纯数据 `HtmlCommand` 经 `event_loop_proxy` 投递回主线程，在
+    /// `ApplicationHandler::user_event` 中据命令操作真实 webview。
+    /// 变体无条件定义（跨 target 类型一致）；未开 `sys-webview` 的 backend 收到时兜底忽略。
+    HtmlOp(HtmlCommand),
+    /// Html 组件 webview **原生侧→DSL 回调**事件：由 wry 的 `on_page_load_handler` /
+    /// `document_title_changed_handler` / `ipc_handler` / `navigation_handler` /
+    /// `evaluate_script_with_callback` 捕获后经 `event_loop_proxy` 投递回主线程，在 `user_event`
+    /// 里按句柄解析 (view_id, widget_id) 并 `trigger_event_with_callback` 命中 DSL `@load`/`@message`/
+    /// `@navigate`/`@titlechange`/`@evalresult` 回调。变体无条件定义；未开 backend 兜底忽略。
+    HtmlEvent(HtmlEventMsg),
+}
+
+/// Html 原生侧回投的 DSL 事件载荷（纯 owned、可跨线程经 `event_loop_proxy` 投递）。
+#[derive(Clone, Debug)]
+pub struct HtmlEventMsg {
+    /// 事件所属窗口 id（据此解析绑定视图）。
+    pub window_id: u64,
+    /// Html 组件句柄（= DSL 的 `id`），据此在视图内定位组件数字 id。
+    pub handle: String,
+    /// 事件种类与载荷。
+    pub kind: HtmlEventKind,
+}
+
+/// Html 回投事件的具体种类，`String` 为其携带载荷（URL / 标题 / ipc 消息 / 加载态 / 求值结果 JSON）。
+#[derive(Clone, Debug)]
+pub enum HtmlEventKind {
+    Load(String),
+    Message(String),
+    Navigate(String),
+    TitleChange(String),
+    EvalResult(String),
+    /// 导航历史状态查询结果（payload = "can_back=true,can_forward=false"）。
+    HistoryState(String),
+}
+
+impl HtmlEventKind {
+    /// 映射为 (DSL 事件类型, 载荷字符串)，供主线程构造 [`crate::event::event::Event`] 派发。
+    pub fn to_event(&self) -> (crate::event::event::EventType, String) {
+        use crate::event::event::EventType;
+        match self {
+            HtmlEventKind::Load(s) => (EventType::HtmlLoad, s.clone()),
+            HtmlEventKind::Message(s) => (EventType::HtmlMessage, s.clone()),
+            HtmlEventKind::Navigate(s) => (EventType::HtmlNavigate, s.clone()),
+            HtmlEventKind::TitleChange(s) => (EventType::HtmlTitleChange, s.clone()),
+            HtmlEventKind::EvalResult(s) => (EventType::HtmlEvalResult, s.clone()),
+            HtmlEventKind::HistoryState(s) => (EventType::HtmlHistoryState, s.clone()),
+        }
+    }
+}
+
+/// Html 组件的 webview 操作指令（纯数据、全 owned，可跨线程经 `UserEvent::HtmlOp` 投递）。
+///
+/// `x/y/w/h` 为窗口客户区**逻辑像素**，主线程实现按该窗口 `scale_factor` 换算物理像素。
+#[derive(Clone, Debug)]
+pub enum HtmlCommand {
+    /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
+    /// `new_window` 为 `target="_blank"`/`window.open` 处置策略（`same`=当前窗内打开，`deny`=忽略）；
+    /// `hosts` 为逗号分隔的导航主机白名单（空=不限制），非空时经 `navigation_handler` 拦截越界导航。
+    Upsert {
+        handle: String,
+        window_id: u64,
+        content: crate::platform::HtmlContent,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        new_window: String,
+        hosts: String,
+    },
+    /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
+    SetBounds {
+        handle: String,
+        window_id: u64,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    /// 显示/隐藏 webview（widget 不可见时隐藏，避免叠加层残留）。
+    SetVisible {
+        handle: String,
+        window_id: u64,
+        visible: bool,
+    },
+    /// 在 webview 内执行一段 JS。
+    Evaluate {
+        handle: String,
+        window_id: u64,
+        js: String,
+    },
+    /// 销毁 webview（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
+    Close {
+        handle: String,
+        window_id: u64,
+    },
+    /// 让既有 webview 导航到新 URL。专用于拦截页面内 `target="_blank"` / `window.open` 的
+    /// 新窗口请求：单 webview 叠加模型没有独立新窗口，故把新窗口 URL 改为在当前 webview 内加载。
+    Navigate {
+        handle: String,
+        window_id: u64,
+        url: String,
+    },
+    /// 后退到上一条历史（wry `go_back`）。
+    GoBack { handle: String, window_id: u64 },
+    /// 前进到下一条历史（wry `go_forward`）。
+    GoForward { handle: String, window_id: u64 },
+    /// 重新加载当前页面（wry `reload`，不重置内容基线）。
+    Reload { handle: String, window_id: u64 },
+    /// 在 webview 内执行 JS 并把结果经 `@evalresult` 事件回传（wry `evaluate_script_with_callback`）。
+    EvaluateResult {
+        handle: String,
+        window_id: u64,
+        js: String,
+    },
+    /// 查询 webview 导航历史状态，结果经 `@historystate` 事件回传。
+    QueryHistory {
+        handle: String,
+        window_id: u64,
+    },
 }

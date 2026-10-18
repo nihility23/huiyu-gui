@@ -1,0 +1,61 @@
+# 侧滑抽屉示例（Drawer）
+# 从启动中心卡片进入：Drawer 为浮层组件（不参与主布局），经 Overlay 层渲染——
+# 全窗半透明遮罩 + 贴边面板 + 标题栏（含 ✕ 关闭按钮）+ 自定义内容子组件（事件下钻交互）。
+# placement 决定贴边轴：left/right 全高（width 控宽，缺省 30%）、top/bottom 全宽（height 控高，缺省 30%）。
+# 关闭途径：✕ / 点遮罩（close-on-click-modal: false 可禁用）/ Esc，统一派发 @click(value="close") 与 @close。
+# 内容子组件（Input/CheckBox/Button）不进主注册表，{{}} 绑定与 @click 回调由宿主下钻命中，
+# 逻辑见 view/drawer_window.rs（DrawerWindow）。
+
+Window {
+    title: "Huiyu GUI - 侧滑抽屉"
+    width: 720px
+    height: 460px
+    min-width: 520px
+    min-height: 360px
+    background-color: #f5f7fa
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 14px
+        padding: 28px
+
+        Label { text: "Drawer 侧滑抽屉组件演示" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        Label { text: "1. 抽屉从窗口右缘滑出（placement: right），占全高、宽 30%，自带全窗遮罩。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+        Label { text: "2. 面板内表单可直接交互：Input 打字 / CheckBox 勾选，值经双向绑定实时回写模型。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+        Label { text: "3. 关闭：标题栏 ✕ / 点击遮罩 / Esc，均派发 @close；点「面板内提交」读取回写值验证闭环。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+
+        HLayout {
+            width: match_parent
+            height: 44px
+            space: 12px
+
+            Button { text: "打开抽屉" width: 120px height: 38px font-size: 14px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "open_drawer" }
+            Button { text: "编程关闭" width: 120px height: 38px font-size: 14px color: #1f2329 background-color: #ffffff border: 1px solid #c8ccd4 border-radius: 6px :hover { background-color: #f0f2f5 } @click: "close_drawer" }
+        }
+    }
+
+    # ===== 侧滑抽屉浮层：贴右缘、全高、宽 30%，初始隐藏，由按钮经 API 打开 =====
+    # 浮层组件不参与主布局，仿 Dialog 形制声明在 Window 根层
+    Drawer {
+        placement: right
+        width: 30%
+        title: "个人信息"
+        visible: false
+        close-on-click-modal: true
+        @click: "on_drawer_action"
+        @close: "on_drawer_close"
+
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 10px
+            padding: 4px
+
+            Label { text: "姓名：" width: match_parent height: 24px }
+            Input { placeholder: "请输入姓名" text: {{drawer_name}} width: match_parent height: 34px }
+            CheckBox { text: "接收通知" checked: {{drawer_enabled}} width: match_parent height: 28px }
+            Button { text: "面板内提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_drawer_submit" }
+        }
+    }
+}

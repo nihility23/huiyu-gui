@@ -1,4 +1,4 @@
-//! wgpu GPU 呈现表面（feature "gpu"，仅桌面目标）。
+//! wgpu GPU 呈现表面（feature "gpu"，仅桌面目标；3D 合成分支另由 feature "3d" 门控）。
 //!
 //! 替代 [`SoftbufferSurface`](crate::window::window::SoftbufferSurface) 的 CPU 提交路径：
 //! tiny-skia 仍负责离屏光栅化（UI 树 / Surface → 窗口 pixmap，**零改动**），本实现只接管
@@ -43,14 +43,20 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn fs_main(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
-    // ndc 空间 y=+1 在屏幕顶部 → uv.y = (1.0 - y/分辨率映射) 由插值后的
-    // frag_pos 直接换算：swapchain 输出坐标 (0,0) 左上、y 向下。
+    // frag_pos 即左上原点、y 向下的 swapchain 像素坐标；textureLoad 需要整数
+    // texel 坐标（非归一化 uv），故直接用 frag_pos 取整，并与 base 尺寸取小防越界。
     let dims = textureDimensions(base_tex);
-    let uv = vec2f(frag_pos.x + 0.5, frag_pos.y + 0.5) / vec2f(f32(dims.x), f32(dims.y));
-    let c = textureLoad(base_tex, vec2i(i32(uv.x), i32(uv.y)), 0);
-    // tiny-skia pixmap 是预乘 RGBA8；BGRA swapchain 需分量互换，alpha 置 1
-    //（softbuffer 0RGB 同样丢弃 alpha），输出值即最终显示字节，无色彩管理。
-    return vec4f(c.b, c.g, c.r, 1.0);
+    let tc = min(
+        vec2i(i32(frag_pos.x), i32(frag_pos.y)),
+        vec2i(i32(dims.x) - 1, i32(dims.y) - 1),
+    );
+    let c = textureLoad(base_tex, tc, 0);
+    // base_tex 为 Rgba8Unorm，承载 tiny-skia 预乘 alpha 像素。M8·F2：直接输出预乘
+    // 颜色与真实 alpha（配合管线 ONE / ONE_MINUS_SRC_ALPHA 预乘混合），使 2D 层在
+    // Scene3D z-order=below 打出的透明洞（c.a=0）上保留已先合成的 3D。不透明区域
+    //（c.a=1，预乘 rgb 即实际色）混合结果与旧「强制不透明 + 无混合」逐位一致，零回归。
+    // 字节序（Bgra8Unorm）换位由后端处理，此处**不得**手动交换 R/B。
+    return vec4f(c.r, c.g, c.b, c.a);
 }
 "#;
 
@@ -81,6 +87,17 @@ pub struct WgpuSurface {
     /// 当前物理尺寸（与 config 一致；0 已被钳位为 1）
     width: u32,
     height: u32,
+    /// 3D GPU 渲染上下文（Scene3D 组件用，仅 `3d` feature；gpu-only 时无 3D 能力）。
+    #[cfg(feature = "3d")]
+    gpu_ctx: Option<Arc<crate::render3d::GpuContext>>,
+    /// 上一帧有效的 3D 视口缓存（仅 `3d` feature）。
+    ///
+    /// Scene3D 只在被重渲染的那一帧才向收集器推入视口；hover 其它控件等
+    /// 增量帧里收集器 drain 为空，若不兜底会把 3D 区域露出 2D 占位底色（闪烁）。
+    /// 空收集 + 增量帧 → 沿用缓存合成（姿态冻结一帧，下个 tick 帧即更新）；
+    /// 空收集 + 整树帧（full_tree 标志）→ 清缓存防幽灵视口。
+    #[cfg(feature = "3d")]
+    cached_viewports_3d: Vec<crate::render3d::types::Viewport3DEntry>,
 }
 
 impl WgpuSurface {
@@ -191,7 +208,20 @@ impl WgpuSurface {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    // M8·F2：预乘 alpha 混合（base 为 tiny-skia 预乘像素）——不透明区覆盖、
+                    // 透明洞（Scene3D below 打洞）保留下方已合成的 3D。opaque 帧与旧 None 等价。
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -212,6 +242,14 @@ impl WgpuSurface {
         let cpu = vec![0u8; (width as usize) * (height as usize) * 4];
         let pad_scratch = vec![0u8; Self::staging_size(width, height) as usize];
 
+        // 3D GpuContext（仅 3d feature）：克隆 device/queue（wgpu 内部 Arc，廉价）后构建。
+        #[cfg(feature = "3d")]
+        let gpu_ctx = Some(Arc::new(crate::render3d::GpuContext::from_device(
+            device.clone(),
+            queue.clone(),
+            format,
+        )));
+
         Ok(Self {
             surface,
             device,
@@ -228,6 +266,10 @@ impl WgpuSurface {
             pad_scratch,
             width,
             height,
+            #[cfg(feature = "3d")]
+            gpu_ctx,
+            #[cfg(feature = "3d")]
+            cached_viewports_3d: Vec::new(),
         })
     }
 
@@ -383,12 +425,66 @@ impl PresentSurface for WgpuSurface {
             }
         };
         let t_raster = t0.elapsed();
-        // 2) 消费并提交决策：Some(空) = 画面无变化，跳过 GPU 提交（屏幕保持上一帧）。
+        // Phase B（仅 3d feature）：取走本帧树渲染阶段（draw → Scene3D.render）推入的 3D 视口。
+        // M8·F5：以本渲染器的 window_id 为键只 drain 本窗条目（采集侧 Scene3D.render 持
+        // 同一渲染器打同键），多窗口各自 present 不再互窃取对方视口。
+        // 视口 rect 为逻辑像素，离屏/合成需物理像素，取 DPI 缩放因子折算。
+        #[cfg(feature = "3d")]
+        let window_id_3d = render.window_id();
+        #[cfg(feature = "3d")]
+        let (drained, drained_empty) = {
+            let d = crate::component::widget::scene3d::drain_3d_viewports_for(window_id_3d);
+            let empty = d.is_empty();
+            (d, empty)
+        };
+        // 消费「本帧跑过整树渲染」标志（按本窗 id，由 render_tree_for_view_sync 等全量入口置位）。
+        #[cfg(feature = "3d")]
+        let full_tree = crate::component::widget::scene3d::take_full_tree_render(window_id_3d);
+        #[cfg(feature = "3d")]
+        let scale_3d = render.get_scale_factor();
+        // 2) 消费并提交决策：Some(空) = 2D 画面无变化。本帧无新视口推入且 2D 无
+        //    变化时整帧跳过（屏幕保持上一帧，3D 也保持上一帧合成结果）。
         let damage = render.take_present_damage();
-        if let Some(rects) = &damage {
-            if rects.is_empty() {
+        let base_dirty = match &damage {
+            Some(rects) => !rects.is_empty(),
+            None => true,
+        };
+        #[cfg(feature = "3d")]
+        {
+            if !base_dirty && drained_empty {
                 return;
             }
+            // 视口缓存维护：本帧有新视口则刷新缓存；空收集且本帧跑过**整树渲染**，说明
+            // Scene3D 已不在页面上（切页/整树重建），清缓存；空收集的增量帧（如 hover 其
+            // 它控件触发重绘）沿用上一帧缓存继续合成，避免 3D 区域闪回 2D 占位底色。
+            // 注意：不能用 damage 形态近似「整树帧」——hover 大脏区增量帧同样 damage=None，
+            // 正是此前 hover 闪烁的误判根因。
+            if !drained_empty {
+                if full_tree {
+                    // 整树帧：收集器即全页视口完整集合 → 整体替换，顺带天然清理
+                    // 切页/移除组件后已无人重收集的旧视口。
+                    self.cached_viewports_3d = drained;
+                } else {
+                    // 增量帧：drain 可能是部分集合（仅部分容器被重绘）。若照旧整体替换，
+                    // 会把在页但本帧未被重收集的视口丢掉（表现为其它区域 3D 闪烁/消失）。
+                    // 按视口 id 合并：同 id 覆盖为新姿态、新 id 追加；合并后剔除 hidden 项
+                    // （其清位职责已完成，防跨页反复累积）。
+                    for e in drained {
+                        match self.cached_viewports_3d.iter_mut().find(|c| c.id == e.id) {
+                            Some(slot) => *slot = e,
+                            None => self.cached_viewports_3d.push(e),
+                        }
+                    }
+                    self.cached_viewports_3d.retain(|c| !c.hidden);
+                }
+            } else if full_tree {
+                self.cached_viewports_3d.clear();
+            }
+        }
+        // gpu-only（不开 3d）：无 3D 合成能力，2D 无变化即整帧跳过。
+        #[cfg(not(feature = "3d"))]
+        if !base_dirty {
+            return;
         }
 
         // 3) render 与 surface 尺寸失配的防御（正常时序下 resize_surface 已同步两者）。
@@ -398,8 +494,11 @@ impl PresentSurface for WgpuSurface {
             self.resize(width, height);
         }
 
-        // 4) 上传底纹理（Phase 1：整幅；含 write_buffer + copy_buffer_to_texture）
-        self.upload_base();
+        // 4) 上传底纹理（Phase 1：整幅；含 write_buffer + copy_buffer_to_texture）。
+        //    2D 未变化时跳过——base_texture 仍保留上一帧内容，blit 照常可用。
+        if base_dirty {
+            self.upload_base();
+        }
         let t_upload = t0.elapsed() - t_raster;
 
         // 5) 取 swapchain 帧；Outdated/Timeout 重配置重试一次，Occluded/Lost 丢帧。
@@ -427,12 +526,34 @@ impl PresentSurface for WgpuSurface {
         let Some(frame) = frame else { return };
         let t_acquire = t0.elapsed() - t_raster - t_upload;
 
-        // 6) 全屏三角形 blit 到 swapchain 视图。
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // 6) 若本帧有 3D 视口（仅 3d feature）：先把各视口渲染到离屏 MSAA 目标（独立 render pass，
+        //    各自的 color/depth attachment），供随后 swapchain pass 采样。
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        #[cfg(feature = "3d")]
+        if !self.cached_viewports_3d.is_empty() {
+            if let Some(ctx) = self.gpu_ctx.as_ref() {
+                ctx.render_offscreen(&self.cached_viewports_3d, scale_3d, &mut encoder);
+            }
+        }
+        // 7) 单一 swapchain render pass：M8·F2 按 z-order 分流——
+        //    Clear → composite(below 3D) → 2D blit（预乘混合）→ composite(above 3D)。
+        //    仍在同一 pass、同一附件，规避 GL 后端跨 pass Load 内容未定义（白/花屏）。
+        //    离屏按「视口在 cached_viewports_3d 中的原始下标」为槽位 key（与 render_offscreen
+        //    对齐），故分流列表携带原始 idx，partition 后仍能命中正确的离屏纹理。
         {
+            #[cfg(feature = "3d")]
+            let (below, above): (
+                Vec<(u32, &crate::render3d::types::Viewport3DEntry)>,
+                Vec<(u32, &crate::render3d::types::Viewport3DEntry)>,
+            ) = self
+                .cached_viewports_3d
+                .iter()
+                .enumerate()
+                .map(|(i, vp)| (i as u32, vp))
+                .partition(|(_, vp)| vp.z_below);
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -446,9 +567,24 @@ impl PresentSurface for WgpuSurface {
                 })],
                 ..Default::default()
             });
+            // z-order=below 的 3D 先合成到清屏底色上（随后被 2D blit 覆盖不透明区、
+            // 只在 Scene3D 打出的透明洞处穿透）。
+            #[cfg(feature = "3d")]
+            if !below.is_empty() {
+                if let Some(ctx) = self.gpu_ctx.as_ref() {
+                    ctx.composite_into_pass(&below, scale_3d, self.width, self.height, &mut pass);
+                }
+            }
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            // z-order=above（默认）的 3D 后合成于 2D 之上（既有行为）。
+            #[cfg(feature = "3d")]
+            if !above.is_empty() {
+                if let Some(ctx) = self.gpu_ctx.as_ref() {
+                    ctx.composite_into_pass(&above, scale_3d, self.width, self.height, &mut pass);
+                }
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
@@ -461,5 +597,10 @@ impl PresentSurface for WgpuSurface {
             t_draw.as_secs_f64() * 1e3,
             t0.elapsed().as_secs_f64() * 1e3,
         );
+    }
+
+    #[cfg(feature = "3d")]
+    fn gpu_context(&self) -> Option<&Arc<crate::render3d::GpuContext>> {
+        self.gpu_ctx.as_ref()
     }
 }

@@ -136,8 +136,8 @@ impl NotificationOverlay {
             MessageType::Success => Color::rgb(82, 196, 26),
         };
 
-        // 绘制背景
-        let bg_color = Color::rgba(50, 50, 55, alpha);
+        // 绘制背景（浅灰色）
+        let bg_color = Color::rgba(242, 242, 242, alpha);
         let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
         let bg_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
@@ -151,7 +151,7 @@ impl NotificationOverlay {
         render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
 
         // 绘制边框
-        let border_color = Color::rgba(80, 80, 90, alpha);
+        let border_color = Color::rgba(220, 220, 220, alpha);
         let border_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
         let border_width = 1;
@@ -164,23 +164,24 @@ impl NotificationOverlay {
         let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
-        // 绘制图标
+        // 绘制图标（字号/垂直居中方式与 Button 文字保持一致）
         let icon = match self.message_type {
             MessageType::Info => "i",
             MessageType::Warning => "!",
             MessageType::Error => "x",
             MessageType::Success => "ok",
         };
+        let icon_font_size = 14.0;
         let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let icon_text = Text::new((x + 14.0) as i32, (y + (height - 14.0) / 2.0) as i32, icon.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+        let icon_text = Text::new((x + 14.0) as i32, (y + (height - icon_font_size) / 2.0) as i32, icon.to_string())
+            .with_font(Font::new(crate::theme::get_theme().font_family.clone(), icon_font_size));
         let icon_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
         render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
 
         // 绘制标题
         if !self.title.is_empty() {
-            let title_color = Color::rgba(230, 230, 230, alpha);
+            let title_color = Color::rgba(48, 49, 51, alpha);
             let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, self.title.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
             let title_draw_attr = DrawAttr::new()
@@ -190,7 +191,7 @@ impl NotificationOverlay {
 
         // 绘制消息内容
         if !self.message.is_empty() {
-            let msg_color = Color::rgba(180, 180, 190, alpha);
+            let msg_color = Color::rgba(96, 98, 102, alpha);
             let msg_y = if self.title.is_empty() {
                 y + (height - 12.0) / 2.0
             } else {
@@ -204,7 +205,7 @@ impl NotificationOverlay {
         }
 
         // 绘制关闭按钮
-        let close_color = Color::rgba(160, 160, 170, alpha);
+        let close_color = Color::rgba(96, 98, 102, alpha);
         let close_text = Text::new(
             (x + width - 20.0) as i32,
             (y + (height - 12.0) / 2.0) as i32,
@@ -229,6 +230,12 @@ pub trait Widget: Send {
     fn as_any(&self) -> &dyn std::any::Any;
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
+
+    /// M10：设置组件旋转角度（度），用于路径动画/路径布局的朝向跟随。
+    /// 默认 no-op，需要旋转支持的组件覆写本方法。
+    fn set_rotation(&mut self, _deg: f32) {}
+    /// M10：获取组件旋转角度（度），默认 0。
+    fn get_rotation(&self) -> f32 { 0.0 }
 
     /// 是否为「可交互」组件：需要被 ScrollView / Tab 等容器命中并接收转发的鼠标事件
     /// （点击 / 拖拽 / 悬停 / 滚轮）。默认 false——纯展示组件（Label / Image / Divider /
@@ -446,13 +453,20 @@ impl WidgetRegistry {
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
         // 检测是否为动画组件，记录到 anim_widget_ids 以优化 tick_loading_widgets
         if let Ok(w) = widget.lock() {
-            if w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
+            let is_anim = w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::path_animation::PathAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::behavior_animation::BehaviorAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::swipe_layout::SwipeLayout>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
-                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some()
-            {
+                || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some();
+            // Scene3D 仅在 3d feature 下存在（非 3d 构建组件类型已剔除）
+            #[cfg(feature = "3d")]
+            let is_anim = is_anim
+                || w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>().is_some();
+            if is_anim {
                 self.anim_widget_ids.insert(id);
             }
         }
@@ -519,6 +533,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::pagination::Pagination>().is_some()
                     || any.downcast_ref::<crate::component::widget::badge::Badge>().is_some()
                     || any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
+                    || any.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
                 {
                     ids.push(*id);
@@ -595,6 +610,13 @@ impl WidgetRegistry {
                 // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.set_inner_widget_attr(id, attr_name, value) {
+                        self.pending_overlay_reregister.insert(*sid);
+                        return;
+                    }
+                }
+                // Drawer：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.set_inner_widget_attr(id, attr_name, value) {
                         self.pending_overlay_reregister.insert(*sid);
                         return;
                     }
@@ -1062,8 +1084,8 @@ impl WidgetRegistry {
         let mut events = Vec::new();
 
         // 收集 PropertyAnimation 的属性变更（延迟应用，避免借用冲突）
-        // (target_ui_name, property, value, anim_id, just_finished, on_finished)
-        let mut prop_changes: Vec<(String, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
+        // (target_ui_name, entity_name, property, value, anim_id, just_finished, on_finished)
+        let mut prop_changes: Vec<(String, Option<String>, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
 
         // 只遍历动画组件，避免遍历所有 widgets
         let anim_ids: Vec<u64> = self.anim_widget_ids.iter().copied().collect();
@@ -1107,6 +1129,7 @@ impl WidgetRegistry {
                             if let Some(ref target) = pa.target {
                                 prop_changes.push((
                                     target.clone(),
+                                    pa.entity.clone(),
                                     pa.property,
                                     pa.current_value,
                                     id,
@@ -1123,12 +1146,88 @@ impl WidgetRegistry {
                             if let Some(ref handler) = pa.on_finished {
                                 prop_changes.push((
                                     String::new(), // 不需要应用属性
+                                    None,
                                     pa.property,
                                     pa.current_value,
                                     id,
                                     true,
                                     Some(handler.clone()),
                                 ));
+                            }
+                        }
+                    }
+                    // M10·PathAnimation：沿路径位置驱动
+                    if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::path_animation::PathAnimation>() {
+                        let was_running = pa.is_running();
+                        if pa.tick(now_ms) {
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                            if let Some(ref target) = pa.target {
+                                for (prop, val) in pa.current_changes() {
+                                    prop_changes.push((
+                                        target.clone(),
+                                        None,
+                                        prop,
+                                        val,
+                                        id,
+                                        false,
+                                        None,
+                                    ));
+                                }
+                            }
+                        }
+                        if pa.is_running() {
+                            has_anim = true;
+                        }
+                        if was_running && pa.is_finished() {
+                            if let Some(ref handler) = pa.on_finished {
+                                prop_changes.push((
+                                    String::new(),
+                                    None,
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionX,
+                                    0.0,
+                                    id,
+                                    true,
+                                    Some(handler.clone()),
+                                ));
+                            }
+                        }
+                    }
+                    // M10·SwipeLayout：回弹/展开动画帧驱动（Snapping 态下逐帧插值偏移）
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        if swipe.is_animating() {
+                            has_anim = true;
+                            if swipe.tick(now_ms) {
+                                self.dirty_widgets.insert(id);
+                            }
+                        }
+                    }
+                    // M10·BehaviorAnimation：每帧轮询驱动源采集量→区间映射+缓动→写回目标属性。
+                    // 仅当映射结果较上次变化时才推送 prop_changes（避免无谓标脏/全量重绘）。
+                    if let Some(ba) = w.as_any_mut().downcast_mut::<crate::component::widget::behavior_animation::BehaviorAnimation>() {
+                        has_anim = true;
+                        let src_name = ba.source.clone();
+                        let tgt_name = ba.target.clone();
+                        let sp = ba.source_property;
+                        let tp = ba.target_property;
+                        if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
+                            // 采集驱动控件当前值（源控件锁独立于当前 ba 的 w，不冲突）
+                            let src_val_opt: Option<f32> = self.get_widget_id_by_binding(&src_name)
+                                .and_then(|sid| self.widgets.get(&sid).cloned())
+                                .and_then(|sw| sw.lock().ok().map(|guard| crate::component::widget::behavior_animation::read_source_value(&**guard, sp)));
+                            if let Some(src_val) = src_val_opt {
+                                let new_val = ba.resolve(src_val);
+                                if ba.needs_apply(new_val) {
+                                    ba.last_target_value = new_val;
+                                    let prop = match tp {
+                                        crate::component::widget::behavior_animation::TargetProperty::X => crate::component::widget::property_animation::AnimatableProperty::X,
+                                        crate::component::widget::behavior_animation::TargetProperty::Y => crate::component::widget::property_animation::AnimatableProperty::Y,
+                                        crate::component::widget::behavior_animation::TargetProperty::Width => crate::component::widget::property_animation::AnimatableProperty::Width,
+                                        crate::component::widget::behavior_animation::TargetProperty::Height => crate::component::widget::property_animation::AnimatableProperty::Height,
+                                        crate::component::widget::behavior_animation::TargetProperty::Opacity => crate::component::widget::property_animation::AnimatableProperty::Opacity,
+                                    };
+                                    prop_changes.push((tgt_name, None, prop, new_val, id, false, None));
+                                }
                             }
                         }
                     }
@@ -1173,18 +1272,50 @@ impl WidgetRegistry {
                             events.push(e);
                         }
                     }
+                    // Scene3D：自动旋转动画驱动（仅 3d feature，组件类型非 3d 构建不存在）
+                    #[cfg(feature = "3d")]
+                    if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                        if s3d.auto_rotate {
+                            s3d.tick();
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                        }
+                    }
                 }
             }
         }
 
         // 应用 PropertyAnimation 的属性变更到目标控件
-        for (target_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+        for (target_name, entity_name, property, value, anim_id, just_finished, on_finished) in &prop_changes {
+            // M8·E1：`entity_name` 仅在 3d 构建下参与 Scene3D 实体变换旁路；
+            // 非 3d 时不消费，以下 cfg 提醒编译器保持无告警。
+            #[cfg(not(feature = "3d"))]
+            let _ = entity_name;
             if !just_finished {
                 // 查找目标控件并应用属性
                 if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
                     if target_id != *anim_id {
                         if let Some(target_widget) = self.widgets.get(&target_id) {
                             if let Ok(mut tw) = target_widget.lock() {
+                                // M8·E1：Scene3D 实体变换旁路——直接写入实体字段，
+                                // 不走 set_position/set_size（Widget 几何 API），也不需 anim_rects
+                                // 覆盖（Scene3D render 每帧从 entities 重新采集，下帧自然推新视口）。
+                                #[cfg(feature = "3d")]
+                                if property.is_entity3d() {
+                                    if let Some(s3d) = tw
+                                        .as_any_mut()
+                                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                                    {
+                                        s3d.apply_entity3d_transform(
+                                            entity_name.as_deref(),
+                                            *property,
+                                            *value,
+                                        );
+                                        drop(tw);
+                                        self.dirty_widgets.insert(target_id);
+                                    }
+                                    continue;
+                                }
                                 match property {
                                     crate::component::widget::property_animation::AnimatableProperty::X => {
                                         let (_, y) = tw.get_position();
@@ -1205,6 +1336,20 @@ impl WidgetRegistry {
                                     crate::component::widget::property_animation::AnimatableProperty::Opacity => {
                                         // TODO: Widget trait 暂不支持 opacity
                                     }
+                                    // M10：PathAnimation 位置/朝向应用
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionX => {
+                                        let (_, y) = tw.get_position();
+                                        tw.set_position(*value, y);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionY => {
+                                        let (x, _) = tw.get_position();
+                                        tw.set_position(x, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::PathRotation => {
+                                        tw.set_rotation(*value);
+                                    }
+                                    // M8·E1：非 3d 构建下，Scene3D 不存在，实体变换属性无目标，自然 no-op
+                                    _ => {}
                                 }
                                 self.dirty_widgets.insert(target_id);
                             }
@@ -1370,6 +1515,13 @@ impl WidgetRegistry {
                             } else {
                                 None
                             }
+                        } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                            // Drawer：同 Dialog，内容子组件状态变化 → 以新快照重注册 Overlay 全量重画面板
+                            if drawer.is_visible {
+                                Some(drawer.create_overlay_entry(id, self.window_width, self.window_height))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -1453,6 +1605,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1493,6 +1650,12 @@ impl WidgetRegistry {
                     if dialog.is_visible && dialog.tick_cursor() {
                         changed = true;
                         // 光标闪烁态存于共享子组件，仅需重绘 Overlay 层（不重注册，避免条目抖动）
+                        self.overlay_dirty = true;
+                    }
+                } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.tick_cursor() {
+                        changed = true;
+                        // 同 Dialog：光标闪烁仅需重绘 Overlay 层（不重注册，避免条目抖动）
                         self.overlay_dirty = true;
                     }
                 }
@@ -1973,6 +2136,24 @@ impl WidgetRegistry {
                                 // Still visible, update overlay (position may have changed due to dragging,
                                 // or a content child's visual state changed and needs a full panel redraw)
                                 let overlay = dialog.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
+                    // Drawer handling
+                    if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                        if drawer.is_visible {
+                            let result = drawer.handle_mouse_click(x, y, render);
+                            // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                            events.extend(drawer.take_pending_events());
+                            if let Some(_) = result {
+                                // Drawer closed：注销 Overlay 并派发 @click(value="close") + 语义化 @close
+                                overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                                events.push(Event::new(EventType::Click, hit_source_id).with_value("close".to_string()));
+                                events.push(Event::new(EventType::Close, hit_source_id));
+                            } else if drawer.is_visible {
+                                // 仍显示：内容子件视觉状态变化需全量重画面板 → 重注册 Overlay
+                                let overlay = drawer.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
                                 overlay_action = Some(OverlayAction::Register(overlay));
                             }
                         }
@@ -2884,9 +3065,10 @@ impl WidgetRegistry {
                                 }
                                 // 收集内部 Slider 按下冒泡的 @change 等语义事件
                                 events.extend(scroll.take_pending_events());
-                                // 内部 Table 按下了自带滚动条：登记本 ScrollView 为拖拽目标，
-                                // 后续移动经快速路径的 handle_content_drag 转发给内部 Table
-                                if scroll.is_inner_scrollbar_dragging() {
+                                // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态：
+                                // 登记本 ScrollView 为拖拽目标，后续移动经快速路径的
+                                // handle_content_drag 转发给内部组件
+                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging() {
                                     self.dragging_widget_id = Some(*id);
                                 }
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
@@ -2934,6 +3116,23 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        // Drawer handling
+                        if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                            if drawer.is_visible {
+                                let result = drawer.handle_mouse_click(x, y, render);
+                                // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                                events.extend(drawer.take_pending_events());
+                                if let Some(_) = result {
+                                    // Drawer closed：注销 Overlay 并派发 @click(value="close") + 语义化 @close
+                                    overlay_actions.push(OverlayAction::Unregister(*id));
+                                    events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                                    events.push(Event::new(EventType::Close, *id));
+                                } else if drawer.is_visible {
+                                    let overlay = drawer.create_overlay_entry(*id, self.window_width, self.window_height);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
+                            }
+                        }
                         // Popup handling
                         if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                             if popup.is_visible {
@@ -2975,6 +3174,29 @@ impl WidgetRegistry {
         for sid in scroll_inner_unregs {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
+        }
+
+        // M10·SwipeLayout：命中条目时进入拖拽状态机。handle_mouse_press 内部判定行命中/已展开收起，
+        // 并在开始拖拽时将状态置为 Dragging——此时登记为拖拽目标，后续移动经 handle_mouse_drag、
+        // 抬起经 handle_mouse_release 驱动状态机（跟手 + 松手回弹/吸附）。
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        let inside = x >= swipe.x && x <= swipe.x + swipe.width
+                            && y >= swipe.y && y <= swipe.y + swipe.height;
+                        if inside {
+                            if swipe.handle_mouse_press(x, y) {
+                                self.dirty_widgets.insert(*id);
+                            }
+                            if matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }) {
+                                self.dragging_widget_id = Some(*id);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         // MouseArea（仿 QML MouseArea）通用鼠标交互：**优先于 Canvas** 判定按下。MouseArea 是
@@ -3020,6 +3242,44 @@ impl WidgetRegistry {
             }
         }
 
+        // D2：顶层 Scene3D 轨道拖拽旋转——未被 MouseArea/Canvas 抢占按下时尝试命中。
+        // begin_orbit_drag 内部先校验 orbit 开启与视口矩形，未开启零副作用；登记拖拽
+        // 目标后，移动经 handle_mouse_drag 快速路径喂 orbit_drag 增量，抬起结束并清除目标。
+        #[cfg(feature = "3d")]
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                let hit = if let Ok(mut w) = widget.lock() {
+                    w.as_any_mut()
+                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                        .map(|s3d| s3d.begin_orbit_drag(x, y))
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if hit {
+                    self.dragging_widget_id = Some(*id);
+                    break;
+                }
+            }
+        }
+
+        // D3：orbit 关闭态记录拾取按下坐标（抬起时射线拾取命中实体名派发 @click）。
+        // orbit 开启时按下已被 begin_orbit_drag 登记为拖拽，不走拾取路径（避免扰动轨道相机）。
+        #[cfg(feature = "3d")]
+        if self.dragging_widget_id.is_none() {
+            for (_id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(s3d) = w.as_any_mut()
+                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                    {
+                        if !s3d.orbit_enabled {
+                            s3d.note_pick_press(x, y);
+                        }
+                    }
+                }
+            }
+        }
+
         events
 
     }
@@ -3053,13 +3313,21 @@ impl WidgetRegistry {
                         self.dragging_widget_id = None;
                     }
                 }
+                // M10·SwipeLayout 抬起：若为该容器拖拽目标→驱动松手吸附/回弹，清除拖拽目标。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    if self.dragging_widget_id == Some(*id) {
+                        if swipe.handle_mouse_release(x, y) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        self.dragging_widget_id = None;
+                    }
+                }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_pressed {
                         button.is_pressed = false;
                         self.dirty_widgets.insert(*id);
                     }
                 }
-
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     if slider.is_dragging {
                         use crate::operation::clickable::Clickable;
@@ -3073,6 +3341,38 @@ impl WidgetRegistry {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
                         self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                // D2：Scene3D 轨道拖拽结束——复位拖拽态并清除拖拽目标
+                //（残留目标会阻挡 Canvas/MouseArea/Scene3D 的后续按下判定）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_dragging {
+                        s3d.end_orbit_drag();
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
+                }
+
+                // D3：orbit 关闭态拾取抬起——按下与抬起均落在视口内则射线拾取，
+                // 命中实体名（未命名回退下标字符串）作为 value 派发 @click（QML onClicked 语义）。
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if let Some((px, py)) = s3d.pick_press.take() {
+                        let inside = s3d.width > 0.0
+                            && s3d.height > 0.0
+                            && x >= s3d.x
+                            && x <= s3d.x + s3d.width
+                            && y >= s3d.y
+                            && y <= s3d.y + s3d.height;
+                        if inside {
+                            if let Some(name) = s3d.pick_entity_name(px, py) {
+                                events.push(Event::new(EventType::Click, *id).with_value(name));
+                            }
+                        }
                     }
                 }
 
@@ -3151,6 +3451,9 @@ impl WidgetRegistry {
                 }
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_release();
+                }
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.handle_mouse_release();
                 }
                 // TabControl: 转发 release 到内容组件（Splitter/Slider 等）；同时复位溢出滚动条滑块拖拽
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -3241,6 +3544,26 @@ impl WidgetRegistry {
         if let Some(drag_id) = self.dragging_widget_id {
             if let Some(widget) = self.widgets.get(&drag_id) {
                 if let Ok(mut w) = widget.lock() {
+                    // D2：Scene3D 轨道拖拽旋转（拖拽态必须保持；姿态有增量变化才标脏重绘）
+                    #[cfg(feature = "3d")]
+                    if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                        if s3d.orbit_dragging {
+                            any_dragging = true;
+                            if s3d.orbit_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // M10·SwipeLayout 拖拽：处于 Dragging 态时跟手更新偏移，需要重绘则标脏；
+                    // 保持 any_dragging=true 拖拽态直至抬起清除目标。
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        if matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }) {
+                            any_dragging = true;
+                            if swipe.handle_mouse_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
                     // Slider
                     if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                         if slider.is_dragging {
@@ -3356,6 +3679,8 @@ impl WidgetRegistry {
                             }
                             // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
                             events.extend(scroll.take_pending_events());
+                            // M7 #14：ScrollView 内嵌 Html 跟随拖拽滚动平移
+                            Self::update_html_overlay_for_scroll(&*scroll);
                         } else if scroll.is_thumb_dragging_x {
                             any_dragging = true;
                             scroll.handle_thumb_drag_x(x);
@@ -3367,6 +3692,8 @@ impl WidgetRegistry {
                                 }
                             }
                             events.extend(scroll.take_pending_events());
+                            // M7 #14：横向滚动后更新 Html 叠加层
+                            Self::update_html_overlay_for_scroll(&*scroll);
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
                             let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -3563,6 +3890,8 @@ impl WidgetRegistry {
                         }
                         // 拖拽滚动偏移变化冒泡的 @scroll 合入事件队列
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：慢速路径 thumb drag 后更新 Html 叠加层
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     } else if scroll.is_thumb_dragging_x {
                         any_dragging = true;
                         scroll.handle_thumb_drag_x(x);
@@ -3575,6 +3904,8 @@ impl WidgetRegistry {
                             }
                         }
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：横向滚动后更新 Html 叠加层（慢速路径）
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
                         let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -3724,6 +4055,15 @@ impl WidgetRegistry {
                             let was_hovered = dialog.is_hovered;
                             dialog.handle_mouse_move(x, y);
                             if was_hovered != dialog.is_hovered {
+                                need_dirty = true;
+                            }
+                        }
+                    }
+                    if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                        if drawer.is_visible {
+                            let was_hovered = drawer.is_hovered;
+                            drawer.handle_mouse_move(x, y);
+                            if was_hovered != drawer.is_hovered {
                                 need_dirty = true;
                             }
                         }
@@ -4404,6 +4744,9 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.handle_mouse_move(x, y);
                 }
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.handle_mouse_move(x, y);
+                }
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
@@ -4527,6 +4870,14 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_char_input(c) {
                         events.extend(dialog.take_pending_events());
+                        // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
+                // Drawer: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.handle_char_input(c) {
+                        events.extend(drawer.take_pending_events());
                         // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
                         self.pending_overlay_reregister.insert(*id);
                     }
@@ -4814,6 +5165,21 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Drawer: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭抽屉
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible {
+                        if drawer.handle_key_event(key, mods) {
+                            events.extend(drawer.take_pending_events());
+                            self.pending_overlay_reregister.insert(*id);
+                        } else if key == "Escape" {
+                            drawer.hide();
+                            events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                            events.push(Event::new(EventType::Close, *id));
+                            // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
                 // Table: 编辑模式下的键盘处理
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
@@ -5050,6 +5416,19 @@ impl WidgetRegistry {
                             .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, delta_y)));
                     }
                 }
+                // D2：Scene3D 滚轮缩放——orbit 开启且光标命中视口矩形时消费本次滚轮
+                //（delta_y 正值=向上滚=拉近，与 orbit_zoom 语义一致）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_enabled
+                        && x >= s3d.x && x <= s3d.x + s3d.width
+                        && y >= s3d.y && y <= s3d.y + s3d.height
+                    {
+                        if s3d.orbit_zoom(delta_y) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     let (wx, wy) = (list.x, list.y);
                     let (ww, wh) = (list.width, list.height);
@@ -5113,6 +5492,8 @@ impl WidgetRegistry {
                         }
                         // 滚动偏移变化冒泡的 @scroll（含嵌套内层上冒）合入事件队列
                         events.extend(scroll.take_pending_events());
+                        // M7 #14：ScrollView 内嵌 Html 跟随滚动平移（更新 webview 叠加层位置/可见性）
+                        Self::update_html_overlay_for_scroll(&*scroll);
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -5247,6 +5628,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Drawer: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if let Some(ref t) = text {
+                        if drawer.is_visible && drawer.handle_ime_preedit(t) {
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -5298,6 +5687,13 @@ impl WidgetRegistry {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_ime_commit(text) {
                         events.extend(dialog.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
+                // Drawer: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    if drawer.is_visible && drawer.handle_ime_commit(text) {
+                        events.extend(drawer.take_pending_events());
                         self.pending_overlay_reregister.insert(*id);
                     }
                 }
@@ -5425,6 +5821,26 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Drawer 内容子组件同样不进主 widgets，其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定需回写模型
+                if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    for (cid, cw) in drawer.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -5484,27 +5900,34 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
-                // Dialog：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
-                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
-                    if let Some(inner_widget) = dialog.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            let mut matched = false;
-                            if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                                radio.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                                select.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_item_count(options.len());
-                                matched = true;
-                            }
-                            if matched {
-                                // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
-                                self.needs_full_render = true;
-                                return true;
-                            }
+                // Dialog/Drawer：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
+                let inner_widget = {
+                    if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                        dialog.find_widget_by_id(widget_id)
+                    } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                        drawer.find_widget_by_id(widget_id)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(inner_widget) = inner_widget {
+                    drop(w);
+                    if let Ok(mut inner_w) = inner_widget.lock() {
+                        let mut matched = false;
+                        if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                            radio.set_options(options.clone());
+                            matched = true;
+                        } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                            select.set_options(options.clone());
+                            matched = true;
+                        } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                            list.set_item_count(options.len());
+                            matched = true;
+                        }
+                        if matched {
+                            // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
+                            self.needs_full_render = true;
+                            return true;
                         }
                     }
                 }
@@ -6424,6 +6847,18 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找第一个 Drawer 类型的 widget id
+    pub fn find_drawer_id(&self) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>().is_some() {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
     pub fn find_canvas_id(&self) -> Option<u64> {
         for (id, widget) in &self.widgets {
             if let Ok(w) = widget.lock() {
@@ -6446,6 +6881,127 @@ impl WidgetRegistry {
             }
         }
         ids
+    }
+
+    /// 收集主注册表中**全部** Html 组件的 webview 叠加参数。
+    ///
+    /// 每项为 `(handle, content, x, y, w, h, visible, new_window, hosts)`：`x/y/w/h` 为窗口客户区**逻辑像素**
+    /// （顶层 widget 的 layout 已解析为绝对坐标），交由平台侧按 scale_factor 换算物理像素。
+    /// 供 [`crate::ui::widget_factory::WidgetFactory::sync_html_for_view`] 在建树/resize/
+    /// 局部刷新后逐个幂等 upsert。
+    /// M7 #14：同时穿透 ScrollView 内层 Html，把内容坐标折算为屏幕坐标并裁剪可见性。
+    #[allow(clippy::type_complexity)]
+    pub fn collect_html_ops(&self) -> Vec<(String, crate::platform::HtmlContent, f32, f32, f32, f32, bool, String, String)> {
+        let mut out = Vec::new();
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(html) = w.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    let (x, y) = html.get_position();
+                    let (width, height) = html.get_size();
+                    out.push((
+                        html.handle.clone(),
+                        html.content(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        html.visible,
+                        html.new_window.clone(),
+                        html.hosts.clone(),
+                    ));
+                }
+                // ScrollView 内层 Html：跟随滚动平移（M7 #14）。
+                // 内容空间 y 减去 scroll_offset 得屏幕 y；超出 ScrollView 视口则隐藏。
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    let offset = scroll.scroll_offset;
+                    let offset_x = scroll.scroll_offset_x;
+                    let vp_top = scroll.y;
+                    let vp_bottom = scroll.y + scroll.height;
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                                let (cx, cy) = (html.x, html.y);
+                                let (w, h) = (html.width, html.height);
+                                let screen_x = cx - offset_x;
+                                let screen_y = cy - offset;
+                                // 与视口有交集才可见（webview 不支持裁剪，完全离屏时隐藏）
+                                let in_viewport = screen_y + h > vp_top && screen_y < vp_bottom;
+                                out.push((
+                                    html.handle.clone(),
+                                    html.content(),
+                                    screen_x,
+                                    screen_y,
+                                    w,
+                                    h,
+                                    html.visible && in_viewport,
+                                    html.new_window.clone(),
+                                    html.hosts.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 按字符串句柄（= Html 组件的 DSL `id`）查找其在主注册表中的数字 widget id。
+    ///
+    /// 供原生侧回投的 Html 事件（`@load`/`@message` 等）经 `handle` 定位到具体组件，
+    /// 再组装 `Event{widget_id}` 走 `trigger_event_with_callback` 路由。穿透 ScrollView 内层。
+    pub fn find_html_widget_id_by_handle(&self, handle: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(html) = w.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    if html.handle == handle {
+                        return Some(*id);
+                    }
+                }
+                // 穿透 ScrollView 内层查找（M7 #14）
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (tid, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                                if html.handle == handle {
+                                    return Some(tid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 更新指定 ScrollView 内所有 Html 叠加层的屏幕位置与可见性（M7 #14 滚动跟随）。
+    ///
+    /// 在 `handle_mouse_wheel` / `handle_mouse_drag` 中 ScrollView 滚动偏移变化后调用。
+    /// 调用方须持有该 ScrollView widget 的锁（故参数为 `&ScrollView`）；平台函数是全局无锁调用，
+    /// 不会与 widget 锁构成死锁。仅当 `webview_available()` 且 window_id 可得时执行。
+    pub fn update_html_overlay_for_scroll(scroll: &crate::component::widget::scrollview::ScrollView) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_current_window_id() else {
+            return;
+        };
+        let offset = scroll.scroll_offset;
+        let offset_x = scroll.scroll_offset_x;
+        let vp_top = scroll.y;
+        let vp_bottom = scroll.y + scroll.height;
+        for (_, inner) in scroll.inner_widget_entries() {
+            if let Ok(iw) = inner.lock() {
+                if let Some(html) = iw.as_any().downcast_ref::<crate::component::widget::html::Html>() {
+                    let screen_x = html.x - offset_x;
+                    let screen_y = html.y - offset;
+                    let in_viewport = screen_y + html.height > vp_top && screen_y < vp_bottom;
+                    crate::platform::html_set_bounds(&html.handle, window_id, screen_x, screen_y, html.width, html.height);
+                    crate::platform::html_set_visible(&html.handle, window_id, html.visible && in_viewport);
+                }
+            }
+        }
     }
 
     /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
@@ -7006,6 +7562,73 @@ impl WidgetRegistry {
         false
     }
 
+    /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体、改属性等）。
+    /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成新快照。先查主注册表，
+    /// 未命中再穿透插槽 ScrollView 内部缓存（与 Tree/List/MenuBar 同一惯例）。
+    /// 仅 `3d` feature 下存在（Scene3D 本体受该门控）。
+    #[cfg(feature = "3d")]
+    pub fn with_scene3d_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+    {
+        // 1. 主注册表
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(s) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
+                    if s.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    f(s);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 插槽 ScrollView 内部缓存
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::scene3d::Scene3D>()
+                                .map(|s| s.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    f(s);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 按 `name` 命中一个 ContextMenu 并执行回调（动态 set_items / 增删子项）。
     /// 命中后标脏；若菜单正可见则重建其 Overlay 以即时反映新菜单树。返回是否命中。
     pub fn with_context_menu_by_name<F>(&mut self, name: &str, mut f: F) -> bool
@@ -7109,6 +7732,40 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     dialog.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+        }
+    }
+
+    /// 显示 Drawer（注册 Overlay）
+    pub fn show_drawer(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.show();
+                    overlay_entry = Some(drawer.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Drawer（注销 Overlay）
+    pub fn hide_drawer(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                    drawer.hide();
                     should_unregister = true;
                     self.dirty_widgets.insert(id);
                 }
@@ -8282,6 +8939,11 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 pa.target = Some(target);
             }
 
+            // M8·E1：Scene3D 实体名（仅当 property.is_entity3d() 时参与路由）
+            if let Some(entity) = get_attr_string(component, "entity") {
+                pa.entity = Some(entity);
+            }
+
             // 动画属性
             if let Some(prop_str) = get_attr_string(component, "property") {
                 if let Some(prop) = crate::component::widget::property_animation::AnimatableProperty::from_str(&prop_str) {
@@ -8337,6 +8999,177 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created PropertyAnimation target={:?} property={:?} from={} to={} duration={}ms",
                 pa.target, pa.property, pa.from, pa.to, pa.duration_ms);
             Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
+        }
+        "PathAnimation" => {
+            // M10·档1：解析路径源
+            let path_str = get_attr_string(component, "path");
+            let preset_str = get_attr_string(component, "path-preset");
+            let path_source = match (&path_str, &preset_str) {
+                (Some(_), _) => crate::component::widget::path_geom::PathSource::SvgPath(path_str.unwrap()),
+                (None, Some(p)) => {
+                    match crate::component::widget::path_geom::parse_path_attr(None, Some(&AttrValue::String(p.clone()))) {
+                        Ok(ps) => ps,
+                        Err(_) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+                    }
+                }
+                (None, None) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+            };
+
+            let mut pa = crate::component::widget::path_animation::PathAnimation::new(path_source);
+
+            if let Some(target) = get_attr_string(component, "target") {
+                pa.target = Some(target);
+            }
+            if let Some(duration) = get_attr_float(component, "duration") {
+                pa.duration_ms = duration as u64;
+            }
+            if let Some(easing_str) = get_attr_string(component, "easing") {
+                if let Some(easing) = crate::component::widget::property_animation::EasingCurve::from_str(&easing_str) {
+                    pa.easing = easing;
+                }
+            }
+            if let Some(rot) = get_attr_bool(component, "rotate-along") {
+                pa.rotate_along = rot;
+            }
+            if let Some(repeat) = get_attr_bool(component, "repeat") {
+                pa.looping = repeat;
+            }
+            if let Some(auto_start) = get_attr_bool(component, "auto-start") {
+                pa.auto_start = auto_start;
+            }
+            if let Some(handler) = component.attributes.get("@finished")
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                pa.on_finished = Some(handler);
+            }
+            if pa.auto_start {
+                pa.start();
+            }
+
+            tracing::debug!("Created PathAnimation target={:?} duration={}ms rotate_along={}",
+                pa.target, pa.duration_ms, pa.rotate_along);
+            Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
+        }
+        "PathLayout" => {
+            // M10·档2：解析路径源
+            let path_str = get_attr_string(component, "path");
+            let preset_str = get_attr_string(component, "path-preset");
+            let path_source = match (&path_str, &preset_str) {
+                (Some(_), _) => crate::component::widget::path_geom::PathSource::SvgPath(path_str.unwrap()),
+                (None, Some(p)) => {
+                    match crate::component::widget::path_geom::parse_path_attr(None, Some(&AttrValue::String(p.clone()))) {
+                        Ok(ps) => ps,
+                        Err(_) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+                    }
+                }
+                (None, None) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+            };
+
+            let mut pl = crate::component::widget::path_layout::PathLayout::new(
+                layout.x, layout.y, layout.width, layout.height, path_source
+            );
+
+            if let Some(dist_str) = get_attr_string(component, "distribute") {
+                pl.distribute = match dist_str.as_str() {
+                    "spacing" => crate::component::widget::path_geom::DistributeMode::Spacing,
+                    _ => crate::component::widget::path_geom::DistributeMode::Uniform,
+                };
+            }
+            if let Some(off) = get_attr_float(component, "offset") {
+                pl.offset = off;
+            }
+            if let Some(rot) = get_attr_bool(component, "rotate-along") {
+                pl.rotate_along = rot;
+            }
+            if let Some(sp) = get_attr_float(component, "spacing") {
+                pl.spacing = sp;
+            }
+
+            tracing::debug!("Created PathLayout at ({}, {}) size ({}, {})",
+                pl.x, pl.y, pl.width, pl.height);
+            Some(Arc::new(Mutex::new(Box::new(pl) as Box<dyn Widget>)))
+        }
+        "SwipeLayout" => {
+            // M10·档3：滑动操作容器
+            let mut sl = crate::component::widget::swipe_layout::SwipeLayout::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(ih) = get_attr_float(component, "item-height") {
+                sl.item_height = ih;
+            }
+            if let Some(aw) = get_attr_float(component, "action-width") {
+                sl.action_width = aw;
+            }
+            // 解析子组件中的 Label/内容行
+            for child in &component.children {
+                if child.tag == "Label" {
+                    if let Some(AttrValue::String(text)) = child.attributes.get("text") {
+                        sl.item_labels.push(text.clone());
+                    }
+                }
+                // 动作按钮（简化解析：Button 子件视为动作项）
+                if child.tag == "Button" {
+                    let label = match child.attributes.get("text") {
+                        Some(AttrValue::String(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let handler = match child.attributes.get("@click") {
+                        Some(AttrValue::String(s)) => Some(s.clone()),
+                        _ => None,
+                    };
+                    sl.trailing_actions.push(crate::component::widget::swipe_layout::ActionItem {
+                        label,
+                        click_handler: handler,
+                        background_color: None,
+                    });
+                }
+            }
+            sl.ensure_offsets_capacity();
+
+            tracing::debug!("Created SwipeLayout at ({}, {}) size ({}, {}) items={}",
+                sl.x, sl.y, sl.width, sl.height, sl.item_labels.len());
+            Some(Arc::new(Mutex::new(Box::new(sl) as Box<dyn Widget>)))
+        }
+        "BehaviorAnimation" => {
+            // M10·档4：行为联动动画（非可视）
+            let mut ba = crate::component::widget::behavior_animation::BehaviorAnimation::new();
+            if let Some(src) = get_attr_string(component, "source") {
+                ba.source = Some(src);
+            }
+            if let Some(sp) = get_attr_string(component, "source-property") {
+                if let Some(p) = crate::component::widget::behavior_animation::SourceProperty::from_str(&sp) {
+                    ba.source_property = p;
+                }
+            }
+            if let Some(rng) = get_attr_string(component, "source-range") {
+                if let Some(r) = crate::component::widget::behavior_animation::BehaviorAnimation::parse_range(&rng) {
+                    ba.source_range = r;
+                }
+            }
+            if let Some(tgt) = get_attr_string(component, "target") {
+                ba.target = Some(tgt);
+            }
+            if let Some(tp) = get_attr_string(component, "target-property") {
+                if let Some(p) = crate::component::widget::behavior_animation::TargetProperty::from_str(&tp) {
+                    ba.target_property = p;
+                }
+            }
+            if let Some(rng) = get_attr_string(component, "target-range") {
+                if let Some(r) = crate::component::widget::behavior_animation::BehaviorAnimation::parse_range(&rng) {
+                    ba.target_range = r;
+                }
+            }
+            if let Some(curve_str) = get_attr_string(component, "curve") {
+                if let Some(c) = crate::component::widget::property_animation::EasingCurve::from_str(&curve_str) {
+                    ba.curve = c;
+                }
+            }
+
+            tracing::debug!("Created BehaviorAnimation source={:?}({:?}) target={:?}({:?})",
+                ba.source, ba.source_property, ba.target, ba.target_property);
+            Some(Arc::new(Mutex::new(Box::new(ba) as Box<dyn Widget>)))
         }
         "Progress" | "ProgressBar" => {
             let mut progress = crate::component::widget::progress::Progress::new(
@@ -9324,6 +10157,67 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible, dialog.show_buttons, dialog.content_children.len());
             Some(Arc::new(Mutex::new(Box::new(dialog) as Box<dyn Widget>)))
         }
+        "Drawer" => {
+            let mut drawer = crate::component::widget::drawer::Drawer::new(
+                layout.x, layout.y, layout.width, layout.height, ""
+            );
+
+            // 解析属性
+            if let Some(AttrValue::String(s)) = component.attributes.get("title") {
+                drawer.title = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("content") {
+                drawer.content = s.clone();
+            }
+            // 滑出方向：left / right / top / bottom（缺省 right）；坐标与贴边尺寸已由 locate 按 placement 算好
+            if let Some(AttrValue::String(s)) = component.attributes.get("placement") {
+                use crate::component::widget::drawer::DrawerPlacement;
+                drawer.placement = match s.to_lowercase().replace('_', "-").as_str() {
+                    "left" => DrawerPlacement::Left,
+                    "top" => DrawerPlacement::Top,
+                    "bottom" => DrawerPlacement::Bottom,
+                    _ => DrawerPlacement::Right,
+                };
+            }
+            // 布尔属性兼容两种写法：`visible: true`（Bool token）与 `visible: "true"`（字符串）
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => drawer.is_visible = *b,
+                Some(AttrValue::String(s)) => drawer.is_visible = s == "true" || s == "1",
+                _ => {}
+            }
+            match component.attributes.get("close-on-click-modal") {
+                Some(AttrValue::Bool(b)) => drawer.close_on_click_modal = *b,
+                Some(AttrValue::String(s)) => drawer.close_on_click_modal = s != "false" && s != "0",
+                _ => {}
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                drawer.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                drawer.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                drawer.border_width = Some(bw);
+            }
+            // 记录 Overlay 源 id（事件打标签用），= Drawer 的 component.id
+            drawer.drawer_id = component.id;
+            // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、面板底边之上，
+            // 左右各留 PAD。子件由 Drawer 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
+            {
+                const PAD: f32 = 20.0;
+                let cx = layout.x + PAD;
+                let cy = layout.y + drawer.title_bar_height;
+                let cw = (layout.width - 2.0 * PAD).max(0.0);
+                let ch = (layout.height - drawer.title_bar_height - PAD).max(0.0);
+                if !component.children.is_empty() {
+                    drawer.build_content_children(&component.children, cx, cy, cw, ch);
+                }
+            }
+
+            tracing::debug!("Created Drawer at ({}, {}) size ({}, {}), title='{}', visible={}, content_children={}",
+                layout.x, layout.y, layout.width, layout.height, drawer.title, drawer.is_visible, drawer.content_children.len());
+            Some(Arc::new(Mutex::new(Box::new(drawer) as Box<dyn Widget>)))
+        }
         "Popup" => {
             let mut popup = crate::component::widget::popup::Popup::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -9596,6 +10490,10 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 scroll.border_radius = border_radius;
             }
+            // 滚轮滚动速度倍率（默认 1.0）：乘到本容器及其内部 List/Tree/Table/TextArea 的滚轮增量上。
+            if let Some(speed) = get_attr_float(component, "scroll-speed") {
+                scroll.scroll_speed = speed.max(0.0);
+            }
 
             // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），
             // 复用 ScrollView 内部的 VLayout 布局机制进行垂直堆叠
@@ -9638,6 +10536,44 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created Canvas at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(canvas) as Box<dyn Widget>)))
+        }
+        "Html" => {
+            let mut html = crate::component::widget::html::Html::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // handle（webview 句柄）：优先 .ui 声明的 id；缺省以组件数字 id 兜底，保证全局唯一。
+            if let Some(id) = get_attr_string(component, "id") {
+                html.handle = id;
+            } else {
+                html.handle = format!("html_{}", component.id);
+            }
+            // url/src 同义：均为「外链 URL 或本地 html 文件路径」，落地到同一字段（HtmlContent::Url）。
+            // src 贴合 <iframe src>/Video 命名习惯；二者皆给时以 url 为准（url 支持 {{}} 绑定，src 为静态路径）。
+            if let Some(u) = get_attr_url(component, "url") {
+                html.url = u;
+            } else if let Some(s) = get_attr_url(component, "src") {
+                html.url = s;
+            }
+            if let Some(h) = get_attr_string(component, "html") {
+                html.html = h;
+            }
+            if let Some(bg) = get_attr_color(component, "background-color") {
+                html.background_color = bg;
+            }
+            if let Some(v) = get_attr_bool(component, "visible") {
+                html.visible = v;
+            }
+            // new-window：target=_blank/window.open 处置策略（same|deny），缺省 same。
+            if let Some(nw) = get_attr_string(component, "new-window") {
+                html.new_window = nw;
+            }
+            // hosts：逗号分隔导航白名单（空=不限）。
+            if let Some(hs) = get_attr_string(component, "hosts") {
+                html.hosts = hs;
+            }
+            tracing::debug!("Created Html handle={} at ({}, {}) size ({}, {})",
+                html.handle, layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(html) as Box<dyn Widget>)))
         }
         "MouseArea" => {
             let mut area = crate::component::widget::mouse_area::MouseArea::new(
@@ -9789,7 +10725,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             Some(Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)))
         }
         "Chart" => {
-            use crate::component::widget::chart::{Chart, ChartType, ValuePosition, split_list, split_numbers, split_points};
+            use crate::component::widget::chart::{Chart, ChartType, ValuePosition, split_list, split_numbers, split_points, split_matrix};
             let mut chart = Chart::new(layout.x, layout.y, layout.width, layout.height);
 
             if let Some(t) = get_attr_string(component, "type") {
@@ -9830,6 +10766,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(vp) = get_attr_string(component, "value-position") {
                 chart.value_position = ValuePosition::from_str(&vp);
+            }
+            if let Some(m) = get_attr_string(component, "matrix") {
+                chart.matrix = split_matrix(&m);
+            }
+            if let Some(cy) = get_attr_string(component, "categories-y") {
+                chart.categories_y = split_list(&cy);
+            }
+            if let Some(bs) = get_attr_string(component, "bubble-size") {
+                chart.sizes = split_numbers(&bs);
             }
 
             tracing::debug!("Created Chart type={:?} at ({}, {}) size ({}, {}), values={:?}, categories={:?}",
@@ -10077,6 +11022,57 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             Some(Arc::new(Mutex::new(Box::new(ad) as Box<dyn Widget>)))
         }
+        // Scene3D 仅在 3d feature 下存在：非 3d 构建不识别该标签，落入下方
+        // `_` 分支按未知控件跳过（不创建组件，页面上无 Scene3D）。
+        #[cfg(feature = "3d")]
+        "Scene3D" => {
+            use crate::component::widget::scene3d::{EntityDesc, LightDesc, Scene3D};
+            let mut s3d = Scene3D::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 200.0 });
+            // M8·F4：字符串 id 供 WidgetFactory::with_scene3d_by_id 命令式定位（参照 Tree）。
+            if let Some(s3d_id) = get_attr_string(component, "id") {
+                s3d.id = s3d_id;
+            }
+            // 子标签先解析：<Entity3D>/<Light> 存在时丢弃未被定制的隐式实体/默认光占位
+            for child in &component.children {
+                if child.tag == "Entity3D" {
+                    let mut e = EntityDesc::default();
+                    for key in ["name", "mesh", "model", "texture", "normal-texture", "mr-texture", "color", "metallic", "roughness",
+                        "emissive", "unlit", "uv-tiling", "uv-offset", "position", "scale",
+                        "rotation-offset", "auto-rotate"] {
+                        if let Some(v) = attr_to_text(child.attributes.get(key)) {
+                            e.set_attr(key, &v);
+                        }
+                    }
+                    s3d.add_entity(e);
+                } else if child.tag == "Light" {
+                    let mut l = LightDesc::default();
+                    for key in ["type", "direction", "position", "color", "intensity", "range"] {
+                        if let Some(v) = attr_to_text(child.attributes.get(key)) {
+                            l.set_attr(key, &v);
+                        }
+                    }
+                    s3d.add_light(l);
+                }
+            }
+            // 顶层属性（场景级 + 隐式实体级，与 set_attr 同一入口）
+            let attr_keys = ["name", "mesh", "model", "texture", "normal-texture", "mr-texture", "color", "metallic", "roughness",
+                "emissive", "unlit", "uv-tiling", "uv-offset",
+                "camera-fov", "camera-distance", "camera-position", "camera-target",
+                "camera-near", "camera-far",
+                "auto-rotate", "rotation-speed", "rotation-axis",
+                "orbit",
+                "light-direction", "light-intensity", "ambient-intensity", "background",
+                "env-top", "env-horizon", "env-ground", "env-intensity",
+                "shadow", "z-order"];
+            for key in &attr_keys {
+                if let Some(text) = attr_to_text(component.attributes.get(*key)) {
+                    s3d.apply_attr(key, &text);
+                }
+            }
+            tracing::debug!("Created Scene3D entities={} lights={} at ({},{}) size ({},{})",
+                s3d.entities.len(), s3d.lights.len(), s3d.x, s3d.y, s3d.width, s3d.height);
+            Some(Arc::new(Mutex::new(Box::new(s3d) as Box<dyn Widget>)))
+        }
         _ => {
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
@@ -10100,6 +11096,17 @@ fn get_attr_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::String(s)) => Some(s.clone()),
         Some(AttrValue::Color(c)) => Some(c.clone()),
         Some(AttrValue::Url(u)) => Some(u.clone()),
+        _ => None,
+    }
+}
+
+/// 把任意 AttrValue 折成文本（供组件 set_attr/apply_attr 统一入口）。
+#[cfg(feature = "3d")]
+fn attr_to_text(v: Option<&AttrValue>) -> Option<String> {
+    match v? {
+        AttrValue::Number(n, _) => Some(format!("{}", n)),
+        AttrValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Url(s) => Some(s.clone()),
         _ => None,
     }
 }

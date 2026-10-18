@@ -281,12 +281,19 @@ impl ApplicationHandler<UserEvent> for WebApp {
                     let _ = sender.send(UiMessage::UserInput(input));
                 }
             }
+            // 无边框窗口拖动为桌面概念；Web 页面窗口由浏览器管理，兜底忽略。
+            UserEvent::DragWindow(_) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));
                 }
             }
             UserEvent::StartupWindowsReady => {}
+            // Web 的 Html 叠加由 `WebWebview` 直接操作 DOM（单线程），不经事件循环代理投递，
+            // 故正常不会收到此事件；为跨 target 类型一致保留变体，兜底忽略。
+            UserEvent::HtmlOp(_) => {}
+            // Web 的 Html 事件回传需 iframe 监听器→DSL 专用通道，本迭代未接线；为穷尽匹配兑底忽略。
+            UserEvent::HtmlEvent(_) => {}
         }
     }
 

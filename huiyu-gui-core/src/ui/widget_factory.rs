@@ -509,6 +509,28 @@ impl WidgetFactory {
         }
     }
 
+    /// 通过 ui_name 显示 Drawer（侧滑抽屉）
+    /// 遍历所有 view 查找包含 Drawer 的 widget_registry 并显示
+    pub(crate) fn show_drawer_by_ui_name(_ui_name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(drawer_id) = reg.find_drawer_id() {
+                reg.show_drawer(drawer_id);
+            }
+        }
+    }
+
+    /// 通过 ui_name 隐藏 Drawer（侧滑抽屉）
+    /// 遍历所有 view 查找包含 Drawer 的 widget_registry 并隐藏
+    pub(crate) fn hide_drawer_by_ui_name(_ui_name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(drawer_id) = reg.find_drawer_id() {
+                reg.hide_drawer(drawer_id);
+            }
+        }
+    }
+
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
@@ -841,6 +863,31 @@ impl WidgetFactory {
         for widget_registry in Self::snapshot_widget_registries() {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_menu_bar_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体/改属性）。
+    /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。仅 `3d` feature 下存在。
+    /// ```ignore
+    /// WidgetFactory::with_scene3d_by_id("main_scene", |s| {
+    ///     use huiyu_gui_core::component::widget::scene3d::EntityDesc;
+    ///     let mut e = EntityDesc::default();
+    ///     e.name = "new".to_string();
+    ///     e.position = [2.0, 0.0, 0.0];
+    ///     s.add_entity(e);
+    /// });
+    /// ```
+    #[cfg(feature = "3d")]
+    pub(crate) fn with_scene3d_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scene3d::Scene3D),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_scene3d_by_id(id, &mut f) {
                 return true;
             }
         }
@@ -1544,6 +1591,95 @@ impl WidgetFactory {
         view_id
     }
 
+    /// 遍历指定视图内全部 Html 组件，取其绑定窗口 id，逐个幂等 `html_upsert` 校正 webview
+    /// 叠加区域的位置/尺寸，并按 `visible` 同步显隐。
+    ///
+    /// 未注入 WebView 后端（`sys-webview` 关闭）时 [`crate::platform::webview_available`]
+    /// 为 false，直接早退，桌面行为零回归、零额外开销。
+    ///
+    /// 调用契约：**必须在释放 `VIEW_REGISTRY` 写锁之后调用**——本函数内部会重新取
+    /// `VIEW_REGISTRY` 读锁（经 `get_widget_registry_sync`）与 `Application::windows` 锁，
+    /// 若调用方仍持写锁则自死锁。锁序：VIEW(读,瞬时) → widget_registry → windows，均为
+    /// 取快照后即释放，无跨锁嵌套。与 canvas/媒体叠加层的位置同步钩子同构（建树/resize/
+    /// 局部刷新后各调一次，幂等）。
+    pub fn sync_html_for_view(view_id: ViewId) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        // 阶段1：短读锁快照该视图的 Html 叠加参数后立即释放 widget_registry 锁。
+        let ops = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry.collect_html_ops()
+        };
+        if ops.is_empty() {
+            return;
+        }
+        // 阶段2：解析该视图绑定的窗口 id（未绑窗则跳过，孤儿视图/尚未登记的窗口不叠加）。
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else {
+            tracing::debug!("sync_html_for_view: view {} 尚未绑定窗口，跳过 Html 叠加", view_id);
+            return;
+        };
+        // 阶段3：锁外逐个幂等 upsert（内部据 handle 决定创建/更新），并校正显隐。
+        for (handle, content, x, y, w, h, visible, new_window, hosts) in ops {
+            crate::platform::html_upsert(&handle, window_id, &content, x, y, w, h, &new_window, &hosts);
+            crate::platform::html_set_visible(&handle, window_id, visible);
+        }
+    }
+
+    /// 关闭指定视图内全部 Html 叠加层（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
+    /// 与 [`sync_html_for_view`] 同款锁序，须在释放 `VIEW_REGISTRY` 写锁前调用（视图仍存活时收集 handle）。
+    pub fn close_html_for_view(view_id: ViewId) {
+        if !crate::platform::webview_available() {
+            return;
+        }
+        let handles = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry
+                .collect_html_ops()
+                .into_iter()
+                .map(|op| op.0)
+                .collect::<Vec<_>>()
+        };
+        if handles.is_empty() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else { return };
+        for handle in handles {
+            crate::platform::html_close(&handle, window_id);
+        }
+    }
+
+    /// 主线程：把原生侧回投的 Html 事件（`@load`/`@message`/`@navigate`/`@titlechange`/`@evalresult`）
+    /// 路由到对应视图/组件的 DSL `#[callback]`。
+    ///
+    /// 据 `window_id` 解析 `view_id`（需 windows 绑定已落定）、据 `handle` 在视图顶层注册表定位
+    /// 组件数字 id，组装 `Event` 后走 `trigger_event_with_callback`。载荷同时写入 `item_data`（供
+    /// `String`/`&str` 回调参数取用）与 `value`（供 `Value` 参数取用）。锁序：windows(读瞬) → widget_registry → VIEW。
+    pub async fn dispatch_html_event(
+        window_id: u64,
+        handle: &str,
+        kind: crate::app::app::HtmlEventKind,
+    ) {
+        let (event_type, payload) = kind.to_event();
+        let Some(view_id) = crate::app::app::Application::get_view_id_by_window_id(window_id) else {
+            return;
+        };
+        // 短锁定位 widget_id（find_html_widget_id_by_handle 内部锁 widget，不持 VIEW 锁）。
+        let widget_id = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry.find_html_widget_id_by_handle(handle)
+        };
+        let Some(widget_id) = widget_id else { return };
+        let mut event = Event::new(event_type, widget_id);
+        event.item_data = Some(payload.clone());
+        event.value = Some(huiyu_gui_common::Value::String(payload));
+        let registry = WidgetFactory::get_view_registry();
+        registry.lock().await.trigger_event_with_callback(view_id, event).await;
+    }
+
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
         // 先在任何锁之前快照编程式全局快捷键，避免回注时与 VIEW/widget 锁形成嵌套。
         // 下面 callback_handlers.clear() 会抹掉合成 id 的回调路由，需在重建后据此回注。
@@ -1757,6 +1893,10 @@ impl WidgetFactory {
 
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
+        // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
+        // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
+        drop(view_registry);
+        Self::sync_html_for_view(view_id);
     }
 
     pub async fn reload_view(view_id: ViewId) -> bool {
@@ -1964,6 +2104,9 @@ impl WidgetFactory {
             // 全帧渲染入口统一复位 Canvas 脏子矩形：调用方均已 clear 整帧，若遗留 damage_rects
             // 会让 Canvas 仅重画脏条带、其余像素空白（ECG 平行尺拖拽后偶发大面积白屏的根因）。
             widget_registry.reset_all_canvas_damage();
+            // 全树帧标记：present 据此区分「Scene3D 不在页面上（清视口缓存）」与
+            // 「增量帧未重渲 Scene3D（沿用缓存合成）」，避免 hover 闪烁（见 mark 函数注释）。
+            crate::component::widget::scene3d::mark_full_tree_render(render.window_id());
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
     }
@@ -1982,6 +2125,7 @@ impl WidgetFactory {
             view_info.components = components.to_vec();
             
             let widget_registry = view_info.widget_registry.lock().unwrap();
+            crate::component::widget::scene3d::mark_full_tree_render(render.window_id());
             Self::render_widgets_recursive(render, components, layout_results, &widget_registry);
         }
     }
@@ -2242,6 +2386,8 @@ impl WidgetFactory {
     }
 
     pub async fn unregister_view(view_id: ViewId) {
+        // 视图移除前先关掉其内全部 Html 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
+        Self::close_html_for_view(view_id);
         let view_info = {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.unregister(view_id)
@@ -2268,6 +2414,8 @@ impl WidgetFactory {
     /// 模型 `Arc`，若走 `unregister_view` 会在仍存活的窗口模型上误触发销毁钩子。此处只丢弃孤儿的组件树
     /// （其 `ViewInfo` 随 `unregister` 返回后 drop，模型 `Arc` 仍由窗口视图持有而不被释放）。
     pub fn remove_orphan_view(view_id: ViewId) {
+        // 孤儿视图通常未绑窗（close 内部取不到 window_id 自然 no-op），此处仅为防漏兜底。
+        Self::close_html_for_view(view_id);
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.unregister(view_id);
     }
@@ -2475,6 +2623,9 @@ impl WidgetFactory {
         }
 
         tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
+        // 释放 VIEW_REGISTRY 写锁后同步 Html：局部刷新可能增删/移动插槽内的 Html 组件。
+        drop(view_registry);
+        Self::sync_html_for_view(view_id);
         true
     }
 
@@ -2590,13 +2741,15 @@ impl WidgetFactory {
                 }
 
                 // 自动注册可见的浮动组件到 Overlay 层
-                if component.tag == "Popup" || component.tag == "Dialog" {
+                if component.tag == "Popup" || component.tag == "Dialog" || component.tag == "Drawer" {
                     if let Some(widget_ptr) = registry.get(layout.id) {
                         if let Ok(w) = widget_ptr.lock() {
                             let should_register = if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
                                 popup.is_visible
                             } else if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
                                 dialog.is_visible
+                            } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                                drawer.is_visible
                             } else {
                                 false
                             };
@@ -2608,6 +2761,9 @@ impl WidgetFactory {
                                         registry.register_overlay(overlay);
                                     } else if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                                         let overlay = dialog.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
+                                        let overlay = drawer.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
                                         registry.register_overlay(overlay);
                                     }
                                 }
@@ -2698,10 +2854,10 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
-            } else if component.tag == "Dialog" {
-                // Dialog 是浮层组件：内容子组件由 Dialog 内部创建并持有（不进主 registry、不走主递归），
+            } else if component.tag == "Dialog" || component.tag == "Drawer" {
+                // Dialog/Drawer 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
-                // 供事件下钻/绑定回推经 Dialog 的 set_inner_widget_attr / find_widget_by_id 命中。
+                // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
                 if !component.children.is_empty() {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
@@ -2722,7 +2878,7 @@ impl WidgetFactory {
             // FormItem：将其字段子控件与表单项关联，供失焦/变更自动校验与整体校验/重置使用。
             // 字段控件在注册表中的 id 即其 component.id（布局以其 id 落位）。
             if component.tag == "FormItem" {
-                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                if let Some(field) = component.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && c.tag != "Drawer") {
                     registry.register_form_item(layout.id, field.id);
                 }
             }

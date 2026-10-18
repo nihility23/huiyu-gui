@@ -80,6 +80,10 @@ pub struct TinySkiaRender {
     /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
     /// Some(vec)=局部提交，None=全量提交。
     present_rects: Mutex<Option<Vec<DamageRect>>>,
+    /// 本渲染器归属的窗口标识（M8·F5 多窗口 3D 视口路由）。默认 0，
+    /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
+    /// WgpuSurface drain 侧同源）。非 3D / 未置位平台保持 0。
+    window_id: u64,
 }
 
 /// 缓存的单行文本光栅化结果。
@@ -179,6 +183,27 @@ fn map_style(s: FontStyle) -> Style {
 }
 
 impl TinySkiaRender {
+    /// 裁剪栈所有矩形的**交集**（逻辑坐标 x/y/w/h）；栈为空返回 None。
+    /// 嵌套容器（ScrollView 内再嵌 List 等）各自 push 一层，生效裁剪是所有层的交集。
+    /// 供 draw_shape 烘焙 clip_mask、clear_rect 防越界清除、以及 current_clip 查询三处复用。
+    fn clip_intersection(&self) -> Option<(f32, f32, f32, f32)> {
+        let s = self.clip_stack.read().ok()?;
+        if s.is_empty() {
+            return None;
+        }
+        let mut acc = s[0];
+        for &(cx, cy, cw, ch) in s.iter().skip(1) {
+            let x1 = acc.0.max(cx);
+            let y1 = acc.1.max(cy);
+            let x2 = (acc.0 + acc.2).min(cx + cw);
+            let y2 = (acc.1 + acc.3).min(cy + ch);
+            let w = (x2 - x1).max(0.0);
+            let h = (y2 - y1).max(0.0);
+            acc = (x1, y1, w, h);
+        }
+        Some(acc)
+    }
+
     /// 创建新的 TinySkia 渲染器实例
     /// 
     /// 初始化字体系统、像素缓冲区和图层栈。
@@ -221,6 +246,7 @@ impl TinySkiaRender {
             full_damage: AtomicBool::new(true),
             clear_rgba: [30, 30, 35, 255],
             present_rects: Mutex::new(None),
+            window_id: 0,
         }
     }
 
@@ -1498,22 +1524,7 @@ impl Render for TinySkiaRender {
         // 注意：clip 栈上所有矩形取**交集**（而非仅栈顶），确保嵌套容器
         // （如 ScrollView 内的 List）的子组件绘制始终受父容器视口约束，
         // 不会因子组件内部 push 自身 clip 而"逃逸"父容器、覆盖视口外内容。
-        let clip_rect = self.clip_stack.read().ok().and_then(|s| {
-            if s.is_empty() {
-                return None;
-            }
-            let mut acc = s[0];
-            for &(cx, cy, cw, ch) in s.iter().skip(1) {
-                let x1 = acc.0.max(cx);
-                let y1 = acc.1.max(cy);
-                let x2 = (acc.0 + acc.2).min(cx + cw);
-                let y2 = (acc.1 + acc.3).min(cy + ch);
-                let w = (x2 - x1).max(0.0);
-                let h = (y2 - y1).max(0.0);
-                acc = (x1, y1, w, h);
-            }
-            Some(acc)
-        });
+        let clip_rect = self.clip_intersection();
         if let Some((cx, cy, cw, ch)) = clip_rect {
             use huiyu_gui_graphics::rect::Rect;
             let clip = Rect::new(cx, cy, cw, ch);
@@ -1641,34 +1652,22 @@ impl Render for TinySkiaRender {
         let mut sh = (height as f32 * self.scale_factor) as i32;
         // 将清除范围约束在 clip 栈交集内，避免嵌套容器（如 ScrollView 内再嵌 ScrollView）
         // 在被滚动偏移定位后，clear_rect 越界清除父视口外像素、覆盖不该覆盖的内容。
-        if let Ok(stack) = self.clip_stack.read() {
-            if !stack.is_empty() {
-                let mut acc = stack[0];
-                for &(cx, cy, cw, ch) in stack.iter().skip(1) {
-                    let x1 = acc.0.max(cx);
-                    let y1 = acc.1.max(cy);
-                    let x2 = (acc.0 + acc.2).min(cx + cw);
-                    let y2 = (acc.1 + acc.3).min(cy + ch);
-                    let w = (x2 - x1).max(0.0);
-                    let h = (y2 - y1).max(0.0);
-                    acc = (x1, y1, w, h);
-                }
-                let (cx, cy, cw, ch) = acc;
-                let scale = self.scale_factor;
-                let csx = (cx * scale) as i32;
-                let csy = (cy * scale) as i32;
-                let csw = (cw * scale) as i32;
-                let csh = (ch * scale) as i32;
-                // 与 clip 交集
-                let ix1 = sx.max(csx);
-                let iy1 = sy.max(csy);
-                let ix2 = (sx + sw).min(csx + csw);
-                let iy2 = (sy + sh).min(csy + csh);
-                sx = ix1;
-                sy = iy1;
-                sw = (ix2 - ix1).max(0);
-                sh = (iy2 - iy1).max(0);
-            }
+        if let Some(acc) = self.clip_intersection() {
+            let (cx, cy, cw, ch) = acc;
+            let scale = self.scale_factor;
+            let csx = (cx * scale) as i32;
+            let csy = (cy * scale) as i32;
+            let csw = (cw * scale) as i32;
+            let csh = (ch * scale) as i32;
+            // 与 clip 交集
+            let ix1 = sx.max(csx);
+            let iy1 = sy.max(csy);
+            let ix2 = (sx + sw).min(csx + csw);
+            let iy2 = (sy + sh).min(csy + csh);
+            sx = ix1;
+            sy = iy1;
+            sw = (ix2 - ix1).max(0);
+            sh = (iy2 - iy1).max(0);
         }
         // 负坐标以 0 为起点（相应缩短宽高），避免转 u32 时回绕
         if sx < 0 { sw += sx; sx = 0; }
@@ -1711,6 +1710,72 @@ impl Render for TinySkiaRender {
                 data[offset..offset + row_len].copy_from_slice(&row_pixels);
             }
         }
+    }
+
+    /// M8·F2：把指定逻辑矩形擦为全透明（预乘 RGBA 全 0）。几何裁剪/脏区记账与 clear_rect 一致，
+    /// 仅写入像素从主题底色改为 `0`——tiny-skia Pixmap 存预乘 alpha，(0,0,0,0) 即完全透明，
+    /// 使先合成的 3D 从该洞穿透显示（present 侧 blit 走预乘混合）。供 Scene3D `z-order=below` 使用。
+    fn punch_transparent(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let mut sx = (x as f32 * self.scale_factor) as i32;
+        let mut sy = (y as f32 * self.scale_factor) as i32;
+        let mut sw = (width as f32 * self.scale_factor) as i32;
+        let mut sh = (height as f32 * self.scale_factor) as i32;
+        // 与 clear_rect 同：把擦除范围约束在 clip 栈交集内，避免越界擦除父视口外像素。
+        if let Some(acc) = self.clip_intersection() {
+            let (cx, cy, cw, ch) = acc;
+            let scale = self.scale_factor;
+            let csx = (cx * scale) as i32;
+            let csy = (cy * scale) as i32;
+            let csw = (cw * scale) as i32;
+            let csh = (ch * scale) as i32;
+            let ix1 = sx.max(csx);
+            let iy1 = sy.max(csy);
+            let ix2 = (sx + sw).min(csx + csw);
+            let iy2 = (sy + sh).min(csy + csh);
+            sx = ix1;
+            sy = iy1;
+            sw = (ix2 - ix1).max(0);
+            sh = (iy2 - iy1).max(0);
+        }
+        if sx < 0 { sw += sx; sx = 0; }
+        if sy < 0 { sh += sy; sy = 0; }
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        self.add_damage(sx, sy, sw, sh);
+        let sx = sx as u32;
+        let sy = sy as u32;
+        let sw = sw as u32;
+        let sh = sh as u32;
+        if let Ok(mut guard) = self.pixmap.write() {
+            let pixmap: &mut Pixmap = &mut guard;
+            let pw = pixmap.width();
+            let ph = pixmap.height();
+            let col_end = sx.saturating_add(sw).min(pw);
+            let row_end = sy.saturating_add(sh).min(ph);
+            if sx >= col_end || sy >= row_end {
+                return;
+            }
+            let bpp = 4;
+            let row_len = (col_end - sx) as usize * bpp;
+            let row_pixels = vec![0u8; row_len];
+            let stride = pw as usize * bpp;
+            let data = pixmap.data_mut();
+            for row in sy..row_end {
+                let offset = row as usize * stride + sx as usize * bpp;
+                data[offset..offset + row_len].copy_from_slice(&row_pixels);
+            }
+        }
+    }
+
+    /// M8·F5：本渲染器归属窗口标识（采集/合成两侧同源，见 trait 文档）。
+    fn window_id(&self) -> u64 {
+        self.window_id
+    }
+
+    /// M8·F5：建窗时置为真实 winit 窗口 id（与 WindowMap key、WgpuSurface 侧一致）。
+    fn set_window_id(&mut self, id: u64) {
+        self.window_id = id;
     }
 
     fn can_reuse_frame(&self) -> bool {
@@ -2049,6 +2114,12 @@ impl Render for TinySkiaRender {
         if let Ok(mut stack) = self.clip_stack.write() {
             stack.pop();
         }
+    }
+
+    /// 当前生效裁剪窗：裁剪栈交集（逻辑坐标）。供 Scene3D 等组件把自身矩形
+    /// 折算为屏幕实际可见部分（F1 视口裁剪）。
+    fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.clip_intersection()
     }
 
     /// 返回 Any trait 引用（用于向下转型）

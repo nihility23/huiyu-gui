@@ -1,0 +1,108 @@
+# Html 组件网页嵌入示例（Html + 系统 WebView 叠加）
+# 从启动中心卡片进入：Html 组件在 DSL 里占据一块矩形，真实网页由各平台 backend
+# （桌面/iOS 用 wry、Web 用 iframe）把原生 webview/iframe 叠加到该矩形的物理像素区域。
+# 根为 Window，经 launcher 的 navigate_to_view_in_place 在当前窗口内原地进入。
+# 交互逻辑见 view/html.rs（HtmlView）——按钮经 platform::html_evaluate / html_set_visible
+# 按句柄 "demo_web" 驱动叠加层（改背景/改标题/隐藏/显示）。
+#
+# ⚠ 叠加模型限制：webview 恒在最上层，不受圆角遮罩影响；放在 ScrollView 内时跟随滚动平移（M7 #14），
+#    但无法被软件裁剪，完全离屏时自动隐藏。未开启 sys-webview feature 时 Html 退化为占位底色矩形。详见 documents/html.md。
+Window {
+    title: "Huiyu GUI - Html 网页嵌入"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：返回 + 标题 + 状态 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
+            Label { text: "Html · 网页嵌入（webview 叠加到本矩形）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 网页叠加区：外链 URL，由平台侧 webview 渲染并定位到此矩形 =====
+        # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
+        # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略 / external=系统浏览器）。
+        # @load/@navigate/@titlechange/@message/@evalresult/@historystate：webview 原生侧回投的 DSL 事件回调。
+        Html {
+            id: "demo_web"
+            width: match_parent
+            height: 0
+            weight: 1
+            background-color: #f5f5f5
+            url: "https://www.baidu.com"
+            new-window: "same"
+            @load: "on_web_load"
+            @navigate: "on_navigate"
+            @titlechange: "on_title_change"
+            @message: "on_web_message"
+            @evalresult: "on_eval_result"
+            @historystate: "on_history_state"
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 导航 / JS 往返工具条：演示历史命令与「Rust→JS→Rust」事件回路 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 12px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "← 后退" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_back" }
+            Button { text: "前进 →" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #909399 } @click: "nav_forward" }
+            Button { text: "重载" width: 84px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reload_web" }
+            Button { text: "查询历史" width: 104px height: 36px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "query_history" }
+            Button { text: "取回标题" width: 104px height: 36px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "fetch_title" }
+            Button { text: "JS→Rust 消息" width: 130px height: 36px font-size: 14px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "send_ipc" }
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部工具条：经 platform API 按句柄驱动叠加层 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Button { text: "改背景" width: 96px height: 38px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "eval_bg" }
+            Button { text: "改标题" width: 96px height: 38px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "eval_title" }
+            Button { text: "隐藏网页" width: 108px height: 38px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "hide_web" }
+            Button { text: "显示网页" width: 108px height: 38px font-size: 14px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "show_web" }
+            Label { text: {{status_label}} font-size: 14px color: #606266 width: wrap_content height: wrap_content }
+        }
+
+        # ===== 事件日志条：回显 @load/@navigate/@titlechange/@message/@evalresult 回投内容 =====
+        HLayout {
+            width: match_parent
+            height: 44px
+            space: 12px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #f0f2f5
+            Label { text: "事件回投：" font-size: 14px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{event_log}} font-size: 14px color: #409EFF width: match_parent height: wrap_content }
+        }
+    }
+}

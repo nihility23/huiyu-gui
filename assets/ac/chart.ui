@@ -5,7 +5,7 @@ VLayout {
     space: 14px
     padding: 28px
     Label { text: "Chart 图表组件（数据驱动 · 自包含渲染）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "只需声明 categories / values / values2 / points / colors 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line 七种类型。可用 show-value 开关数值显示，value-position(outside/inside) 配置数值位置（柱体上面/柱体里面）。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "只需声明 categories / values / values2 / points / colors / matrix 等字符串属性，组件在 render 内部自动完成比例换算与绘制；支持 bar / hbar / line / radar / pie / scatter / bar-line / area / donut / gauge / stacked-bar / rose / funnel / heatmap / waterfall / bubble / kline / stacked-area / percent-bar 十九种类型。可用 show-value 开关数值显示，value-position(outside/inside) 配置数值位置，center-text 配置环形图/仪表盘中心文字，matrix/categories-y 声明热力图矩阵与行列标签（K线图复用 matrix：每行 open,close,low,high），bubble-size 声明气泡第三维尺寸。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
 
     Label { text: "1. 柱状图 bar 与 条形统计图 hbar" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     HLayout {
@@ -113,5 +113,151 @@ VLayout {
         colors: "#409EFF,#E6A23C"
         width: 876px
         height: 280px
+    }
+
+    Label { text: "6. 面积图 area" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "area"
+        title: "日活用户趋势"
+        categories: "周一,周二,周三,周四,周五,周六,周日"
+        values: "1200,1500,1380,1720,1650,2100,1980"
+        show-value: false
+        series-name: "日活"
+        width: 876px
+        height: 260px
+    }
+
+    Label { text: "7. 环形图 donut 与 仪表盘 gauge" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 16px
+        Chart {
+            type: "donut"
+            title: "收入构成"
+            categories: "会员,广告,电商,其他"
+            values: "40,30,20,10"
+            center-text: "收入占比"
+            width: 430px
+            height: 280px
+        }
+        Chart {
+            type: "gauge"
+            title: "完成率"
+            values: "72"
+            gauge-min: 0
+            gauge-max: 100
+            center-text: "72%"
+            colors: "#67C23A"
+            width: 430px
+            height: 280px
+        }
+    }
+
+    Label { text: "8. 堆叠柱状图 stacked-bar" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "stacked-bar"
+        title: "各季度产品线销售额"
+        categories: "Q1,Q2,Q3,Q4"
+        values: "120,180,150,220"
+        values2: "80,100,90,130"
+        series-name: "产品A"
+        series-name2: "产品B"
+        show-value: true
+        width: 876px
+        height: 280px
+    }
+
+    Label { text: "9. 玫瑰图 rose" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "rose"
+        title: "渠道销售额玫瑰图"
+        categories: "直营,加盟,电商,团购,其他"
+        values: "420,280,560,190,120"
+        width: 430px
+        height: 280px
+    }
+
+    Label { text: "10. 漏斗图 funnel" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "funnel"
+        title: "用户转化漏斗"
+        categories: "访问,注册,激活,付费,复购"
+        values: "10000,6200,3800,1500,680"
+        width: 430px
+        height: 280px
+    }
+
+    Label { text: "11. 热力图 heatmap（matrix 行以 ; 分隔，categories/categories-y 声明列/行标签）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "heatmap"
+        title: "一周时段活跃度"
+        categories: "周一,周二,周三,周四,周五,周六,周日"
+        categories-y: "上午,下午,晚上"
+        matrix: "12,18,9,15,22,30,26;28,32,25,30,38,55,49;45,52,40,48,60,85,78"
+        colors: "#409EFF"
+        width: 876px
+        height: 240px
+    }
+
+    Label { text: "12. 瀑布图 waterfall（values 为增减量，可负值；逐段累计 + 衔接线）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "waterfall"
+        title: "年度收支变动瀑布图"
+        categories: "期初余额,营收,成本,投资,费用"
+        values: "500,320,-180,90,-60"
+        colors: "#409EFF"
+        width: 876px
+        height: 280px
+    }
+
+    Label { text: "13. 气泡图 bubble（points 坐标 + bubble-size 第三维，气泡面积正比于尺寸值）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "bubble"
+        title: "城市消费能力分布"
+        points: "8,22;14,35;20,18;27,42;33,30;40,52;46,38;18,55"
+        bubble-size: "120,340,80,520,260,680,180,420"
+        series-name: "样本气泡"
+        show-value: true
+        width: 876px
+        height: 280px
+    }
+
+    Label { text: "14. K线图 kline（matrix 每行 4 列 open,close,low,high；红涨绿跌，colors 前两项可覆盖涨跌色）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Chart {
+        type: "kline"
+        title: "某股日线（模拟数据）"
+        categories: "09-01,09-02,09-05,09-06,09-07,09-08,09-09,09-12,09-13,09-14"
+        matrix: "10.2,10.8,10.0,11.0;10.8,10.5,10.2,11.1;10.5,11.4,10.4,11.6;11.4,11.2,10.8,11.8;11.2,12.0,11.0,12.3;12.0,11.6,11.2,12.2;11.6,12.4,11.4,12.8;12.4,12.1,11.8,12.6;12.1,12.9,12.0,13.2;12.9,12.6,12.2,13.0"
+        show-value: true
+        width: 876px
+        height: 280px
+    }
+
+    Label { text: "15. 堆叠面积图 stacked-area 与 百分比堆叠柱 percent-bar（均用 values + values2 双系列）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 16px
+        Chart {
+            type: "stacked-area"
+            title: "渠道流量堆叠趋势"
+            categories: "1月,2月,3月,4月,5月,6月"
+            values: "320,450,380,520,480,610"
+            values2: "180,220,260,240,300,340"
+            series-name: "自然流量"
+            series-name2: "付费流量"
+            show-value: true
+            width: 430px
+            height: 260px
+        }
+        Chart {
+            type: "percent-bar"
+            title: "季度收入结构占比"
+            categories: "Q1,Q2,Q3,Q4"
+            values: "120,180,150,220"
+            values2: "80,100,90,130"
+            series-name: "线上"
+            series-name2: "线下"
+            show-value: true
+            width: 430px
+            height: 260px
+        }
     }
 }

@@ -323,8 +323,8 @@ pub fn draw_notification_shape(
         MessageType::Success => Color::rgb(82, 196, 26),
     };
 
-    // 绘制背景
-    let bg_color = Color::rgba(50, 50, 55, alpha);
+    // 绘制背景（浅灰色）
+    let bg_color = Color::rgba(242, 242, 242, alpha);
     let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
     let bg_draw_attr = DrawAttr::new()
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
@@ -338,7 +338,7 @@ pub fn draw_notification_shape(
     render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
 
     // 绘制边框
-    let border_color = Color::rgba(80, 80, 90, alpha);
+    let border_color = Color::rgba(220, 220, 220, alpha);
     let border_draw_attr = DrawAttr::new()
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
     let border_width = 1;
@@ -351,23 +351,24 @@ pub fn draw_notification_shape(
     let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
     render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
 
-    // 绘制图标
+    // 绘制图标（字号/垂直居中方式与 Button 文字保持一致）
     let icon = match message_type {
         MessageType::Info => "i",
         MessageType::Warning => "!",
         MessageType::Error => "x",
         MessageType::Success => "ok",
     };
+    let icon_font_size = 14.0;
     let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-    let icon_text = Text::new((x + 14.0) as i32, (y + (height - 14.0) / 2.0) as i32, icon.to_string())
-        .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
+    let icon_text = Text::new((x + 14.0) as i32, (y + (height - icon_font_size) / 2.0) as i32, icon.to_string())
+        .with_font(Font::new(crate::theme::get_theme().font_family.clone(), icon_font_size));
     let icon_draw_attr = DrawAttr::new()
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
     render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
 
     // 绘制标题
     if !title.is_empty() {
-        let title_color = Color::rgba(230, 230, 230, alpha);
+        let title_color = Color::rgba(48, 49, 51, alpha);
         let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, title.to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
         let title_draw_attr = DrawAttr::new()
@@ -377,7 +378,7 @@ pub fn draw_notification_shape(
 
     // 绘制消息内容
     if !message.is_empty() {
-        let msg_color = Color::rgba(180, 180, 190, alpha);
+        let msg_color = Color::rgba(96, 98, 102, alpha);
         let msg_y = if title.is_empty() {
             y + (height - 12.0) / 2.0
         } else {
@@ -392,7 +393,7 @@ pub fn draw_notification_shape(
 
     // 绘制关闭按钮
     if show_close_button {
-        let close_color = Color::rgba(160, 160, 170, alpha);
+        let close_color = Color::rgba(96, 98, 102, alpha);
         let close_text = Text::new(
             (x + width - 20.0) as i32,
             (y + (height - 12.0) / 2.0) as i32,

@@ -26,6 +26,8 @@ mod metal_surface;
 mod ios_platform;
 #[cfg(target_os = "ios")]
 mod logging;
+#[cfg(all(target_os = "ios", feature = "sys-webview"))]
+mod webview;
 
 #[cfg(target_os = "ios")]
 pub use run_pub::*;
@@ -56,6 +58,11 @@ mod run_pub {
 
         let application = huiyu_gui_core::common::global_api::get_instance();
         application.event_loop_proxy = Some(proxy.clone());
+
+        // 注入 iOS WebView 能力槽（feature sys-webview）：IosWebview 只持 proxy、把指令
+        // 投递回主线程执行，满足 core 槽的 Send + Sync 约束；core 便捷函数据此走真实叠加。
+        #[cfg(feature = "sys-webview")]
+        huiyu_gui_core::platform::set_webview_ops(Arc::new(webview::IosWebview::new(proxy.clone())));
 
         let (ui_sender, mut ui_receiver) = mpsc::unbounded_channel::<UiMessage>();
         application.ui_sender = Some(ui_sender.clone());
@@ -122,7 +129,13 @@ mod run_pub {
 
         event_loop.set_control_flow(ControlFlow::Wait);
         // 原生（桌面/Android/iOS）：阻塞式 run_app，回调内可 block_on。
-        let mut ios = IosApp { executor };
+        let mut ios = IosApp {
+            executor,
+            #[cfg(feature = "sys-webview")]
+            webviews: std::collections::HashMap::new(),
+            #[cfg(feature = "sys-webview")]
+            creating: std::collections::HashSet::new(),
+        };
         event_loop.run_app(&mut ios).unwrap();
     }
 }

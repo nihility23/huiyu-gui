@@ -36,6 +36,15 @@ const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
+    /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
+    /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
+    /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
+    /// Upsert 创建分支的重入守卫集合（#10）：`build_as_child` 内部泵 Win32 消息时可能重入本壳
+    /// `user_event` 的同 key Upsert；若该 `(window_id, handle)` 正在创建中则直接跳过，避免重复建窗。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) creating: std::collections::HashSet<(u64, String)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -226,6 +235,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
+            // M8·F5：先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给
+            // 渲染器置 window_id——3D 视口采集（Scene3D.render 持该渲染器）与 present 侧
+            // drain 以同一 id 分流，多窗口互不串扰。
+            let window_id: u64 = arc_win.id().into();
+
             // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
             let win = Window {
                 winit_window: arc_win.clone(),
@@ -240,6 +254,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 render: {
                     let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
                     r.set_scale_factor(scale_factor);
+                    r.set_window_id(window_id);
                     r
                 },
                 view_id: Some(view_id),
@@ -248,7 +263,6 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 pending_resize: None,
             };
             
-            let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
             let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
@@ -316,7 +330,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     }
 
     /// 用户自定义事件回调：处理从外部线程注入的事件
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             UserEvent::UserInput(input) => {
@@ -325,12 +339,66 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 }
             }
             UserEvent::CloseWindow(window_id) => {
-                if let Some(sender) = &app.ui_sender {
-                    let _ = sender.send(UiMessage::CloseWindow(window_id));
+                // 程序化关窗（Application::close_window / close_current_window）：本回调运行于
+                // winit 主线程，故就地执行与 WindowEvent::CloseRequested 完全一致的销毁流程——
+                // winit Window 的 drop（Windows DestroyWindow）必须在创建线程进行，
+                // 仅转发 UiMessage 到 tokio 循环 remove 会让 OS 窗口悬挂、末窗无法退出事件循环。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
+                self.executor.block_on(async {
+                    let view_id = {
+                        let windows = app.windows.read().await;
+                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                    };
+
+                    if let Some(vid) = view_id {
+                        WidgetFactory::on_view_leave(vid).await;
+                    }
+
+                    let mut windows = app.windows.write().await;
+                    windows.remove(&window_id);
+                });
+                if self.executor.block_on(async {
+                    let windows = app.windows.read().await;
+                    windows.is_empty()
+                }) {
+                    event_loop.exit();
+                }
+            }
+            // 无边框窗口拖动（Application::drag_window / drag_current_window）：回投主线程执行
+            // winit drag_window()。锁序规范：先持窗口表读锁 clone Arc 句柄并立即释放读锁，
+            // 再锁窗口 clone winit Window 指针后立刻释放窗口 Mutex——drag_window 在 Windows 上
+            // 同步进入 OS modal 移动循环，持锁调用会让循环内重入的事件处理死锁。
+            UserEvent::DragWindow(window_id) => {
+                let handle = {
+                    app.windows.blocking_read().get(&window_id).cloned()
+                };
+                if let Some(w) = handle {
+                    let winit = { w.lock().unwrap().winit_window.clone() };
+                    let _ = winit.drag_window();
                 }
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Html 组件 webview 指令：本回调运行于主线程，直接对真实 `WebView` 增删改查。
+            // WebView2 要求 controller 与父窗口同一 UI 线程创建，故 `build_as_child` 必须在此调用；
+            // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
+            UserEvent::HtmlOp(cmd) => {
+                #[cfg(feature = "sys-webview")]
+                crate::webview::apply_html_command(app, &mut self.webviews, &mut self.creating, cmd);
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = cmd; }
+            }
+            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult）：主线程
+            // 按句柄路由到对应组件的 DSL 回调。`dispatch_html_event` 为 core 恒可用函数；未开
+            // sys-webview 时不会有此类事件投递，兜底照常调用无害。
+            UserEvent::HtmlEvent(msg) => {
+                self.executor.block_on(WidgetFactory::dispatch_html_event(
+                    msg.window_id,
+                    &msg.handle,
+                    msg.kind,
+                ));
+            }
         }
     }
 
@@ -341,6 +409,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
+                // 窗口关闭：先在主线程丢弃该窗名下全部 Html WebView（在本线程 drop 即销毁原生
+                // 子窗口），再走后续的视图 on_view_leave / windows 移除，防子窗口泄漏悬挂。
+                #[cfg(feature = "sys-webview")]
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
                 self.executor.block_on(async {
                     let view_id = {
                         let windows = app.windows.read().await;

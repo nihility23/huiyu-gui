@@ -99,7 +99,7 @@ Window {
                 space: 20px
                 padding: 32px
 
-                # 行 1（组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定）
+                # 行 1（组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -156,13 +156,6 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_layout_bind" }
                         }
                     }
-                }
-
-                # 行 2（摄像头 / MouseArea / 健康体检系统 + 1 占位，保持四列对齐）
-                HLayout {
-                    width: match_parent
-                    height: 200px
-                    space: 20px
 
                     # 卡片：摄像头实时预览（Camera + Surface 示例）
                     VLayout {
@@ -176,6 +169,13 @@ Window {
                             Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #5b6bd8 border-width: 0 border-radius: 6px :hover { background-color: #7a86e8 } @click: "goto_camera" }
                         }
                     }
+                }
+
+                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 侧滑抽屉）
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 20px
 
                     # 卡片：MouseArea 鼠标交互（拖拽 / 滚轮 / 悬停示例）
                     VLayout {
@@ -203,8 +203,44 @@ Window {
                         }
                     }
 
-                    # 占位（保持四列网格对齐）
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：Html 网页嵌入（webview 叠加示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                            Label { text: "网" font-size: 20px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
+                        Label { text: "Html 网页嵌入" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 6px :hover { background-color: #6aa6e6 } @click: "goto_html" }
+                        }
+                    }
+
+                    # 卡片：无边框窗口（Window borderless + 程序化关窗/拖动示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
+                            Label { text: "框" font-size: 20px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
+                        Label { text: "无边框窗口" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "新窗打开 →" width: 112px height: 34px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "goto_borderless_window" }
+                        }
+                    }
+
+                    # 卡片：侧滑抽屉（Drawer 浮层组件示例）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #e8f8f2 border-radius: 10px h-align: center v-align: center
+                            Label { text: "屉" font-size: 20px font-weight: bold color: #2fa476 width: wrap_content height: wrap_content } }
+                        Label { text: "侧滑抽屉 Drawer" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "placement 贴边滑出 · 遮罩 · 内容表单交互" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #2fa476 border-width: 0 border-radius: 6px :hover { background-color: #4cb98d } @click: "goto_drawer_window" }
+                        }
+                    }
                 }
             }
         }
