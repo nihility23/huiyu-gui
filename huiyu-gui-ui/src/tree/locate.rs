@@ -580,6 +580,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     if parent.tag == "Form" {
         return calculate_form_layout(parent, context, depth);
     }
+
+    if parent.tag == "PathLayout" {
+        return calculate_path_layout(parent, context, depth);
+    }
     
     let parent_borders = get_borders(parent);
     let available_width = context.parent_width - context.parent_padding.0 - context.parent_padding.2 - parent_borders.0 - parent_borders.2;
@@ -1269,6 +1273,62 @@ fn get_attr_as_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::Url(u)) => Some(u.clone()),
         _ => None,
     }
+}
+
+/// M10·PathLayout 布局计算：子件沿路径均匀/间距分布。
+fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let parent_borders = get_borders(parent);
+    let padding = get_padding(parent);
+    let avail_w = (context.parent_width - padding.0 - padding.2 - parent_borders.0 - parent_borders.2).max(0.0);
+    let avail_h = (context.parent_height - padding.1 - padding.3 - parent_borders.1 - parent_borders.3).max(0.0);
+    let start_x = context.parent_x + padding.0 + parent_borders.0;
+    let start_y = context.parent_y + padding.1 + parent_borders.1;
+
+    // 解析路径属性（当前布局层用均匀线性近似分布，真正弧长参数化在 core 渲染侧完成）
+    let _path_str = match parent.attributes.get("path") {
+        Some(AttrValue::String(s)) => s.clone(),
+        _ => "M 0,0 L 100,0".to_string(),
+    };
+    // 简化版路径解析（此处不依赖 core crate，用纯 ui crate 类型实现基本直线分布）
+    // 实际的路径解析在 create_widget 中完成，布局层只需均匀分配子件位置
+    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+    if n == 0 {
+        return (Vec::new(), 0.0);
+    }
+
+    // 偏移量
+    let offset = get_attr_as_float(parent, "offset", 0.0);
+
+    let mut results = Vec::new();
+    for (i, child) in parent.children.iter().enumerate() {
+        if is_floating_component(&child.tag) {
+            results.push(locate_component(child, context, i, depth));
+            continue;
+        }
+        // 均匀分布：第 i 个子件在路径比例 (i + offset) / n 处
+        let frac = if n > 1 {
+            (i as f32 + offset) / (n as f32 - 1.0)
+        } else {
+            0.5
+        };
+        // 映射到容器内部坐标
+        let cx = start_x + (avail_w * frac).clamp(0.0, avail_w);
+        let cy = start_y;
+
+        let child_w = get_attr_as_float(child, "width", 40.0);
+        let child_h = get_attr_as_float(child, "height", 40.0);
+
+        let child_ctx = LayoutContext {
+            parent_x: cx - child_w / 2.0,
+            parent_y: cy - child_h / 2.0,
+            parent_width: child_w,
+            parent_height: child_h,
+            parent_padding: (0.0, 0.0, 0.0, 0.0),
+        };
+        let r = locate_component(child, &child_ctx, results.len(), depth);
+        results.push(r);
+    }
+    (results, avail_h)
 }
 
 fn calculate_position_and_size(component: &Component, context: &LayoutContext) -> (f32, f32, f32, f32) {

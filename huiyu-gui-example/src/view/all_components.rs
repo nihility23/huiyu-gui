@@ -217,8 +217,8 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 42 页）
-const PAGES: [&str; 42] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 46 页）
+const PAGES: [&str; 46] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -261,6 +261,10 @@ const PAGES: [&str; 42] = [
     "ac/keyboard",
     "ac/tree_select",
     "ac/scene3d",
+    "ac/path_animation",
+    "ac/path_layout",
+    "ac/swipe_layout",
+    "ac/behavior_animation",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -361,7 +365,7 @@ impl AllComponents {
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
 
-        // 分类项顺序 == PAGES 顺序（共 42 页）；每项带一枚图标（assets/image 下的图片），
+        // 分类项顺序 == PAGES 顺序（共 46 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
             ("assets/image/总览.png", "总览 Overview"),
@@ -406,6 +410,10 @@ impl AllComponents {
             ("assets/image/有线键盘.png", "键盘事件 Keyboard"),
             ("assets/image/级联选择.png", "下拉树选择 TreeSelect"),
             ("assets/image/三维曲面图.png", "三维场景 Scene3D"),
+            ("assets/image/动画.png", "路径动画 PathAnimation"),
+            ("assets/image/网格布局.png", "路径布局 PathLayout"),
+            ("assets/image/列表.png", "滑动操作 SwipeLayout"),
+            ("assets/image/动画.png", "行为联动 BehaviorAnimation"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -702,6 +710,18 @@ impl AllComponents {
     // ===== 组件交互回调（仅日志演示） =====
     #[callback]
     async fn on_button_click(&mut self) { debug!("[AllComponents] Button clicked"); }
+
+    /// SwipeLayout 动作按钮（条目滑开后点击「删除」）→ `@click`：组件已内置收起该行，
+    /// 事件携带 item_index=被操作行索引、item_data=该行文本，据此执行删除/提示等业务逻辑。
+    #[callback]
+    async fn on_swipe_action(&mut self, event: &Event) {
+        let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
+        let data = event.item_data.clone().unwrap_or_default();
+        debug!("[AllComponents] SwipeLayout @click(删除) -> index={} text={:?}", idx, data);
+        let msg = format!("点击删除：第 {} 项「{}」", idx, data);
+        global_api::notification("SwipeLayout", &msg,
+            huiyu_gui::core::component::widget::common::MessageType::Warning, 2200);
+    }
 
     #[callback]
     async fn on_link_click(&mut self) { debug!("[AllComponents] Link clicked"); }
@@ -1665,6 +1685,30 @@ pub struct AcScene3D;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcScene3D {}
 
+/// 片段：M10 路径动画 PathAnimation
+#[view("ac/path_animation.ui")]
+pub struct AcPathAnimation;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcPathAnimation {}
+
+/// 片段：M10 路径布局 PathLayout
+#[view("ac/path_layout.ui")]
+pub struct AcPathLayout;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcPathLayout {}
+
+/// 片段：M10 滑动操作 SwipeLayout
+#[view("ac/swipe_layout.ui")]
+pub struct AcSwipeLayout;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcSwipeLayout {}
+
+/// 片段：M10 行为联动动画 BehaviorAnimation
+#[view("ac/behavior_animation.ui")]
+pub struct AcBehaviorAnimation;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcBehaviorAnimation {}
+
 #[cfg(test)]
 mod tests {
     use huiyu_gui::core::common::global_api;
@@ -1685,6 +1729,10 @@ mod tests {
             "ac/keyboard",
             "ac/tree_select",
             "ac/scene3d",
+            "ac/path_animation",
+            "ac/path_layout",
+            "ac/swipe_layout",
+            "ac/behavior_animation",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

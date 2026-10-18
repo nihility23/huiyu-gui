@@ -1,0 +1,44 @@
+# 片段：M10 PathAnimation 路径动画
+# 小球 Button 沿声明式 SVG 路径运动；PathAnimation 为非可视组件，按弧长逐帧驱动 target 的绝对坐标。
+# 注意：path 中的坐标为「绝对坐标」语义，需落在 content_slot 可视区内（本页嵌于右侧内容槽）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "PathAnimation 路径动画" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "沿 S 形贝塞尔路径运动（弧长参数化，缓动推进）" font-size: 15px color: #606266 width: match_parent height: 26px }
+
+    BoxLayout {
+        id: "track_area"
+        width: match_parent
+        height: 320px
+        background-color: #f5f7fa
+        border: 1px solid #e4e7ed
+        border-radius: 10px
+
+        Button { id: "ball" text: "●" width: 28px height: 28px font-size: 18px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 14px }
+        Button { id: "ball2" text: "◆" width: 28px height: 28px font-size: 16px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px }
+
+        # S 形路径：青蓝小球沿贝塞尔曲线往复
+        PathAnimation {
+            target: "ball"
+            path: "M 300,120 C 420,40 620,200 780,120 L 780,300 C 620,380 420,220 300,300"
+            duration: 6000
+            easing: "ease-in-out"
+            rotate-along: false
+            repeat: true
+            auto-start: true
+        }
+        # 预设圆弧路径：红色菱形沿半圆轨道，朝向跟随切线
+        PathAnimation {
+            target: "ball2"
+            path-preset: "arc(540,220,140,0,360)"
+            duration: 5000
+            easing: "linear"
+            rotate-along: true
+            repeat: true
+            auto-start: true
+        }
+    }
+}

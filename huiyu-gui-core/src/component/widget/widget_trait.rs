@@ -231,6 +231,12 @@ pub trait Widget: Send {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { None }
 
+    /// M10：设置组件旋转角度（度），用于路径动画/路径布局的朝向跟随。
+    /// 默认 no-op，需要旋转支持的组件覆写本方法。
+    fn set_rotation(&mut self, _deg: f32) {}
+    /// M10：获取组件旋转角度（度），默认 0。
+    fn get_rotation(&self) -> f32 { 0.0 }
+
     /// 是否为「可交互」组件：需要被 ScrollView / Tab 等容器命中并接收转发的鼠标事件
     /// （点击 / 拖拽 / 悬停 / 滚轮）。默认 false——纯展示组件（Label / Image / Divider /
     /// 容器 / 布局）不参与命中，避免其矩形抢占与之重叠的子组件点击。
@@ -451,6 +457,9 @@ impl WidgetRegistry {
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::path_animation::PathAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::behavior_animation::BehaviorAnimation>().is_some()
+                || w.as_any().downcast_ref::<crate::component::widget::swipe_layout::SwipeLayout>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::video::Video>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::audio::Audio>().is_some();
             // Scene3D 仅在 3d feature 下存在（非 3d 构建组件类型已剔除）
@@ -1147,6 +1156,81 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // M10·PathAnimation：沿路径位置驱动
+                    if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::path_animation::PathAnimation>() {
+                        let was_running = pa.is_running();
+                        if pa.tick(now_ms) {
+                            has_anim = true;
+                            self.dirty_widgets.insert(id);
+                            if let Some(ref target) = pa.target {
+                                for (prop, val) in pa.current_changes() {
+                                    prop_changes.push((
+                                        target.clone(),
+                                        None,
+                                        prop,
+                                        val,
+                                        id,
+                                        false,
+                                        None,
+                                    ));
+                                }
+                            }
+                        }
+                        if pa.is_running() {
+                            has_anim = true;
+                        }
+                        if was_running && pa.is_finished() {
+                            if let Some(ref handler) = pa.on_finished {
+                                prop_changes.push((
+                                    String::new(),
+                                    None,
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionX,
+                                    0.0,
+                                    id,
+                                    true,
+                                    Some(handler.clone()),
+                                ));
+                            }
+                        }
+                    }
+                    // M10·SwipeLayout：回弹/展开动画帧驱动（Snapping 态下逐帧插值偏移）
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        if swipe.is_animating() {
+                            has_anim = true;
+                            if swipe.tick(now_ms) {
+                                self.dirty_widgets.insert(id);
+                            }
+                        }
+                    }
+                    // M10·BehaviorAnimation：每帧轮询驱动源采集量→区间映射+缓动→写回目标属性。
+                    // 仅当映射结果较上次变化时才推送 prop_changes（避免无谓标脏/全量重绘）。
+                    if let Some(ba) = w.as_any_mut().downcast_mut::<crate::component::widget::behavior_animation::BehaviorAnimation>() {
+                        has_anim = true;
+                        let src_name = ba.source.clone();
+                        let tgt_name = ba.target.clone();
+                        let sp = ba.source_property;
+                        let tp = ba.target_property;
+                        if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
+                            // 采集驱动控件当前值（源控件锁独立于当前 ba 的 w，不冲突）
+                            let src_val_opt: Option<f32> = self.get_widget_id_by_binding(&src_name)
+                                .and_then(|sid| self.widgets.get(&sid).cloned())
+                                .and_then(|sw| sw.lock().ok().map(|guard| crate::component::widget::behavior_animation::read_source_value(&**guard, sp)));
+                            if let Some(src_val) = src_val_opt {
+                                let new_val = ba.resolve(src_val);
+                                if ba.needs_apply(new_val) {
+                                    ba.last_target_value = new_val;
+                                    let prop = match tp {
+                                        crate::component::widget::behavior_animation::TargetProperty::X => crate::component::widget::property_animation::AnimatableProperty::X,
+                                        crate::component::widget::behavior_animation::TargetProperty::Y => crate::component::widget::property_animation::AnimatableProperty::Y,
+                                        crate::component::widget::behavior_animation::TargetProperty::Width => crate::component::widget::property_animation::AnimatableProperty::Width,
+                                        crate::component::widget::behavior_animation::TargetProperty::Height => crate::component::widget::property_animation::AnimatableProperty::Height,
+                                        crate::component::widget::behavior_animation::TargetProperty::Opacity => crate::component::widget::property_animation::AnimatableProperty::Opacity,
+                                    };
+                                    prop_changes.push((tgt_name, None, prop, new_val, id, false, None));
+                                }
+                            }
+                        }
+                    }
                     // Video：读取最新帧驱动重绘，派发 @time/@ended
                     if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
                         has_anim = true;
@@ -1251,6 +1335,18 @@ impl WidgetRegistry {
                                     }
                                     crate::component::widget::property_animation::AnimatableProperty::Opacity => {
                                         // TODO: Widget trait 暂不支持 opacity
+                                    }
+                                    // M10：PathAnimation 位置/朝向应用
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionX => {
+                                        let (_, y) = tw.get_position();
+                                        tw.set_position(*value, y);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::PathPositionY => {
+                                        let (x, _) = tw.get_position();
+                                        tw.set_position(x, *value);
+                                    }
+                                    crate::component::widget::property_animation::AnimatableProperty::PathRotation => {
+                                        tw.set_rotation(*value);
                                     }
                                     // M8·E1：非 3d 构建下，Scene3D 不存在，实体变换属性无目标，自然 no-op
                                     _ => {}
@@ -2972,7 +3068,7 @@ impl WidgetRegistry {
                                 // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态：
                                 // 登记本 ScrollView 为拖拽目标，后续移动经快速路径的
                                 // handle_content_drag 转发给内部组件
-                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() {
+                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging() {
                                     self.dragging_widget_id = Some(*id);
                                 }
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
@@ -3078,6 +3174,29 @@ impl WidgetRegistry {
         for sid in scroll_inner_unregs {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
+        }
+
+        // M10·SwipeLayout：命中条目时进入拖拽状态机。handle_mouse_press 内部判定行命中/已展开收起，
+        // 并在开始拖拽时将状态置为 Dragging——此时登记为拖拽目标，后续移动经 handle_mouse_drag、
+        // 抬起经 handle_mouse_release 驱动状态机（跟手 + 松手回弹/吸附）。
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        let inside = x >= swipe.x && x <= swipe.x + swipe.width
+                            && y >= swipe.y && y <= swipe.y + swipe.height;
+                        if inside {
+                            if swipe.handle_mouse_press(x, y) {
+                                self.dirty_widgets.insert(*id);
+                            }
+                            if matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }) {
+                                self.dragging_widget_id = Some(*id);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         }
 
         // MouseArea（仿 QML MouseArea）通用鼠标交互：**优先于 Canvas** 判定按下。MouseArea 是
@@ -3194,13 +3313,21 @@ impl WidgetRegistry {
                         self.dragging_widget_id = None;
                     }
                 }
+                // M10·SwipeLayout 抬起：若为该容器拖拽目标→驱动松手吸附/回弹，清除拖拽目标。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    if self.dragging_widget_id == Some(*id) {
+                        if swipe.handle_mouse_release(x, y) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        self.dragging_widget_id = None;
+                    }
+                }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_pressed {
                         button.is_pressed = false;
                         self.dirty_widgets.insert(*id);
                     }
                 }
-
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     if slider.is_dragging {
                         use crate::operation::clickable::Clickable;
@@ -3423,6 +3550,16 @@ impl WidgetRegistry {
                         if s3d.orbit_dragging {
                             any_dragging = true;
                             if s3d.orbit_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
+                    // M10·SwipeLayout 拖拽：处于 Dragging 态时跟手更新偏移，需要重绘则标脏；
+                    // 保持 any_dragging=true 拖拽态直至抬起清除目标。
+                    if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                        if matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }) {
+                            any_dragging = true;
+                            if swipe.handle_mouse_drag(x, y) {
                                 self.dirty_widgets.insert(drag_id);
                             }
                         }
@@ -8862,6 +8999,177 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             tracing::debug!("Created PropertyAnimation target={:?} property={:?} from={} to={} duration={}ms",
                 pa.target, pa.property, pa.from, pa.to, pa.duration_ms);
             Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
+        }
+        "PathAnimation" => {
+            // M10·档1：解析路径源
+            let path_str = get_attr_string(component, "path");
+            let preset_str = get_attr_string(component, "path-preset");
+            let path_source = match (&path_str, &preset_str) {
+                (Some(_), _) => crate::component::widget::path_geom::PathSource::SvgPath(path_str.unwrap()),
+                (None, Some(p)) => {
+                    match crate::component::widget::path_geom::parse_path_attr(None, Some(&AttrValue::String(p.clone()))) {
+                        Ok(ps) => ps,
+                        Err(_) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+                    }
+                }
+                (None, None) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+            };
+
+            let mut pa = crate::component::widget::path_animation::PathAnimation::new(path_source);
+
+            if let Some(target) = get_attr_string(component, "target") {
+                pa.target = Some(target);
+            }
+            if let Some(duration) = get_attr_float(component, "duration") {
+                pa.duration_ms = duration as u64;
+            }
+            if let Some(easing_str) = get_attr_string(component, "easing") {
+                if let Some(easing) = crate::component::widget::property_animation::EasingCurve::from_str(&easing_str) {
+                    pa.easing = easing;
+                }
+            }
+            if let Some(rot) = get_attr_bool(component, "rotate-along") {
+                pa.rotate_along = rot;
+            }
+            if let Some(repeat) = get_attr_bool(component, "repeat") {
+                pa.looping = repeat;
+            }
+            if let Some(auto_start) = get_attr_bool(component, "auto-start") {
+                pa.auto_start = auto_start;
+            }
+            if let Some(handler) = component.attributes.get("@finished")
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                pa.on_finished = Some(handler);
+            }
+            if pa.auto_start {
+                pa.start();
+            }
+
+            tracing::debug!("Created PathAnimation target={:?} duration={}ms rotate_along={}",
+                pa.target, pa.duration_ms, pa.rotate_along);
+            Some(Arc::new(Mutex::new(Box::new(pa) as Box<dyn Widget>)))
+        }
+        "PathLayout" => {
+            // M10·档2：解析路径源
+            let path_str = get_attr_string(component, "path");
+            let preset_str = get_attr_string(component, "path-preset");
+            let path_source = match (&path_str, &preset_str) {
+                (Some(_), _) => crate::component::widget::path_geom::PathSource::SvgPath(path_str.unwrap()),
+                (None, Some(p)) => {
+                    match crate::component::widget::path_geom::parse_path_attr(None, Some(&AttrValue::String(p.clone()))) {
+                        Ok(ps) => ps,
+                        Err(_) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+                    }
+                }
+                (None, None) => crate::component::widget::path_geom::PathSource::SvgPath("M 0,0 L 100,0".to_string()),
+            };
+
+            let mut pl = crate::component::widget::path_layout::PathLayout::new(
+                layout.x, layout.y, layout.width, layout.height, path_source
+            );
+
+            if let Some(dist_str) = get_attr_string(component, "distribute") {
+                pl.distribute = match dist_str.as_str() {
+                    "spacing" => crate::component::widget::path_geom::DistributeMode::Spacing,
+                    _ => crate::component::widget::path_geom::DistributeMode::Uniform,
+                };
+            }
+            if let Some(off) = get_attr_float(component, "offset") {
+                pl.offset = off;
+            }
+            if let Some(rot) = get_attr_bool(component, "rotate-along") {
+                pl.rotate_along = rot;
+            }
+            if let Some(sp) = get_attr_float(component, "spacing") {
+                pl.spacing = sp;
+            }
+
+            tracing::debug!("Created PathLayout at ({}, {}) size ({}, {})",
+                pl.x, pl.y, pl.width, pl.height);
+            Some(Arc::new(Mutex::new(Box::new(pl) as Box<dyn Widget>)))
+        }
+        "SwipeLayout" => {
+            // M10·档3：滑动操作容器
+            let mut sl = crate::component::widget::swipe_layout::SwipeLayout::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(ih) = get_attr_float(component, "item-height") {
+                sl.item_height = ih;
+            }
+            if let Some(aw) = get_attr_float(component, "action-width") {
+                sl.action_width = aw;
+            }
+            // 解析子组件中的 Label/内容行
+            for child in &component.children {
+                if child.tag == "Label" {
+                    if let Some(AttrValue::String(text)) = child.attributes.get("text") {
+                        sl.item_labels.push(text.clone());
+                    }
+                }
+                // 动作按钮（简化解析：Button 子件视为动作项）
+                if child.tag == "Button" {
+                    let label = match child.attributes.get("text") {
+                        Some(AttrValue::String(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let handler = match child.attributes.get("@click") {
+                        Some(AttrValue::String(s)) => Some(s.clone()),
+                        _ => None,
+                    };
+                    sl.trailing_actions.push(crate::component::widget::swipe_layout::ActionItem {
+                        label,
+                        click_handler: handler,
+                        background_color: None,
+                    });
+                }
+            }
+            sl.ensure_offsets_capacity();
+
+            tracing::debug!("Created SwipeLayout at ({}, {}) size ({}, {}) items={}",
+                sl.x, sl.y, sl.width, sl.height, sl.item_labels.len());
+            Some(Arc::new(Mutex::new(Box::new(sl) as Box<dyn Widget>)))
+        }
+        "BehaviorAnimation" => {
+            // M10·档4：行为联动动画（非可视）
+            let mut ba = crate::component::widget::behavior_animation::BehaviorAnimation::new();
+            if let Some(src) = get_attr_string(component, "source") {
+                ba.source = Some(src);
+            }
+            if let Some(sp) = get_attr_string(component, "source-property") {
+                if let Some(p) = crate::component::widget::behavior_animation::SourceProperty::from_str(&sp) {
+                    ba.source_property = p;
+                }
+            }
+            if let Some(rng) = get_attr_string(component, "source-range") {
+                if let Some(r) = crate::component::widget::behavior_animation::BehaviorAnimation::parse_range(&rng) {
+                    ba.source_range = r;
+                }
+            }
+            if let Some(tgt) = get_attr_string(component, "target") {
+                ba.target = Some(tgt);
+            }
+            if let Some(tp) = get_attr_string(component, "target-property") {
+                if let Some(p) = crate::component::widget::behavior_animation::TargetProperty::from_str(&tp) {
+                    ba.target_property = p;
+                }
+            }
+            if let Some(rng) = get_attr_string(component, "target-range") {
+                if let Some(r) = crate::component::widget::behavior_animation::BehaviorAnimation::parse_range(&rng) {
+                    ba.target_range = r;
+                }
+            }
+            if let Some(curve_str) = get_attr_string(component, "curve") {
+                if let Some(c) = crate::component::widget::property_animation::EasingCurve::from_str(&curve_str) {
+                    ba.curve = c;
+                }
+            }
+
+            tracing::debug!("Created BehaviorAnimation source={:?}({:?}) target={:?}({:?})",
+                ba.source, ba.source_property, ba.target, ba.target_property);
+            Some(Arc::new(Mutex::new(Box::new(ba) as Box<dyn Widget>)))
         }
         "Progress" | "ProgressBar" => {
             let mut progress = crate::component::widget::progress::Progress::new(

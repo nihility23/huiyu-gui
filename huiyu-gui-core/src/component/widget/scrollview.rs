@@ -361,7 +361,8 @@ impl ScrollView {
         let anim: Vec<(WidgetPtr, u64)> = cached.iter()
             .filter(|c| {
                 if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation"
-                    || c.tag == "PropertyAnimation" || c.tag == "FrameAnimation" || c.tag == "Video"
+                    || c.tag == "PropertyAnimation" || c.tag == "PathAnimation" || c.tag == "FrameAnimation" || c.tag == "Video"
+                    || c.tag == "SwipeLayout" || c.tag == "BehaviorAnimation"
                     || (cfg!(feature = "3d") && c.tag == "Scene3D") {
                     return true;
                 }
@@ -505,6 +506,23 @@ impl ScrollView {
         }
         // 子组件矩形可能随布局更新，拖拽候选缓存与命中无关但一并失效以防陈旧几何。
         *self.drag_candidates.borrow_mut() = None;
+    }
+
+    /// 把动画后的尺寸写回内容模板中 id==cid 组件的指定属性（height/width），供 BehaviorAnimation
+    /// 触发真实重排：prepare_layout 会按新属性重算布局，使目标下方兄弟节点补位（如顶栏折叠时
+    /// 下方内容上移）。返回是否命中组件并写入（未命中时调用方回退到 anim_rects 覆盖矩形）。
+    fn set_template_size_attr(&self, cid: u64, key: &str, val: f32) -> bool {
+        let mut tpl = self.content_template.borrow_mut();
+        match tpl.as_mut() {
+            Some(root) => match find_component_mut(root, cid) {
+                Some(c) => {
+                    c.attributes.insert(key.to_string(), AttrValue::Number(val, Some("px".to_string())));
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        }
     }
 
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
@@ -661,6 +679,12 @@ impl ScrollView {
                     widgets.extend(self.collect_all_widgets(child, content_x, child_y, content_w, ch));
                     child_y += ch + if i + 1 < n { space } else { 0.0 };
                 }
+            }
+        } else if template.tag == "PathLayout" {
+            // M10·PathLayout：容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
+            // 与主布局引擎 locate.rs 同源特判，否则落入叶子分支只建空的容器、子件被丢弃（表现为路径区域空白）。
+            for (cx, cy, cw, ch, child) in self.calc_path_child_positions(template, x, y, width, height) {
+                widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
         } else {
             // 叶子组件：创建并缓存
@@ -834,6 +858,11 @@ impl ScrollView {
             }
             // Form 恒透明无自身 widget，尾随 padding-bottom 用零高度标记计入 extent（同 VLayout）。
             positions.push((x, child_y + pb, width, 0.0, template.id));
+        } else if template.tag == "PathLayout" {
+            // 与 collect_all_widgets 同源：子件沿路径分布，绘制与命中用同一套几何。
+            for (cx, cy, cw, ch, child) in self.calc_path_child_positions(template, x, y, width, height) {
+                self.collect_layout_positions(child, cx, cy, cw, ch, positions);
+            }
         } else {
             // 叶子组件
             positions.push((x, y, width, height, template.id));
@@ -891,8 +920,11 @@ impl ScrollView {
         if let Some(cached) = self.drag_candidates.borrow().as_ref() {
             return cached.clone();
         }
+        // 白名单同样须含 SwipeLayout：其水平跟手拖拽（handle_mouse_drag）与抬起吸附
+        // （handle_mouse_release）只能经此处候选名单驱动的 handle_content_drag/释放转发；
+        // 漏登记表现为「滑动列表拖不动、松手不回弹」，因内部 SwipeLayout 不在顶层 widgets。
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table" || c.tag == "Scene3D")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table" || c.tag == "Scene3D" || c.tag == "SwipeLayout")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -1411,6 +1443,24 @@ impl ScrollView {
         }
     }
 
+    /// M10：内容中是否有 SwipeLayout 正处于拖拽态：按下后 registry 据此把本 ScrollView
+    /// 登记为拖拽目标，后续移动走快速路径转发 handle_content_drag（与内部 Scene3D orbit /
+    /// Table 滚动条同一惯例）。未登记的表现是「按下进入 Dragging 后拖拽不跟手」。
+    pub fn is_inner_swipe_dragging(&self) -> bool {
+        let items: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "SwipeLayout").map(|c| c.widget.clone()).collect()
+        };
+        items.iter().any(|wp| {
+            wp.lock().map(|w| {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::swipe_layout::SwipeLayout>()
+                    .map(|s| matches!(s.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }))
+                    .unwrap_or(false)
+            }).unwrap_or(false)
+        })
+    }
+
     /// 点击空轨道：滑块中心跳到光标处
     fn handle_track_click(&mut self, my: f32) {
         if let Some((_x, _thumb_y, thumb_h, track_h)) = self.scrollbar_geometry() {
@@ -1679,6 +1729,34 @@ impl ScrollView {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::clickable::Clickable;
                     if splitter.handle_mouse_click(mx, adjusted_y) {
+                        return Some(String::new());
+                    }
+                }
+                // M10·SwipeLayout：命中滑动列表 → 按下开始拖拽 / 收起已展开行（内容空间坐标，
+                // 与自身布局位置同基准）。返回 true 表示状态变化需重绘（收起展开行）；返回 false
+                // 可能是刚进入拖拽态（跟手交由 handle_content_drag 接管）或点击空白。仅在确需重绘
+                // 或已进入拖拽态时消费本次按下，否则放行（点击空白不拦截其它组件）。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    let need_redraw = swipe.handle_mouse_press(mx, adjusted_y);
+                    // 命中动作按钮：取出回调名，冒泡 @click（value=回调名走宿主路由兜底，item=行索引/行文本），
+                    // 与 List/Table 子件 @click 同构——内部 SwipeLayout 不在顶层 widgets，只能经此冒泡。
+                    if let Some((row_idx, handler)) = swipe.pending_action.take() {
+                        let tid = self.template_id_of(&widget_ptr);
+                        let data = swipe.item_labels.get(row_idx).cloned().unwrap_or_default();
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                    .with_item(row_idx, data)
+                                    .with_value(handler),
+                            );
+                        }
+                    }
+                    let dragging = matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. });
+                    if need_redraw {
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                    if dragging {
                         return Some(String::new());
                     }
                 }
@@ -2700,6 +2778,19 @@ impl ScrollView {
                     }
                     continue;
                 }
+                // M10·SwipeLayout：跟手拖拽（内容空间坐标，与按下同一惯例）。处于 Dragging 态即保持
+                // 拖拽目标存活（any_dragging=true），否则方向未锁定时 registry 会因本帧无拖拽而清除
+                // dragging_widget_id，后续移动再也路由不到内部 SwipeLayout（永远无法锁定水平方向）。
+                // 方向锁定后 handle_mouse_drag 返回 true → 跟手偏移并标脏局部重绘。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    if matches!(swipe.state, crate::component::widget::swipe_layout::SwipeState::Dragging { .. }) {
+                        any_dragging = true;
+                        if swipe.handle_mouse_drag(mx, adjusted_y) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                    continue;
+                }
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     if slider.is_dragging {
                         any_dragging = true;
@@ -2850,6 +2941,15 @@ impl ScrollView {
                         splitter.handle_mouse_release();
                         any_released = true;
                     }
+                }
+                // M10·SwipeLayout：抬起触发吸附/回弹（其忽略坐标，只看自身拖拽态）。返回 true
+                // 表示进入 Snapping 动画，需标脏并交由 tick_animations 逐帧推进回弹/展开。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    if swipe.handle_mouse_release(mx, my) {
+                        any_released = true;
+                        self.mark_child_dirty(widget_ptr);
+                    }
+                    continue;
                 }
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     if slider.is_dragging {
@@ -3781,6 +3881,102 @@ impl ScrollView {
                     }
                     continue;
                 }
+                // M10·PathAnimation：沿路径位置覆盖矩形驱动
+                if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::path_animation::PathAnimation>() {
+                    let advanced = pa.tick(now_ms);
+                    let running = pa.is_running();
+                    let target_info = if advanced || running {
+                        pa.target.clone().and_then(|target_name| {
+                            let cx = pa.current_x;
+                            let cy = pa.current_y;
+                            self.anim_targets.borrow().get(&target_name).cloned().map(
+                                |(cid, _bx, _by, bw, bh)| {
+                                    (cid, (cx, cy, bw, bh))
+                                },
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((cid, rect)) = target_info {
+                        self.anim_rects.borrow_mut().insert(cid, rect);
+                        if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned() {
+                            if let Ok(mut tw) = tp.lock() {
+                                tw.set_position(rect.0, rect.1);
+                            }
+                        }
+                        self.needs_full_redraw.set(true);
+                        any = true;
+                    }
+                    if running {
+                        any = true;
+                    }
+                    continue;
+                }
+                // M10·SwipeLayout：仅 Snapping 回弹/展开时逐帧推进行偏移（Idle 态 tick 返回 false、
+                // is_animating 亦为 false，不标脏、不置 any，避免空闲空转重绘）。
+                if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
+                    if swipe.tick(now_ms) {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    } else if swipe.is_animating() {
+                        any = true;
+                    }
+                    continue;
+                }
+                // M10·BehaviorAnimation（ScrollView 内部）：帧同步轮询 source 采集量 →
+                // 区间映射 + 缓动 → 以 anim_rects 覆盖 target 渲染矩形（与内部 PropertyAnimation 同机制，
+                // render_template_content 会据此 set_size）。source/target 均按 binding 名在本容器
+                // 子件集内解析（顶层驱动只能看到顶层 widgets，组件示例页片段被塞进 ScrollView 时走此处）。
+                if let Some(ba) = w.as_any_mut().downcast_mut::<crate::component::widget::behavior_animation::BehaviorAnimation>() {
+                    let src_name = ba.source.clone();
+                    let tgt_name = ba.target.clone();
+                    let sp = ba.source_property;
+                    let tp = ba.target_property;
+                    if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
+                        // 读取源控件当前采集量（源控件锁独立于当前 ba 的 w，不冲突）
+                        let src_val_opt: Option<f32> = self.anim_targets.borrow().get(&src_name).cloned()
+                            .and_then(|(cid, _, _, _, _)| self.cached_widget_map.borrow().get(&cid).cloned())
+                            .and_then(|sw| sw.lock().ok().map(|g| crate::component::widget::behavior_animation::read_source_value(&**g, sp)));
+                        if let Some(src_val) = src_val_opt {
+                            let new_val = ba.resolve(src_val);
+                            if ba.needs_apply(new_val) {
+                                ba.last_target_value = new_val;
+                                if let Some((cid, bx, by, bw, bh)) = self.anim_targets.borrow().get(&tgt_name).cloned() {
+                                    use crate::component::widget::behavior_animation::TargetProperty as TP;
+                                    // Height/Width 目标：把动画后的尺寸写回模板对应属性并失效内部布局缓存，
+                                    // 令 prepare_layout 重算 → 同容器下方兄弟节点随之补位（顶栏折叠时下方上移，
+                                    // 不再只缩自身矩形而留空白）。X/Y/Opacity 无重排语义，沿用 anim_rects 覆盖矩形。
+                                    let reflow_key = match tp {
+                                        TP::Height => Some("height"),
+                                        TP::Width => Some("width"),
+                                        _ => None,
+                                    };
+                                    let did_reflow = match reflow_key {
+                                        Some(key) => self.set_template_size_attr(cid, key, new_val),
+                                        None => false,
+                                    };
+                                    if did_reflow {
+                                        self.cached_layout.replace(None);
+                                    } else {
+                                        let rect = match tp {
+                                            TP::X => (new_val, by, bw, bh),
+                                            TP::Y => (bx, new_val, bw, bh),
+                                            TP::Width => (bx, by, new_val, bh),
+                                            TP::Height => (bx, by, bw, new_val),
+                                            TP::Opacity => (bx, by, bw, bh),
+                                        };
+                                        self.anim_rects.borrow_mut().insert(cid, rect);
+                                    }
+                                    self.needs_full_redraw.set(true);
+                                    any = true;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // Video：读取解码线程产出的最新帧，帧序号变化时登记脏区触发局部重绘。
                 // 无新帧时不标脏（仅保持轮询），避免暂停/结束态每帧空转重绘。
                 if let Some(video) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
@@ -4087,6 +4283,55 @@ impl ScrollView {
             out.push((cx, cy, cell_w, cell_h, child));
         }
         out
+    }
+
+    /// 计算 PathLayout 中每个子件沿路径的落位。
+    ///
+    /// 与 widget 侧 `PathLayout::compute_child_positions` 语义一致：SVG path 坐标视为
+    /// 相对本容器左上角的局部坐标，子件中心置于路径采样点上（弧长均匀/间距分布）。
+    /// 与 `locate.rs::calculate_path_layout` 同源——二者共同保证「滚动容器内」与「主注册表」
+    /// 对同一份 PathLayout 声明分布出相同几何。返回 `(child_x, child_y, child_w, child_h, child)`。
+    fn calc_path_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        x: f32,
+        y: f32,
+        _width: f32,
+        _height: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        use crate::component::widget::path_geom::{
+            build_polyline, compute_path_positions, parse_path_attr, DistributeMode, PathSource,
+        };
+
+        // 路径来源：path 优先，其次 path-preset；均缺失回退一条水平线（与 create_widget 一致）。
+        let path_source = parse_path_attr(layout.attributes.get("path"), layout.attributes.get("path-preset"))
+            .unwrap_or_else(|_| PathSource::SvgPath("M 0,0 L 100,0".to_string()));
+        let poly = build_polyline(&path_source);
+
+        let distribute = match self.get_attr_str(layout, "distribute").as_deref() {
+            Some("spacing") => DistributeMode::Spacing,
+            _ => DistributeMode::Uniform,
+        };
+        let offset = self.get_attr_px(layout, "offset").unwrap_or(0.0);
+        let spacing = self.get_attr_px(layout, "spacing").unwrap_or(0.0);
+
+        // 跳过浮层子件（Popup/Dialog 等自带绝对坐标，不参与路径分布），与主布局一致。
+        let children: Vec<&Component> = layout.children.iter()
+            .filter(|c| !matches!(c.tag.as_str(),
+                "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog"))
+            .collect();
+        let n = children.len();
+        if n == 0 {
+            return Vec::new();
+        }
+
+        let placements = compute_path_positions(&poly, n, offset, distribute, spacing);
+        placements.iter().zip(children.iter()).map(|((px, py, _angle), child)| {
+            let cw = self.get_attr_px(child, "width").unwrap_or(40.0);
+            let ch = self.get_attr_px(child, "height").unwrap_or(40.0);
+            // 路径点为子件中心：左上角 = 中心 - 半宽高
+            (x + *px - cw / 2.0, y + *py - ch / 2.0, cw, ch, *child)
+        }).collect()
     }
 
     /// 计算 HLayout 中每个子组件的水平位置和宽度

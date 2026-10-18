@@ -113,6 +113,12 @@ pub enum AnimatableProperty {
     Scale,
     /// M8·E1：3D 实体固定欧拉转角（度，写入 `EntityDesc::rotation_offset`，与 auto-rotate 叠加）
     Rotate,
+    /// M10：PathAnimation 沿路径的 x 坐标
+    PathPositionX,
+    /// M10：PathAnimation 沿路径的 y 坐标
+    PathPositionY,
+    /// M10：PathAnimation 沿路径的切线角度（度）
+    PathRotation,
 }
 
 impl AnimatableProperty {
@@ -129,6 +135,10 @@ impl AnimatableProperty {
             "position-z" | "position_z" | "pz" => Some(AnimatableProperty::PositionZ),
             "scale" => Some(AnimatableProperty::Scale),
             "rotate" | "rotation" | "rotation-offset" | "rotation_offset" => Some(AnimatableProperty::Rotate),
+            // M10：路径动画内部属性（由 PathAnimation 组件直接设置，不通过 DSL 字符串解析）
+            "path-x" => Some(AnimatableProperty::PathPositionX),
+            "path-y" => Some(AnimatableProperty::PathPositionY),
+            "path-rotation" => Some(AnimatableProperty::PathRotation),
             _ => None,
         }
     }
