@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use crate::render3d::types::Vertex;
+use crate::render3d::tangents::VertexTangent;
 
 /// PBR 3D 渲染 WGSL shader 源码。
 /// - 顶点着色器：MVP 变换 + 传递 world pos/normal/uv（UV 经材质平铺/偏移换算）
@@ -42,7 +43,7 @@ struct ModelUniform {
     metallic: f32,
     roughness: f32,
     unlit: f32,
-    _pad: f32,
+    mr_enabled: f32,
     uv_tiling: vec2<f32>,
     uv_offset: vec2<f32>,
     emissive: vec3<f32>,
@@ -58,12 +59,20 @@ struct ModelUniform {
 @group(1) @binding(0) var<uniform> model: ModelUniform;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(2) var albedo_samp: sampler;
+// M8·B3：法线贴图（切空间，RGB→[-1,1]）；无贴图时绑中性 (0.5,0.5,1) 1×1 → 扰动回退几何法线。
+// 共用 albedo_samp（单 sampler 可服务多纹理，避免新增 sampler 绑定；GL 后端全绑定完整性无碍）。
+@group(1) @binding(3) var normal_tex: texture_2d<f32>;
+// M8·B3：metallic-roughness 贴图（glTF 打包：g=粗糙度、b=金属度）；mr_enabled=0 时不采样，
+// 仍绑默认图保证 binding 完整性。
+@group(1) @binding(4) var mr_tex: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // M8·B3：world 空间切线（xyz=归一化 T，w=手性 ±1）；长度≈0 表示无切线→回退几何法线。
+    @location(3) tangent: vec4<f32>,
 };
 
 @vertex
@@ -71,6 +80,7 @@ fn vs_main(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) tangent: vec4<f32>,
 ) -> VertexOutput {
     var out: VertexOutput;
     let world_pos = (model.model * vec4<f32>(position, 1.0)).xyz;
@@ -78,6 +88,15 @@ fn vs_main(
     out.normal = normalize((model.model * vec4<f32>(normal, 0.0)).xyz);
     // 贴图 UV 平铺/偏移（sampler 为 Repeat 寻址，tiling>1 即重复贴图）
     out.uv = uv * model.uv_tiling + model.uv_offset;
+    // world 空间切线：仅旋转/均匀缩放方向变换，归一化失败（退化零向量）时保留零作为哨兵
+    var t_world = (model.model * vec4<f32>(tangent.xyz, 0.0)).xyz;
+    let tl = length(t_world);
+    if (tl > 0.0001) {
+        t_world = t_world / tl;
+    } else {
+        t_world = vec3<f32>(0.0);
+    }
+    out.tangent = vec4<f32>(t_world, tangent.w);
     out.clip_pos = scene.view_proj * vec4<f32>(world_pos, 1.0);
     return out;
 }
@@ -206,12 +225,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(c, model.base_color.a * sampled.a);
     }
 
-    let diffuse = base * (1.0 - model.metallic);
-    let f0 = mix(vec3<f32>(0.04), base, model.metallic);
-    let metallic = model.metallic;
-    let roughness = max(model.roughness, 0.043);
+    // M8·B3：metallic-roughness 贴图——启用时按 glTF 打包从 mr_tex 采样（g=粗糙度、b=金属度），
+    // 否则沿用 uniform 标量（默认 mr_enabled=0 → 零回归）。
+    var metallic = model.metallic;
+    var roughness = model.roughness;
+    if (model.mr_enabled > 0.5) {
+        let mr = textureSample(mr_tex, albedo_samp, in.uv);
+        roughness = mr.g;
+        metallic = mr.b;
+    }
+    roughness = max(roughness, 0.043);
 
-    let normal = normalize(in.normal);
+    let diffuse = base * (1.0 - metallic);
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+
+    var normal = normalize(in.normal);
+    // M8·B3：法线贴图 TBN 扰动——有效切线时按 normal_tex 重建世界法线。
+    // 中性贴图 (0.5,0.5,1)→切空间 (≈0,≈0,1) 时结果≈几何法线（零回归）；
+    // 手性 w 还原副切线 B = cross(N,T)*w（镜像 UV 修正）。
+    if (length(in.tangent.xyz) > 0.0001) {
+        let T = normalize(in.tangent.xyz);
+        let B = cross(normal, T) * in.tangent.w;
+        let nts = textureSample(normal_tex, albedo_samp, in.uv).xyz * 2.0 - 1.0;
+        normal = normalize(T * nts.x + B * nts.y + normal * nts.z);
+    }
     let view_dir = normalize(scene.camera_pos - in.world_pos);
 
     // 多光源累加（方向光 + 点光）
@@ -483,6 +520,28 @@ pub fn create_pbr_pipeline(
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            // M8·B3：法线贴图（共用 binding 2 sampler；无贴图时绑中性 1×1）
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // M8·B3：metallic-roughness 贴图（mr_enabled=0 时不采样，仍绑默认图）
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -499,7 +558,7 @@ pub fn create_pbr_pipeline(
             module: &shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[Some(Vertex::desc())],
+            buffers: &[Some(Vertex::desc()), Some(VertexTangent::desc())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,

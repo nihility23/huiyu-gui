@@ -4,7 +4,8 @@
 
 Scene3D 是一块嵌入 UI 树的实时 **3D 渲染视口**，由 [wgpu](https://docs.rs/wgpu) 驱动，支持
 GGX/Torrance-Sparrow PBR 光照（金属度 / 粗糙度工作流）、**多光源**（方向光 + 点光，单视口最多 4 盏）、
-**albedo 贴图**（UV 平铺/偏移）、自发光、unlit 无光照模式、glTF 模型、自旋转动画与
+**三贴图通道**（albedo 基础色 + normal 法线 + metallic-roughness，共用 UV 平铺/偏移、切空间 TBN 采样）、
+自发光、unlit 无光照模式、glTF 模型、自旋转动画、CPU 射线**拾取 + 实体级 `@click`** 与
 **orbit 轨道交互相机**（视口内拖拽公转旋转、滚轮缩放）。它与其它组件一样实现 `Widget` trait，
 可在 `.ui` 文件里以 `Scene3D` 标签声明，由布局容器定位尺寸；放入 `ScrollView` 时合成画面
 会随滚动被容器视口正确裁剪。
@@ -83,6 +84,8 @@ Scene3D {
 | mesh | 网格类型 | string | 见「网格类型」表 | `cube` |
 | model | glTF 模型路径（设置后 mesh 自动为 `gltf`） | string | `assets/xx.glb` | — |
 | texture | albedo 贴图路径 | string | `assets/image/x.png` | — |
+| normal-texture | 法线贴图路径（切空间，RGB→[-1,1]；未设置时绑中性贴图，几何法线不变） | string | `assets/image/n.png` | — |
+| mr-texture | metallic-roughness 贴图路径（glTF 打包：g=粗糙度、b=金属度；未设置时沿用 metallic/roughness 标量） | string | `assets/image/mr.png` | — |
 | color | 基础色（albedo，与贴图相乘） | string | 颜色值（`#RRGGBB`/`#RRGGBBAA`） | `#408CFF` |
 | metallic | 金属度 | number | 0.0 ~ 1.0 | 0.3 |
 | roughness | 粗糙度 | number | 0.0（镜面）~ 1.0（全漫散） | 0.7 |
@@ -118,6 +121,8 @@ Scene3D {
 | name / id | 实体名（M8·D3 拾取命中后作为 `@click` 事件 value；留空回退为实体下标字符串） | 空 |
 | mesh / model | 网格类型 / glTF 模型路径 | `cube` |
 | texture | albedo 贴图路径 | — |
+| normal-texture | 法线贴图路径（切空间） | — |
+| mr-texture | metallic-roughness 贴图路径（g=粗糙度、b=金属度） | — |
 | color / metallic / roughness / emissive / unlit | 材质（同顶层） | 同顶层 |
 | uv-tiling / uv-offset | 贴图 UV 变换 | `"1,1"` / `"0,0"` |
 | position | 实体位置（世界坐标） | `"0,0,0"` |
@@ -250,6 +255,41 @@ s3d.add_light(l);
 Rust 侧可编程控制：`set_orbit_enabled(on)`、直接赋值 `orbit_yaw/orbit_pitch/orbit_distance`
 （均为 `pub` 字段），或 `apply_attr("orbit", "true")`。
 
+## 法线贴图与 metallic-roughness 贴图（M8·B3）
+
+三张贴图（albedo / normal / mr）共用一套 UV（`uv-tiling`/`uv-offset`）与同一个 sampler
+（线性过滤 + Repeat 寻址，避免新增绑定）；`model_pool` 键已扩至
+`(视口序号, 实体序号, 网格, albedo, normal, mr)` 六元组，任一贴图路径变化自动重建绑定组。
+
+- **`normal-texture`**：切空间法线贴图（常见 OpenGL 约定：+Y 向上；DirectX 贴图需自行翻转 G 通道）。
+  CPU 侧由 `render3d::tangents::generate_tangents` 按角度加权（MikkTSpace 等价）生成顶点切线/手性，
+  随网格上传为独立第二顶点缓冲（`VertexTangent`：location 3 / `vec4<f32>` / stride 16，
+  xyz=world 归一化切线 T、w=手性 ±1；`Vertex` 布局保持 32B 不变，shadow pipeline 不消费切线）。
+  片元内先解出 TBN：`T = normalize(tangent.xyz)`、`B = cross(N,T) * tangent.w`、
+  `nts = textureSample(normal_tex, uv).xyz * 2.0 - 1.0`，最终 `normal = normalize(T*nts.x + B*nts.y + N*nts.z)`。
+  未设置时 `default_normal_texture` 绑中性 `(0.5,0.5,1,1)` 1×1 → 结果 ≈ 几何法线，**零回归**；
+  退化三角（孤立顶点/零面积 UV）输出零切线，`length(tangent) < 0.0001` 哨兵自动回退几何法线。
+- **`mr-texture`**：glTF 规范的 metallicRoughnessTexture——按 R/G/B 打包，本项目只采样
+  **g=roughness、b=metallic**（R 通道的 occlusion 未实现）。启用由路径是否非空决定
+  （`ModelUniform.mr_enabled` 复用原 `_pad` 位置，uniform 大小仍 128 不变）；
+  未启用时沿用 `metallic`/`roughness` 标量属性，**零回归**。默认绑 1×1 `(0,0,0,255)` 占位。
+
+```qml
+Entity3D {
+    mesh: "plane"
+    texture: "assets/image/wall.png"           // albedo
+    normal-texture: "assets/image/wall_n.png"  // 切空间法线（+Y 向上）
+    mr-texture: "assets/image/wall_mr.png"     // g=粗糙度、b=金属度
+    uv-tiling: "4,4"
+}
+```
+
+Headless 回读端到端测试两个（`render3d::readback_tests::*`）通过
+`register_dynamic_asset` 注入内存 PNG 钉住行为：
+`normal_map_inverted_darkens_front_face`（正向中性基线均亮 130 vs 反转发线 (128,128,0) 翻暗至 0，
+正面 n·l 归零），`mr_texture_metallic_darkens_front_face`（基线 130 vs MR (0,255,255) 拉满金属度
+使 diffuse 归零压暗至 71），信号差异均 ≥ 20 灰阶；凹凸细节与金属观感待实机确认。
+
 ## 实体拾取与 `@click`（`orbit: false` 时生效）
 
 M8·D3 提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
@@ -319,6 +359,6 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 其中 `scene_pool` 键含阴影绑定态 `(视口序号, shadow_on)`：开关切换时绑定的深度纹理不同
 （真 shadow map vs 1×1 默认图），换 key 重建防旧绑定冻结。
 
-相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `pipeline` /
-`texture` / `gltf_loader` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，
+相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `tangents` / `pipeline` /
+`texture` / `gltf_loader` / `pick` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，
 合成接入位于 `huiyu-gui-core/src/window/wgpu_surface.rs`。

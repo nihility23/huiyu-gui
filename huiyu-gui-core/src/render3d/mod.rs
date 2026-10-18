@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod texture;
 pub mod gltf_loader;
 pub mod pick;
+pub mod tangents;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -148,6 +149,11 @@ pub struct GpuContext {
     pub sampler: wgpu::Sampler,
     /// 默认 1x1 白色纹理（无贴图时绑定；Arc 便于写入实体绑定池）
     pub default_texture: Arc<TextureHandle>,
+    /// M8·B3：默认 1×1 中性法线纹理 (128,128,255,255 ≈ (0.5,0.5,1))——
+    /// 无法线贴图时绑定，TBN 扰动后回退几何法线（零回归）。
+    pub default_normal_texture: Arc<TextureHandle>,
+    /// M8·B3：默认 1×1 metallic-roughness 占位纹理（mr_enabled=0 时不采样，仅保证绑定完整性）。
+    pub default_mr_texture: Arc<TextureHandle>,
     /// 场景级 bind group layout
     pub scene_bgl: wgpu::BindGroupLayout,
     /// 模型级 bind group layout
@@ -169,9 +175,9 @@ pub struct GpuContext {
     /// G1 池：场景 uniform 缓冲+绑定组（按 (视口序号, 阴影绑定态)）——阴影开关切换
     /// 时绑定的深度纹理不同（真 shadow map vs 1×1 默认），换 key 重建防旧绑定冻结。
     scene_pool: Mutex<HashMap<(u32, bool), PooledBind>>,
-    /// G1 池：模型 uniform 缓冲+绑定组（按 (视口序号, 实体序号, 网格类型, 贴图路径)）——
-    /// 材质参数变化仅走 write_buffer；贴图/网格切换换 key 自动重建绑定。
-    model_pool: Mutex<HashMap<(u32, u32, String, String), PooledBind>>,
+    /// G1 池：模型 uniform 缓冲+绑定组（按 (视口序号, 实体序号, 网格类型, 贴图路径, 法线贴图路径, MR 贴图路径)）——
+    /// 材质参数变化仅走 write_buffer；贴图/网格/法线/MR 贴图切换换 key 自动重建绑定。
+    model_pool: Mutex<HashMap<(u32, u32, String, String, String, String), PooledBind>>,
     /// G1 池：合成 quad uniform+绑定组（按 (视口序号,宽,高)，尺寸变即换 key）
     quad_pool: Mutex<HashMap<(u32, u32, u32), PooledBind>>,
 }
@@ -254,6 +260,10 @@ impl GpuContext {
         let quad_bgl = quad_bundle.bgl;
 
         let default_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 255, 255, 255, 255));
+        // M8·B3：中性法线 1×1（切空间 +Z），无 normal-texture 时绑定→零回归
+        let default_normal_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 128, 128, 255, 255));
+        // M8·B3：MR 占位 1×1（mr_enabled=0 不采样，值无关）
+        let default_mr_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 0, 0, 0, 255));
 
         Self {
             device,
@@ -268,6 +278,8 @@ impl GpuContext {
             depth_format,
             sampler,
             default_texture,
+            default_normal_texture,
+            default_mr_texture,
             scene_bgl,
             model_bgl,
             quad_bgl,
@@ -367,7 +379,9 @@ impl GpuContext {
     /// 材质/变换数据每帧写入复用缓冲。
     fn model_bind(&self, vp_idx: u32, entity_idx: u32, entity: &types::Entity3DData, data: &ModelUniform) -> wgpu::BindGroup {
         let tex_key = entity.texture_path.clone().unwrap_or_default();
-        let key = (vp_idx, entity_idx, entity.mesh_type.clone(), tex_key.clone());
+        let normal_key = entity.normal_texture_path.clone().unwrap_or_default();
+        let mr_key = entity.mr_texture_path.clone().unwrap_or_default();
+        let key = (vp_idx, entity_idx, entity.mesh_type.clone(), tex_key.clone(), normal_key.clone(), mr_key.clone());
         let bytes = bytemuck::bytes_of(data);
         let mut pool = self.model_pool.lock().unwrap();
         if let Some(hit) = pool.get(&key) {
@@ -385,6 +399,19 @@ impl GpuContext {
         } else {
             self.ensure_texture(&tex_key).unwrap_or_else(|| Arc::clone(&self.default_texture))
         };
+        // M8·B3：法线贴图——有路径绑真实切空间图，否则中性 1×1（TBN 回退几何法线）。
+        let normal_texture = if normal_key.is_empty() {
+            Arc::clone(&self.default_normal_texture)
+        } else {
+            self.ensure_texture(&normal_key).unwrap_or_else(|| Arc::clone(&self.default_normal_texture))
+        };
+        // M8·B3：metallic-roughness 贴图——有路径绑真实图（mr_enabled 由着色器据此开启），
+        // 否则默认占位图（不采样）。
+        let mr_texture = if mr_key.is_empty() {
+            Arc::clone(&self.default_mr_texture)
+        } else {
+            self.ensure_texture(&mr_key).unwrap_or_else(|| Arc::clone(&self.default_mr_texture))
+        };
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("model-bg-pool"),
             layout: &self.model_bgl,
@@ -397,6 +424,14 @@ impl GpuContext {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&normal_texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&mr_texture.view),
                 },
             ],
         });
@@ -551,7 +586,8 @@ impl GpuContext {
                     }) else {
                         continue;
                     };
-                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material);
+                    let mr_enabled = e.mr_texture_path.as_deref().is_some_and(|p| !p.is_empty());
+                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material, mr_enabled);
                     let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
                     spass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                     spass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -605,9 +641,12 @@ impl GpuContext {
                     }) else {
                         continue;
                     };
-                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material);
+                    let mr_enabled = e.mr_texture_path.as_deref().is_some_and(|p| !p.is_empty());
+                    let model_data = ModelUniform::from_entity(e.model_matrix, &e.material, mr_enabled);
                     let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                    // M8·B3：第二顶点缓冲（逐顶点切线）供 TBN 法线采样
+                    pass.set_vertex_buffer(1, mesh.tangent_buffer.slice(..));
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_bind_group(1, &model_bg, &[]);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -757,6 +796,8 @@ mod readback_tests {
                 mesh_id: 0,
                 mesh_key: None,
                 texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
                 material: PbrMaterial {
                     base_color: [0.9, 0.2, 0.2, 1.0],
                     metallic: 0.0,
@@ -976,6 +1017,8 @@ mod readback_tests {
             mesh_id: 0,
             mesh_key: None,
             texture_path: None,
+            normal_texture_path: None,
+            mr_texture_path: None,
             material: PbrMaterial {
                 base_color: [0.8, 0.8, 0.8, 1.0],
                 metallic: 0.0,
@@ -1029,6 +1072,8 @@ mod readback_tests {
             mesh_id: 0,
             mesh_key: None,
             texture_path: None,
+            normal_texture_path: None,
+            mr_texture_path: None,
             material: PbrMaterial {
                 base_color: [0.9, 0.9, 0.95, 1.0],
                 metallic: 1.0,
@@ -1127,6 +1172,8 @@ mod readback_tests {
                 mesh_id: 0,
                 mesh_key: None,
                 texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
                 material: gray,
                 model_matrix: glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.2, 0.0)),
             },
@@ -1136,6 +1183,8 @@ mod readback_tests {
                 mesh_id: 0,
                 mesh_key: None,
                 texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
                 material: gray,
                 model_matrix: glam::Mat4::IDENTITY,
             },
@@ -1173,6 +1222,124 @@ mod readback_tests {
         assert!(
             mean_on < mean_off - 0.2,
             "阴影变暗应拉低整体均亮（off={mean_off:.2} on={mean_on:.2}）"
+        );
+    }
+
+    /// M8·B3 验收辅助：编码 1×1 RGBA PNG 字节（经 `image` PNG 编码器），
+    /// 注册为动态资产供 `ensure_texture` → `asset_image::load_rgba` 解码取回。
+    fn register_solid_tex(path: &str, rgba: [u8; 4]) -> String {
+        use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
+        let mut buf = Vec::new();
+        {
+            let mut cur = std::io::Cursor::new(&mut buf);
+            PngEncoder::new(&mut cur)
+                .write_image(&rgba, 1, 1, ExtendedColorType::Rgba8)
+                .expect("encode png");
+        }
+        huiyu_gui_common::asset::register_dynamic_asset(path, buf)
+    }
+
+    /// 取立方体正面投影中心区均亮（BGRA 顺序无关亮度）。
+    fn face_mean(data: &[u8], w: u32, bpr: u32) -> f64 {
+        let (mut s, mut n) = (0f64, 0f64);
+        for y in (h_range().0)..(h_range().1) {
+            for x in 90..110u32 {
+                let i = (y * bpr + x * 4) as usize;
+                s += data[i] as f64 + data[i + 1] as f64 + data[i + 2] as f64;
+                n += 1.0;
+            }
+        }
+        let _ = w;
+        s / n / 3.0
+    }
+    fn h_range() -> (u32, u32) {
+        (90, 110)
+    }
+
+    /// M8·B3 验收：反转发线贴图（切空间 (0,0,-1)）把正面世界法线翻到背面 →
+    /// n·l 钉 0 → 正面漫反射塔灭。取同于 tangent 符号，仅验证 TBN 采样链路生效。
+    #[test]
+    fn normal_map_inverted_darkens_front_face() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut vp = test_vp(w, h);
+        // 正面直射：沿 -Z 传播（向屏幕内），正面法线 +Z → to_light=+Z → n·l=1 亮基线；
+        // 关闭 env/ambient，消除旁路光照。
+        vp.env = EnvSky::default();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.lights = vec![Light {
+            direction: glam::Vec3::new(0.0, 0.0, -1.0),
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            kind: LightKind::Directional,
+            range: 0.0,
+        }];
+        vp.entities[0].material = PbrMaterial {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            ..Default::default()
+        };
+
+        // 基线：无反转发线贴图（默认中性）→ 正面亮
+        let bright = render_and_readback(&ctx, &vp, w, h);
+        let mean_bright = face_mean(&bright, w, bpr);
+
+        // 注入反转发线贴图 (128,128,0)→nts=(0,0,-1)→世界法线翻反→正面塔灭
+        let key = register_solid_tex("hy3d_test/normal_inv.png", [128, 128, 0, 255]);
+        vp.entities[0].normal_texture_path = Some(key);
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_dark = face_mean(&dark, w, bpr);
+
+        eprintln!("B3 反转发线：中性均亮={mean_bright:.1}，反向均亮={mean_dark:.1}");
+        assert!(mean_bright > 40.0, "中性基线正面应被直射点亮（mean={mean_bright:.1}）");
+        assert!(
+            mean_dark < mean_bright - 20.0,
+            "反转发线应显著塔灭正面（bright={mean_bright:.1} dark={mean_dark:.1}）"
+        );
+    }
+
+    /// M8·B3 验收：metallic-roughness 贴图——glTF 打包 g=粗糙度、b=金属度。
+    /// 注入 (0,255,255)→metallic=1、roughness=1 → 漫反射项归零、高粗糙镜面极暗 →
+    /// 正面显著压暗（与标量 metallic=0 亮基线对比），证明 b/g 双通道路由生效。
+    #[test]
+    fn mr_texture_metallic_darkens_front_face() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut vp = test_vp(w, h);
+        vp.env = EnvSky::default();
+        vp.ambient = [0.0, 0.0, 0.0];
+        vp.lights = vec![Light {
+            direction: glam::Vec3::new(0.0, 0.0, -1.0),
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            kind: LightKind::Directional,
+            range: 0.0,
+        }];
+        vp.entities[0].material = PbrMaterial {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            ..Default::default()
+        };
+
+        // 基线：无 MR 贴图（mr_enabled=0）→ 用标量 metallic=0 → 漫反射亮
+        let bright = render_and_readback(&ctx, &vp, w, h);
+        let mean_bright = face_mean(&bright, w, bpr);
+
+        // 注入 MR 贴图 (0,255,255)→roughness=1、metallic=1 → 正面压暗
+        let key = register_solid_tex("hy3d_test/mr_metal.png", [0, 255, 255, 255]);
+        vp.entities[0].mr_texture_path = Some(key);
+        let dark = render_and_readback(&ctx, &vp, w, h);
+        let mean_dark = face_mean(&dark, w, bpr);
+
+        eprintln!("B3 MR 金属：基线均亮={mean_bright:.1}，MR金属均亮={mean_dark:.1}");
+        assert!(mean_bright > 40.0, "基线正面应点亮（mean={mean_bright:.1}）");
+        assert!(
+            mean_dark < mean_bright - 20.0,
+            "MR 金属通道应显著压暗正面（bright={mean_bright:.1} dark={mean_dark:.1}）"
         );
     }
 }

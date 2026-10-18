@@ -145,6 +145,10 @@ pub struct EntityDesc {
     pub model_path: String,
     /// Albedo 贴图资源路径（空 = 纯色）
     pub texture: String,
+    /// M8·B3：法线贴图资源路径（空 = 不启用，回退几何法线）
+    pub normal_texture: String,
+    /// M8·B3：metallic-roughness 贴图资源路径（空 = 不启用，用材质标量）
+    pub mr_texture: String,
     /// 基础色 RGBA（0-255 sRGB）
     pub color: [u8; 4],
     pub metallic: f32,
@@ -173,6 +177,8 @@ impl Default for EntityDesc {
             mesh_type: "cube".to_string(),
             model_path: String::new(),
             texture: String::new(),
+            normal_texture: String::new(),
+            mr_texture: String::new(),
             color: [64, 140, 242, 255],
             metallic: 0.3,
             roughness: 0.7,
@@ -201,6 +207,8 @@ impl EntityDesc {
                 self.mesh_type = "gltf".to_string();
             }
             "texture" | "image" => self.texture = value.to_string(),
+            "normal-texture" | "normal_texture" | "normalMap" => self.normal_texture = value.to_string(),
+            "mr-texture" | "mr_texture" | "metallic-roughness" => self.mr_texture = value.to_string(),
             "color" => {
                 if let Some(c) = crate::ui::builder::parse_color(value) {
                     self.color = [c.red, c.green, c.blue, c.alpha];
@@ -661,6 +669,8 @@ impl Scene3D {
                     None
                 },
                 texture_path: None,
+                normal_texture_path: None,
+                mr_texture_path: None,
                 material: PbrMaterial::default(),
                 model_matrix: self.entity_transform(e),
             })
@@ -750,6 +760,8 @@ impl Scene3D {
                         None
                     },
                     texture_path: if e.texture.is_empty() { None } else { Some(e.texture.clone()) },
+                    normal_texture_path: if e.normal_texture.is_empty() { None } else { Some(e.normal_texture.clone()) },
+                    mr_texture_path: if e.mr_texture.is_empty() { None } else { Some(e.mr_texture.clone()) },
                     material,
                     model_matrix: transform,
                 }

@@ -10621,7 +10621,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             for child in &component.children {
                 if child.tag == "Entity3D" {
                     let mut e = EntityDesc::default();
-                    for key in ["name", "mesh", "model", "texture", "color", "metallic", "roughness",
+                    for key in ["name", "mesh", "model", "texture", "normal-texture", "mr-texture", "color", "metallic", "roughness",
                         "emissive", "unlit", "uv-tiling", "uv-offset", "position", "scale",
                         "rotation-offset", "auto-rotate"] {
                         if let Some(v) = attr_to_text(child.attributes.get(key)) {
@@ -10640,7 +10640,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             // 顶层属性（场景级 + 隐式实体级，与 set_attr 同一入口）
-            let attr_keys = ["name", "mesh", "model", "texture", "color", "metallic", "roughness",
+            let attr_keys = ["name", "mesh", "model", "texture", "normal-texture", "mr-texture", "color", "metallic", "roughness",
                 "emissive", "unlit", "uv-tiling", "uv-offset",
                 "camera-fov", "camera-distance", "camera-position", "camera-target",
                 "camera-near", "camera-far",

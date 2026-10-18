@@ -51,19 +51,31 @@ impl Vertex {
 
 // ================= 网格 =================
 
-/// GPU 网格资源：顶点/索引缓冲 + 图元数量。
+/// GPU 网格资源：顶点/切线/索引缓冲 + 图元数量。
+/// M8·B3：切线走**独立第二顶点缓冲**（location 3, Float32x4, stride 16），
+/// `Vertex` 布局保持 32B 不变——避免改动主顶点缓冲引发 glTF 无切线、
+/// shadow 管线（仅消费 position）等通路连锁改动；切线由 CPU 侧
+/// [`crate::render3d::tangents::generate_tangents`] 单一事实源生成，退化顶点为 [0,0,0,0]。
 pub struct Mesh {
     pub vertex_buffer: wgpu::Buffer,
+    /// 逐顶点切线（xyz=单位切线 + w=手性），供法线贴图 TBN 基底
+    pub tangent_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
 }
 
 impl Mesh {
-    /// 从顶点与索引数据创建 GPU 网格。
+    /// 从顶点与索引数据创建 GPU 网格；同步在 CPU 生成平滑顶点切线并上传第二缓冲。
     pub fn new(device: &wgpu::Device, vertices: &[Vertex], indices: &[u32]) -> Self {
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-vertex"),
             contents: bytemuck::cast_slice(vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let tangents = crate::render3d::tangents::generate_tangents(vertices, indices);
+        let tangent_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mesh-tangent"),
+            contents: bytemuck::cast_slice(&tangents),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -73,6 +85,7 @@ impl Mesh {
         });
         Self {
             vertex_buffer,
+            tangent_buffer,
             index_buffer,
             index_count: indices.len() as u32,
         }
@@ -258,6 +271,10 @@ pub struct Entity3DData {
     pub mesh_key: Option<String>,
     /// Albedo 贴图资源路径（None = 绑定白色 1×1，等价于纯色 base_color）
     pub texture_path: Option<String>,
+    /// M8·B3：法线贴图资源路径（None = 绑定中性法线 1×1 (0.5,0.5,1)，TBN 扰动回退几何法线）
+    pub normal_texture_path: Option<String>,
+    /// M8·B3：metallic-roughness 贴图资源路径（None = 不启用，用材质标量 metallic/roughness）
+    pub mr_texture_path: Option<String>,
     pub material: PbrMaterial,
     pub model_matrix: glam::Mat4,
 }

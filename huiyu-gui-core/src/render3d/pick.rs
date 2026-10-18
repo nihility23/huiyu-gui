@@ -169,6 +169,8 @@ mod tests {
             mesh_id: 0,
             mesh_key: None,
             texture_path: None,
+            normal_texture_path: None,
+            mr_texture_path: None,
             material: PbrMaterial::default(),
             model_matrix: Mat4::from_translation(translation),
         }

@@ -95,3 +95,28 @@ collect+pick 复用，新增 `pick_at`/`pick_entity_name`（未命名回退下�
 （依据：`render3d::pick` 纯函数 7 测 + `scene3d::pick_tests` 4 测——中心命中/角落未命中/
 最近遮挡/gltf 安全跳过/未命名回退/视口矩形校验，共 11/11；core 全量 60/60，三配置 check 全绿；
 端到端 `@click` 观感待用户实机确认）
+
+**第六档（B3，2026-10 交付）**：法线贴图 + metallic-roughness 贴图（TBN + 多纹理槽）——
+新增 `render3d::tangents` 纯函数（角度加权 MikkTSpace 等价）：每三角计算常切线/常副切线（UV 边向量经
+[edge1|edge2] 基 2×2 线性系，det 为行式），按三角内角（acos 真实弧度，先归一化到 cos 再 clamp防
+ acos>1 NaN）加权累积到顶点，Gram-Schmidt 投影掉法向分量并归一化，手性 `w = sign(N·(T×B))`；
+退化（det<1e-12、投影后 len<1e-8、孤立顶点）输出零哨兵 `[0,0,0,0]`。
+`Mesh::new` 内调用 `generate_tangents` 将结果上传为独立第二顶点缓冲（`VertexTangent`：location 3 /
+`vec4<f32>` / stride 16），**`Vertex` 布局保持 32B 不变**；主管线声明双缓冲 + `set_vertex_buffer(1, ...)`，
+shadow pipeline 只声明/绑定第 0 个缓冲（不消费切线）。pipeline.rs WGSL 主 shader：`vs_main` 将 tangent 变换到
+world 空间（长度归一化与 0.0001 零哨兵）→ `VertexOutput.@location(3) tangent: vec4<f32>`；`fs_main` 行 TBN
+扰动块：`if (length(in.tangent.xyz) > 0.0001) { T=normalize; B=cross(N,T)*in.tangent.w; nts=texture(normal_tex,albedo_samp,uv).xyz*2-1;
+normal=normalize(T*nts.x+B*nts.y+N*nts.z); }`；MR 采样块：`if (mr_enabled > 0.5) { mr=texture(mr_tex,albedo_samp,uv);
+roughness=mr.g; metallic=mr.b; }`。`ModelUniform._pad` 原位改名 `mr_enabled: f32`（size 保持 128）；
+`model_bgl` 新增 binding 3 (normal_tex) + binding 4 (mr_tex)，均 `Float{filterable}` 2D 纹理，共用 `albedo_samp`（避免新增 sampler）。
+`GpuContext` 新增 `default_normal_texture`（1×1 中性 128,128,255,255）与 `default_mr_texture`（1×1 0,0,0,255）
+作为默认占位保证 GL 后端全绑定完整性；`model_pool` 键从4 元组→**6 元组** `(vp_idx, entity_idx, mesh, albedo_key,
+normal_key, mr_key)`，任一贴图切换自动重建。`Entity3DData` 新增 `normal_texture_path`/`mr_texture_path` 两 `Option<String>`；
+`EntityDesc`+set_attr 接入 DSL 属性 `normal-texture` / `mr-texture`（别名 `normal_texture`/`normalMap`/`mr_texture`/`metallic-roughness`），
+`widget_trait.rs` 顶层 attr_keys 与 `<Entity3D>` 子标签 key 列表同步。shadow+pbr 两 loop 共用同一 model 缓冲，两处 `from_entity`
+传相同 `is_some_and(|p| !p.is_empty())` 表达式防覆盖。
+（依据：`render3d::tangents` 7 纯函数单测（立方体/球体、退化、正交单位、手性±1）+ `render3d` 全量 35/35（含已有 7 readback）
++ 新增 2 个 headless 回读端到端验收测试：`normal_map_inverted_darkens_front_face`（中性基线均亮 130 vs 反转发线 (128,128,0)
+翻暗至 0，正面 n·l 归零，信号差异≥ 20）与 `mr_texture_metallic_darkens_front_face`（基线 130 vs MR (0,255,255)
+拉满金属度使 diffuse 归零压暗至 71），两者均由 `register_dynamic_asset` 注入内存 PNG 经 `PngEncoder::write_image` 真链路；
+core 全量 69/69 全绿，三配置（`--features 3d` / `--features gpu` / 默认）check 零警告；凹凸细节/金属观感待实机确认）

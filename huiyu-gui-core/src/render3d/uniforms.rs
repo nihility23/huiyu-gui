@@ -86,11 +86,13 @@ pub struct ModelUniform {
     pub model: [[f32; 4]; 4],
     /// PBR 基础色 RGBA
     pub base_color: [f32; 4],
-    /// 金属度 / 粗糙度 / 无光照标志 / 保留
+    /// 金属度 / 粗糙度 / 无光照标志 / M8·B3 metallic-roughness 贴图开关
     pub metallic: f32,
     pub roughness: f32,
     pub unlit: f32,
-    pub _pad: f32,
+    /// M8·B3：>0.5 时片元从 mr_tex 采样金属度/粗糙度（g=粗糙度、b=金属度），
+    /// 否则用上面 uniform 的标量 metallic/roughness（零回归）。
+    pub mr_enabled: f32,
     /// 贴图 UV 平铺与偏移
     pub uv_tiling: [f32; 2],
     pub uv_offset: [f32; 2],
@@ -150,6 +152,7 @@ impl ModelUniform {
     pub fn from_entity(
         model: glam::Mat4,
         material: &crate::render3d::types::PbrMaterial,
+        mr_enabled: bool,
     ) -> Self {
         Self {
             model: model.to_cols_array_2d(),
@@ -157,7 +160,7 @@ impl ModelUniform {
             metallic: material.metallic,
             roughness: material.roughness,
             unlit: material.unlit,
-            _pad: 0.0,
+            mr_enabled: if mr_enabled { 1.0 } else { 0.0 },
             uv_tiling: material.uv_tiling,
             uv_offset: material.uv_offset,
             emissive: material.emissive,
@@ -276,7 +279,7 @@ mod tests {
             unlit: 0.0,
             _pad: [0.0; 3],
         };
-        let mu = ModelUniform::from_entity(glam::Mat4::IDENTITY, &m);
+        let mu = ModelUniform::from_entity(glam::Mat4::IDENTITY, &m, false);
         assert_eq!(mu.base_color, [0.1, 0.2, 0.3, 1.0]);
         assert_eq!(mu.metallic, 0.8);
         assert_eq!(mu.roughness, 0.25);

@@ -49,7 +49,6 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 **未完成**
 
-- [ ] B3 法线贴图 + metallic-roughness 贴图（需 TBN 矩阵与多纹理槽扩展）
 - [ ] E1 实体变换动画（position/rotation/scale 接入 PropertyAnimation / ViewModel 驱动）
 - [ ] F2 z-order 可控（3D 视口与 2D 组件的叠放次序声明）
 - [ ] F4 命令式 API 与数据绑定（属性 `{{field}}` 绑定、运行时增删实体）
@@ -58,7 +57,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ B3 → F4 → 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ F4 → 其余按需。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。
