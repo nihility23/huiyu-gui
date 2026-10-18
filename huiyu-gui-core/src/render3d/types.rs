@@ -246,6 +246,9 @@ pub struct Viewport3DEntry {
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。
 pub struct Entity3DData {
+    /// 实体名（`<Entity3D name="...">`）：M8·D3 拾取命中后作为 `@click` 事件 value 回报；
+    /// 空串 = 未命名（事件 value 回退为实体下标字符串）。
+    pub name: String,
     /// 网格类型名称（"cube"/"sphere"/"plane"/"cylinder"/"cone"/"torus"/"gltf"），
     /// 由 WgpuSurface 在首次渲染时解析为 GPU mesh。
     pub mesh_type: String,

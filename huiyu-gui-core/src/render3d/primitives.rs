@@ -250,6 +250,23 @@ pub fn create_capsule(seg_lat: u32, seg_lon: u32) -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// mesh_type → 程序化几何的**单一事实源**：GPU 上传（`ensure_mesh`）与 CPU 拾取
+/// （M8·D3 ray casting）都走此处，保证求交三角与光栅几何一致（分段数不得漂移）。
+/// `"gltf"` 返回 `None`（自定义网格由 gltf_loader 供给，不走程序化生成）。
+pub fn primitive_cpu_mesh(mesh_type: &str) -> Option<(Vec<Vertex>, Vec<u32>)> {
+    let g = match mesh_type {
+        "sphere" => create_sphere(32, 32),
+        "plane" => create_plane(4.0),
+        "cylinder" => create_cylinder(32),
+        "cone" => create_cone(32),
+        "torus" => create_torus(32, 16),
+        "capsule" => create_capsule(12, 24),
+        "gltf" => return None,
+        _ => create_cube(), // 默认 cube
+    };
+    Some(g)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

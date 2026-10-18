@@ -3117,6 +3117,23 @@ impl WidgetRegistry {
             }
         }
 
+        // D3：orbit 关闭态记录拾取按下坐标（抬起时射线拾取命中实体名派发 @click）。
+        // orbit 开启时按下已被 begin_orbit_drag 登记为拖拽，不走拾取路径（避免扰动轨道相机）。
+        #[cfg(feature = "3d")]
+        if self.dragging_widget_id.is_none() {
+            for (_id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(s3d) = w.as_any_mut()
+                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                    {
+                        if !s3d.orbit_enabled {
+                            s3d.note_pick_press(x, y);
+                        }
+                    }
+                }
+            }
+        }
+
         events
 
     }
@@ -3182,6 +3199,25 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         if self.dragging_widget_id == Some(*id) {
                             self.dragging_widget_id = None;
+                        }
+                    }
+                }
+
+                // D3：orbit 关闭态拾取抬起——按下与抬起均落在视口内则射线拾取，
+                // 命中实体名（未命名回退下标字符串）作为 value 派发 @click（QML onClicked 语义）。
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if let Some((px, py)) = s3d.pick_press.take() {
+                        let inside = s3d.width > 0.0
+                            && s3d.height > 0.0
+                            && x >= s3d.x
+                            && x <= s3d.x + s3d.width
+                            && y >= s3d.y
+                            && y <= s3d.y + s3d.height;
+                        if inside {
+                            if let Some(name) = s3d.pick_entity_name(px, py) {
+                                events.push(Event::new(EventType::Click, *id).with_value(name));
+                            }
                         }
                     }
                 }
@@ -10585,7 +10621,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             for child in &component.children {
                 if child.tag == "Entity3D" {
                     let mut e = EntityDesc::default();
-                    for key in ["mesh", "model", "texture", "color", "metallic", "roughness",
+                    for key in ["name", "mesh", "model", "texture", "color", "metallic", "roughness",
                         "emissive", "unlit", "uv-tiling", "uv-offset", "position", "scale",
                         "rotation-offset", "auto-rotate"] {
                         if let Some(v) = attr_to_text(child.attributes.get(key)) {
@@ -10604,7 +10640,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             // 顶层属性（场景级 + 隐式实体级，与 set_attr 同一入口）
-            let attr_keys = ["mesh", "model", "texture", "color", "metallic", "roughness",
+            let attr_keys = ["name", "mesh", "model", "texture", "color", "metallic", "roughness",
                 "emissive", "unlit", "uv-tiling", "uv-offset",
                 "camera-fov", "camera-distance", "camera-position", "camera-target",
                 "camera-near", "camera-far",

@@ -9,6 +9,7 @@ pub mod primitives;
 pub mod pipeline;
 pub mod texture;
 pub mod gltf_loader;
+pub mod pick;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -288,14 +289,9 @@ impl GpuContext {
         if self.mesh_cache.lock().unwrap().contains_key(mesh_type) {
             return;
         }
-        let (vertices, indices) = match mesh_type {
-            "sphere" => primitives::create_sphere(32, 32),
-            "plane" => primitives::create_plane(4.0),
-            "cylinder" => primitives::create_cylinder(32),
-            "cone" => primitives::create_cone(32),
-            "torus" => primitives::create_torus(32, 16),
-            "capsule" => primitives::create_capsule(12, 24),
-            _ => primitives::create_cube(), // 默认 cube
+        // 与 CPU 拾取共用同一 mesh_type→几何映射（单一事实源，分段数不漂移）。
+        let Some((vertices, indices)) = primitives::primitive_cpu_mesh(mesh_type) else {
+            return;
         };
         let mesh = Mesh::new(&self.device, &vertices, &indices);
         self.mesh_cache.lock().unwrap().insert(mesh_type.to_string(), mesh);
@@ -756,6 +752,7 @@ mod readback_tests {
             env: EnvSky::default(),
             shadow_enabled: false,
             entities: vec![Entity3DData {
+                name: String::new(),
                 mesh_type: "cube".to_string(),
                 mesh_id: 0,
                 mesh_key: None,
@@ -974,6 +971,7 @@ mod readback_tests {
             },
         ];
         vp.entities = vec![Entity3DData {
+            name: String::new(),
             mesh_type: "cube".to_string(),
             mesh_id: 0,
             mesh_key: None,
@@ -1026,6 +1024,7 @@ mod readback_tests {
         vp.ambient = [0.0, 0.0, 0.0];
         vp.background = [0.0, 0.0, 0.0, 1.0];
         vp.entities = vec![Entity3DData {
+            name: String::new(),
             mesh_type: "cube".to_string(),
             mesh_id: 0,
             mesh_key: None,
@@ -1123,6 +1122,7 @@ mod readback_tests {
         };
         vp.entities = vec![
             Entity3DData {
+                name: String::new(),
                 mesh_type: "plane".to_string(),
                 mesh_id: 0,
                 mesh_key: None,
@@ -1131,6 +1131,7 @@ mod readback_tests {
                 model_matrix: glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.2, 0.0)),
             },
             Entity3DData {
+                name: String::new(),
                 mesh_type: "sphere".to_string(),
                 mesh_id: 0,
                 mesh_key: None,

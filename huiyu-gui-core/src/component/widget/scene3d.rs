@@ -137,6 +137,8 @@ pub fn orbit_angles_from(position: [f32; 3], target: [f32; 3]) -> (f32, f32, f32
 #[cfg(feature = "3d")]
 #[derive(Clone, PartialEq)]
 pub struct EntityDesc {
+    /// 实体名（`<Entity3D name="...">`）：M8·D3 拾取命中后作为 `@click` 事件 value。
+    pub name: String,
     /// 网格类型："cube"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"capsule"|"gltf"
     pub mesh_type: String,
     /// glTF 模型资源路径（mesh_type 为 "gltf" 时生效）
@@ -167,6 +169,7 @@ pub struct EntityDesc {
 impl Default for EntityDesc {
     fn default() -> Self {
         Self {
+            name: String::new(),
             mesh_type: "cube".to_string(),
             model_path: String::new(),
             texture: String::new(),
@@ -191,6 +194,7 @@ impl EntityDesc {
     /// 实体级属性入口（`<Entity3D>` 子标签与顶层隐式实体共用）。
     pub fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
+            "name" | "id" => self.name = value.to_string(),
             "mesh" | "mesh-type" => self.mesh_type = value.to_string(),
             "model" => {
                 self.model_path = value.to_string();
@@ -360,8 +364,11 @@ pub struct Scene3D {
     pub orbit_distance: f32,
     /// 拖拽态：按下命中视口置位，移动增量更新角，抬起复位
     pub orbit_dragging: bool,
-    /// 上次拖拽采样点（坐标系与 begin 命中判定一致：内容空间或屏幕空间由入口决定）
+    /// 上次拖拽采样点（坐标系与 begin 命中判定一致：顶层=屏幕、ScrollView 内容空间由入口决定）
     pub orbit_last: (f32, f32),
+    /// M8·D3：拾取按下态（orbit 关闭态）——记录视口内按下的屏幕点，
+    /// 抬起时若仍在视口内则射线拾取实体并派发 `@click`（value=命中实体名）。
+    pub pick_press: Option<(f32, f32)>,
 }
 
 #[cfg(feature = "3d")]
@@ -401,6 +408,7 @@ impl Scene3D {
             orbit_distance: 4.0,
             orbit_dragging: false,
             orbit_last: (0.0, 0.0),
+            pick_press: None,
         }
     }
 
@@ -607,19 +615,15 @@ impl Scene3D {
         }
     }
 
-    /// 把本帧场景数据注册到全局收集器（present 侧 drain 后渲染合成）。
-    /// `clip` 为渲染器当前有效裁剪窗（屏幕逻辑坐标，F1）：合成 quad 按此 scissor，
-    /// 使 Scene3D 部分滚出 ScrollView 视口时不覆盖表头/窗外区域；None 退化为 rect 本身。
-    #[cfg(feature = "3d")]
-    fn collect_viewport(&self, clip: Option<[f32; 4]>) {
+    /// 当前帧相机（orbit 开启走球坐标、否则用 camera_position）——collect 与拾取共用（D3）。
+    fn current_camera(&self) -> Camera {
         let aspect = if self.height > 0.0 { self.width / self.height } else { 1.0 };
-        // D2：orbit 开启时相机完全由球坐标驱动（camera_position 仅作初值来源）
         let camera_position = if self.orbit_enabled {
             orbit_camera_pose(self.orbit_yaw, self.orbit_pitch, self.orbit_distance, self.camera_target)
         } else {
             self.camera_position
         };
-        let camera = Camera {
+        Camera {
             position: glam::Vec3::from_array(camera_position),
             target: glam::Vec3::from_array(self.camera_target),
             up: glam::Vec3::Y,
@@ -627,7 +631,80 @@ impl Scene3D {
             near: self.camera_near,
             far: self.camera_far,
             aspect,
-        };
+        }
+    }
+
+    /// 实体世界变换：T(position) * R(axis, offset°+angle) * S(scale)——collect 与拾取共用。
+    fn entity_transform(&self, e: &EntityDesc) -> glam::Mat4 {
+        let axis = glam::Vec3::from_array(self.rotation_axis);
+        let axis = if axis.length_squared() > 1e-8 { axis.normalize() } else { glam::Vec3::Y };
+        let total = e.rotation_offset.to_radians() + e.angle;
+        glam::Mat4::from_translation(glam::Vec3::from_array(e.position))
+            * glam::Mat4::from_axis_angle(axis, total)
+            * glam::Mat4::from_scale(glam::Vec3::splat(e.scale))
+    }
+
+    /// M8·D3：屏幕点 `(sx, sy)`（与 self.x/self.y 同坐标系）射线拾取，返回命中实体下标
+    /// （`self.entities` 顺序，未命中 None）。纯 CPU，供单测与事件链共用。
+    pub fn pick_at(&self, sx: f32, sy: f32) -> Option<usize> {
+        let camera = self.current_camera();
+        let entities: Vec<Entity3DData> = self
+            .entities
+            .iter()
+            .map(|e| Entity3DData {
+                name: e.name.clone(),
+                mesh_type: e.mesh_type.clone(),
+                mesh_id: 0,
+                mesh_key: if e.mesh_type == "gltf" && !e.model_path.is_empty() {
+                    Some(e.model_path.clone())
+                } else {
+                    None
+                },
+                texture_path: None,
+                material: PbrMaterial::default(),
+                model_matrix: self.entity_transform(e),
+            })
+            .collect();
+        crate::render3d::pick::pick_entity(
+            &camera,
+            [self.x, self.y, self.width, self.height],
+            sx,
+            sy,
+            &entities,
+        )
+    }
+
+    /// 命中实体名（未命名回退为下标字符串）；作为 `@click` 事件 value。
+    pub fn pick_entity_name(&self, sx: f32, sy: f32) -> Option<String> {
+        let idx = self.pick_at(sx, sy)?;
+        Some(match self.entities.get(idx).map(|e| e.name.as_str()) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => idx.to_string(),
+        })
+    }
+
+    /// orbit 关闭态记录拾取按下：命中视口矩形则存坐标并返回 true，否则清空返回 false。
+    pub fn note_pick_press(&mut self, x: f32, y: f32) -> bool {
+        if self.width <= 0.0
+            || self.height <= 0.0
+            || x < self.x
+            || x > self.x + self.width
+            || y < self.y
+            || y > self.y + self.height
+        {
+            self.pick_press = None;
+            return false;
+        }
+        self.pick_press = Some((x, y));
+        true
+    }
+
+    /// 把本帧场景数据注册到全局收集器（present 侧 drain 后渲染合成）。
+    /// `clip` 为渲染器当前有效裁剪窗（屏幕逻辑坐标，F1）：合成 quad 按此 scissor，
+    /// 使 Scene3D 部分滚出 ScrollView 视口时不覆盖表头/窗外区域；None 退化为 rect 本身。
+    #[cfg(feature = "3d")]
+    fn collect_viewport(&self, clip: Option<[f32; 4]>) {
+        let camera = self.current_camera();
 
         // 光源：无 <Light> 子标签时按默认方向光（顶层 light-* 属性已写进 lights[0] 或仍为空）
         let lights: Vec<Light> = if self.lights.is_empty() {
@@ -645,8 +722,6 @@ impl Scene3D {
                 .collect()
         };
 
-        let axis = glam::Vec3::from_array(self.rotation_axis);
-        let axis = if axis.length_squared() > 1e-8 { axis.normalize() } else { glam::Vec3::Y };
         let bg_linear = srgb_to_linear([self.background[0], self.background[1], self.background[2]]);
 
         let entities: Vec<Entity3DData> = self
@@ -664,12 +739,9 @@ impl Scene3D {
                     uv_offset: e.uv_offset,
                     _pad: [0.0; 3],
                 };
-                // 模型变换：T(position) * R(axis, offset°+angle) * S(scale)
-                let total = e.rotation_offset.to_radians() + e.angle;
-                let transform = glam::Mat4::from_translation(glam::Vec3::from_array(e.position))
-                    * glam::Mat4::from_axis_angle(axis, total)
-                    * glam::Mat4::from_scale(glam::Vec3::splat(e.scale));
+                let transform = self.entity_transform(e);
                 Entity3DData {
+                    name: e.name.clone(),
                     mesh_type: e.mesh_type.clone(),
                     mesh_id: 0, // 由渲染层按 mesh_type/mesh_key 惰性解析
                     mesh_key: if e.mesh_type == "gltf" && !e.model_path.is_empty() {
@@ -895,5 +967,77 @@ mod orbit_tests {
             s.orbit_zoom(-120.0);
         }
         assert!(approx(s.orbit_distance, 50.0));
+    }
+}
+
+// ============ M8·D3 拾取单测（纯 CPU，无需 GPU） ============
+
+#[cfg(all(test, feature = "3d"))]
+mod pick_tests {
+    use super::*;
+
+    /// 拾取用场景：400×400 视口、相机 (0,0,5) 看原点（aspect=1、fov=45°）、
+    /// 关自转与 orbit，实体变换退化为纯平移，拾取结果可解析预测。
+    fn pick_scene() -> Scene3D {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 400.0);
+        s.camera_position = [0.0, 0.0, 5.0];
+        s.camera_target = [0.0, 0.0, 0.0];
+        s.auto_rotate = false;
+        s.entities.clear();
+        s
+    }
+
+    fn ent(name: &str, mesh: &str, pos: [f32; 3]) -> EntityDesc {
+        let mut e = EntityDesc::default();
+        e.name = name.to_string();
+        e.mesh_type = mesh.to_string();
+        e.position = pos;
+        e.auto_rotate = false;
+        e
+    }
+
+    #[test]
+    fn pick_hit_returns_name() {
+        let mut s = pick_scene();
+        s.entities.push(ent("ball", "sphere", [0.0, 0.0, 0.0]));
+        // 中心像素射线沿 -Z 穿过原点球体 → 命中下标 0、名字 ball
+        assert_eq!(s.pick_at(200.0, 200.0), Some(0));
+        assert_eq!(s.pick_entity_name(200.0, 200.0).as_deref(), Some("ball"));
+        // 角落像素：NDC≈±1 → 世界偏移 ≈±2.06（5·tan22.5°），半径 1 球体必偏出
+        assert_eq!(s.pick_at(1.0, 1.0), None);
+        assert_eq!(s.pick_entity_name(1.0, 1.0), None);
+    }
+
+    #[test]
+    fn pick_returns_nearest_entity_on_overlap() {
+        let mut s = pick_scene();
+        // 远端 cube（下标 0，z=-2）与近端 sphere（下标 1，z=+2）在中心重叠 → 取近的 1
+        s.entities.push(ent("far", "cube", [0.0, 0.0, -2.0]));
+        s.entities.push(ent("near", "sphere", [0.0, 0.0, 2.0]));
+        assert_eq!(s.pick_at(200.0, 200.0), Some(1));
+        assert_eq!(s.pick_entity_name(200.0, 200.0).as_deref(), Some("near"));
+    }
+
+    #[test]
+    fn unnamed_entity_falls_back_to_index() {
+        let mut s = pick_scene();
+        s.entities.push(ent("", "cube", [0.0, 0.0, 0.0]));
+        assert_eq!(s.pick_at(200.0, 200.0), Some(0));
+        // 未命名 → @click value 回退下标字符串
+        assert_eq!(s.pick_entity_name(200.0, 200.0).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn note_pick_press_validates_viewport_rect() {
+        let mut s = Scene3D::new(10.0, 20.0, 400.0, 300.0);
+        // 视口内按下 → 记录坐标；视口外 → 清空并返回 false
+        assert!(s.note_pick_press(100.0, 100.0));
+        assert_eq!(s.pick_press, Some((100.0, 100.0)));
+        assert!(!s.note_pick_press(5.0, 15.0));
+        assert_eq!(s.pick_press, None);
+        // 边缘外沿（右/下越界）同样拒绝
+        assert!(!s.note_pick_press(410.1, 100.0));
+        assert!(!s.note_pick_press(100.0, 320.1));
+        assert_eq!(s.pick_press, None);
     }
 }

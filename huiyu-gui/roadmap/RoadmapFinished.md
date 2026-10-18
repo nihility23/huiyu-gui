@@ -81,3 +81,17 @@ usage-scope 冲突；`scene_pool` 键扩为 `(视口序号, shadow_on)` 防开�
 headless 回读 directional_shadow_darks_occluded_region 球影投地差异可测且均亮下降 +
 shadow_light_matrix 纯函数单测 + uniforms 开关打包单测，render3d+scene3d 26/26，三配置 check
 零警告；阴影观感（PCF 柔度/bias 无条纹）待用户实机确认）
+
+**第五档（D3，2026-10 交付）**：拾取与实体级事件——新增 `render3d::pick`（纯 CPU ray casting）：
+屏幕点经 `view_proj` 逆矩阵 unproject（near z=0/far z=1 两点连线、NDC y 翻转）生成世界射线，
+对实体三角做 Möller–Trumbore 求交（双面不 cull、t>ε），逐实体取全局最小 t 得最近命中下标
+（天然处理遮挡）；几何单一事实源 `primitives::primitive_cpu_mesh`（`ensure_mesh` 与拾取共用防漂移）
+/ `gltf_loader::cpu_mesh`，gltf 无 key 安全跳过。`Entity3DData`/`EntityDesc` 新增 `name` 字段
+（`<Entity3D name>`，attr_keys 补 `name`）；`Scene3D` 抽 `current_camera`/`entity_transform` 供
+collect+pick 复用，新增 `pick_at`/`pick_entity_name`（未命名回退下标）/`note_pick_press`；
+事件链沿用 MouseArea 惯例（无需 Clickable 门禁）：`handle_mouse_press` 在 **orbit 关闭态**记录按下、
+`handle_mouse_release` 按下+抬起均在视口内则射线拾取命中实体名派发 `@click`（orbit 开启时
+按下被轨道拖拽消费、不扰动旋转）。ScrollView 内嵌套拾取待后续批次（当前仅顶层视口）。
+（依据：`render3d::pick` 纯函数 7 测 + `scene3d::pick_tests` 4 测——中心命中/角落未命中/
+最近遮挡/gltf 安全跳过/未命名回退/视口矩形校验，共 11/11；core 全量 60/60，三配置 check 全绿；
+端到端 `@click` 观感待用户实机确认）

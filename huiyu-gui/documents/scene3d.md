@@ -115,6 +115,7 @@ Scene3D {
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
+| name / id | 实体名（M8·D3 拾取命中后作为 `@click` 事件 value；留空回退为实体下标字符串） | 空 |
 | mesh / model | 网格类型 / glTF 模型路径 | `cube` |
 | texture | albedo 贴图路径 | — |
 | color / metallic / roughness / emissive / unlit | 材质（同顶层） | 同顶层 |
@@ -248,6 +249,36 @@ s3d.add_light(l);
 
 Rust 侧可编程控制：`set_orbit_enabled(on)`、直接赋值 `orbit_yaw/orbit_pitch/orbit_distance`
 （均为 `pub` 字段），或 `apply_attr("orbit", "true")`。
+
+## 实体拾取与 `@click`（`orbit: false` 时生效）
+
+M8·D3 提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
+（`view_proj` 逆矩阵 unproject），对每个实体的三角几何做 Möller–Trumbore 求交，取**最近命中**
+实体（双面均可命中、天然处理遮挡）。几何与 GPU 上传同一事实源（`primitives::primitive_cpu_mesh`
+程序化图元 / `gltf_loader::cpu_mesh` 模型），保证拾取面与光栅面逐三角一致。
+
+**事件语义**（与 `MouseArea` 同惯例：按下记录、抬起派发，QML `onClicked` 语义）：
+
+- 仅在 **`orbit` 关闭态**接线拾取——`orbit: true` 时按下被轨道拖拽消费，不触发 `@click`（避免扰动旋转交互）；
+- 一次「按下—抬起」均落在视口矩形内才拾取；命中实体后向该 Scene3D 派发 `@click`，
+  事件 value = 命中实体 `name`（未命名回退为实体下标字符串）；点击空白区无实体命中则不派发；
+- `ScrollView` 内嵌套 Scene3D 的拾取（内容空间坐标路由）待后续批次接线，当前仅顶层视口生效。
+
+```qml
+Scene3D {
+    id: scene
+    width: 480px
+    height: 260px
+    auto-rotate: false
+    @click: "on_entity_clicked"   // 回调参数 = 命中实体名
+    Entity3D { name: "red"   mesh: "cube"   position: "-2.6,0,0" color: #F56C6C }
+    Entity3D { name: "blue"  mesh: "sphere" position: "2.6,0,0"  color: #409EFF }
+}
+```
+
+Rust 侧纯函数/方法（均可无头单测）：`render3d::pick::pick_entity(camera, rect, sx, sy, &entities)`
+返回最近命中实体下标；组件层 `Scene3D::pick_at(sx, sy) -> Option<usize>`、
+`pick_entity_name(sx, sy) -> Option<String>`（未命名回退下标）、`note_pick_press(x, y)`。
 
 ## ScrollView 内的视口裁剪
 
