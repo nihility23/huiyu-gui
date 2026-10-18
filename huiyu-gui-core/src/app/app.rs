@@ -741,7 +741,6 @@ impl Application {
                             registry.render_notifications(win.render.as_mut());
                         }
                         let t2 = crate::common::time_compat::Instant::now();
-                        crate::component::widget::scene3d::set_present_source("app:full_render"); // 【临时取证】
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();
                         tracing::debug!(
@@ -767,7 +766,6 @@ impl Application {
                             if has_notifications {
                                 registry.render_notifications(win.render.as_mut());
                             }
-                            crate::component::widget::scene3d::set_present_source("app:overlay_removed_recover"); // 【临时取证】
                             win.present();
                         } else {
                             // 同全量分支：清空前同步主题底色，避免回退全量重绘帧露出近黑铺底。
@@ -782,7 +780,6 @@ impl Application {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_notifications(win.render.as_mut());
                             }
-                            crate::component::widget::scene3d::set_present_source("app:overlay_removed_full"); // 【临时取证】
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
@@ -805,7 +802,6 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
-                        crate::component::widget::scene3d::set_present_source("app:overlay_new"); // 【临时取证】
                         win.present();
                     } else if has_overlay && overlay_dirty {
                         // Overlay 层自身变化（如 hovered_index）→ 只恢复缓存背景 + 重绘 overlay
@@ -817,7 +813,6 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
-                        crate::component::widget::scene3d::set_present_source("app:overlay_redraw"); // 【临时取证】
                         win.present();
                     } else if has_overlay {
                         // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + flush到pixmap + 重新保存背景 + 渲染 overlay
@@ -832,7 +827,6 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
-                        crate::component::widget::scene3d::set_present_source("app:overlay_base_incr"); // 【临时取证】
                         win.present();
                     } else {
                         // 无 Overlay → 增量渲染
@@ -850,7 +844,6 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
-                        crate::component::widget::scene3d::set_present_source("app:incr"); // 【临时取证】
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();
                         tracing::debug!(

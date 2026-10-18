@@ -73,21 +73,6 @@ pub fn take_full_tree_render() -> bool {
 static FULL_TREE_RENDERED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-// ============ 【临时取证-3D闪烁】present 调用来源标签，定位后删除 ============
-
-/// 各渲染入口在调用 present 前设置自身的静态标签，WgpuSurface 面包屑日志
-/// 读取它，用于定位 `dmg=None drained=0` 闪烁帧究竟出自哪个渲染分支。
-#[allow(static_mut_refs)]
-static mut PRESENT_SOURCE: &str = "unknown";
-
-pub fn set_present_source(src: &'static str) {
-    unsafe { PRESENT_SOURCE = src; }
-}
-
-pub fn present_source() -> &'static str {
-    unsafe { PRESENT_SOURCE }
-}
-
 // ============ 实体/光源描述（仅 3d feature） ============
 
 /// 解析 `a,b,c` 三元组字符串。

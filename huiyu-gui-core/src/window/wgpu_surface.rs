@@ -416,10 +416,10 @@ impl PresentSurface for WgpuSurface {
         // 若在推入之后再清空，反而会把本帧视口抹掉导致 3D 从不合成。
         // 视口 rect 为逻辑像素，离屏/合成需物理像素，取 DPI 缩放因子折算。
         #[cfg(feature = "3d")]
-        let (drained, drained_count, drained_empty) = {
+        let (drained, drained_empty) = {
             let d = crate::component::widget::scene3d::drain_3d_viewports();
-            let n = d.len();
-            (d, n, n == 0)
+            let empty = d.is_empty();
+            (d, empty)
         };
         // 消费「本帧跑过整树渲染」标志（由 render_tree_for_view_sync 等全量入口置位）。
         #[cfg(feature = "3d")]
@@ -435,18 +435,7 @@ impl PresentSurface for WgpuSurface {
         };
         #[cfg(feature = "3d")]
         {
-            // 【临时取证-3D闪烁】面包屑日志，定位后删除
-            Self::hy3d_log(&format!(
-                "src={} drained={drained_count} dmg={} base_dirty={base_dirty} full_tree={full_tree} cache={}",
-                crate::component::widget::scene3d::present_source(),
-                match &damage {
-                    None => "None".to_string(),
-                    Some(rs) => format!("Some({})", rs.len()),
-                },
-                self.cached_viewports_3d.len()
-            ));
             if !base_dirty && drained_empty {
-                Self::hy3d_log("  -> SKIP-EARLY(不合成)");
                 return;
             }
             // 视口缓存维护：本帧有新视口则刷新缓存；空收集且本帧跑过**整树渲染**，说明
@@ -459,7 +448,6 @@ impl PresentSurface for WgpuSurface {
                     // 整树帧：收集器即全页视口完整集合 → 整体替换，顺带天然清理
                     // 切页/移除组件后已无人重收集的旧视口。
                     self.cached_viewports_3d = drained;
-                    Self::hy3d_log("  -> CACHE=REFRESH(整树帧整体替换)");
                 } else {
                     // 增量帧：drain 可能是部分集合（仅部分容器被重绘）。若照旧整体替换，
                     // 会把在页但本帧未被重收集的视口丢掉（表现为其它区域 3D 闪烁/消失）。
@@ -472,13 +460,9 @@ impl PresentSurface for WgpuSurface {
                         }
                     }
                     self.cached_viewports_3d.retain(|c| !c.hidden);
-                    Self::hy3d_log(&format!("  -> CACHE=MERGE(并入={drained_count} cache={})", self.cached_viewports_3d.len()));
                 }
             } else if full_tree {
                 self.cached_viewports_3d.clear();
-                Self::hy3d_log("  -> CACHE=CLEAR(整树帧无3D,不合成)");
-            } else if !self.cached_viewports_3d.is_empty() {
-                Self::hy3d_log("  -> CACHE=KEEP(缓存姿态合成)");
             }
         }
         // gpu-only（不开 3d）：无 3D 合成能力，2D 无变化即整帧跳过。
@@ -581,31 +565,5 @@ impl PresentSurface for WgpuSurface {
     #[cfg(feature = "3d")]
     fn gpu_context(&self) -> Option<&Arc<crate::render3d::GpuContext>> {
         self.gpu_ctx.as_ref()
-    }
-}
-
-// 【临时取证-3D闪烁】present 帧面包屑：写 %TEMP%\hy3d_present.log，定位后删除。
-// 仅 3d 构建需要（调用点全部在 3d 门控块内），故同步门控避免非 3d 死代码警告。
-#[cfg(feature = "3d")]
-impl WgpuSurface {
-    fn hy3d_log(msg: &str) {
-        use std::io::Write;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        if n >= 20_000 {
-            return;
-        }
-        let mut path = std::env::temp_dir();
-        path.push("hy3d_present.log");
-        let opened = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(n == 0)
-            .append(n != 0)
-            .open(&path);
-        if let Ok(mut f) = opened {
-            let _ = writeln!(f, "#{n} {msg}");
-        }
     }
 }
