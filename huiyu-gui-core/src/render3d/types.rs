@@ -255,6 +255,10 @@ pub struct Viewport3DEntry {
     pub env: EnvSky,
     /// M8·C3：方向光阴影映射开关（false=不建 shadow pass、着色不采样，零回归）
     pub shadow_enabled: bool,
+    /// M8·F2：z-order 层级（true=2D 之下）。present 单 pass 内合成顺序按此分流：
+    /// `below` 组 quad 先于 2D blit 合成（配合收集侧在 base 打透明洞使 3D 穿透），
+    /// `above`（默认）组后于 2D blit 合成（既有行为，零回归）。
+    pub z_below: bool,
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。

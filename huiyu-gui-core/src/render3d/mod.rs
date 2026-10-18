@@ -697,7 +697,7 @@ impl GpuContext {
     /// 可能被驱动丢弃 → 读到未定义值 → 白/花屏）。
     pub fn composite_into_pass(
         &self,
-        viewports: &[Viewport3DEntry],
+        viewports: &[(u32, &Viewport3DEntry)],
         scale: f32,
         target_w: u32,
         target_h: u32,
@@ -705,12 +705,12 @@ impl GpuContext {
     ) {
         pass.set_pipeline(&self.quad_pipeline);
         let offscreen = self.offscreen_cache.lock().unwrap();
-        for (i, vp) in viewports.iter().enumerate() {
+        for (idx, vp) in viewports.iter() {
             // F1：hidden/零尺寸视口不合成（序号与 render_offscreen 保持对齐）
             if vp.hidden || vp.rect[2] <= 0.0 || vp.rect[3] <= 0.0 {
                 continue;
             }
-            let idx = i as u32;
+            let idx = *idx;
             let rw = (vp.rect[2] * scale).max(1.0) as u32;
             let rh = (vp.rect[3] * scale).max(1.0) as u32;
             let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
@@ -790,6 +790,7 @@ mod readback_tests {
             background: [0.1, 0.1, 0.15, 1.0],
             env: EnvSky::default(),
             shadow_enabled: false,
+            z_below: false,
             entities: vec![Entity3DData {
                 name: String::new(),
                 mesh_type: "cube".to_string(),
@@ -915,7 +916,7 @@ mod readback_tests {
                 })],
                 ..Default::default()
             });
-            ctx.composite_into_pass(std::slice::from_ref(vp), 1.0, w, h, &mut pass);
+            ctx.composite_into_pass(&[(0u32, vp)], 1.0, w, h, &mut pass);
         }
         ctx.queue.submit(std::iter::once(enc.finish()));
 

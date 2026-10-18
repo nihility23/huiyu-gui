@@ -109,6 +109,7 @@ Scene3D {
 | env-top / env-horizon / env-ground | 渐变天空三段色：天顶/地平线/地面（sRGB 转线性后入 IBL） | string | 颜色值 | `#6EA8DC` / `#C8CBD8` / `#4A423A` |
 | env-intensity | 渐变天空 IBL 强度（0=完全关闭，既有页面零回归；>0 点亮金属/环境反照） | number | — | 0.0 |
 | shadow | 方向光阴影映射（shadow map 1024² + 3×3 PCF；仅第一盏方向光投影，false=跳过 shadow pass 零开销） | bool | `true` / `false` | `false` |
+| z-order | 3D 层级：`above`=合成于 2D 之上，`below`=3D 在 2D 之下、其自身矩形内在 2D 层打透明洞使 3D 穿透（重叠 2D 控件仍正常遮盖） | string | `above` / `below` | `above` |
 | visible | 是否可见 | bool | `true` / `false` | `true` |
 
 > 标准 `width` / `height` / `id` 由布局系统消费；含逗号的值务必用引号包裹。
@@ -393,6 +394,43 @@ pub fn apply_entity3d_transform(
 命中时写对应字段并返回 true。业务侧可搭 `with_scene3d_by_id` 手动推一帧（与动画 tick 无差异），
 也可在回调里直接写 `entities[i].position/scale/rotation_offset` 后标脏。
 
+## z-order 层级控制（M8·F2）
+
+默认 Scene3D 的 3D 画面合成于 2D UI **之上**（`z-order: "above"`）。设为 `"below"` 后，
+该视口的 3D 先于 2D 层合成，其**自身矩形**在 2D 层被擦为透明（打洞），于是 3D 从洞中穿透显示，
+而与它重叠的其它 2D 控件仍按正常绘制顺序**盖在 3D 之上**——实现「2D 浮于 3D 背景之上」的分层观感。
+
+```qml
+Scene3D {
+    id: scene_bg
+    width: 640px
+    height: 360px
+    z-order: "below"          // 3D 作背景层，2D 控件覆盖其上
+    mesh: "sphere"
+    background: "#0b1020"
+}
+```
+
+**实现要点**（均限于 `3d` feature，`above` 默认与旧行为逐位一致、零回归）：
+
+- 2D 呈现路径的 blit 管线由「强制不透明 + 无混合」改为**预乘 alpha 混合**
+  （`ONE / ONE_MINUS_SRC_ALPHA`，base 纹理本就是 tiny-skia 预乘像素）。不透明像素
+  （alpha=255）混合结果与旧写法逐位一致，仅透明洞区让位给下方 3D，故对纯 2D/无 3D 页面零回归；
+- `z-order: "below"` 时 Scene3D 的 `render()` 不再铺不透明背景占位矩形，改调用
+  `Render::punch_transparent` 在 base 把自身矩形擦为全透明（预乘 RGBA 全 0）；
+- `present()` 的**单个** swapchain pass 内按 `Viewport3DEntry::z_below` 分流：
+  `Clear → composite(below 3D) → 2D blit → composite(above 3D)`；分流列表携带视口在缓存中的
+  原始下标，保证与 `render_offscreen` 的离屏槽位 key 对齐；
+- `Render::punch_transparent` 默认 no-op：不支持透明打洞的渲染器（含 softbuffer 回退）中
+  `below` 退化为被 2D 遮盖，不影响其它。
+
+::: warning 使用边界
+`below` 依赖 2D 层在该矩形内**除 Scene3D 自身占位外无其它不透明绘制**。若父容器在其之下铺了
+不透明底色，会被该底色遮住（打洞发生在 Scene3D 绘制时、晚于父容器）；典型用法是把 `below` 的
+Scene3D 作为页面背景层、其上再叠不放不透明底的透明控件。观感待实机确认，已由 Scene3D 层
+`z_below` 解析与视口采集单测钉住行为。
+:::
+
 ## 轨道交互相机（`orbit: true`）
 
 `orbit` 开启后相机完全由球坐标驱动（yaw/pitch/距离，中心为 `camera-target`），交互惯例：
@@ -492,8 +530,9 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 
 一个 `present` 帧的时序（见 `window::wgpu_surface`）：
 
-1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形并把视口数据
-   （相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip`）推入全局 `VIEWPORT_COLLECTOR`；
+1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形（`z-order: "below"` 时改打透明洞）
+   并把视口数据（相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip` /
+   `z_below`）推入全局 `VIEWPORT_COLLECTOR`；
 2. `present()` 开头 `drain_3d_viewports()`（take-all，位于 damage 早返回**之前**）；视口缓存维护：
    整树帧用收集结果**整体替换**（顺带清理切页后已不在页的旧视口）；增量帧按视口 `id`
    （Scene3D 实例序号）**合并**——同 id 覆盖为新姿态、新 id 追加、hidden 清位项并入后即剔除，
@@ -503,9 +542,11 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
    背景按 `background` 属性清屏；`shadow: true` 且第一盏为方向光时，PBR pass 前先跑 depth-only
    shadow pass 写进按视口槽位缓存的 shadow map（注意：同一张深度纹理不可在单 pass 内既写又采样，
    shadow pass 绑 1×1 占位图的独立绑定组）；
-4. **单个** swapchain render pass 内：`LoadOp::Clear` → 2D blit → `composite_into_pass`
-   把每个视口的离屏结果作为矩形 quad（straight alpha 混合）叠加，逐视口按
-   `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
+4. **单个** swapchain render pass 内（M8·F2 按 z-order 分流）：`LoadOp::Clear` →
+   先合成 `z_below` 组 quad → 2D blit（预乘 alpha 混合，不透明区覆盖、透明洞保留下方 3D）
+   → 再合成 `above`（默认）组 quad。`composite_into_pass` 把每个视口的离屏结果作为矩形 quad
+   （straight alpha 混合）叠加，逐视口按 `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
+   分流列表携带视口原始下标，与步骤 3 的离屏槽位 key 对齐；
 5. `submit` + `present`。
 
 性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化

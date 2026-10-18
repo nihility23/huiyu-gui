@@ -51,11 +51,12 @@ fn fs_main(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
         vec2i(i32(dims.x) - 1, i32(dims.y) - 1),
     );
     let c = textureLoad(base_tex, tc, 0);
-    // base_tex 为 Rgba8Unorm，采样得到的 c 即真实 RGBA 颜色。wgpu 片元输出分量
-    // 始终是语义 (r,g,b,a)，与 swapchain 内存字节序（Bgra8Unorm）无关——字节
-    // 交换由后端内部处理，此处**不得**手动换位（否则 R/B 颠倒）。alpha 置 1
-    //（与 softbuffer 0RGB 丢弃 alpha 一致），无色彩管理。
-    return vec4f(c.r, c.g, c.b, 1.0);
+    // base_tex 为 Rgba8Unorm，承载 tiny-skia 预乘 alpha 像素。M8·F2：直接输出预乘
+    // 颜色与真实 alpha（配合管线 ONE / ONE_MINUS_SRC_ALPHA 预乘混合），使 2D 层在
+    // Scene3D z-order=below 打出的透明洞（c.a=0）上保留已先合成的 3D。不透明区域
+    //（c.a=1，预乘 rgb 即实际色）混合结果与旧「强制不透明 + 无混合」逐位一致，零回归。
+    // 字节序（Bgra8Unorm）换位由后端处理，此处**不得**手动交换 R/B。
+    return vec4f(c.r, c.g, c.b, c.a);
 }
 "#;
 
@@ -207,7 +208,20 @@ impl WgpuSurface {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    // M8·F2：预乘 alpha 混合（base 为 tiny-skia 预乘像素）——不透明区覆盖、
+                    // 透明洞（Scene3D below 打洞）保留下方已合成的 3D。opaque 帧与旧 None 等价。
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -521,10 +535,22 @@ impl PresentSurface for WgpuSurface {
                 ctx.render_offscreen(&self.cached_viewports_3d, scale_3d, &mut encoder);
             }
         }
-        // 7) 单一 swapchain render pass：全屏三角 blit 2D 层（LoadOp::Clear 起帧）后，
-        //    在同一附件上叠加各视口 3D quad。合并到一个 pass 规避 GL 后端
-        //    对 swapchain 做跨 pass Load 时内容未定义（白/花屏）。
+        // 7) 单一 swapchain render pass：M8·F2 按 z-order 分流——
+        //    Clear → composite(below 3D) → 2D blit（预乘混合）→ composite(above 3D)。
+        //    仍在同一 pass、同一附件，规避 GL 后端跨 pass Load 内容未定义（白/花屏）。
+        //    离屏按「视口在 cached_viewports_3d 中的原始下标」为槽位 key（与 render_offscreen
+        //    对齐），故分流列表携带原始 idx，partition 后仍能命中正确的离屏纹理。
         {
+            #[cfg(feature = "3d")]
+            let (below, above): (
+                Vec<(u32, &crate::render3d::types::Viewport3DEntry)>,
+                Vec<(u32, &crate::render3d::types::Viewport3DEntry)>,
+            ) = self
+                .cached_viewports_3d
+                .iter()
+                .enumerate()
+                .map(|(i, vp)| (i as u32, vp))
+                .partition(|(_, vp)| vp.z_below);
             let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present-pass"),
@@ -539,13 +565,22 @@ impl PresentSurface for WgpuSurface {
                 })],
                 ..Default::default()
             });
+            // z-order=below 的 3D 先合成到清屏底色上（随后被 2D blit 覆盖不透明区、
+            // 只在 Scene3D 打出的透明洞处穿透）。
+            #[cfg(feature = "3d")]
+            if !below.is_empty() {
+                if let Some(ctx) = self.gpu_ctx.as_ref() {
+                    ctx.composite_into_pass(&below, scale_3d, self.width, self.height, &mut pass);
+                }
+            }
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            // z-order=above（默认）的 3D 后合成于 2D 之上（既有行为）。
             #[cfg(feature = "3d")]
-            if !self.cached_viewports_3d.is_empty() {
+            if !above.is_empty() {
                 if let Some(ctx) = self.gpu_ctx.as_ref() {
-                    ctx.composite_into_pass(&self.cached_viewports_3d, scale_3d, self.width, self.height, &mut pass);
+                    ctx.composite_into_pass(&above, scale_3d, self.width, self.height, &mut pass);
                 }
             }
         }

@@ -168,3 +168,25 @@ scale/rotate 对应字段、None/空串回退 index 0、不命中名字无副作
 空实体集不 panic、Rotate 与 auto-rotate 字段隔离；scene3d 全量 25/25（已有 10 cmd + 4 pick + 11 旧）、
 core 全量 89/89，三配置（`--features 3d` / `--features gpu` / 默认）check 零警告；实体弹跳/
 旋转/缩放观感待实机确认）
+
+**第九档（F2，2026-10 交付）**：z-order 可控（above/below 双层合成）——
+3D 视口与 2D 层的叠放次序可声明。默认 `above`（既有行为）；`z-order: "below"` 时该视口 3D
+先于 2D blit 合成、其自身矩形内在 2D base 打透明洞使 3D 穿透，重叠的其它 2D 控件仍盖在 3D 之上。
+【类型层】`Viewport3DEntry` 新增 `pub z_below: bool`（默认 false）；【组件层】`Scene3D` 新增
+`pub z_below: bool` 字段 + `apply_attr("z-order"|"zorder"|"z-index"|"z_index")`（值为
+below/under/back/bottom 时置 true，否则 above）；`collect_viewport` 传 `z_below: self.z_below`、
+hidden 路径恒 false；`render()` 当 `z_below` 时不铺不透明背景占位矩形，改调 `Render::punch_transparent`
+把自身矩形擦为全透明（预乘 RGBA 全 0）。【渲染轨】`render3d::mod::composite_into_pass` 签名从
+`&[Viewport3DEntry]` 改为 `&[(u32, &Viewport3DEntry)]`（携离屏槽位原始下标，保证与 `render_offscreen` 对齐）；
+`wgpu_surface` blit 管线 `blend` 从 `None` 改为预乘 alpha（`BlendComponent{ ONE, ONE_MINUS_SRC_ALPHA, Add }`，
+base 本就是 tiny-skia 预乘像素），BLIT_SHADER `fs_main` 输出从 `vec4(.., 1.0)` 改为 `vec4f(c.r,c.g,c.b,c.a)`；
+`present()` 单 swapchain pass 按 `z_below` partition（携原始 idx）为三段：Clear → composite(below) → 2D blit
+→ composite(above)，仍单 pass、同一附件（守 “禁跨 pass Load” 硬约束）。`Render` trait 新增
+`punch_transparent` 默认 no-op（softbuffer/非 tiny-skia 后端下 below 退化为被 2D 遮盖）。
+【零回归】默认 above 下 z_below 恒 false，blit 对不透明像素（alpha=255）预乘混合结果与旧
+「强制不透明 + 无混合」逐位一致，纯 2D/无 3D 页面不受影。
+（依据：`scene3d::f2_zorder_tests` 3 测——默认 above、`z-order`/`zorder`/`z-index` 别名与
+below/under/back/bottom 解析、`collect_viewport` 将 z_below 带入全局收集器（按 viewport_id 定位
+断言）；scene3d 全量 28/28（已有 10 cmd + 4 pick + 6 e1 + 8 旧）、render3d 全量 37/37（含已有
+ composite/scissor/IBL/shadow 回读）、core 全量 92/92，三配置（`--features 3d` / `--features gpu` /
+默认）check 零警告；below 透明穿透与 2D 遮盖分层观感待实机确认）

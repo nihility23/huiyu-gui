@@ -381,6 +381,10 @@ pub struct Scene3D {
     /// M8·D3：拾取按下态（orbit 关闭态）——记录视口内按下的屏幕点，
     /// 抬起时若仍在视口内则射线拾取实体并派发 `@click`（value=命中实体名）。
     pub pick_press: Option<(f32, f32)>,
+    /// M8·F2：z-order 层级。`false`（默认=above）3D 合成于 2D 之上（既有行为）；
+    /// `true`（below）时 3D 先于 2D blit 合成，并在 2D base 打透明洞使 3D 穿透，
+    /// 重叠于其上的 2D 控件正常遮盖 3D。
+    pub z_below: bool,
 }
 
 #[cfg(feature = "3d")]
@@ -422,6 +426,7 @@ impl Scene3D {
             orbit_dragging: false,
             orbit_last: (0.0, 0.0),
             pick_press: None,
+            z_below: false,
         }
     }
 
@@ -698,6 +703,10 @@ impl Scene3D {
             "shadow" | "shadow-enabled" | "shadow_enabled" => {
                 self.shadow = value == "true" || value == "1";
             }
+            // M8·F2：z-order 层级（默认 above=零回归；below/under/back 使 3D 合成于 2D 之下）
+            "z-order" | "zorder" | "z-index" | "z_index" => {
+                self.z_below = matches!(value, "below" | "under" | "back" | "bottom");
+            }
             "light-direction" | "light_direction" => {
                 if let Some(d) = parse_tri(value) {
                     if self.lights.is_empty() {
@@ -891,6 +900,7 @@ impl Scene3D {
                 intensity: self.env_intensity,
             },
             shadow_enabled: self.shadow,
+            z_below: self.z_below,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);
@@ -913,6 +923,7 @@ impl Scene3D {
             background: [0.0; 4],
             env: EnvSky::default(),
             shadow_enabled: false,
+            z_below: false,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);
@@ -928,21 +939,32 @@ impl Widget for Scene3D {
         }
 
         // 2D 层画背景占位色（与离屏背景一致，3D 缺失帧不闪烁、透明背景时铺底层色）。
-        let bg_color = Color::rgba(
-            self.background[0],
-            self.background[1],
-            self.background[2],
-            self.background[3],
-        );
-        let bg_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        let rect = Rectangle::new(
-            self.x as i32,
-            self.y as i32,
-            self.width as i32,
-            self.height as i32,
-        );
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
+        // M8·F2：z-order=below 时不铺不透明占位，改在 base 打透明洞（预乘 alpha=0），
+        // 使先于 2D blit 合成的 3D quad 从洞中穿透显示（present 侧 blit 走预乘混合）。
+        if self.z_below {
+            render.punch_transparent(
+                self.x as i32,
+                self.y as i32,
+                self.width.max(0.0) as u32,
+                self.height.max(0.0) as u32,
+            );
+        } else {
+            let bg_color = Color::rgba(
+                self.background[0],
+                self.background[1],
+                self.background[2],
+                self.background[3],
+            );
+            let bg_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            let rect = Rectangle::new(
+                self.x as i32,
+                self.y as i32,
+                self.width as i32,
+                self.height as i32,
+            );
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
+        }
 
         // 注册 3D 视口；F1：附带渲染器当前裁剪窗（ScrollView 内容区/窗口交集），
         // 供 present 侧合成 scissor。条带重绘路径由 ScrollView 临时换为内容区全裁剪
@@ -1407,5 +1429,51 @@ mod e1_transform_tests {
         s.tick();
         assert!((s.entities[1].angle - 0.51).abs() < 1e-6, "auto-rotate tick 只动 angle");
         assert!((s.entities[1].rotation_offset - 30.0).abs() < 1e-6, "tick 不动 rotation_offset");
+    }
+}
+
+/// M8·F2：z-order 属性解析与视口 `z_below` 采集行为钉住。
+#[cfg(all(test, feature = "3d"))]
+mod f2_zorder_tests {
+    use super::*;
+
+    #[test]
+    fn default_is_above() {
+        let s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        assert!(!s.z_below, "默认 z-order=above，零回归");
+    }
+
+    #[test]
+    fn z_order_attr_parses_below_and_aliases() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.apply_attr("z-order", "below");
+        assert!(s.z_below);
+        s.apply_attr("z-order", "above");
+        assert!(!s.z_below, "above 回到默认层级");
+        s.apply_attr("zorder", "under");
+        assert!(s.z_below, "别名 zorder/under 同样识别");
+        s.apply_attr("z-index", "back");
+        assert!(s.z_below);
+        s.apply_attr("z-index", "bottom");
+        assert!(s.z_below);
+        // 未知值归 above
+        s.apply_attr("z-order", "middle");
+        assert!(!s.z_below);
+    }
+
+    #[test]
+    fn collect_viewport_carries_z_below() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.z_below = true;
+        s.collect_viewport(None);
+        let drained = drain_3d_viewports();
+        let vp = drained.iter().find(|v| v.id == s.viewport_id).expect("本实例视口应已入集");
+        assert!(vp.z_below, "below 场景采集应置 z_below");
+
+        let s2 = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s2.collect_viewport(None);
+        let drained2 = drain_3d_viewports();
+        let vp2 = drained2.iter().find(|v| v.id == s2.viewport_id).expect("本实例视口应已入集");
+        assert!(!vp2.z_below, "above（默认）采集 z_below=false");
     }
 }

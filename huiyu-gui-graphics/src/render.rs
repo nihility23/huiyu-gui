@@ -77,6 +77,12 @@ pub trait Render: Send + Sync {
     /// 清除指定矩形区域的渲染内容（用背景色填充）
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32);
 
+    /// 在像素缓冲中把指定逻辑矩形**擦为全透明**（预乘 RGBA 全 0），与
+    /// [`clear_rect`](Self::clear_rect) 的区别是不铺底色而是写 alpha=0，使下层（如
+    /// 先合成的 3D）能穿透显示。供 Scene3D `z-order=below` 在 2D 层打洞（M8·F2）。
+    /// 默认 no-op：不支持透明打洞的渲染器保持既有行为（below 退化为被 2D 遮盖）。
+    fn punch_transparent(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+
     /// 当前像素缓冲区是否仍完整保留着"上一帧已呈现的画面"。
     ///
     /// 增量渲染依赖该前提：只重绘发生变化的组件，其余像素直接沿用。首帧、`clear()`

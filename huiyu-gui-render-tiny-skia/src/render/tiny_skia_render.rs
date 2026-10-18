@@ -1707,6 +1707,62 @@ impl Render for TinySkiaRender {
         }
     }
 
+    /// M8·F2：把指定逻辑矩形擦为全透明（预乘 RGBA 全 0）。几何裁剪/脏区记账与 clear_rect 一致，
+    /// 仅写入像素从主题底色改为 `0`——tiny-skia Pixmap 存预乘 alpha，(0,0,0,0) 即完全透明，
+    /// 使先合成的 3D 从该洞穿透显示（present 侧 blit 走预乘混合）。供 Scene3D `z-order=below` 使用。
+    fn punch_transparent(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        let mut sx = (x as f32 * self.scale_factor) as i32;
+        let mut sy = (y as f32 * self.scale_factor) as i32;
+        let mut sw = (width as f32 * self.scale_factor) as i32;
+        let mut sh = (height as f32 * self.scale_factor) as i32;
+        // 与 clear_rect 同：把擦除范围约束在 clip 栈交集内，避免越界擦除父视口外像素。
+        if let Some(acc) = self.clip_intersection() {
+            let (cx, cy, cw, ch) = acc;
+            let scale = self.scale_factor;
+            let csx = (cx * scale) as i32;
+            let csy = (cy * scale) as i32;
+            let csw = (cw * scale) as i32;
+            let csh = (ch * scale) as i32;
+            let ix1 = sx.max(csx);
+            let iy1 = sy.max(csy);
+            let ix2 = (sx + sw).min(csx + csw);
+            let iy2 = (sy + sh).min(csy + csh);
+            sx = ix1;
+            sy = iy1;
+            sw = (ix2 - ix1).max(0);
+            sh = (iy2 - iy1).max(0);
+        }
+        if sx < 0 { sw += sx; sx = 0; }
+        if sy < 0 { sh += sy; sy = 0; }
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        self.add_damage(sx, sy, sw, sh);
+        let sx = sx as u32;
+        let sy = sy as u32;
+        let sw = sw as u32;
+        let sh = sh as u32;
+        if let Ok(mut guard) = self.pixmap.write() {
+            let pixmap: &mut Pixmap = &mut guard;
+            let pw = pixmap.width();
+            let ph = pixmap.height();
+            let col_end = sx.saturating_add(sw).min(pw);
+            let row_end = sy.saturating_add(sh).min(ph);
+            if sx >= col_end || sy >= row_end {
+                return;
+            }
+            let bpp = 4;
+            let row_len = (col_end - sx) as usize * bpp;
+            let row_pixels = vec![0u8; row_len];
+            let stride = pw as usize * bpp;
+            let data = pixmap.data_mut();
+            for row in sy..row_end {
+                let offset = row as usize * stride + sx as usize * bpp;
+                data[offset..offset + row_len].copy_from_slice(&row_pixels);
+            }
+        }
+    }
+
     fn can_reuse_frame(&self) -> bool {
         self.frame_reusable
     }
