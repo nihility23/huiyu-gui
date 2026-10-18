@@ -179,6 +179,27 @@ fn map_style(s: FontStyle) -> Style {
 }
 
 impl TinySkiaRender {
+    /// 裁剪栈所有矩形的**交集**（逻辑坐标 x/y/w/h）；栈为空返回 None。
+    /// 嵌套容器（ScrollView 内再嵌 List 等）各自 push 一层，生效裁剪是所有层的交集。
+    /// 供 draw_shape 烘焙 clip_mask、clear_rect 防越界清除、以及 current_clip 查询三处复用。
+    fn clip_intersection(&self) -> Option<(f32, f32, f32, f32)> {
+        let s = self.clip_stack.read().ok()?;
+        if s.is_empty() {
+            return None;
+        }
+        let mut acc = s[0];
+        for &(cx, cy, cw, ch) in s.iter().skip(1) {
+            let x1 = acc.0.max(cx);
+            let y1 = acc.1.max(cy);
+            let x2 = (acc.0 + acc.2).min(cx + cw);
+            let y2 = (acc.1 + acc.3).min(cy + ch);
+            let w = (x2 - x1).max(0.0);
+            let h = (y2 - y1).max(0.0);
+            acc = (x1, y1, w, h);
+        }
+        Some(acc)
+    }
+
     /// 创建新的 TinySkia 渲染器实例
     /// 
     /// 初始化字体系统、像素缓冲区和图层栈。
@@ -1498,22 +1519,7 @@ impl Render for TinySkiaRender {
         // 注意：clip 栈上所有矩形取**交集**（而非仅栈顶），确保嵌套容器
         // （如 ScrollView 内的 List）的子组件绘制始终受父容器视口约束，
         // 不会因子组件内部 push 自身 clip 而"逃逸"父容器、覆盖视口外内容。
-        let clip_rect = self.clip_stack.read().ok().and_then(|s| {
-            if s.is_empty() {
-                return None;
-            }
-            let mut acc = s[0];
-            for &(cx, cy, cw, ch) in s.iter().skip(1) {
-                let x1 = acc.0.max(cx);
-                let y1 = acc.1.max(cy);
-                let x2 = (acc.0 + acc.2).min(cx + cw);
-                let y2 = (acc.1 + acc.3).min(cy + ch);
-                let w = (x2 - x1).max(0.0);
-                let h = (y2 - y1).max(0.0);
-                acc = (x1, y1, w, h);
-            }
-            Some(acc)
-        });
+        let clip_rect = self.clip_intersection();
         if let Some((cx, cy, cw, ch)) = clip_rect {
             use huiyu_gui_graphics::rect::Rect;
             let clip = Rect::new(cx, cy, cw, ch);
@@ -1641,34 +1647,22 @@ impl Render for TinySkiaRender {
         let mut sh = (height as f32 * self.scale_factor) as i32;
         // 将清除范围约束在 clip 栈交集内，避免嵌套容器（如 ScrollView 内再嵌 ScrollView）
         // 在被滚动偏移定位后，clear_rect 越界清除父视口外像素、覆盖不该覆盖的内容。
-        if let Ok(stack) = self.clip_stack.read() {
-            if !stack.is_empty() {
-                let mut acc = stack[0];
-                for &(cx, cy, cw, ch) in stack.iter().skip(1) {
-                    let x1 = acc.0.max(cx);
-                    let y1 = acc.1.max(cy);
-                    let x2 = (acc.0 + acc.2).min(cx + cw);
-                    let y2 = (acc.1 + acc.3).min(cy + ch);
-                    let w = (x2 - x1).max(0.0);
-                    let h = (y2 - y1).max(0.0);
-                    acc = (x1, y1, w, h);
-                }
-                let (cx, cy, cw, ch) = acc;
-                let scale = self.scale_factor;
-                let csx = (cx * scale) as i32;
-                let csy = (cy * scale) as i32;
-                let csw = (cw * scale) as i32;
-                let csh = (ch * scale) as i32;
-                // 与 clip 交集
-                let ix1 = sx.max(csx);
-                let iy1 = sy.max(csy);
-                let ix2 = (sx + sw).min(csx + csw);
-                let iy2 = (sy + sh).min(csy + csh);
-                sx = ix1;
-                sy = iy1;
-                sw = (ix2 - ix1).max(0);
-                sh = (iy2 - iy1).max(0);
-            }
+        if let Some(acc) = self.clip_intersection() {
+            let (cx, cy, cw, ch) = acc;
+            let scale = self.scale_factor;
+            let csx = (cx * scale) as i32;
+            let csy = (cy * scale) as i32;
+            let csw = (cw * scale) as i32;
+            let csh = (ch * scale) as i32;
+            // 与 clip 交集
+            let ix1 = sx.max(csx);
+            let iy1 = sy.max(csy);
+            let ix2 = (sx + sw).min(csx + csw);
+            let iy2 = (sy + sh).min(csy + csh);
+            sx = ix1;
+            sy = iy1;
+            sw = (ix2 - ix1).max(0);
+            sh = (iy2 - iy1).max(0);
         }
         // 负坐标以 0 为起点（相应缩短宽高），避免转 u32 时回绕
         if sx < 0 { sw += sx; sx = 0; }
@@ -2049,6 +2043,12 @@ impl Render for TinySkiaRender {
         if let Ok(mut stack) = self.clip_stack.write() {
             stack.pop();
         }
+    }
+
+    /// 当前生效裁剪窗：裁剪栈交集（逻辑坐标）。供 Scene3D 等组件把自身矩形
+    /// 折算为屏幕实际可见部分（F1 视口裁剪）。
+    fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
+        self.clip_intersection()
     }
 
     /// 返回 Any trait 引用（用于向下转型）

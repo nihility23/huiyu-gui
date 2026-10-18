@@ -16,7 +16,10 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
+use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
+// 以下两项仅 no-op 桩（未开 sys-webview）使用；真嵌路径的导入在 webview.rs 内。
+#[cfg(not(feature = "sys-webview"))]
+use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
 use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
 use jni::JNIEnv;
 
@@ -30,7 +33,7 @@ fn pick_slot() -> &'static Mutex<Option<tokio::sync::oneshot::Sender<PickPayload
 }
 
 /// 取 (JavaVM, 当前 Activity JObject)（ndk-context 在 NativeActivity 启动后恒可用）。
-fn android_context() -> Option<(jni::JavaVM, JObject<'static>)> {
+pub(crate) fn android_context() -> Option<(jni::JavaVM, JObject<'static>)> {
     let ctx = ndk_context::android_context();
     unsafe {
         let vm = jni::JavaVM::from_raw(ctx.vm().cast()).ok()?;
@@ -200,15 +203,28 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(AndroidClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(AndroidPicker));
-    // Html 组件 WebView：NativeActivity 无 Java View 宿主，wry 的 Android WebView 无法叠加，
-    // 故注入 no-op 桩——Html 组件退化为占位色块。真实嵌入需改用 tao/custom Activity，属后续里程碑。
+    // Html 组件 WebView：feature `sys-webview` 开时注入 JNI 真嵌实现（见 [`crate::webview`]，
+    // 把 android.webkit.WebView 叠加到 NativeActivity 窗口）；关时注入 no-op 桩——
+    // Html 组件退化为占位色块（既有默认行为，零回归）。
+    #[cfg(feature = "sys-webview")]
+    {
+        // proxy 已由 run() 在 install() 之前设入 Application；缺泵（理论不可达）则不注入，
+        // webview_available()=false，Html 仅占位——比塞一个静默无效的桩更诚实。
+        if let Some(proxy) = huiyu_gui_core::common::global_api::get_instance().event_loop_proxy.clone() {
+            crate::webview::install(proxy);
+        }
+    }
+    #[cfg(not(feature = "sys-webview"))]
     huiyu_gui_core::platform::set_webview_ops(Arc::new(AndroidWebview));
 }
 
 /// Android WebView no-op 桩（见 [`install`]）：各方法空实现，使 `webview_available()` 为真但
 /// 不做任何叠加，Html 组件仅按自身 `render` 画占位底色。无需 wry 依赖。
+/// 仅在未开 `sys-webview` 时存在；开启后由 [`crate::webview`] 提供真嵌实现。
+#[cfg(not(feature = "sys-webview"))]
 pub struct AndroidWebview;
 
+#[cfg(not(feature = "sys-webview"))]
 impl WebviewOps for AndroidWebview {
     fn upsert(&self, _handle: &str, _window_id: u64, _content: &HtmlContent, _x: f32, _y: f32, _w: f32, _h: f32, _new_window: &str, _hosts: &str) {}
     fn set_bounds(&self, _handle: &str, _window_id: u64, _x: f32, _y: f32, _w: f32, _h: f32) {}

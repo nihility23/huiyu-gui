@@ -64,7 +64,9 @@ wasm-bindgen = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android：门面关默认、开 android + audio（$crate::platform_android）；同 Web 走显式 path。
-huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio"] }
+# webview：Html 组件 JNI 真嵌 android.webkit.WebView（M6·Android 真嵌 WebView；需壳工程
+# 模板同步 HuiyuWebview.java 与 INTERNET 权限，本 example 的 android/ 已同步）。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio", "webview"] }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }

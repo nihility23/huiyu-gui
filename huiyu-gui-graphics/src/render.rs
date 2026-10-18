@@ -170,6 +170,14 @@ pub trait Render: Send + Sync {
     /// 弹出裁剪区域，恢复之前的裁剪状态
     fn pop_clip(&mut self);
 
+    /// 当前生效的裁剪窗（裁剪栈所有矩形的交集，逻辑像素 x/y/w/h）；未设置任何裁剪时
+    /// 返回 `None`（等价于整幅画布）。供需要把自身绘制区折算为「屏幕实际可见部分」
+    /// 的组件读取（如 3D 视口合成裁剪，F1）。默认 `None`：不支持裁剪查询的渲染器
+    /// 保持既有行为（调用方退化为全量区域）。
+    fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
+        None
+    }
+
     /// 返回自身引用的 Any 类型，用于向下转型
     fn as_any(&self) -> &dyn std::any::Any;
 

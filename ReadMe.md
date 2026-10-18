@@ -32,7 +32,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用；
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用（2D
+  图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
   桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
 ---
@@ -247,6 +248,103 @@ flowchart TD
 > `huiyu-gui-core/src/window/window.rs`；`WgpuSurface` 见
 > `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
 > `huiyu-gui-platform-ios/src/metal_surface.rs`。
+
+### 3.6 2D 图层模型与渲染管线
+
+§3.4/§3.5 讲「一帧怎么**上屏**」，本节讲一帧怎么**画出来**。2D 侧不是 GPU 多层合成架构，
+而是「**延迟显示列表 + 持久像素画布 + 脏矩形记账 + 浮层背景快照**」的 CPU 单管线：
+光栅全部由 `huiyu-gui-render-tiny-skia` 的 `TinySkiaRender` 完成，帧调度状态机在
+`huiyu-gui-core/src/app/app.rs` 的 `render_dirty_window()`。
+
+```mermaid
+flowchart TD
+    A["组件树 render 阶段<br/>widget.render() 不直接写像素"] -->|"draw_shape / draw_image<br/>压入时烘焙当前裁剪交集"| B["显示列表 layers[0]<br/>Shape 图元（矩形/多边形/圆/线/文本/位图…）"]
+    B -->|"present 时随 render_to_buffer / render_to_rgba 回放<br/>或 save_background 快照前显式 flush_shapes()"| C["tiny-skia CPU 逐图元光栅化<br/>登记脏区"]
+    C --> D["持久 pixmap 画布<br/>（帧间不清空、不交换）"]
+    D --> E["脏区记账 present_rects<br/>None＝全量 / Some(空)＝跳过 / Some(rects)＝局部"]
+    E --> F["呈现层上屏（§3.4 / §3.5）<br/>softbuffer / wgpu / Metal"]
+```
+
+#### 图层＝单层显示列表（延迟光栅化）
+
+`Layer`（`huiyu-gui-graphics/src/layer.rs`）= 一组 `Shape` 图元 + 尺寸；渲染器的 `layers`
+是图层栈类型，但**当前全管线只用 `layers[0]` 单层**——组件 `render()` 阶段只把图元按绘制
+顺序追加进列表，真正的像素写入推迟到回放（`flush_shapes()`，或呈现时
+`render_to_buffer`/`render_to_rgba` 内嵌的同构 dispatch）。因此：
+
+- **z-order 由声明/绘制顺序决定**（后画的盖先画的），不存在独立图层序——`Surface` 的
+  `z-order-on-top` 只是合成提示，`Html` 原生 WebView 叠加是例外（系统合成器负责）。
+- 位图（含每帧视频）也封装成 `Shape::Image` 入列延迟合成，而非即时写 pixmap，保证脏区
+  记账、裁剪、预乘转换在一处统一处理。
+- 文本经 cosmic-text shaping + swash 栅格化，测量宽度与字形位图各有缓存，
+  `scale_factor` 变化时统一失效。
+
+#### 裁剪：压入时烘焙、回放时按 mask 复用
+
+渲染器维护逻辑坐标的 `clip_stack`（组件 `push_clip`/`pop_clip` 进出）。因回放时裁剪栈已
+变化，`draw_shape` 在**压入时**就把栈上全部矩形的**交集**烘焙进图元属性——嵌套容器
+（如 ScrollView 内 List）的子件永远受父视口约束，不会因子件自身 push 而「逃逸」。本框架
+裁剪区恒为轴对齐矩形，回放矢量图元时把矩形物化成 tiny-skia `Mask` 参与 fill/stroke；
+mask 按「裁剪窗矩形签名」**单槽缓存**：同一父视口下的多个子件直接复用，跳过逐图元重建
+全屏 mask（曾是「只重绘一小块动画却耗时数毫秒」的主因）。滚动条带的裁剪边界按
+**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
+
+#### 持久画布与滚动原地平移
+
+`pixmap` 跨帧**不清空、无双缓冲交换**（换缓冲方案会让未重绘组件隔帧回退、且每帧多一次
+整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走 `blit_scroll()`：
+直接在 pixmap 上把可视区按位移**逐行 memmove 原地平移**（按位移方向反向行序拷贝防
+覆盖），源区与目标区都登记为脏，随后只补绘新露出的条带；嵌套 ScrollView 与顶层共用该
+逻辑（父先平移，子在当前画面上自我平移）。resize 重建缓冲当帧标记 `frame_reusable = false`
+强制全量提交，之后恢复增量。
+
+#### 脏区记账与提交决策
+
+每个光栅操作即时登记脏区（矢量图元集中在 `draw_path` 一处：包围盒含用户变换、描边宽度
+外扩、并与裁剪窗求交）。`full_damage` 原子标记覆盖首帧、resize、`clear()`、主题底色变化
+等整屏场景。呈现时（`render_to_buffer` 写 softbuffer `&[u32]`，`render_to_rgba` 写 wgpu
+staging `Vec<u8>`，两者同构）取脏区并归并为三态：
+
+| present_rects | 语义 |
+|---------------|------|
+| `Some(空)` | 画面无变化 → 呈现层**整帧跳过提交** |
+| `None` | 全量提交（`full_damage`，或脏区总面积超窗口 **60%** 时升级为全量，逐块反而更慢） |
+| `Some(rects)` | 只提交脏矩形（softbuffer `present_with_damage` / wgpu 局部上传记账） |
+
+#### 浮层的「分层」：背景快照式两段合成
+
+Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础层与浮层的合成由
+`render_dirty_window()` 状态机借一次全幅像素拷贝完成（`save_background` = clone pixmap，
+`restore_background` = 整幅拷回并置 `full_damage`）：
+
+1. **浮层弹出帧**：先脏组件重绘 + `flush_shapes()` 落像素（顺序不能反，否则快照存到
+   clear 后的纯色底，收起浮层后整页变黑）→ `save_background()` → 叠画 overlay 与
+   Notification（通知永远最顶）→ present。
+2. **浮层悬停/动画帧**：`restore_background()` 还原干净基础层 → 只重画 overlay → present，
+   **不重绘任何基础层组件**——这是浮层交互不掉帧的关键。
+3. **浮层关闭帧**：还原背景 → 只补绘因浮层移除而变脏的组件（如 Select 收起的箭头）。
+
+整树重绘（切页 / `needs_full_render`）则清背景快照走全量分支，避免旧页快照残留。
+
+#### 自绘组件与视频：共用同一管线
+
+- **Video**：解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
+  自己的渲染通道。
+- **Surface**：持有独立的 Shape 命令双缓冲（back/front buffer，仿 Android SurfaceView），
+  但提交后仍在同一管线回放，最终与其它组件一样按声明顺序合成。
+- **Canvas 静态层**：失效重烘焙时经 `rasterize_static_bitmap()` 把一批图元离屏光栅成
+  一张预乘位图——临时把真实 pixmap 换出、装入透明 scratch 走相同 draw_* 路径，进出时
+  暂存/还原脏区，**不污染真实画面**；此后每帧只 blit 这张位图。
+
+> 源码锚点：显示列表/裁剪栈/脏区/持久画布与全部光栅实现见
+> `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`；`Layer`/`Shape` 定义见
+> `huiyu-gui-graphics/src/layer.rs`、`shape.rs`；帧调度状态机见
+> `huiyu-gui-core/src/app/app.rs` 的 `render_dirty_window`；浮层注册渲染见
+> `widget_registry` 的 `render_overlays` / `render_notifications`。
+>
+> `3d` feature 的 Scene3D 离屏合成不改变本节 2D 管线：它只发生在 wgpu 呈现层
+> `present()` 内（2D blit 之后同 pass 合成 3D 视口），详见
+> [scene3d.md](huiyu-gui/documents/scene3d.md)。
 
 ---
 
@@ -2440,11 +2538,17 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
 
 ## 11. Roadmap
 
-完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，里程碑概览：
+完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，
+已完成基线与已关闭里程碑归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
 
 - **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
-  —— 已全部处理完毕，收拢进 Roadmap「已完成基线」表
-- **M5 · 生态（P3，远期）**：组件文档站点化、`.ui` 可视化设计器、图表等高级组件扩充
+  —— 已全部处理完毕，归档于 RoadmapFinished「已完成基线」表
+- **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
+- **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案实现已交付，待编译验证与真机验收）
+- **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
+- **M8 · Scene3D（P2，进行中）**：两档能力已交付；剩余阴影/IBL/拾取/实体动画/多窗口等
+- **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
+  无损往返与代码生成、工程化接入四大域 14 子项
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

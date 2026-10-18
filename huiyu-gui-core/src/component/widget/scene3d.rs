@@ -14,6 +14,11 @@
 //! - C1 多光源：`<Light>` 子标签（方向光/点光，上限 4 盏）；C2 背景：`background` 属性，
 //!   同时驱动 2D 占位底色与离屏清屏色（alpha<1 时与 2D 底层透明合成）；
 //! - D1 相机：camera-position/target/near/far；E1/E2 动画：rotation-axis 转轴参数化。
+//! - D2 交互轨道相机：`orbit: true` 后视口内拖拽旋转、滚轮缩放（球坐标绕 camera-target，
+//!   顶层与 ScrollView 内两条事件路径均已接线，交互期间增量重绘持续合成新姿态）；
+//! - F1 视口裁剪：collect 时读取渲染器当前裁剪窗（ScrollView 内容区/窗口交集），
+//!   合成 quad 以 scissor 裁剪——Scene3D 部分滚出视口时 3D 不再覆盖表头等遮挡区域；
+//!   完全滚出时由 ScrollView 注册 hidden 视口，本帧清位不再合成。
 
 #[cfg(feature = "3d")]
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
@@ -107,6 +112,40 @@ fn srgb_to_linear(c8: [u8; 3]) -> [f32; 3] {
         (c8[1] as f32 / 255.0).powf(2.2),
         (c8[2] as f32 / 255.0).powf(2.2),
     ]
+}
+
+/// 轨道相机俯仰角上限（弧度，≈85°）：防止翻过北极后 yaw/画面翻转。
+#[cfg(feature = "3d")]
+pub const ORBIT_PITCH_LIMIT: f32 = 1.483_529_7; // 85f32.to_radians()
+
+/// 由轨道视角参数计算相机位置（球坐标，yaw=0/pitch=0 时位于目标 +Z 前方，
+/// 与旧默认相机 (0,0,dist) look_at 惯例一致）。纯函数供单测锁定。
+#[cfg(feature = "3d")]
+pub fn orbit_camera_pose(yaw: f32, pitch: f32, dist: f32, target: [f32; 3]) -> [f32; 3] {
+    let cp = pitch.cos();
+    [
+        target[0] + dist * cp * yaw.sin(),
+        target[1] + dist * pitch.sin(),
+        target[2] + dist * cp * yaw.cos(),
+    ]
+}
+
+/// 反推：相机位置 → (yaw, pitch, 距离)。与 [`orbit_camera_pose`] 互逆；
+/// 重合于目标时退化为前向默认机位（防除零）。
+#[cfg(feature = "3d")]
+pub fn orbit_angles_from(position: [f32; 3], target: [f32; 3]) -> (f32, f32, f32) {
+    let v = [
+        position[0] - target[0],
+        position[1] - target[1],
+        position[2] - target[2],
+    ];
+    let dist = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if dist < 1e-4 {
+        return (0.0, 0.0, 1e-4);
+    }
+    let pitch = (v[1] / dist).clamp(-1.0, 1.0).asin();
+    let yaw = v[0].atan2(v[2]);
+    (yaw, pitch, dist)
 }
 
 /// 单个 3D 实体描述（`<Entity3D>` 子标签数据；顶层属性隐式作用于隐式单实体）。
@@ -291,6 +330,9 @@ pub struct Scene3D {
     pub width: f32,
     pub height: f32,
     pub visible: bool,
+    /// 视口唯一序号（全局递增）：present 增量帧按此 id 合并视口缓存，
+    /// 使未被本帧重收集的视口保持上帧姿态继续合成而非被整体替换丢弃。
+    pub viewport_id: u64,
     /// 实体列表；无 `<Entity3D>` 子标签时含一个由顶层属性驱动的隐式实体
     pub entities: Vec<EntityDesc>,
     /// 光源列表；无 `<Light>` 子标签时由顶层 light-* 属性生成单方向光
@@ -314,17 +356,31 @@ pub struct Scene3D {
     pub rotation_axis: [f32; 3],
     /// 离屏背景 RGBA（0-255 sRGB；alpha<1 时 3D 区域与 2D 底层透明合成）
     pub background: [u8; 4],
+    /// D2：交互轨道相机开关（`orbit: true`）。开启后相机位置由 yaw/pitch/distance 球坐标
+    /// 决定（初值从当前 camera_position 反推），camera-position 不再直接生效。
+    pub orbit_enabled: bool,
+    /// 轨道角（弧度）：yaw 绕目标竖直轴、pitch 俯仰（clamp ±85°）
+    pub orbit_yaw: f32,
+    pub orbit_pitch: f32,
+    /// 相机到目标中心距离（滚轮缩放，clamp [0.5, 50]）
+    pub orbit_distance: f32,
+    /// 拖拽态：按下命中视口置位，移动增量更新角，抬起复位
+    pub orbit_dragging: bool,
+    /// 上次拖拽采样点（坐标系与 begin 命中判定一致：内容空间或屏幕空间由入口决定）
+    pub orbit_last: (f32, f32),
 }
 
 #[cfg(feature = "3d")]
 impl Scene3D {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        static NEXT_VIEWPORT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             x,
             y,
             width,
             height,
             visible: true,
+            viewport_id: NEXT_VIEWPORT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entities: vec![EntityDesc::default()],
             lights: Vec::new(),
             ambient_intensity: 0.3,
@@ -339,6 +395,12 @@ impl Scene3D {
             rotation_axis: [0.0, 1.0, 0.0],
             // 与旧版离屏清屏色 (0.1,0.1,0.15) 视觉一致（≈26,26,38 sRGB）
             background: [26, 26, 38, 255],
+            orbit_enabled: false,
+            orbit_yaw: 0.0,
+            orbit_pitch: 0.0,
+            orbit_distance: 4.0,
+            orbit_dragging: false,
+            orbit_last: (0.0, 0.0),
         }
     }
 
@@ -364,6 +426,76 @@ impl Scene3D {
         }
     }
 
+    /// 开启/关闭轨道交互。开启瞬间用当前 camera_position 反推初始球坐标姿态，
+    /// 保证「先定机位、后开 orbit」的既有页面视角不跳变。
+    pub fn set_orbit_enabled(&mut self, on: bool) {
+        self.orbit_enabled = on;
+        if on {
+            self.orbit_sync_from_camera();
+        }
+    }
+
+    /// 从 camera_position/camera_target 反推 orbit 球坐标（三轴同步）。
+    fn orbit_sync_from_camera(&mut self) {
+        let (yaw, pitch, dist) = orbit_angles_from(self.camera_position, self.camera_target);
+        self.orbit_yaw = yaw;
+        self.orbit_pitch = pitch;
+        self.orbit_distance = dist;
+    }
+
+    /// 按下命中视口且 orbit 开启 → 进入拖拽态，返回是否消费本次按下。
+    /// `x/y` 与组件当前 x/y 同一坐标系（顶层=屏幕、ScrollView 命中路径=内容空间）。
+    pub fn begin_orbit_drag(&mut self, x: f32, y: f32) -> bool {
+        if !self.orbit_enabled || self.width <= 0.0 || self.height <= 0.0 {
+            return false;
+        }
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        self.orbit_dragging = true;
+        self.orbit_last = (x, y);
+        true
+    }
+
+    /// 拖拽移动：按位移增量更新 yaw/pitch，返回姿态是否变化（变化则调用方标脏重绘）。
+    /// 方向惯例「抓取场景随动」：右拖视角左移（yaw 减小）、下拖视角上移（pitch 增大）。
+    pub fn orbit_drag(&mut self, x: f32, y: f32) -> bool {
+        if !self.orbit_dragging {
+            return false;
+        }
+        let dx = x - self.orbit_last.0;
+        let dy = y - self.orbit_last.1;
+        if dx == 0.0 && dy == 0.0 {
+            return false;
+        }
+        self.orbit_last = (x, y);
+        const SENS: f32 = 0.008;
+        self.orbit_yaw -= dx * SENS;
+        // 长期累积防精度漂移：wrap 到 ±TAU 即可（sin/cos 周期性不变）
+        if self.orbit_yaw > std::f32::consts::TAU {
+            self.orbit_yaw -= std::f32::consts::TAU;
+        } else if self.orbit_yaw < -std::f32::consts::TAU {
+            self.orbit_yaw += std::f32::consts::TAU;
+        }
+        self.orbit_pitch = (self.orbit_pitch + dy * SENS).clamp(-ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
+        true
+    }
+
+    /// 滚轮缩放：`up_delta` 正值=向上滚=拉近。指数映射保证缩放速率与距离成正比。
+    pub fn orbit_zoom(&mut self, up_delta: f32) -> bool {
+        if !self.orbit_enabled || up_delta == 0.0 {
+            return false;
+        }
+        self.orbit_distance =
+            (self.orbit_distance * (-up_delta * 0.0015).exp()).clamp(0.5, 50.0);
+        true
+    }
+
+    /// 结束拖拽（鼠标抬起）。
+    pub fn end_orbit_drag(&mut self) {
+        self.orbit_dragging = false;
+    }
+
     /// 顶层属性统一入口（作用于隐式单实体/场景级参数），供 set_attr 与 DSL 工厂复用。
     pub fn apply_attr(&mut self, attr_name: &str, value: &str) {
         // 场景级属性
@@ -375,13 +507,30 @@ impl Scene3D {
                 if let Ok(v) = value.parse::<f32>() {
                     self.camera_distance = v;
                     self.camera_position[2] = v;
+                    if self.orbit_enabled {
+                        self.orbit_sync_from_camera();
+                    }
                 }
             }
             "camera-position" | "camera_position" => {
-                if let Some(p) = parse_tri(value) { self.camera_position = p; }
+                if let Some(p) = parse_tri(value) {
+                    self.camera_position = p;
+                    if self.orbit_enabled {
+                        self.orbit_sync_from_camera();
+                    }
+                }
             }
             "camera-target" | "camera_target" => {
-                if let Some(t) = parse_tri(value) { self.camera_target = t; }
+                if let Some(t) = parse_tri(value) {
+                    self.camera_target = t;
+                    // orbit 中心即注视点：目标移动后视角保持相对机位
+                    if self.orbit_enabled {
+                        self.orbit_sync_from_camera();
+                    }
+                }
+            }
+            "orbit" | "orbit-control" | "orbit-enabled" => {
+                self.set_orbit_enabled(value == "true" || value == "1");
             }
             "camera-near" | "camera_near" => {
                 if let Ok(v) = value.parse::<f32>() { self.camera_near = v; }
@@ -436,11 +585,19 @@ impl Scene3D {
     }
 
     /// 把本帧场景数据注册到全局收集器（present 侧 drain 后渲染合成）。
+    /// `clip` 为渲染器当前有效裁剪窗（屏幕逻辑坐标，F1）：合成 quad 按此 scissor，
+    /// 使 Scene3D 部分滚出 ScrollView 视口时不覆盖表头/窗外区域；None 退化为 rect 本身。
     #[cfg(feature = "3d")]
-    fn collect_viewport(&self) {
+    fn collect_viewport(&self, clip: Option<[f32; 4]>) {
         let aspect = if self.height > 0.0 { self.width / self.height } else { 1.0 };
+        // D2：orbit 开启时相机完全由球坐标驱动（camera_position 仅作初值来源）
+        let camera_position = if self.orbit_enabled {
+            orbit_camera_pose(self.orbit_yaw, self.orbit_pitch, self.orbit_distance, self.camera_target)
+        } else {
+            self.camera_position
+        };
         let camera = Camera {
-            position: glam::Vec3::from_array(self.camera_position),
+            position: glam::Vec3::from_array(camera_position),
             target: glam::Vec3::from_array(self.camera_target),
             up: glam::Vec3::Y,
             fov_deg: self.camera_fov,
@@ -505,12 +662,35 @@ impl Scene3D {
             .collect();
 
         let entry = Viewport3DEntry {
+            id: self.viewport_id,
             rect: [self.x, self.y, self.width, self.height],
+            clip: clip.unwrap_or([self.x, self.y, self.width, self.height]),
+            hidden: false,
             camera,
             lights,
             ambient: [self.ambient_intensity; 3],
             entities,
             background: [bg_linear[0], bg_linear[1], bg_linear[2], self.background[3] as f32 / 255.0],
+        };
+        if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
+            collector.push(entry);
+        }
+    }
+
+    /// F1：Scene3D 完全滚出宿主视口时由 ScrollView 调用，注册一个 hidden 零尺寸视口：
+    /// 本帧收集器非空→缓存整组刷新，旧姿态不会残留合成（否则滚出后 3D quad 悬窗）。
+    #[cfg(feature = "3d")]
+    pub fn collect_hidden_viewport(&self) {
+        let entry = Viewport3DEntry {
+            id: self.viewport_id,
+            rect: [self.x, self.y, 0.0, 0.0],
+            clip: [self.x, self.y, 0.0, 0.0],
+            hidden: true,
+            camera: Camera::default(),
+            lights: Vec::new(),
+            ambient: [0.0; 3],
+            entities: Vec::new(),
+            background: [0.0; 4],
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push(entry);
@@ -542,8 +722,13 @@ impl Widget for Scene3D {
         );
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
 
-        // 注册 3D 视口
-        self.collect_viewport();
+        // 注册 3D 视口；F1：附带渲染器当前裁剪窗（ScrollView 内容区/窗口交集），
+        // 供 present 侧合成 scissor。条带重绘路径由 ScrollView 临时换为内容区全裁剪
+        // （见 render_template_content 的 Scene3D 特殊分支），此处拿到的是完整可见窗。
+        let clip = render
+            .current_clip()
+            .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch]);
+        self.collect_viewport(clip);
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -579,5 +764,104 @@ impl Widget for Scene3D {
             return;
         }
         self.apply_attr(attr_name, value);
+    }
+}
+
+// ============ 单测 ============
+
+#[cfg(all(test, feature = "3d"))]
+mod orbit_tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    fn pose_approx(p: [f32; 3], q: [f32; 3]) -> bool {
+        p.iter().zip(q.iter()).all(|(a, b)| (a - b).abs() < 1e-3)
+    }
+
+    #[test]
+    fn orbit_pose_matches_legacy_camera_convention() {
+        // yaw=0/pitch=0 → 目标正前方 +Z（与旧默认相机 (0,0,4)  look_at 原点一致）
+        let p = orbit_camera_pose(0.0, 0.0, 4.0, [0.0, 0.0, 0.0]);
+        assert!(pose_approx(p, [0.0, 0.0, 4.0]));
+        // 仰视 30°：相机升高、水平距离按 cos 收缩
+        let p = orbit_camera_pose(0.0, 30f32.to_radians(), 4.0, [1.0, 2.0, 3.0]);
+        assert!(approx(p[1], 2.0 + 4.0 * 0.5));
+        assert!(approx(p[2], 3.0 + 4.0 * (30f32.to_radians().cos())));
+    }
+
+    #[test]
+    fn orbit_angles_roundtrip() {
+        // 反推↔正推互逆（包含带目标偏移的机位）
+        let target = [1.0, -2.0, 0.5];
+        let pos = [3.0, 2.5, -4.0];
+        let (yaw, pitch, dist) = orbit_angles_from(pos, target);
+        let back = orbit_camera_pose(yaw, pitch, dist, target);
+        assert!(pose_approx(back, pos));
+    }
+
+    #[test]
+    fn set_orbit_enabled_seeds_from_camera() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.camera_position = [0.0, 1.0, 4.0];
+        s.camera_target = [0.0, 0.0, 0.0];
+        s.apply_attr("orbit", "true");
+        assert!(s.orbit_enabled);
+        assert!(approx(s.orbit_distance, (1.0f32 + 16.0).sqrt()));
+        assert!(approx(s.orbit_yaw, 0.0));
+        assert!(approx(s.orbit_pitch, (1.0 / s.orbit_distance).asin()));
+        // 再改机位→三轴同步重算（不跳回默认）：camera-distance 只推 position.z=6，
+        // y 分量 1 保留，反推距离为斜边 √(6²+1²)
+        s.apply_attr("camera-distance", "6");
+        assert!(approx(s.orbit_distance, (37.0f32).sqrt()));
+    }
+
+    #[test]
+    fn orbit_drag_requires_hit_and_updates_incrementally() {
+        let mut s = Scene3D::new(10.0, 20.0, 400.0, 300.0);
+        // 未开启 orbit：按下不消费
+        assert!(!s.begin_orbit_drag(100.0, 100.0));
+        s.set_orbit_enabled(true);
+        // 视口外不消费
+        assert!(!s.begin_orbit_drag(2.0, 2.0));
+        assert!(s.begin_orbit_drag(100.0, 100.0));
+        assert!(s.orbit_dragging);
+        let yaw0 = s.orbit_yaw;
+        let pitch0 = s.orbit_pitch;
+        // 右拖 → yaw 减小；下拖 → pitch 增大
+        assert!(s.orbit_drag(150.0, 130.0));
+        assert!(s.orbit_yaw < yaw0);
+        assert!(s.orbit_pitch > pitch0);
+        // 零位移不变化
+        assert!(!s.orbit_drag(150.0, 130.0));
+        s.end_orbit_drag();
+        assert!(!s.orbit_dragging);
+        assert!(!s.orbit_drag(999.0, 999.0));
+    }
+
+    #[test]
+    fn orbit_pitch_clamped_and_zoom_clamped() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.set_orbit_enabled(true);
+        s.begin_orbit_drag(50.0, 50.0);
+        // 连续下拖超限 → pitch 钉在 85°
+        for i in 0..200 {
+            s.orbit_drag(50.0, 50.0 + (i as f32) * 100.0);
+        }
+        assert!((s.orbit_pitch - ORBIT_PITCH_LIMIT).abs() < 1e-6);
+        // 缩放：上滚拉近、下滚推远，且钳制在 [0.5, 50]
+        let d0 = s.orbit_distance;
+        s.orbit_zoom(30.0);
+        assert!(s.orbit_distance < d0);
+        for _ in 0..40 {
+            s.orbit_zoom(120.0);
+        }
+        assert!(approx(s.orbit_distance, 0.5));
+        for _ in 0..80 {
+            s.orbit_zoom(-120.0);
+        }
+        assert!(approx(s.orbit_distance, 50.0));
     }
 }

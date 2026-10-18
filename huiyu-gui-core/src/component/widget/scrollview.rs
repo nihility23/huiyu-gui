@@ -365,6 +365,17 @@ impl ScrollView {
                     || (cfg!(feature = "3d") && c.tag == "Scene3D") {
                     return true;
                 }
+                // 嵌套 ScrollView：递归构建内层子件集，内部含动画时纳入本容器 anim 集。
+                // registry 的 tick 只扫顶层 widgets，内层 Scene3D/Loading 等必须由宿主
+                // tick_animations 递归驱动，否则内层动画永不停摆、3D 视口不被重收集。
+                if c.tag == "ScrollView" {
+                    if let Ok(w) = c.widget.lock() {
+                        if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                            inner.ensure_content_widgets();
+                            return inner.has_animation();
+                        }
+                    }
+                }
                 if c.tag == "Progress" {
                     if let Ok(w) = c.widget.lock() {
                         if let Some(p) = w.as_any().downcast_ref::<crate::component::widget::progress::Progress>() {
@@ -881,7 +892,7 @@ impl ScrollView {
             return cached.clone();
         }
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table" || c.tag == "Scene3D")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -906,8 +917,96 @@ impl ScrollView {
             // Upload：点击整个上传区域调起原生图片选择器（组件自包含，无需 @click 回调）
             "Upload" |
             // Pagination：页数卡片/跳转子/每页条数 chips 点击冒泡 @change/@sizechange
-            "Pagination"
+            "Pagination" |
+            // Scene3D（仅 3d 构建存在）：orbit 拖拽旋转按下命中；非 3d 构建不会出现该标签，无副作用
+            "Scene3D"
         )
+    }
+
+    /// F1：查询 comp_id 对应子组件在滚动条带帧是否需要强制重绘重收集：
+    /// 直接 Scene3D，或内含 Scene3D 的嵌套 ScrollView。后者若不被重 render，
+    /// present 侧 REFRESH 整体替换会丢掉其视口 quad，表现为 3D 画面消失只剩
+    /// navy 占位底色；非 3d 构建组件类型不存在，调用点均以 cfg 门控。
+    #[cfg(feature = "3d")]
+    fn needs_3d_recollect(cached: &HashMap<u64, WidgetPtr>, comp_id: u64) -> bool {
+        cached.get(&comp_id).map(|wp| {
+            wp.lock()
+                .map(|w| {
+                    if w.as_any()
+                        .downcast_ref::<crate::component::widget::scene3d::Scene3D>()
+                        .is_some()
+                    {
+                        return true;
+                    }
+                    if let Some(sv) = w.as_any().downcast_ref::<ScrollView>() {
+                        return sv.contains_scene3d();
+                    }
+                    false
+                })
+                .unwrap_or(false)
+        }).unwrap_or(false)
+    }
+
+    /// F1：递归查询嵌套 ScrollView 内部子件集是否含 Scene3D（条带旁路判定用）。
+    /// 宿主 ensure_content_widgets 已递归构建内层子件集；若仍空（未初始化）
+    /// 则回退补建一次，保证旁路判定不因时序缺漏内层视口。
+    #[cfg(feature = "3d")]
+    pub(crate) fn contains_scene3d(&self) -> bool {
+        if self.cached_widgets.borrow().is_empty() && self.content_template.borrow().is_some() {
+            self.ensure_content_widgets();
+        }
+        for c in self.cached_widgets.borrow().iter() {
+            if c.tag == "Scene3D" {
+                return true;
+            }
+            if c.tag == "ScrollView" {
+                if let Ok(w) = c.widget.lock() {
+                    if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                        if inner.contains_scene3d() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// F1：嵌套 ScrollView 整体滚出视口/被跳过时，为其内部全部 Scene3D 注册 hidden
+    /// 清位项（含再层嵌套递归），否则旧姿态 quad 悬窗残留。
+    #[cfg(feature = "3d")]
+    pub(crate) fn note_hidden_inner_scene3d(&self) {
+        for c in self.cached_widgets.borrow().iter() {
+            if c.tag == "Scene3D" {
+                if let Ok(w) = c.widget.lock() {
+                    if let Some(s3d) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
+                        s3d.collect_hidden_viewport();
+                    }
+                }
+            } else if c.tag == "ScrollView" {
+                if let Ok(w) = c.widget.lock() {
+                    if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                        inner.note_hidden_inner_scene3d();
+                    }
+                }
+            }
+        }
+    }
+
+    /// F1：Scene3D 完全滚出视口（绘制循环跳过）时向收集器注册 hidden 零尺寸清位项：
+    /// 本帧收集器非空 → present 侧缓存整组刷新，清除旧姿态 quad 的合成残留。
+    /// 子件为嵌套 ScrollView 时下沉到其内部 Scene3D 逐个清位。
+    #[cfg(feature = "3d")]
+    fn note_hidden_scene3d(cached: &HashMap<u64, WidgetPtr>, comp_id: u64) {
+        if let Some(wp) = cached.get(&comp_id) {
+            if let Ok(w) = wp.lock() {
+                if let Some(s3d) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
+                    s3d.collect_hidden_viewport();
+                } else if let Some(sv) = w.as_any().downcast_ref::<ScrollView>() {
+                    sv.note_hidden_inner_scene3d();
+                }
+            }
+        }
     }
 
     // ======================== 滚动条 ========================
@@ -1163,6 +1262,16 @@ impl ScrollView {
             let up_delta = -delta;
             let mut inner_scrolled = false;
             if let Ok(mut w) = widget_ptr.lock() {
+                // D2：Scene3D 滚轮缩放——orbit 开启且命中视口矩形时独占本次滚轮
+                //（不外泄给宿主 ScrollView 页面滚动，与 Tab 条带溢出独占语义一致）。
+                // up_delta 正值=向上滚=拉近，与顶层 wheel 同一惯例。
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_enabled && s3d.orbit_zoom(up_delta) {
+                        self.mark_child_dirty(&widget_ptr);
+                        return true;
+                    }
+                }
                 // MouseArea 滚轮（QML onWheel）：命中区域即冒泡 @wheel（值 "x,y,delta"，
                 // delta 正值=向上，与顶层一致）。不消费滚动，外层仍照常滚动（与顶层互不影响）。
                 if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
@@ -1275,6 +1384,31 @@ impl ScrollView {
                     .unwrap_or(false)
             }).unwrap_or(false)
         })
+    }
+
+    /// D2：内容中是否有 Scene3D 正处于 orbit 拖拽态：按下后 registry 据此把本 ScrollView
+    /// 登记为拖拽目标，后续移动走快速路径转发 handle_content_drag（与内部 Table 滚动条
+    /// 同一惯例）。非 3d 构建无 Scene3D 组件，恒为 false。
+    pub fn is_inner_orbit_dragging(&self) -> bool {
+        #[cfg(feature = "3d")]
+        {
+            let items: Vec<WidgetPtr> = {
+                let cw = self.interactive_widgets.borrow();
+                cw.iter().filter(|c| c.tag == "Scene3D").map(|c| c.widget.clone()).collect()
+            };
+            items.iter().any(|wp| {
+                wp.lock().map(|w| {
+                    w.as_any()
+                        .downcast_ref::<crate::component::widget::scene3d::Scene3D>()
+                        .map(|s| s.orbit_dragging)
+                        .unwrap_or(false)
+                }).unwrap_or(false)
+            })
+        }
+        #[cfg(not(feature = "3d"))]
+        {
+            false
+        }
     }
 
     /// 点击空轨道：滑块中心跳到光标处
@@ -1528,6 +1662,17 @@ impl ScrollView {
                         );
                         *self.dragging_canvas.borrow_mut() = Some((tid, widget_ptr.clone()));
                         *self.canvas_drag_last_at.borrow_mut() = None;
+                        return Some(String::new());
+                    }
+                }
+                // D2：Scene3D 轨道拖拽——按下命中视口且 orbit 开启即进入拖拽态（内容空间坐标，
+                // begin_orbit_drag 内部校验矩形命中）。随后移动/抬起经 find_drag_candidates
+                // 候选名单驱动的 handle_content_drag / handle_mouse_release；registry 在本方法
+                // 返回后经 is_inner_orbit_dragging 把本 ScrollView 登记为拖拽目标（快速路径）。
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.begin_orbit_drag(mx, adjusted_y) {
+                        self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
                 }
@@ -2624,6 +2769,17 @@ impl ScrollView {
                         }
                     }
                 }
+                // D2：Scene3D 轨道拖拽旋转（内容空间坐标与按下同一惯例；拖拽态必须保持，
+                // 姿态有增量才标脏局部重绘→Scene3D.render 重新收集新相机姿态）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_dragging {
+                        any_dragging = true;
+                        if s3d.orbit_drag(mx, adjusted_y) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    }
+                }
             }
         }
         (any_dragging, inputs)
@@ -2732,6 +2888,15 @@ impl ScrollView {
                 // Tab：结束标签条溢出滚动条滑块拖拽（否则拖拽态永久残留）
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.end_strip_drag() {
+                        self.mark_child_dirty(widget_ptr);
+                        any_released = true;
+                    }
+                }
+                // D2：Scene3D 轨道拖拽结束（抬起复位拖拽态并标脏，末帧姿态落入收集器）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_dragging {
+                        s3d.end_orbit_drag();
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
@@ -3592,6 +3757,18 @@ impl ScrollView {
                     }
                     continue;
                 }
+                // 嵌套 ScrollView：递归推进内部动画（Scene3D 自旋/Loading/Carousel 等）。
+                // 内层子件不在本容器扁平集合中，宿主 tick 是唯一驱动源；内部有推进即
+                // 标脏内层 SV 整体 → 宿主脏子件路径以叶子矩形全量重绘内层 → 内层 render
+                // 重新收集子件视口（present 侧 REFRESH 才能收到内层 Scene3D 新姿态）。
+                if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                    if inner.tick_animations() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                        continue;
+                    }
+                }
                 // Scene3D：推进自旋转（仅 3d feature）。2D 层占位底色不变，但 present() 合成 3D 需要从
                 // Scene3D.render 重新推入视口收集器，故仍标脏子件让本帧重绘该区域：
                 // 重绘 → 推入新旋转角视口 → present 合成，3D 才能持续旋转不闪烁。
@@ -4031,16 +4208,30 @@ impl ScrollView {
             let sy = y - self.scroll_offset;
             // 完全在视口上方或下方则跳过
             if sy + h < view_top || sy > view_bottom {
+                // F1：完全滚出的 Scene3D 仍须每帧注册 hidden 清位项，否则收集器空→KEEP
+                // 让旧姿态 quad 悬窗残留。
+                #[cfg(feature = "3d")]
+                Self::note_hidden_scene3d(&*cached_widget_map, comp_id);
                 continue;
             }
             // 横向滚动偏移：实际绘制 x = 内容 x - scroll_offset_x；完全滚出左右视口则跳过。
             let sx = x - self.scroll_offset_x;
             if sx + w < view_left || sx > view_right {
+                #[cfg(feature = "3d")]
+                Self::note_hidden_scene3d(&*cached_widget_map, comp_id);
                 continue;
             }
             // 双缓冲增量重绘：只在与新露出条带相交的子组件上调用 render
             let in_band = if let Some((d_top, d_bottom)) = dirty {
                 if sy + h < d_top || sy > d_bottom {
+                    // F1：视口内的 Scene3D 与内含 Scene3D 的嵌套 ScrollView 不因条带跳过：
+                    // 滚动 blit 像素后若本帧不重新 render 递交新屏幕 rect/clip，合成缓存
+                    // KEEP/REFRESH 会丢视口或把 quad 钉在旧位置，与已平移的 2D 背景错位。
+                    #[cfg(feature = "3d")]
+                    if !Self::needs_3d_recollect(&*cached_widget_map, comp_id) {
+                        continue;
+                    }
+                    #[cfg(not(feature = "3d"))]
                     continue;
                 }
                 true
@@ -4070,6 +4261,26 @@ impl ScrollView {
                         render.pop_clip();
                         // 恢复父条带裁剪，供后续同级子组件继续条带重绘。必须沿用浮点边界：
                         // 条带上下沿是物理整像素反除回逻辑的值，截断成整数会重新引入半覆盖行。
+                        render.push_clip_f32(self.x, d_top, inner_w, d_bottom - d_top);
+                        continue;
+                    }
+                    // F1：Scene3D 条带特例（仿嵌套 ScrollView）：条带裁剪下 current_clip 只
+                    // 拿到窄条带，合成 scissor 会把 3D 贴成一条；弹出条带裁剪改用内容区
+                    // 完整裁剪重绘（2D 层仅铺自身背景色，代价是脏区扩为本组件全矩形）。
+                    #[cfg(feature = "3d")]
+                    if in_band
+                        && widget
+                            .as_any()
+                            .downcast_ref::<crate::component::widget::scene3d::Scene3D>()
+                            .is_some()
+                    {
+                        let (d_top, d_bottom) = dirty.unwrap();
+                        render.pop_clip();
+                        render.push_clip_f32(self.x, self.y, inner_w, self.height);
+                        widget.set_position(sx, y - self.scroll_offset);
+                        widget.render(render);
+                        widget.set_position(x, y);
+                        render.pop_clip();
                         render.push_clip_f32(self.x, d_top, inner_w, d_bottom - d_top);
                         continue;
                     }

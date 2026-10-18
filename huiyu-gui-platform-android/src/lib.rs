@@ -35,6 +35,9 @@ mod android_platform;
 mod handler;
 #[cfg(target_os = "android")]
 mod logging;
+// Html 组件 JNI 真嵌 WebView 后端（feature 门控；未开启时由 android_platform 注入 no-op 桩）。
+#[cfg(all(target_os = "android", feature = "sys-webview"))]
+mod webview;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
 

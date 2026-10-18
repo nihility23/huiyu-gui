@@ -356,6 +356,11 @@ impl GpuContext {
     ) {
         // —— 逐视口渲染 3D 到离屏（每视口占独立离屏槽位，避免同尺寸相互覆盖）——
         for (i, vp) in viewports.iter().enumerate() {
+            // F1：hidden/零尺寸视口（Scene3D 完全滚出宿主视口时注册的清位项）跳过离屏；
+            // enumerate 序号照常递进，与 composite_into_pass 的槽位对齐保持一致。
+            if vp.hidden || vp.rect[2] <= 0.0 || vp.rect[3] <= 0.0 {
+                continue;
+            }
             let idx = i as u32;
             let rw = (vp.rect[2] * scale).max(1.0) as u32;
             let rh = (vp.rect[3] * scale).max(1.0) as u32;
@@ -485,10 +490,35 @@ impl GpuContext {
         pass.set_pipeline(&self.quad_pipeline);
         let offscreen = self.offscreen_cache.lock().unwrap();
         for (i, vp) in viewports.iter().enumerate() {
+            // F1：hidden/零尺寸视口不合成（序号与 render_offscreen 保持对齐）
+            if vp.hidden || vp.rect[2] <= 0.0 || vp.rect[3] <= 0.0 {
+                continue;
+            }
             let idx = i as u32;
             let rw = (vp.rect[2] * scale).max(1.0) as u32;
             let rh = (vp.rect[3] * scale).max(1.0) as u32;
             let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
+            // F1：可见窗 = rect ∩ clip ∩ 屏幕（逻辑坐标）换算物理像素后 scissor。
+            // 离屏仍按全视口渲染（透视正确不畸变），仅裁剪显示区域；交集为空则整块
+            // 被遮挡，跳过本 quad。
+            let sx1 = (vp.rect[0].max(vp.clip[0]).max(0.0) * scale) as u32;
+            let sy1 = (vp.rect[1].max(vp.clip[1]).max(0.0) * scale) as u32;
+            let sx2 = ((vp.rect[0] + vp.rect[2])
+                .min(vp.clip[0] + vp.clip[2])
+                .min(target_w as f32)
+                .max(0.0)
+                * scale)
+                .ceil() as u32;
+            let sy2 = ((vp.rect[1] + vp.rect[3])
+                .min(vp.clip[1] + vp.clip[3])
+                .min(target_h as f32)
+                .max(0.0)
+                * scale)
+                .ceil() as u32;
+            if sx2 <= sx1 || sy2 <= sy1 {
+                continue;
+            }
+            pass.set_scissor_rect(sx1, sy1, sx2 - sx1, sy2 - sy1);
             let quad_data = QuadUniform {
                 // rect 折算到物理像素（与 target_w/h、离屏尺寸同一坐标系）。
                 rect: [vp.rect[0] * scale, vp.rect[1] * scale, rw as f32, rh as f32],
@@ -500,6 +530,8 @@ impl GpuContext {
             pass.set_bind_group(0, &quad_bg, &[]);
             pass.draw(0..6, 0..1);
         }
+        // 恢复全屏 scissor（pass 后续若有其他绘制不受最后一个 quad 裁剪窗影响）。
+        pass.set_scissor_rect(0, 0, target_w, target_h);
     }
 }
 
@@ -508,7 +540,7 @@ impl GpuContext {
 #[cfg(test)]
 mod readback_tests {
     use super::*;
-    use crate::render3d::types::{Camera, Entity3DData, Light, PbrMaterial, Viewport3DEntry};
+    use crate::render3d::types::{Camera, Entity3DData, Light, LightKind, PbrMaterial, Viewport3DEntry};
 
     fn headless_ctx() -> Option<GpuContext> {
         let instance = wgpu::Instance::default();
@@ -521,12 +553,13 @@ mod readback_tests {
         Some(GpuContext::from_device(device, queue, wgpu::TextureFormat::Bgra8Unorm))
     }
 
-    #[test]
-    fn offscreen_renders_geometry() {
-        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
-        let (w, h) = (200u32, 200u32);
-        let vp = Viewport3DEntry {
+    /// 基线测试视口：全屏 rect + 前向相机 + 中心红立方体（clip 缺省＝全量可见）。
+    fn test_vp(w: u32, h: u32) -> Viewport3DEntry {
+        Viewport3DEntry {
+            id: 1,
             rect: [0.0, 0.0, w as f32, h as f32],
+            clip: [0.0, 0.0, w as f32, h as f32],
+            hidden: false,
             camera: Camera {
                 position: glam::Vec3::new(0.0, 0.0, 4.0),
                 target: glam::Vec3::ZERO,
@@ -552,9 +585,13 @@ mod readback_tests {
                 },
                 model_matrix: glam::Mat4::IDENTITY,
             }],
-        };
+        }
+    }
+
+    /// 离屏渲染单视口并回读整幅 RGBA（行主序，stride=w*4）。
+    fn render_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
-        ctx.render_offscreen(std::slice::from_ref(&vp), 1.0, &mut encoder);
+        ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut encoder);
         ctx.queue.submit(std::iter::once(encoder.finish()));
 
         let bpr = (w * 4).next_multiple_of(256);
@@ -598,6 +635,16 @@ mod readback_tests {
             view.to_vec()
         };
         buf.unmap();
+        data
+    }
+
+    #[test]
+    fn offscreen_renders_geometry() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let vp = test_vp(w, h);
+        let data = render_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
 
         // 离屏 clear 色 (0.1,0.1,0.15) 在 Rgba8Unorm 下≈ (26,26,38)。
         // 统计与 clear 明显不同的像素（几何应覆盖中心大块）。
@@ -618,39 +665,7 @@ mod readback_tests {
     /// 复刻 present() 的真实时序：同一 encoder 内先 render_offscreen、再在
     /// 一个 swapchain 风格的 target 上 begin pass + composite_into_pass，回读 target。
     /// target 初始 Clear 黑；若 quad 正常合成，应覆盖为离屏内容（navy+几何）。
-    #[test]
-    fn composite_renders_quad() {
-        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
-        let (w, h) = (200u32, 200u32);
-        let vp = Viewport3DEntry {
-            rect: [0.0, 0.0, w as f32, h as f32],
-            camera: Camera {
-                position: glam::Vec3::new(0.0, 0.0, 4.0),
-                target: glam::Vec3::ZERO,
-                up: glam::Vec3::Y,
-                fov_deg: 45.0,
-                near: 0.1,
-                far: 100.0,
-                aspect: 1.0,
-            },
-            lights: vec![Light::default()],
-            ambient: [0.3, 0.3, 0.3],
-            background: [0.1, 0.1, 0.15, 1.0],
-            entities: vec![Entity3DData {
-                mesh_type: "cube".to_string(),
-                mesh_id: 0,
-                mesh_key: None,
-                texture_path: None,
-                material: PbrMaterial {
-                    base_color: [0.9, 0.2, 0.2, 1.0],
-                    metallic: 0.0,
-                    roughness: 0.5,
-                    ..Default::default()
-                },
-                model_matrix: glam::Mat4::IDENTITY,
-            }],
-        };
-
+    fn composite_to_target_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
         let target = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("swap-like"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -664,7 +679,7 @@ mod readback_tests {
         let tview = target.create_view(&Default::default());
 
         let mut enc = ctx.device.create_command_encoder(&Default::default());
-        ctx.render_offscreen(std::slice::from_ref(&vp), 1.0, &mut enc);
+        ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut enc);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("swap-pass"),
@@ -679,7 +694,7 @@ mod readback_tests {
                 })],
                 ..Default::default()
             });
-            ctx.composite_into_pass(std::slice::from_ref(&vp), 1.0, w, h, &mut pass);
+            ctx.composite_into_pass(std::slice::from_ref(vp), 1.0, w, h, &mut pass);
         }
         ctx.queue.submit(std::iter::once(enc.finish()));
 
@@ -706,8 +721,18 @@ mod readback_tests {
         rx.recv().unwrap().expect("map");
         let data = slice.get_mapped_range().expect("mapped range").to_vec();
         buf.unmap();
+        data
+    }
+
+    #[test]
+    fn composite_renders_quad() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let vp = test_vp(w, h);
+        let data = composite_to_target_and_readback(&ctx, &vp, w, h);
 
         // target 初始为黑；quad 合成后应非黑（离屏 navy 底 + 红立方体）。
+        let bpr = (w * 4).next_multiple_of(256);
         let mut nonblack = 0u32;
         for px in data.chunks_exact(bpr as usize).flat_map(|row| row.chunks_exact(4)) {
             if px[0] > 8 || px[1] > 8 || px[2] > 8 {
@@ -716,5 +741,92 @@ mod readback_tests {
         }
         eprintln!("composite target non-black pixels: {nonblack} / {}", w * h);
         assert!(nonblack > 2000, "合成 quad 未贴出离屏内容（nonblack={nonblack}）");
+    }
+
+    /// F1：合成 quad 按 clip 窗 scissor——只要求可见半屏贴出，被裁剪侧保持 target 黑底。
+    #[test]
+    fn composite_scissor_respects_clip() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        // 左半可见（模拟 ScrollView 内容区只露出视口左半边）
+        vp.clip = [0.0, 0.0, (w / 2) as f32, h as f32];
+        let data = composite_to_target_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
+
+        let is_visible = |x: u32, y: u32| -> bool {
+            let i = (y * bpr + x * 4) as usize;
+            data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8
+        };
+        let left: u32 = (0..h).map(|y| (0..w / 2).filter(|x| is_visible(*x, y)).count() as u32).sum();
+        let right: u32 = (0..h).map(|y| (w / 2 + 4..w).filter(|x| is_visible(*x, y)).count() as u32).sum();
+        eprintln!("clip 合成：左半可见={left}，右半泄漏={right}");
+        assert!(left > 4000, "可见半屏应大面积贴出离屏内容（left={left}）");
+        assert!(right < 200, "被裁剪半屏泄漏合成内容（right={right}）");
+    }
+
+    /// C1 验收细化：两盏不同色点光分居左右，同一白立方体左半偏红、右半偏蓝，
+    /// 证明点光按位置独立逐盏参与着色（而非退化成一盂均光）。
+    #[test]
+    fn two_point_lights_are_distinguishable() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        vp.camera.position = glam::Vec3::new(0.0, 0.0, 6.0);
+        vp.ambient = [0.05, 0.05, 0.05];
+        vp.lights = vec![
+            Light {
+                direction: glam::Vec3::new(-2.5, 0.0, 2.0), // 点光：字段存光源位置
+                color: [1.0, 0.15, 0.15],
+                intensity: 6.0,
+                kind: LightKind::Point,
+                range: 20.0,
+            },
+            Light {
+                direction: glam::Vec3::new(2.5, 0.0, 2.0),
+                color: [0.15, 0.3, 1.0],
+                intensity: 6.0,
+                kind: LightKind::Point,
+                range: 20.0,
+            },
+        ];
+        vp.entities = vec![Entity3DData {
+            mesh_type: "cube".to_string(),
+            mesh_id: 0,
+            mesh_key: None,
+            texture_path: None,
+            material: PbrMaterial {
+                base_color: [0.8, 0.8, 0.8, 1.0],
+                metallic: 0.0,
+                roughness: 0.6,
+                ..Default::default()
+            },
+            model_matrix: glam::Mat4::IDENTITY,
+        }];
+        let data = render_and_readback(&ctx, &vp, w, h);
+        let bpr = (w * 4).next_multiple_of(256);
+
+        // 立方体投影中 x∈[60,140]：取左右两块内部采样区均值（排除背景/边缘）。
+        // 离屏格式 Bgra8Unorm：回读 byte0=B、byte1=G、byte2=R（既有亮度类断言不受
+        // 通道序影响，本测试是首个区分 R/B 的，必须按 BGRA 解包否则红蓝颠倒）。
+        let region_mean = |x0: u32, x1: u32| -> (f64, f64, f64) {
+            let (mut r, mut g, mut b) = (0f64, 0f64, 0f64);
+            let mut n = 0f64;
+            for y in 80..120u32 {
+                for x in x0..x1 {
+                    let i = (y * bpr + x * 4) as usize;
+                    r += data[i + 2] as f64;
+                    g += data[i + 1] as f64;
+                    b += data[i] as f64;
+                    n += 1.0;
+                }
+            }
+            (r / n, g / n, b / n)
+        };
+        let (lr, _lg, lb) = region_mean(66, 90);
+        let (rr, _rg, rb) = region_mean(110, 134);
+        eprintln!("左区 R={lr:.1} B={lb:.1}，右区 R={rr:.1} B={rb:.1}");
+        assert!(lr > lb + 12.0, "左半球面应偏红（R={lr:.1} B={lb:.1}）");
+        assert!(rb > rr + 12.0, "右半球面应偏蓝（R={rr:.1} B={rb:.1}）");
     }
 }

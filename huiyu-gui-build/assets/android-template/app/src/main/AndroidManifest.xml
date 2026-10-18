@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Html component (sys-webview) loads remote URLs in the overlaid android.webkit.WebView
+         (HuiyuWebview.java); without INTERNET every http(s) navigation fails with @load("error"). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Shell WITH dex code: the Rust cdylib entry is still loaded by lib_name meta-data (crate
          name, hyphens become underscores), while HuiyuActivity (fixed FQN, see
          app/src/main/java/...) carries the SAF file-picker callback, so hasCode must NOT be

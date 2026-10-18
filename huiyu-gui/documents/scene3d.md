@@ -4,8 +4,10 @@
 
 Scene3D 是一块嵌入 UI 树的实时 **3D 渲染视口**，由 [wgpu](https://docs.rs/wgpu) 驱动，支持
 GGX/Torrance-Sparrow PBR 光照（金属度 / 粗糙度工作流）、**多光源**（方向光 + 点光，单视口最多 4 盏）、
-**albedo 贴图**（UV 平铺/偏移）、自发光、unlit 无光照模式、glTF 模型与自旋转动画。
-它与其它组件一样实现 `Widget` trait，可在 `.ui` 文件里以 `Scene3D` 标签声明，由布局容器定位尺寸。
+**albedo 贴图**（UV 平铺/偏移）、自发光、unlit 无光照模式、glTF 模型、自旋转动画与
+**orbit 轨道交互相机**（视口内拖拽公转旋转、滚轮缩放）。它与其它组件一样实现 `Widget` trait，
+可在 `.ui` 文件里以 `Scene3D` 标签声明，由布局容器定位尺寸；放入 `ScrollView` 时合成画面
+会随滚动被容器视口正确裁剪。
 
 与 2D 组件的关键区别在于渲染路径：
 
@@ -91,8 +93,9 @@ Scene3D {
 | camera-fov | 相机视场角 | number (度) | — | 45.0 |
 | camera-distance | 相机距离（写入 camera-position 的 z） | number | — | 4.0 |
 | camera-position | 相机位置 | string | `"x,y,z"` | `"0,1,4"` |
-| camera-target | 相机注视点 | string | `"x,y,z"` | `"0,0,0"` |
+| camera-target | 相机注视点（orbit 开启时亦为公转中心） | string | `"x,y,z"` | `"0,0,0"` |
 | camera-near / camera-far | 近/远裁剪面 | number | — | 0.1 / 100.0 |
+| orbit | 轨道交互相机：视口内拖拽旋转、滚轮缩放（见下） | bool | `true` / `false` | `false` |
 | auto-rotate | 是否自动旋转（场景总开关） | bool | `true` / `false` | `true` |
 | rotation-speed | 自旋转速度（弧度/帧） | number | — | 0.02 |
 | rotation-axis | 自转转轴（无需归一化） | string | `"x,y,z"` | `"0,1,0"` |
@@ -176,6 +179,11 @@ Scene3D {
 
 粗糙度钳制到最小 0.043 以避免除零高光爆炸。
 
+> **材质选型提示**：`metallic: 1.0` 时漫反射与环境光项整体归零（二者均乘 `(1−metallic)`），
+> 当前无环境贴图/IBL，高金属度 + 低粗糙度的曲面（如圆环）只剩针尖状 GGX 高光，
+> 视觉上接近全黑——这是物理正确的 PBR 行为而非渲染缺陷。演示需要清晰受光时取
+> `metallic ≤ 0.3` 的电介质材质，或配合 `emissive` 补亮。
+
 ## Rust API 动态操作
 
 Scene3D 的实体/光源/相机/背景均为 `pub` 字段（`entities: Vec<EntityDesc>`、`lights: Vec<LightDesc>` 等），
@@ -208,18 +216,52 @@ s3d.add_light(l);
 自旋转由动画 tick 驱动：`auto-rotate: true` 时，每帧 `tick()` 递增各实体转角并把组件标脏，
 触发 `present` 重新渲染 3D 视口。关闭后场景静止，属性变化需让组件重新标脏才会重绘。
 
+## 轨道交互相机（`orbit: true`）
+
+`orbit` 开启后相机完全由球坐标驱动（yaw/pitch/距离，中心为 `camera-target`），交互惯例：
+
+- **拖拽旋转**：按住视口内任意位置拖动，「抓取场景随动」——右拖视角左移、下拖视角上仰；
+  pitch 钳制 ±85° 防万向锁翻转，yaw 无限累计（内部 wrap 防精度漂移）；
+- **滚轮缩放**：向上滚拉近、向下滚推远，指数映射（缩放速率与当前距离成正比），
+  距离钳制 `0.5 – 50`；orbit 开启且命中视口时滚轮被**独占**，不会连带滚动外层页面；
+- **初始姿态不跳变**：`orbit` 开启瞬间从当前 `camera-position/camera-target` 反推球坐标；
+  开启后再改 `camera-position` / `camera-distance` / `camera-target` 会重新同步反推，
+  「先用 camera-* 定机位、后开 orbit」的既有页面行为不变；
+- 顶层与 `ScrollView` 内的 Scene3D 均支持；拖拽/滚轮事件由所在容器正确路由（内容空间坐标，
+  与滚动偏移复合）。
+
+Rust 侧可编程控制：`set_orbit_enabled(on)`、直接赋值 `orbit_yaw/orbit_pitch/orbit_distance`
+（均为 `pub` 字段），或 `apply_attr("orbit", "true")`。
+
+## ScrollView 内的视口裁剪
+
+Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可见裁剪窗 ∩ 屏幕」scissor 裁剪：
+
+- **部分滚出**：3D 只贴在可见窗内，不覆盖表头/容器外区域；离屏仍按全视口渲染，透视不畸变；
+- **滚动跟随**：每帧重新收集滚动后的屏幕位置，3D 画面随内容同步平移；
+- **完全滚出**：合成自动清位，不留旧姿态残影；滚回来时姿态保持（相机球坐标不随滚动变化）；
+- 条带增量重绘（双缓冲滚动）路径下同样正确：容器会临时换用内容区完整裁剪重绘 Scene3D，
+  避免合成 scissor 拿到窄条带而把 3D 贴成一条；
+- **嵌套容器**：Scene3D 位于 `ScrollView` 套 `ScrollView` 的内层时，外层宿主每帧递归驱动内层
+  动画并重收集内层视口（内层子件不在顶层注册表集合中）；内层整体滚出外层视口时，其内部
+  全部 Scene3D 逐个注册 hidden 清位，不会残留旧姿态画面。
+
 ## 渲染管线内部（进阶）
 
 一个 `present` 帧的时序（见 `window::wgpu_surface`）：
 
 1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形并把视口数据
-   （相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形）推入全局 `VIEWPORT_COLLECTOR`；
-2. `present()` 开头 `drain_3d_viewports()`（take-all，位于 damage 早返回**之前**）；
-   收集器为空且本帧未跑整树渲染时沿用 `cached_viewports_3d` 上帧缓存（防 hover 闪烁）；
+   （相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip`）推入全局 `VIEWPORT_COLLECTOR`；
+2. `present()` 开头 `drain_3d_viewports()`（take-all，位于 damage 早返回**之前**）；视口缓存维护：
+   整树帧用收集结果**整体替换**（顺带清理切页后已不在页的旧视口）；增量帧按视口 `id`
+   （Scene3D 实例序号）**合并**——同 id 覆盖为新姿态、新 id 追加、hidden 清位项并入后即剔除，
+   本帧未被重收集的视口保持上帧姿态继续合成（避免部分重收集帧丢掉其它区域 3D 造成闪烁）；
+   收集器为空且本帧未跑整树渲染时沿用缓存（防 hover 闪烁）；
 3. `GpuContext::render_offscreen`：逐视口渲染 PBR 到各自离屏目标（按 `(视口序号,宽,高)` 缓存复用），
    背景按 `background` 属性清屏；
 4. **单个** swapchain render pass 内：`LoadOp::Clear` → 2D blit → `composite_into_pass`
-   把每个视口的离屏结果作为矩形 quad（straight alpha 混合）叠加；
+   把每个视口的离屏结果作为矩形 quad（straight alpha 混合）叠加，逐视口按
+   `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
 5. `submit` + `present`。
 
 性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化

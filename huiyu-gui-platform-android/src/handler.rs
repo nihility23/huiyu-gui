@@ -330,11 +330,27 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
-            // Android 注入的是 no-op WebView 桩（见 android_platform::install），不会投递本事件；
-            // 仅为与 core UserEvent 变体保持穷尽匹配而兜底丢弃。
-            UserEvent::HtmlOp(cmd) => { let _ = cmd; }
-            // Android no-op 桩不会投递 Html 事件；仅为与 core UserEvent 穷尽匹配而兑底丢弃。
-            UserEvent::HtmlEvent(msg) => { let _ = msg; }
+            // Html 组件 webview 指令：本回调运行于 winit 主循环线程（android_native_app_glue 线程，
+            // 非 Java UI 线程），据命令调 Java 桥 HuiyuWebview；桥内 runOnUiThread 落 UI 线程操作
+            // 真实 WebView（桌面同位置直接操作主线程持有的 wry::WebView，Android 句柄全在 Java 侧）。
+            UserEvent::HtmlOp(cmd) => {
+                #[cfg(feature = "sys-webview")]
+                crate::webview::apply_html_command(app, cmd);
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = cmd; }
+            }
+            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult/@historystate）：
+            // 由 Java 桥 nEvent 回投，主循环按句柄路由到对应组件的 DSL 回调（与桌面逐行同构）。
+            UserEvent::HtmlEvent(msg) => {
+                #[cfg(feature = "sys-webview")]
+                self.executor.block_on(WidgetFactory::dispatch_html_event(
+                    msg.window_id,
+                    &msg.handle,
+                    msg.kind,
+                ));
+                #[cfg(not(feature = "sys-webview"))]
+                { let _ = msg; }
+            }
         }
     }
 
@@ -345,6 +361,10 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
+                // 窗口关闭：先销毁该窗名下全部原生 WebView（Java 桥按 key 前缀清场，防泄漏），
+                // 再走后续的视图 on_view_leave / windows 移除（与桌面 webviews.retain 同位）。
+                #[cfg(feature = "sys-webview")]
+                crate::webview::close_window(window_id);
                 self.executor.block_on(async {
                     let view_id = {
                         let windows = app.windows.read().await;

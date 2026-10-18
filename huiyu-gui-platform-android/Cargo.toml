@@ -14,6 +14,12 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+[features]
+# Html 组件系统 WebView（默认关）：开启后编译 webview.rs 的 JNI 真嵌实现
+# （android.webkit.WebView 叠加到 NativeActivity 窗口，Java 桥 HuiyuWebview）；
+# 关闭时注入 no-op 桩，Html 仅占位色块。无新增外部依赖（jni/ndk-context 已是 android 目标依赖）。
+sys-webview = []
+
 # Android backend 成员：
 # 与 huiyu-gui-platform-desktop 结构一致的原生事件循环接缝（回调体一致）。
 # 差异仅两处：

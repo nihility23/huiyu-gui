@@ -198,8 +198,19 @@ impl Default for Light {
 /// Scene3D 组件在 render() 时向渲染上下文注册的 3D 视口条目。
 /// WgpuSurface.present() 收集这些条目进行独立 3D 渲染 pass。
 pub struct Viewport3DEntry {
+    /// 视口唯一标识（Scene3D 实例序号）：present 侧增量帧按此 id 将本帧新收集
+    /// 合并进上帧缓存（同 id 覆盖、新 id 追加），避免部分重收集帧的 REFRESH
+    /// 整体替换丢掉未被重绘视口（表现为其它区域 3D 闪烁/消失）。
+    pub id: u64,
     /// 视口在窗口中的逻辑坐标 (x, y, width, height)
     pub rect: [f32; 4],
+    /// F1：宿主可见裁剪窗（屏幕逻辑坐标 x/y/w/h，通常为 ScrollView 内容区∩窗口）。
+    /// 合成 quad 前按 clip∩rect∩屏幕 scissor，使部分滚出视口的 3D 不覆盖遮挡区域；
+    /// 无裁剪场景下等于 rect 本身（全量可见）。
+    pub clip: [f32; 4],
+    /// F1：隐藏标记（Scene3D 完全滚出宿主视口时由收集侧注册）：本帧跳过离屏与合成，
+    /// 依靠「收集器非空→缓存整组刷新」语义消除旧姿态残留。
+    pub hidden: bool,
     /// 相机
     pub camera: Camera,
     /// 光源列表（超过上限的部分被渲染层截断）

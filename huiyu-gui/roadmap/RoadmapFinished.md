@@ -1,0 +1,66 @@
+# Huiyu GUI Roadmap · 已完成归档
+
+> 本文件归档 Roadmap 中**已完成/已关闭**的基线与里程碑交付记录：事实不再修改，只追加新条目
+> （新关闭的里程碑整章移入此处）。进行中的路线图唯一维护处在 **[Roadmap.md](Roadmap.md)**，
+> 其中对应位置只留指向本文件的指针。
+
+## 已完成基线（2026-10）
+
+| 能力 | 状态 | 依据 |
+|------|------|------|
+| 桌面（Windows / Linux / macOS） | ✅ 实测 | winit + softbuffer + tiny-skia 全软渲；exe 单文件分发 |
+| Web（WASM） | ✅ 实测 | wasm-pack 出包，canvas 全屏（CSS 100vw/100vh），浏览器渲染验证通过 |
+| Android（arm64-v8a） | ✅ debug APK 实测出包 | rust-lld + NDK sysroot 交叉链接，Gradle 壳工程由 `huiyu-gui-build` 内嵌模板生成（含 SAF 回投 Activity） |
+| iOS 两段式打包管线（原 M1） | ✅ 关闭 | Windows 编 staticlib + Mac XcodeGen 组装；真机可交付级剩余项见 M6 |
+| 组件库 | ✅ 50+ DSL 组件 | 索引 ReadMe §2；分文档 `huiyu-gui/documents/` 60 篇 |
+| 主题 / 数据绑定 / 快捷键 / 脏矩形增量提交 | ✅ | ReadMe §5/§6.9/§6.10；2D 图层模型与管线 ReadMe §3.6 |
+| 平台后端成员拆分 + 三端统一入口宏 `app_main!` | ✅ | 三平台成员 + 门面六 feature；用法 ReadMe §3.1 |
+| 触摸事件接通（原 M1.5） | ✅ | 三平台 Touch→鼠标语义映射 + web `touch-action:none`；真机验证经用户确认 |
+| 平台能力补齐（原 M2） | ✅ | 三端剪贴板/文件选择统一抽象（`picked://` 动态资源表）、Upload 接线、AAB+签名模板、内嵌构建管线 |
+| 组件体验与主题（原 M2.5）/ 渲染与文本（原 M3）/ 工程质量（原 M4） | ✅ | 经用户确认处理完毕 |
+| 文档站点化（原 M5） | ✅ | mdBook 64 页 + 全文检索，`mdbook build site` 通过；用法 ReadMe §11 |
+| Chart 扩充（原 M5，三轮 11→15→19 种） | ✅ | area/donut/gauge/stacked-bar + heatmap/funnel/rose/waterfall + bubble/kline/stacked-area/percent-bar；chart.md、单测 6/6、示例 15 节 |
+| Html/WebView 完善（原 M7，#1–#12/#14） | ✅ | 原生侧→DSL 事件总线（load/navigate/titlechange/message/evalresult/historystate）、new-window 策略、导航历史、JS↔Rust IPC、滚动跟随、免重加载；文档 html.md |
+| wgpu 3D 渲染（原 M6）+ Scene3D 两档能力（M8 第一/二档） | ✅ | render3d+scene3d 单测 21/21（含 headless 离屏回读）、三 feature 配置 check 零警告、示例重烤注册 11/11；剩余扩展见 M8 |
+
+---
+
+## M5 · 生态（P3）——已关闭
+
+文档站点化与 Chart 三轮扩充均完成（依据见基线表）。两项后续处置：
+
+- `.ui` 可视化设计器**升格为独立大项 [M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)**；
+- 「图表等高级组件持续扩充」转为**常设入口**：按用户诉求与 `assets/ac/` 覆盖面增补类型，
+  沿用 Chart 三轮扩充范式（枚举 + 别名 + `set_attr` + `.ui` 示例 + `chart.md` 五处同步）。
+
+---
+
+## M7 · Html/WebView 组件完善（P2）——已关闭
+
+#1–#12、#14 全部完成（压缩记录见基线表），仅 #13（Android 真嵌 WebView）移入 M6。
+实现细节与平台边界（叠加模型固有约束、Web/Android 兜底行为）以 `documents/html.md` 与 ReadMe §8.3 为事实源。
+
+---
+
+## M8 · Scene3D 已交付部分（第一/二档 + 实机补修）——里程碑仍在进行
+
+> 完整进行中条目见 [Roadmap.md · M8](Roadmap.md#m8--scene3d-3d-渲染能力完善p2进行中)。
+> 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
+> `documents/scene3d.md`「渲染管线内部」节，改动前必读。
+
+基线：wgpu 3D 已落地并以独立 `3d` feature 门控（自动开启 `gpu`）。已按两档交付：
+第一档（几何/glTF/多实体/贴图/多光/背景/相机/旋转参数化/透明合成/池化）与
+第二档（D2 orbit + F1 视口裁剪滚动跟随），含三轮实机补修——嵌套 ScrollView 动画链缺口、
+present 按视口 id 合并防部分重收集帧闪烁、演示材质选型订正（高金属度无 IBL 时近黑）。
+
+**已完成**（依据：`cargo test -p huiyu-gui-core --features 3d` render3d+scene3d 21/21 含 headless 回读；
+三配置 check 零警告；`assets/ac/scene3d.ui` 重烤后注册测试 11/11；orbit 手感与滚动裁剪观感经用户实机确认）
+
+- A1/A2/A3 图元扩充（cylinder/cone/torus/capsule）、glTF .glb 首 mesh 加载（缓存+负缓存）、`<Entity3D>` 多实体
+- B1/B2 baseColor 贴图接线、uv-tiling/offset、emissive、unlit
+- C1/C2 多光源数组（≤4 盏 directional+point，`<Light>` 子标签）、`background` 可配
+- D1/D2 camera-* 属性补全、orbit 拖拽旋转 + 滚轮缩放（顶层与 ScrollView 内双路径接线）
+- E2 `rotation-axis` 任意转轴 + 实体级 `rotation-offset`
+- F1/F3 视口裁剪与滚动跟随（hidden 清位、条带旁路、嵌套递归驱动、增量帧 id-MERGE）、透明合成
+- G1 uniform/绑定组按稳定 key 池化；G3 隐藏页 tick 天然停摆（裁决不再单做）
+- H1–H3 文档/示例/测试矩阵（scene3d.md 全量重写、scene3d.ui 全能力演示、回归门禁常态化）

@@ -2898,9 +2898,10 @@ impl WidgetRegistry {
                                 }
                                 // 收集内部 Slider 按下冒泡的 @change 等语义事件
                                 events.extend(scroll.take_pending_events());
-                                // 内部 Table 按下了自带滚动条：登记本 ScrollView 为拖拽目标，
-                                // 后续移动经快速路径的 handle_content_drag 转发给内部 Table
-                                if scroll.is_inner_scrollbar_dragging() {
+                                // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态：
+                                // 登记本 ScrollView 为拖拽目标，后续移动经快速路径的
+                                // handle_content_drag 转发给内部组件
+                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() {
                                     self.dragging_widget_id = Some(*id);
                                 }
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器
@@ -3034,6 +3035,27 @@ impl WidgetRegistry {
             }
         }
 
+        // D2：顶层 Scene3D 轨道拖拽旋转——未被 MouseArea/Canvas 抢占按下时尝试命中。
+        // begin_orbit_drag 内部先校验 orbit 开启与视口矩形，未开启零副作用；登记拖拽
+        // 目标后，移动经 handle_mouse_drag 快速路径喂 orbit_drag 增量，抬起结束并清除目标。
+        #[cfg(feature = "3d")]
+        if self.dragging_widget_id.is_none() {
+            for (id, widget) in self.widgets.iter() {
+                let hit = if let Ok(mut w) = widget.lock() {
+                    w.as_any_mut()
+                        .downcast_mut::<crate::component::widget::scene3d::Scene3D>()
+                        .map(|s3d| s3d.begin_orbit_drag(x, y))
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if hit {
+                    self.dragging_widget_id = Some(*id);
+                    break;
+                }
+            }
+        }
+
         events
 
     }
@@ -3087,6 +3109,19 @@ impl WidgetRegistry {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
                         self.dirty_widgets.insert(*id);
+                    }
+                }
+
+                // D2：Scene3D 轨道拖拽结束——复位拖拽态并清除拖拽目标
+                //（残留目标会阻挡 Canvas/MouseArea/Scene3D 的后续按下判定）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_dragging {
+                        s3d.end_orbit_drag();
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                 }
 
@@ -3255,6 +3290,16 @@ impl WidgetRegistry {
         if let Some(drag_id) = self.dragging_widget_id {
             if let Some(widget) = self.widgets.get(&drag_id) {
                 if let Ok(mut w) = widget.lock() {
+                    // D2：Scene3D 轨道拖拽旋转（拖拽态必须保持；姿态有增量变化才标脏重绘）
+                    #[cfg(feature = "3d")]
+                    if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                        if s3d.orbit_dragging {
+                            any_dragging = true;
+                            if s3d.orbit_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        }
+                    }
                     // Slider
                     if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                         if slider.is_dragging {
@@ -5070,6 +5115,19 @@ impl WidgetRegistry {
                         let ly = y - area.y;
                         events.push(Event::new(EventType::Wheel, *id)
                             .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, delta_y)));
+                    }
+                }
+                // D2：Scene3D 滚轮缩放——orbit 开启且光标命中视口矩形时消费本次滚轮
+                //（delta_y 正值=向上滚=拉近，与 orbit_zoom 语义一致）
+                #[cfg(feature = "3d")]
+                if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
+                    if s3d.orbit_enabled
+                        && x >= s3d.x && x <= s3d.x + s3d.width
+                        && y >= s3d.y && y <= s3d.y + s3d.height
+                    {
+                        if s3d.orbit_zoom(delta_y) {
+                            self.dirty_widgets.insert(*id);
+                        }
                     }
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -10303,6 +10361,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 "camera-fov", "camera-distance", "camera-position", "camera-target",
                 "camera-near", "camera-far",
                 "auto-rotate", "rotation-speed", "rotation-axis",
+                "orbit",
                 "light-direction", "light-intensity", "ambient-intensity", "background"];
             for key in &attr_keys {
                 if let Some(text) = attr_to_text(component.attributes.get(*key)) {

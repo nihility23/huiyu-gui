@@ -455,8 +455,25 @@ impl PresentSurface for WgpuSurface {
             // 注意：不能用 damage 形态近似「整树帧」——hover 大脏区增量帧同样 damage=None，
             // 正是此前 hover 闪烁的误判根因。
             if !drained_empty {
-                self.cached_viewports_3d = drained;
-                Self::hy3d_log("  -> CACHE=REFRESH(新姿态合成)");
+                if full_tree {
+                    // 整树帧：收集器即全页视口完整集合 → 整体替换，顺带天然清理
+                    // 切页/移除组件后已无人重收集的旧视口。
+                    self.cached_viewports_3d = drained;
+                    Self::hy3d_log("  -> CACHE=REFRESH(整树帧整体替换)");
+                } else {
+                    // 增量帧：drain 可能是部分集合（仅部分容器被重绘）。若照旧整体替换，
+                    // 会把在页但本帧未被重收集的视口丢掉（表现为其它区域 3D 闪烁/消失）。
+                    // 按视口 id 合并：同 id 覆盖为新姿态、新 id 追加；合并后剔除 hidden 项
+                    // （其清位职责已完成，防跨页反复累积）。
+                    for e in drained {
+                        match self.cached_viewports_3d.iter_mut().find(|c| c.id == e.id) {
+                            Some(slot) => *slot = e,
+                            None => self.cached_viewports_3d.push(e),
+                        }
+                    }
+                    self.cached_viewports_3d.retain(|c| !c.hidden);
+                    Self::hy3d_log(&format!("  -> CACHE=MERGE(并入={drained_count} cache={})", self.cached_viewports_3d.len()));
+                }
             } else if full_tree {
                 self.cached_viewports_3d.clear();
                 Self::hy3d_log("  -> CACHE=CLEAR(整树帧无3D,不合成)");
