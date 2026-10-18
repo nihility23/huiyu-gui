@@ -426,18 +426,20 @@ impl PresentSurface for WgpuSurface {
         };
         let t_raster = t0.elapsed();
         // Phase B（仅 3d feature）：取走本帧树渲染阶段（draw → Scene3D.render）推入的 3D 视口。
-        // drain 语义为 take-all，天然清空收集器，无需显式 begin_3d_frame——
-        // 若在推入之后再清空，反而会把本帧视口抹掉导致 3D 从不合成。
+        // M8·F5：以本渲染器的 window_id 为键只 drain 本窗条目（采集侧 Scene3D.render 持
+        // 同一渲染器打同键），多窗口各自 present 不再互窃取对方视口。
         // 视口 rect 为逻辑像素，离屏/合成需物理像素，取 DPI 缩放因子折算。
         #[cfg(feature = "3d")]
+        let window_id_3d = render.window_id();
+        #[cfg(feature = "3d")]
         let (drained, drained_empty) = {
-            let d = crate::component::widget::scene3d::drain_3d_viewports();
+            let d = crate::component::widget::scene3d::drain_3d_viewports_for(window_id_3d);
             let empty = d.is_empty();
             (d, empty)
         };
-        // 消费「本帧跑过整树渲染」标志（由 render_tree_for_view_sync 等全量入口置位）。
+        // 消费「本帧跑过整树渲染」标志（按本窗 id，由 render_tree_for_view_sync 等全量入口置位）。
         #[cfg(feature = "3d")]
-        let full_tree = crate::component::widget::scene3d::take_full_tree_render();
+        let full_tree = crate::component::widget::scene3d::take_full_tree_render(window_id_3d);
         #[cfg(feature = "3d")]
         let scale_3d = render.get_scale_factor();
         // 2) 消费并提交决策：Some(空) = 2D 画面无变化。本帧无新视口推入且 2D 无

@@ -235,6 +235,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
+            // M8·F5：先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给
+            // 渲染器置 window_id——3D 视口采集（Scene3D.render 持该渲染器）与 present 侧
+            // drain 以同一 id 分流，多窗口互不串扰。
+            let window_id: u64 = arc_win.id().into();
+
             // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
             let win = Window {
                 winit_window: arc_win.clone(),
@@ -249,6 +254,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 render: {
                     let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
                     r.set_scale_factor(scale_factor);
+                    r.set_window_id(window_id);
                     r
                 },
                 view_id: Some(view_id),
@@ -257,7 +263,6 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 pending_resize: None,
             };
             
-            let window_id: u64 = arc_win.id().into();
             let win = Arc::new(std::sync::Mutex::new(win));
             
             let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());

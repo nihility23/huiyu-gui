@@ -39,39 +39,70 @@ use crate::component::widget::widget_trait::Widget;
 #[cfg(feature = "3d")]
 use crate::render3d::types::{Camera, Entity3DData, EnvSky, Light, LightKind, PbrMaterial, Viewport3DEntry};
 
-// ============ 全局 3D 视口收集器 ============
+// ============ 全局 3D 视口收集器（按 window_id 分桶，M8·F5） ============
 
-/// 全局 3D 视口收集器：Scene3D.render() 在 2D 光栅化阶段注册视口数据，
-/// WgpuSurface.present() 在 upload_base 后 drain 并进行 3D 渲染。
+/// 全局 3D 视口收集器：Scene3D.render() 在 2D 光栅化阶段按**所属窗口 id** 注册视口数据，
+/// WgpuSurface.present() 用同一渲染器的 window_id 只 drain 本窗条目并进行 3D 渲染。
+/// 分桶键 = `Render::window_id()`（采集与合成同持一个 Window 的渲染器，天然一致），
+/// 多窗口各自 present 不再互窃取对方视口（M8·F5）。单窗口下所有条目同键，行为与旧一致。
 #[cfg(feature = "3d")]
-pub static VIEWPORT_COLLECTOR: std::sync::Mutex<Vec<Viewport3DEntry>> = std::sync::Mutex::new(Vec::new());
+pub static VIEWPORT_COLLECTOR: std::sync::Mutex<Vec<(u64, Viewport3DEntry)>> = std::sync::Mutex::new(Vec::new());
 
-/// 取出本帧所有注册的 3D 视口并清空收集器。
+/// 取出本帧指定窗口注册的 3D 视口并从收集器移除该窗条目（其余窗口条目保留待各自 present）。
+/// 保序：按注册顺序返回本窗条目，收集器内剩余条目相对顺序不变。
 #[cfg(feature = "3d")]
-pub fn drain_3d_viewports() -> Vec<Viewport3DEntry> {
-    VIEWPORT_COLLECTOR.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+pub fn drain_3d_viewports_for(window_id: u64) -> Vec<Viewport3DEntry> {
+    VIEWPORT_COLLECTOR
+        .lock()
+        .map(|mut v| {
+            let mut rest = Vec::with_capacity(v.len());
+            let mut taken = Vec::new();
+            for (wid, entry) in std::mem::take(&mut *v) {
+                if wid == window_id {
+                    taken.push(entry);
+                } else {
+                    rest.push((wid, entry));
+                }
+            }
+            *v = rest;
+            taken
+        })
+        .unwrap_or_default()
 }
 
-/// 「本帧跑过整树渲染」标志：`render_tree_for_view_sync` / `render_with_layout` 等
-/// 全量入口在递归绘制前置位，`WgpuSurface::present()` 消费后清零。
+/// 「本帧跑过整树渲染」的**窗口集合**（M8·F5 每窗独立）：`render_tree_for_view_sync` /
+/// `render_with_layout` 等全量入口在递归绘制前按本窗 id 置位，`WgpuSurface::present()`
+/// 消费后按同 id 清除。
 ///
 /// 用途：present 收集器为空时区分两种语义——
 /// - 整树帧没推视口 ⇒ Scene3D 确实不在页面上（切页/整树重建），视口缓存必须清空；
 /// - 增量帧没推视口 ⇒ 只是 Scene3D 本帧不脏（如 hover 其它控件），必须沿用上一帧
 ///   缓存继续合成，否则 3D 区域闪回 2D 占位底色（hover 闪烁的根因）。
 ///
-/// 此前用「damage=None（全量提交）」近似整树帧，但 hover 大脏区（>60% 面积）等
-/// 增量帧同样产生 damage=None，近似不成立。
-pub fn mark_full_tree_render() {
-    FULL_TREE_RENDERED.store(true, std::sync::atomic::Ordering::Relaxed);
+/// 旧为单一全局 AtomicBool：多窗下 A 窗置位会被 B 窗 present 误消费（互相清缓存）。
+/// 改为按窗口 id 的集合后各窗独立判定，单窗行为不变。
+pub fn mark_full_tree_render(window_id: u64) {
+    if let Ok(mut v) = FULL_TREE_WINDOWS.lock() {
+        if !v.contains(&window_id) {
+            v.push(window_id);
+        }
+    }
 }
 
-pub fn take_full_tree_render() -> bool {
-    FULL_TREE_RENDERED.swap(false, std::sync::atomic::Ordering::Relaxed)
+pub fn take_full_tree_render(window_id: u64) -> bool {
+    FULL_TREE_WINDOWS
+        .lock()
+        .map(|mut v| match v.iter().position(|&w| w == window_id) {
+            Some(pos) => {
+                v.remove(pos);
+                true
+            }
+            None => false,
+        })
+        .unwrap_or(false)
 }
 
-static FULL_TREE_RENDERED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static FULL_TREE_WINDOWS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
 // ============ 实体/光源描述（仅 3d feature） ============
 
@@ -828,7 +859,7 @@ impl Scene3D {
     /// `clip` 为渲染器当前有效裁剪窗（屏幕逻辑坐标，F1）：合成 quad 按此 scissor，
     /// 使 Scene3D 部分滚出 ScrollView 视口时不覆盖表头/窗外区域；None 退化为 rect 本身。
     #[cfg(feature = "3d")]
-    fn collect_viewport(&self, clip: Option<[f32; 4]>) {
+    fn collect_viewport(&self, clip: Option<[f32; 4]>, window_id: u64) {
         let camera = self.current_camera();
 
         // 光源：无 <Light> 子标签时按默认方向光（顶层 light-* 属性已写进 lights[0] 或仍为空）
@@ -903,14 +934,14 @@ impl Scene3D {
             z_below: self.z_below,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
-            collector.push(entry);
+            collector.push((window_id, entry));
         }
     }
 
     /// F1：Scene3D 完全滚出宿主视口时由 ScrollView 调用，注册一个 hidden 零尺寸视口：
     /// 本帧收集器非空→缓存整组刷新，旧姿态不会残留合成（否则滚出后 3D quad 悬窗）。
     #[cfg(feature = "3d")]
-    pub fn collect_hidden_viewport(&self) {
+    pub fn collect_hidden_viewport(&self, window_id: u64) {
         let entry = Viewport3DEntry {
             id: self.viewport_id,
             rect: [self.x, self.y, 0.0, 0.0],
@@ -926,7 +957,7 @@ impl Scene3D {
             z_below: false,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
-            collector.push(entry);
+            collector.push((window_id, entry));
         }
     }
 }
@@ -972,7 +1003,8 @@ impl Widget for Scene3D {
         let clip = render
             .current_clip()
             .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch]);
-        self.collect_viewport(clip);
+        // M8·F5：以渲染器自带的 window_id 为本视口打标，present 侧同 id drain（采集/合成同源）。
+        self.collect_viewport(clip, render.window_id());
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -1465,15 +1497,55 @@ mod f2_zorder_tests {
     fn collect_viewport_carries_z_below() {
         let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
         s.z_below = true;
-        s.collect_viewport(None);
-        let drained = drain_3d_viewports();
+        s.collect_viewport(None, 7);
+        let drained = drain_3d_viewports_for(7);
         let vp = drained.iter().find(|v| v.id == s.viewport_id).expect("本实例视口应已入集");
         assert!(vp.z_below, "below 场景采集应置 z_below");
 
         let s2 = Scene3D::new(0.0, 0.0, 400.0, 300.0);
-        s2.collect_viewport(None);
-        let drained2 = drain_3d_viewports();
+        s2.collect_viewport(None, 7);
+        let drained2 = drain_3d_viewports_for(7);
         let vp2 = drained2.iter().find(|v| v.id == s2.viewport_id).expect("本实例视口应已入集");
         assert!(!vp2.z_below, "above（默认）采集 z_below=false");
+    }
+}
+
+/// M8·F5：多窗口健壮性——视口收集器按 window_id 分桶，各窗 present 只 drain 本窗条目，
+/// 整树标志按窗独立，跨窗不互窃取。
+#[cfg(all(test, feature = "3d"))]
+mod f5_multiwindow_tests {
+    use super::*;
+
+    #[test]
+    fn drain_filters_by_window_id() {
+        // 两个不同窗 id 各推一个视口（viewport_id 全局递增，a 先于 b 故 id 不同）。
+        let a = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        a.collect_viewport(None, 101);
+        let b = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        b.collect_viewport(None, 202);
+
+        // drain 窗 101 → 仅拿到 a 的视口，且不清走 202。
+        let d101 = drain_3d_viewports_for(101);
+        assert_eq!(d101.len(), 1, "只应 drain 到本窗一个视口");
+        assert_eq!(d101[0].id, a.viewport_id, "应为窗 101 的 a 视口");
+
+        // 再 drain 窗 202 → 拿到 b，证明 101 的 drain 未误清 202 条目。
+        let d202 = drain_3d_viewports_for(202);
+        assert_eq!(d202.len(), 1, "另一窗条目应保留至其自身 present");
+        assert_eq!(d202[0].id, b.viewport_id);
+
+        // 同 id 再 drain → 空（本窗已取完）。
+        assert!(drain_3d_viewports_for(101).is_empty(), "本窗条目已抽空");
+    }
+
+    #[test]
+    fn full_tree_flag_is_per_window() {
+        mark_full_tree_render(10);
+        mark_full_tree_render(20);
+        // 窗 10 取位不影响窗 20（各自独立）。
+        assert!(take_full_tree_render(10), "窗 10 已置整树位");
+        assert!(!take_full_tree_render(10), "同窗二次取位应已清除");
+        assert!(take_full_tree_render(20), "窗 20 独立于窗 10 仍持整树位");
+        assert!(!take_full_tree_render(999), "未置位的窗返回 false");
     }
 }

@@ -1636,8 +1636,9 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
   + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
   + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）
   + 实体变换动画（E1，PropertyAnimation 拓展 5 个 3D 变体）
-  + z-order 可控双层合成（F2，blit 预乘 alpha 混合 + 2D 打透明洞使 3D 穿透）已交付；
-  剩余 多窗口健壮性（F5）等
+  + z-order 可控双层合成（F2，blit 预乘 alpha 混合 + 2D 打透明洞使 3D 穿透）
+  + 多窗口健壮性（F5，视口收集器按 window_id 路由，window_id 流经 Render 单源）已交付；
+  剩余 可选 MSAA（G2）/ 分数缩放实机回归（G4）等
 - **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
   无损往返与代码生成、工程化接入四大域 14 子项
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、

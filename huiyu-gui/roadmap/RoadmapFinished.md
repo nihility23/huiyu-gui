@@ -190,3 +190,28 @@ below/under/back/bottom 解析、`collect_viewport` 将 z_below 带入全局收�
 断言）；scene3d 全量 28/28（已有 10 cmd + 4 pick + 6 e1 + 8 旧）、render3d 全量 37/37（含已有
  composite/scissor/IBL/shadow 回读）、core 全量 92/92，三配置（`--features 3d` / `--features gpu` /
 默认）check 零警告；below 透明穿透与 2D 遮盖分层观感待实机确认）
+
+**第十档（F5，2026-10 交付）**：多窗口健壮性（视口收集器按 window_id 路由）——
+多个同含 Scene3D 的窗口并存时，各自 `present()` 只合成属于本窗的视口，不再互互抢。
+【单源传递】`window_id` 流经 `Render`：`Render` trait 新增 `window_id()`/`set_window_id()`
+（默认 `0`/no-op）；`TinySkiaRender` 新增 `pub window_id: u64` 字段（默认 0）+ 两方法实现；
+`platform-desktop::handler` 建窗前先算 `let window_id: u64 = arc_win.id().into()`（与 WindowMap key /
+`Window::get_id` 同源），写入 `render.set_window_id(window_id)`。关键：采集（`Scene3D.render`）与
+合成（`WgpuSurface.present`）拿到的是**同一 per-window TinySkiaRender** → `render.window_id()` 即天然一致，
+单源、线程安全、无需跨线程「当前窗口」全局。【收集器分桶】`VIEWPORT_COLLECTOR` 条目类型从
+`Vec<Viewport3DEntry>` 改为 `Vec<(u64, Viewport3DEntry)>`；`collect_viewport`/`collect_hidden_viewport` 新增
+`window_id: u64` 入参（取自 `render.window_id()`），push `(window_id, entry)`；`drain_3d_viewports()` 改为
+`drain_3d_viewports_for(window_id)`（**保序**捐除本窗条目，其它窗原样保留）。【整树标志每窗】
+`FULL_TREE_RENDERED: AtomicBool` 改为 `FULL_TREE_WINDOWS: Mutex<Vec<u64>>`（Vec::new() 可 const 初始化），
+`mark_full_tree_render(window_id)`/`take_full_tree_render(window_id)` 携窗 id，一窗切页整体替换
+不影响另一窗的增量判定。【接线】`wgpu_surface::present` 开头取 `render.window_id()` 作为 drain/take
+参数；`widget_factory` 两处 mark 传 `render.window_id()`；`scrollview` 隐式内窗 Scene3D 的
+`note_hidden_scene3d`/`note_hidden_inner_scene3d` 新增 `window_id` 入参并下传。【零回归】单窗口下所有
+条目同键（同一真实 window_id），drain 取全部（全匹配）、整树标记后同 id 取回 → 行为与旧 take-all +
+全局 bool 逐位一致；非 3D/softbuffer 平台 `render.window_id()`=0 且无 drain 路径，无害。已知限制：
+仅做路由隔离，非全面多窗能力（窗口间独立 GPU 上下文/跨窗拖拽等未展开）。
+（依据：`scene3d::f5_multiwindow_tests` 2 测——`drain_3d_viewports_for` 按窗 id 过滤与隔离（两窗
+条目分别 drain 互不干扰、再 drain 为空）、整树标志每窗独立（mark(10)/mark(20) 后 take(10)→true、
+再 take(10)→false、take(20)→true、take(999)→false）；f2_zorder 测试适配新签名（collect_viewport 携窗 id）；
+scene3d 全量 30/30、core 全量 94/94（+2 f5），三配置（`--features 3d` / `--features gpu` / 默认）+ desktop
+默认 + example `--features 3d`（完整 desktop+gpu+3d 二进制路径）check 零警告；双窗并发 3D 无串扰待实机确认）

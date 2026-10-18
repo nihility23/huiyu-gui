@@ -975,18 +975,18 @@ impl ScrollView {
     /// F1：嵌套 ScrollView 整体滚出视口/被跳过时，为其内部全部 Scene3D 注册 hidden
     /// 清位项（含再层嵌套递归），否则旧姿态 quad 悬窗残留。
     #[cfg(feature = "3d")]
-    pub(crate) fn note_hidden_inner_scene3d(&self) {
+    pub(crate) fn note_hidden_inner_scene3d(&self, window_id: u64) {
         for c in self.cached_widgets.borrow().iter() {
             if c.tag == "Scene3D" {
                 if let Ok(w) = c.widget.lock() {
                     if let Some(s3d) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
-                        s3d.collect_hidden_viewport();
+                        s3d.collect_hidden_viewport(window_id);
                     }
                 }
             } else if c.tag == "ScrollView" {
                 if let Ok(w) = c.widget.lock() {
                     if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
-                        inner.note_hidden_inner_scene3d();
+                        inner.note_hidden_inner_scene3d(window_id);
                     }
                 }
             }
@@ -997,13 +997,13 @@ impl ScrollView {
     /// 本帧收集器非空 → present 侧缓存整组刷新，清除旧姿态 quad 的合成残留。
     /// 子件为嵌套 ScrollView 时下沉到其内部 Scene3D 逐个清位。
     #[cfg(feature = "3d")]
-    fn note_hidden_scene3d(cached: &HashMap<u64, WidgetPtr>, comp_id: u64) {
+    fn note_hidden_scene3d(cached: &HashMap<u64, WidgetPtr>, comp_id: u64, window_id: u64) {
         if let Some(wp) = cached.get(&comp_id) {
             if let Ok(w) = wp.lock() {
                 if let Some(s3d) = w.as_any().downcast_ref::<crate::component::widget::scene3d::Scene3D>() {
-                    s3d.collect_hidden_viewport();
+                    s3d.collect_hidden_viewport(window_id);
                 } else if let Some(sv) = w.as_any().downcast_ref::<ScrollView>() {
-                    sv.note_hidden_inner_scene3d();
+                    sv.note_hidden_inner_scene3d(window_id);
                 }
             }
         }
@@ -4255,14 +4255,14 @@ impl ScrollView {
                 // F1：完全滚出的 Scene3D 仍须每帧注册 hidden 清位项，否则收集器空→KEEP
                 // 让旧姿态 quad 悬窗残留。
                 #[cfg(feature = "3d")]
-                Self::note_hidden_scene3d(&*cached_widget_map, comp_id);
+                Self::note_hidden_scene3d(&*cached_widget_map, comp_id, render.window_id());
                 continue;
             }
             // 横向滚动偏移：实际绘制 x = 内容 x - scroll_offset_x；完全滚出左右视口则跳过。
             let sx = x - self.scroll_offset_x;
             if sx + w < view_left || sx > view_right {
                 #[cfg(feature = "3d")]
-                Self::note_hidden_scene3d(&*cached_widget_map, comp_id);
+                Self::note_hidden_scene3d(&*cached_widget_map, comp_id, render.window_id());
                 continue;
             }
             // 双缓冲增量重绘：只在与新露出条带相交的子组件上调用 render

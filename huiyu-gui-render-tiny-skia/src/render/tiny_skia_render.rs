@@ -80,6 +80,10 @@ pub struct TinySkiaRender {
     /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
     /// Some(vec)=局部提交，None=全量提交。
     present_rects: Mutex<Option<Vec<DamageRect>>>,
+    /// 本渲染器归属的窗口标识（M8·F5 多窗口 3D 视口路由）。默认 0，
+    /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
+    /// WgpuSurface drain 侧同源）。非 3D / 未置位平台保持 0。
+    window_id: u64,
 }
 
 /// 缓存的单行文本光栅化结果。
@@ -242,6 +246,7 @@ impl TinySkiaRender {
             full_damage: AtomicBool::new(true),
             clear_rgba: [30, 30, 35, 255],
             present_rects: Mutex::new(None),
+            window_id: 0,
         }
     }
 
@@ -1761,6 +1766,16 @@ impl Render for TinySkiaRender {
                 data[offset..offset + row_len].copy_from_slice(&row_pixels);
             }
         }
+    }
+
+    /// M8·F5：本渲染器归属窗口标识（采集/合成两侧同源，见 trait 文档）。
+    fn window_id(&self) -> u64 {
+        self.window_id
+    }
+
+    /// M8·F5：建窗时置为真实 winit 窗口 id（与 WindowMap key、WgpuSurface 侧一致）。
+    fn set_window_id(&mut self, id: u64) {
+        self.window_id = id;
     }
 
     fn can_reuse_frame(&self) -> bool {

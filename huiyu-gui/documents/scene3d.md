@@ -532,8 +532,13 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 
 1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形（`z-order: "below"` 时改打透明洞）
    并把视口数据（相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip` /
-   `z_below`）推入全局 `VIEWPORT_COLLECTOR`；
-2. `present()` 开头 `drain_3d_viewports()`（take-all，位于 damage 早返回**之前**）；视口缓存维护：
+   `z_below`）连同**所属窗口 id**（取自 `render.window_id()`）推入全局 `VIEWPORT_COLLECTOR`
+   （条目键为 `(u64, Viewport3DEntry)`，M8·F5 多窗口按窗口分桶）；
+2. `present()` 开头 `drain_3d_viewports_for(window_id)`（`window_id` 即本 surface 收到之
+   `render.window_id()`，位于 damage 早返回**之前**）——**只摘除本窗口**的视口条目，其它窗口的
+   待合成视口原样留在收集器里，供各自的 `present()` 后续取用（M8·F5 多窗口隔离）；整树渲染标志
+   同样按窗口维护（`mark_full_tree_render`/`take_full_tree_render` 携 `window_id`），一窗切页整体替换
+   不影响另一窗的增量判定；视口缓存维护：
    整树帧用收集结果**整体替换**（顺带清理切页后已不在页的旧视口）；增量帧按视口 `id`
    （Scene3D 实例序号）**合并**——同 id 覆盖为新姿态、新 id 追加、hidden 清位项并入后即剔除，
    本帧未被重收集的视口保持上帧姿态继续合成（避免部分重收集帧丢掉其它区域 3D 造成闪烁）；
