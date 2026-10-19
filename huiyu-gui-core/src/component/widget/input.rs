@@ -138,8 +138,42 @@ pub struct Input {
     /// 是否为密码模式（文本渲染为圆点）
     #[bind("password")]
     pub is_password: bool,
-    /// 密码模式下是否显示明文
-    pub show_password: bool,
+    /// 是否在密码框右侧显示「眼睛」切换按钮（对应 DSL 独立属性 show-password-icon）。
+    /// 语义三重解耦：password 决定「是否密码框」，show-password-icon 决定「是否出现切换按钮」，
+    /// show-password 决定「是否以明文呈现」。password:true 不会自动出现眼睛按钮。
+    pub show_password_icon: bool,
+    /// 密码是否以明文呈现（对应 DSL show-password：true=显示明文，false=圆点遮罩）。
+    /// 该值同时是用户点击眼睛按钮后的实际切换态；与 show_password_icon（是否显示按钮）区分。
+    #[bind("show-password")]
+    pub password_revealed: bool,
+    /// 密文态（当前隐藏，password_revealed=false）显示的「眼睛」图标字形（对应 DSL password-hidden-icon）。
+    /// 设为文本/emoji 后取代默认程序化眼睛绘制（此时该态不再画内置眼睛+斜杠）；未设则回退内置图标。
+    pub password_hidden_icon: Option<String>,
+    /// 明文态（当前显示，password_revealed=true）显示的图标字形（对应 DSL password-visible-icon）。
+    /// 设为文本/emoji 后取代默认程序化眼睛绘制；未设则回退内置眼睛（无斜杠）。
+    pub password_visible_icon: Option<String>,
+    // ===== InputNumber（数字步进器）扩展 =====
+    // DSL 标签 `InputNumber` 复用 Input 的全部文本编辑/焦点/键盘/IME/光标机制，
+    // 仅额外渲染步进按钮（两种布局）并对输入做数值约束。is_number 由工厂按标签置 true。
+    /// 是否为数字步进模式（InputNumber）。非 DSL 直接绑定项，由工厂按标签启用。
+    #[bind(skip)]
+    pub is_number: bool,
+    /// 数值下界（对应 DSL min），默认负无穷（无下界）。
+    pub min: f64,
+    /// 数值上界（对应 DSL max），默认正无穷（无上界）。
+    pub max: f64,
+    /// 步进增量（对应 DSL step），默认 1。
+    pub step: f64,
+    /// 是否显示步进按钮（对应 DSL controls），默认 true。仅 is_number 时有意义。
+    pub controls: bool,
+    /// 步进按钮布局（对应 DSL controls-position）：
+    /// 空/"left-right"=两侧 [−][+]；"right"=右侧上下堆叠 [▲/▼]。
+    pub controls_position: String,
+    /// 小数位数（对应 DSL precision）；None 时按 step 的小数位自动推断。
+    pub precision: Option<usize>,
+    /// 步进按钮宽度（像素）；工厂按高度算出并预留到内边距，render/命中判定共用。
+    #[bind(skip)]
+    pub step_button_width: f32,
     /// 是否禁用（不可聚焦、不可输入、外观变暗）
     /// 特殊：禁用时需连带清除焦点/悬停/按下态，故不参与字段宏，由 set_attr 手动处理。
     #[bind(skip)]
@@ -163,6 +197,15 @@ pub enum TextAlign {
     Center,
     /// 右对齐
     Right,
+}
+
+/// 步进方向（InputNumber 点击 +/− 或 ▲/▼ 按钮）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepDir {
+    /// 增大（+ / ▲）
+    Inc,
+    /// 减小（− / ▼）
+    Dec,
 }
 
 impl Default for Input {
@@ -222,7 +265,18 @@ impl Default for Input {
             hover_bg_color: None,
             hover_border_color: None,
             is_password: false,
-            show_password: false,
+            show_password_icon: false,
+            password_revealed: false,
+            password_hidden_icon: None,
+            password_visible_icon: None,
+            is_number: false,
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+            step: 1.0,
+            controls: true,
+            controls_position: String::new(),
+            precision: None,
+            step_button_width: 0.0,
             is_disabled: false,
             maxlength: None,
             minlength: None,
@@ -251,6 +305,11 @@ impl Input {
 
     pub fn insert_char(&mut self, c: char) {
         if self.is_readonly {
+            return;
+        }
+
+        // 数字模式：仅接受合法数值字符（数字/单个小数点/前导负号），拦截其余输入。
+        if self.is_number && !self.is_number_char_allowed(c) {
             return;
         }
 
@@ -446,7 +505,8 @@ impl Input {
         let mut best_diff = relative_x;
         
         for i in 0..=chars.len() {
-            let text_before: String = chars.iter().take(i).collect();
+            // 用与绘制同源的可见文本（密文态为圆点串）测量，保证点击定位与光标显示一致
+            let text_before = self.display_before_cursor(i);
             let width = render.get_text_width(&text_before, self.font_size);
             let diff = (relative_x - width).abs();
             
@@ -529,6 +589,257 @@ impl Input {
     pub fn clear_selection(&mut self) {
         self.selection_start = None;
         self.selection_end = None;
+    }
+
+    // ==================== InputNumber（数字步进器）====================
+
+    /// 数字模式下判断某字符是否允许插入：数字恒允许；小数点最多一个；负号仅当
+    /// 下界为负且位于开头、文本尚无负号时允许。
+    fn is_number_char_allowed(&self, c: char) -> bool {
+        if c.is_ascii_digit() {
+            return true;
+        }
+        if c == '.' {
+            return !self.text.contains('.');
+        }
+        if c == '-' {
+            return self.min < 0.0 && self.cursor == 0 && !self.text.contains('-');
+        }
+        false
+    }
+
+    /// 把当前文本解析为数值（空/非法返回 None）。
+    fn parse_number(&self) -> Option<f64> {
+        let t = self.text.trim();
+        if t.is_empty() || t == "-" || t == "." || t == "-." {
+            return None;
+        }
+        t.parse::<f64>().ok()
+    }
+
+    /// 把数值钳制到 [min, max]。
+    fn clamp_number(&self, v: f64) -> f64 {
+        v.max(self.min).min(self.max)
+    }
+
+    /// step 的小数位数（用于未显式配置 precision 时自动决定格式化精度）。
+    fn step_decimals(&self) -> usize {
+        let s = format!("{}", self.step);
+        match s.split_once('.') {
+            Some((_, frac)) => frac.chars().count(),
+            None => 0,
+        }
+    }
+
+    /// 按精度把数值格式化为文本（去掉多余的 -0）。
+    fn format_number(&self, v: f64) -> String {
+        let prec = self.precision.unwrap_or_else(|| self.step_decimals());
+        let out = if prec == 0 {
+            format!("{}", v.round() as i64)
+        } else {
+            format!("{:.*}", prec, v)
+        };
+        if out.chars().all(|c| c == '0' || c == '.' || c == '-') && out.starts_with('-') {
+            // 归一化 -0 / -0.00 → 0 / 0.00
+            return out[1..].to_string();
+        }
+        out
+    }
+
+    /// 以数值写回文本（光标置末尾、清选区）。
+    pub(crate) fn set_text_number(&mut self, v: f64) {
+        self.text = self.format_number(v);
+        self.cursor = self.text.chars().count();
+        self.selection_start = None;
+        self.selection_end = None;
+    }
+
+    /// 步进：在当前值上加/减一个 step，钳制到 [min,max] 后写回。空值视为 0 起算。
+    pub fn apply_step(&mut self, dir: StepDir) {
+        if !self.is_number {
+            return;
+        }
+        let cur = self.parse_number().unwrap_or(0.0);
+        let stepped = match dir {
+            StepDir::Inc => cur + self.step,
+            StepDir::Dec => cur - self.step,
+        };
+        self.set_text_number(self.clamp_number(stepped));
+    }
+
+    /// 失焦/提交时归一化：可解析则钳制+按精度格式化，不可解析（含空）则清空文本。
+    pub fn normalize_number(&mut self) {
+        if !self.is_number {
+            return;
+        }
+        match self.parse_number() {
+            Some(v) => {
+                let c = self.clamp_number(v);
+                // 仅当规范化后文本发生变化才重写，避免无谓移动光标
+                if self.text != self.format_number(c) {
+                    self.set_text_number(c);
+                }
+            }
+            None => {
+                if !self.text.is_empty() {
+                    self.text.clear();
+                    self.cursor = 0;
+                    self.selection_start = None;
+                    self.selection_end = None;
+                }
+            }
+        }
+    }
+
+    /// 步进按钮矩形：返回 (增大按钮, 减小按钮) 各自的 (x, y, w, h)；
+    /// 非数字模式或未开启 controls 时返回 (None, None)。render 与命中判定共用同一几何。
+    fn step_rects(&self) -> (Option<(f32, f32, f32, f32)>, Option<(f32, f32, f32, f32)>) {
+        if !self.is_number || !self.controls {
+            return (None, None);
+        }
+        let bw = self.step_button_width;
+        if bw <= 0.0 {
+            return (None, None);
+        }
+        if self.controls_position == "right" {
+            // 右侧上下堆叠：上半=增大(▲)，下半=减小(▼)
+            let rx = self.x + self.width - bw;
+            let half = self.height / 2.0;
+            (
+                Some((rx, self.y, bw, half)),
+                Some((rx, self.y + half, bw, half)),
+            )
+        } else {
+            // 两侧布局：左侧=减小(−)，右侧=增大(+)
+            (
+                Some((self.x + self.width - bw, self.y, bw, self.height)),
+                Some((self.x, self.y, bw, self.height)),
+            )
+        }
+    }
+
+    /// 点击是否落在某个步进按钮上，返回其步进方向。
+    pub fn step_button_dir(&self, click_x: f32, click_y: f32) -> Option<StepDir> {
+        let (inc, dec) = self.step_rects();
+        let hit = |r: &(f32, f32, f32, f32)| {
+            click_x >= r.0 && click_x <= r.0 + r.2 && click_y >= r.1 && click_y <= r.1 + r.3
+        };
+        if let Some(r) = inc {
+            if hit(&r) {
+                return Some(StepDir::Inc);
+            }
+        }
+        if let Some(r) = dec {
+            if hit(&r) {
+                return Some(StepDir::Dec);
+            }
+        }
+        None
+    }
+
+    /// 绘制步进按钮：分隔线 + 字形（− / + 或 ▲ / ▼）。禁用态以淡色呈现。
+    fn render_stepper(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        if !self.is_number || !self.controls {
+            return;
+        }
+        let (inc, dec) = self.step_rects();
+        if inc.is_none() && dec.is_none() {
+            return;
+        }
+
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+        let glyph_color = if self.is_disabled {
+            theme.input_fg_disabled
+        } else {
+            theme.input_placeholder_color
+        };
+        let sep_color = theme.input_border_normal;
+        let bw = self.step_button_width;
+
+        // 分隔线：按钮与文本区之间画竖线；右侧堆叠时再在上下两块之间画横线。
+        let sep_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(sep_color)));
+        let vline = |render: &mut dyn huiyu_gui_graphics::render::Render, x: f32| {
+            let l = Line {
+                p1: Point::new(x as i32, (self.y + 1.0) as i32),
+                p2: Point::new(x as i32, (self.y + self.height - 1.0) as i32),
+                width: 1.0,
+                color: sep_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(l, sep_attr.clone())));
+        };
+        if self.controls_position == "right" {
+            if let Some((rx, _, _, _)) = inc {
+                vline(render, rx);
+                let mid = self.y + self.height / 2.0;
+                let hl = Line {
+                    p1: Point::new(rx as i32, mid as i32),
+                    p2: Point::new((rx + bw) as i32, mid as i32),
+                    width: 1.0,
+                    color: sep_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(hl, sep_attr.clone())));
+            }
+        } else {
+            // 两侧：左块(dec/−)右缘、右块(inc/+)左缘各画一条竖线
+            if let Some((lx, _, _, _)) = dec {
+                vline(render, lx + bw);
+            }
+            if let Some((rx, _, _, _)) = inc {
+                vline(render, rx);
+            }
+        }
+
+        // 字形：− / + （两侧）或 ▲ / ▼ （右侧堆叠）
+        let glyph_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(glyph_color)));
+        let stroke = |render: &mut dyn huiyu_gui_graphics::render::Render,
+                      (x1, y1, x2, y2): (f32, f32, f32, f32)| {
+            let l = Line {
+                p1: Point::new(x1 as i32, y1 as i32),
+                p2: Point::new(x2 as i32, y2 as i32),
+                width: 1.0,
+                color: glyph_color,
+            };
+            render.draw_shape(Shape::Line(ShapeAttr(l, glyph_attr.clone())));
+        };
+
+        if self.controls_position == "right" {
+            // inc=上半=增大(▲)；dec=下半=减小(▼)
+            if let Some((x, y, w, h)) = inc {
+                let cx = x + w / 2.0;
+                let cy = y + h / 2.0;
+                let s = 3.5;
+                stroke(render, (cx - s, cy + s * 0.5, cx, cy - s * 0.6));
+                stroke(render, (cx, cy - s * 0.6, cx + s, cy + s * 0.5));
+            }
+            if let Some((x, y, w, h)) = dec {
+                let cx = x + w / 2.0;
+                let cy = y + h / 2.0;
+                let s = 3.5;
+                stroke(render, (cx - s, cy - s * 0.5, cx, cy + s * 0.6));
+                stroke(render, (cx, cy + s * 0.6, cx + s, cy - s * 0.5));
+            }
+        } else {
+            // dec=左块=减小(−)；inc=右块=增大(+)
+            if let Some((x, y, w, h)) = dec {
+                let cx = x + w / 2.0;
+                let cy = y + h / 2.0;
+                let s = 5.0;
+                stroke(render, (cx - s, cy, cx + s, cy)); // −
+            }
+            if let Some((x, y, w, h)) = inc {
+                let cx = x + w / 2.0;
+                let cy = y + h / 2.0;
+                let s = 5.0;
+                stroke(render, (cx - s, cy, cx + s, cy)); // + 横
+                stroke(render, (cx, cy - s, cx, cy + s)); // + 竖
+            }
+        }
     }
 }
 
@@ -698,7 +1009,7 @@ impl Input {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
             let font = Font::new(self.font_family.clone(), self.font_size);
-            let display_text = if self.is_password && !self.show_password {
+            let display_text = if self.is_password && !self.password_revealed {
                 "\u{2022}".repeat(self.text.chars().count())
             } else {
                 self.text.clone()
@@ -729,6 +1040,8 @@ impl Input {
 
         self.render_cursor(render);
         self.render_clear_button(render);
+        self.render_password_toggle(render);
+        self.render_stepper(render);
     }
     
     fn render_clear_button(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
@@ -805,7 +1118,116 @@ impl Input {
         self.selection_start = None;
         self.selection_end = None;
     }
+
+    /// 密码显隐切换图标（眼睛）的命中矩形 (x, y, size)；非密码模式、未开启 show-password-icon 或禁用时返回 None。
+    /// 与 render_password_toggle / is_password_toggle_clicked 共用同一几何，保证绘制与命中一致。
+    fn password_toggle_rect(&self) -> Option<(f32, f32, f32)> {
+        if !self.is_password || !self.show_password_icon || self.is_disabled {
+            return None;
+        }
+        let size = 16.0f32;
+        let mut x = self.x + self.width - size - 8.0;
+        // 清除按钮同时显示时（可清除 + 有内容 + 悬停/聚焦），图标左移避让，二者不重叠
+        if self.is_clearable && !self.text.is_empty() && (self.is_hovered || self.is_focused) {
+            x -= 20.0;
+        }
+        let y = self.y + (self.height - size) / 2.0;
+        Some((x, y, size))
+    }
+
+    /// 点击是否落在密码显隐切换图标上
+    pub fn is_password_toggle_clicked(&self, click_x: f32, click_y: f32) -> bool {
+        if let Some((x, y, size)) = self.password_toggle_rect() {
+            click_x >= x && click_x <= x + size && click_y >= y && click_y <= y + size
+        } else {
+            false
+        }
+    }
+
+    /// 切换密码明文/密文显示
+    pub fn toggle_password_visible(&mut self) {
+        self.password_revealed = !self.password_revealed;
+    }
+
+    /// 绘制密码显隐切换图标（眼睛）：眼形椭圆轮廓 + 瞳孔；密文态（password_revealed=false）加一条斜杠，
+    /// 直观表达「当前隐藏，点击显示 / 当前显示，点击隐藏」。
+    fn render_password_toggle(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        let (bx, by, size) = match self.password_toggle_rect() {
+            Some(r) => r,
+            None => return,
+        };
+
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::circle::Circle;
+        use huiyu_gui_graphics::basic_shape::ellipse::Ellipse;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+        let color = theme.input_placeholder_color;
+        let cx = bx + size / 2.0;
+        let cy = by + size / 2.0;
+
+        // 自定义图标优先：明文/密文两态分别可配（password-visible-icon / password-hidden-icon）。
+        // 配置了当前态对应的字形（文本/emoji）则以字形绘制并取代内置眼睛；未配置回退下方程序化绘制。
+        let custom_icon: Option<&str> = {
+            let raw = if self.password_revealed {
+                self.password_visible_icon.as_deref()
+            } else {
+                self.password_hidden_icon.as_deref()
+            };
+            raw.map(|s| s.trim()).filter(|s| !s.is_empty())
+        };
+        if let Some(icon) = custom_icon {
+            let font = Font::new(self.font_family.clone(), size);
+            let w = render.get_text_width(icon, size);
+            let mut text = Text::new((cx - w / 2.0) as i32, (cy - size / 2.0) as i32, icon.to_string());
+            text.font = font;
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, attr)));
+            return;
+        }
+
+        // 眼形轮廓（横向椭圆描边）
+        let eye = Ellipse {
+            center: Point::new(cx as i32, cy as i32),
+            radius_a: 6.5,
+            radius_b: 4.0,
+        };
+        let eye_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Ellipse(ShapeAttr(eye, eye_attr)));
+
+        // 瞳孔（始终绘制，表示这是一只眼睛）
+        let pupil = Circle::new(cx, cy, 2.0);
+        let pupil_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Circle(ShapeAttr(pupil, pupil_attr)));
+
+        // 密文态：加一条从左上到右下的斜杠（visibility-off 语义）
+        if !self.password_revealed {
+            let slash = Line {
+                p1: Point::new((cx - 6.5) as i32, (cy - 5.0) as i32),
+                p2: Point::new((cx + 6.5) as i32, (cy + 5.0) as i32),
+                width: 1.2,
+                color,
+            };
+            let slash_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Line(ShapeAttr(slash, slash_attr)));
+        }
+    }
     
+    /// 光标绘制与点击定位共用的「游标前可见文本」：密文态返回与 render 绘制同源的
+    /// 圆点串（U+2022 × 游标位置），否则返回真实文本前缀。圆点宽度与真实字符宽度不同，
+    /// 若测量仍用真实文本，光标位置/命中会与实际渲染的圆点串错位。
+    fn display_before_cursor(&self, cursor: usize) -> String {
+        if self.is_password && !self.password_revealed {
+            "\u{2022}".repeat(cursor)
+        } else {
+            self.text.chars().take(cursor).collect()
+        }
+    }
+
     pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.is_focused || self.is_disabled {
             return;
@@ -819,7 +1241,7 @@ impl Input {
         let mut cursor_x = if self.text.is_empty() {
             text_x
         } else {
-            let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+            let text_before_cursor = self.display_before_cursor(self.cursor);
             text_x + render.get_text_width(&text_before_cursor, self.font_size)
         };
         

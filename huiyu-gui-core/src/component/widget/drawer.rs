@@ -174,8 +174,18 @@ impl Drawer {
             // Input：聚焦并按点击位置定位光标
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if !input.is_disabled {
-                    if input.is_clear_button_clicked(mx, my) {
+                    if let Some(dir) = input.step_button_dir(mx, my) {
+                        let before = input.text.clone();
+                        input.apply_step(dir);
+                        if input.text != before {
+                            let v = input.text.clone();
+                            self.pending_events.push(Event::new(EventType::Input, cid).with_value(v.clone()));
+                            self.pending_events.push(Event::new(EventType::Change, cid).with_value(v));
+                        }
+                    } else if input.is_clear_button_clicked(mx, my) {
                         input.clear_text();
+                    } else if input.is_password_toggle_clicked(mx, my) {
+                        input.toggle_password_visible();
                     } else {
                         input.set_focused(true);
                         input.set_cursor_from_click(mx, render);
@@ -589,6 +599,14 @@ impl Drawer {
             }
             if let Ok(mut w) = dc.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && input.is_number {
+                        let before = input.text.clone();
+                        input.normalize_number();
+                        if input.text != before && dc.id != 0 {
+                            let v = input.text.clone();
+                            self.pending_events.push(Event::new(EventType::Change, dc.id).with_value(v));
+                        }
+                    }
                     input.set_focused(false);
                 }
                 if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {

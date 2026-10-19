@@ -47,10 +47,35 @@ Input {
 Input {
     width: 240px
     placeholder: "Password"
-    password: true
-    show-password: true     # 密码框右侧显示切换明文按钮
-    clearable: true         # 有内容时悬停显示一键清空
+    password: true            # 密码框：内容以圆点遮罩
+    show-password-icon: true  # 右侧显示「眼睛」切换按钮，点击在明文/圆点间切换
+    clearable: true           # 有内容时悬停显示一键清空
     maxlength: 20
+}
+```
+
+密码模式由三个相互解耦的属性控制：
+
+- `password`：是否为密码框（内容默认以圆点遮罩）。
+- `show-password`：**是否以明文呈现**（`true`=直接显示明文，`false`=圆点遮罩）；它同时是用户点击眼睛按钮后的实际切换态的**初始值**。
+- `show-password-icon`：**是否在右侧显示「眼睛」切换按钮**。不设则无按钮，密码态由 `show-password` 静态决定。
+
+```qml
+# 直接以明文呈现、无切换按钮
+Input { placeholder: "Password" password: true show-password: true }
+```
+
+### 自定义眼睛图标
+
+`show-password-icon: true` 显示切换按钮时，明文态与密文态的图标可分别用字形（文本 / emoji）自定义；不设置则回退内置的程序化眼睛（密文态自带斜杠）。
+
+```qml
+Input {
+    placeholder: "Password"
+    password: true
+    show-password-icon: true
+    password-hidden-icon: "👁"   # 密文态（当前遮罩）显示的图标
+    password-visible-icon: "🙈"  # 明文态（当前可见）显示的图标
 }
 ```
 
@@ -95,8 +120,11 @@ async fn on_search(&mut self, event: &Event) {
 | clearable | 是否显示一键清空按钮 | boolean | true / false | false |
 | readonly | 是否只读 | boolean | true / false | false |
 | disabled | 是否禁用 | boolean | true / false | false |
-| password | 是否密码模式 | boolean | true / false | false |
-| show-password | 密码模式是否可切换明文 | boolean | true / false | false |
+| password | 是否密码模式（内容以圆点遮罩） | boolean | true / false | false |
+| show-password | 是否以明文呈现（初始态；点眼睛按钮可切换） | boolean | true / false | false |
+| show-password-icon | 是否显示右侧「眼睛」切换按钮 | boolean | true / false | false |
+| password-hidden-icon | 密文态自定义图标字形（文本/emoji），未设回退内置眼睛 | string | — | — |
+| password-visible-icon | 明文态自定义图标字形（文本/emoji），未设回退内置眼睛 | string | — | — |
 | maxlength / minlength | 内容长度限制 | number | — | — |
 | background-color | 输入框背景色 | string | 颜色值 | 主题色 |
 | color | 文字颜色 | string | 颜色值 | 主题色 |

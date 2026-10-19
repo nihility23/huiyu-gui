@@ -78,6 +78,12 @@ pub struct TextArea {
     /// 垂直滚动偏移
     #[bind(skip)]
     pub scroll_y: f32,
+    /// 最近一次渲染算出的最大纵向滚动范围（content_h - visible_h，已 clamp ≥0）。
+    /// 供滚轮等缺少 render 上下文的事件路径把 scroll_y 钳在上界：只钳下界会让内容未溢出
+    /// （max_scroll=0）的只读框被滚轮无限推大 scroll_y，把文字整体推出裁剪区，表现为
+    /// 「滚动后文字消失」。渲染每帧刷新，交互前必已就绪。
+    #[bind(skip)]
+    pub max_scroll_cache: Cell<f32>,
     /// IME预编辑文本
     #[bind(skip)]
     pub ime_preedit: Option<String>,
@@ -85,6 +91,25 @@ pub struct TextArea {
     pub rows: u32,
     /// 是否自动换行
     pub wrap: bool,
+    /// 最大字符数限制
+    pub maxlength: Option<usize>,
+    /// 是否允许右下角拖拽调整大小
+    pub resize: bool,
+    /// 是否正在拖拽调整大小
+    #[bind(skip)]
+    pub is_resizing: bool,
+    /// 拖拽起始时鼠标 x
+    #[bind(skip)]
+    resize_start_mx: f32,
+    /// 拖拽起始时鼠标 y
+    #[bind(skip)]
+    resize_start_my: f32,
+    /// 拖拽起始时组件宽度
+    #[bind(skip)]
+    resize_start_w: f32,
+    /// 拖拽起始时组件高度
+    #[bind(skip)]
+    resize_start_h: f32,
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
     #[bind(skip)]
     pub text_on_focus: String,
@@ -150,9 +175,17 @@ impl Default for TextArea {
             border_color: None,
             border_radius: 4.0,
             scroll_y: 0.0,
+            max_scroll_cache: Cell::new(0.0),
             ime_preedit: None,
             rows: 0,
             wrap: true,
+            maxlength: None,
+            resize: false,
+            is_resizing: false,
+            resize_start_mx: 0.0,
+            resize_start_my: 0.0,
+            resize_start_w: 0.0,
+            resize_start_h: 0.0,
             text_on_focus: String::new(),
             paste_pending: false,
             auto_scroll_cursor: 0,
@@ -170,8 +203,13 @@ impl TextArea {
     }
 
     pub fn set_text(&mut self, text: &str) {
-        self.text = text.to_string();
-        self.cursor = text.chars().count();
+        let s = if let Some(max) = self.maxlength {
+            text.chars().take(max).collect::<String>()
+        } else {
+            text.to_string()
+        };
+        self.text = s;
+        self.cursor = self.text.chars().count();
         self.selection_start = None;
         self.selection_end = None;
     }
@@ -180,6 +218,9 @@ impl TextArea {
         if self.is_readonly { return; }
         if self.selection_start.is_some() && self.selection_end.is_some() {
             self.delete_selection();
+        }
+        if let Some(max) = self.maxlength {
+            if self.text.chars().count() >= max { return; }
         }
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
@@ -835,8 +876,13 @@ impl TextArea {
         if self.selection_start.is_some() && self.selection_end.is_some() {
             self.delete_selection();
         }
+        let s = if let Some(max) = self.maxlength {
+            let remaining = max.saturating_sub(self.text.chars().count());
+            s.chars().take(remaining).collect::<String>()
+        } else { s.to_string() };
+        if s.is_empty() { return; }
         let byte_idx = self.char_index_to_byte(self.cursor);
-        self.text.insert_str(byte_idx, s);
+        self.text.insert_str(byte_idx, &s);
         self.cursor += s.chars().count();
     }
 
@@ -902,8 +948,8 @@ impl TextArea {
             return None;
         }
         let scrollbar_w = 6.0;
-        let x = self.x + self.width - scrollbar_w - 4.0;
         let border_w = self.border_width.unwrap_or(1.0);
+        let x = self.x + self.width - scrollbar_w - border_w;
         let track_top = self.y + border_w;
         let track_h = self.height - 2.0 * border_w;
         let thumb_h = (visible_h / content_h * track_h).max(20.0);
@@ -1027,6 +1073,44 @@ impl TextArea {
             }
             None => false,
         }
+    }
+
+    /// 判断坐标是否落在右下角 14x14 三角形 resize grip 区域
+    pub fn resize_grip_hit(&self, x: f32, y: f32) -> bool {
+        if !self.resize { return false; }
+        let gx = self.x + self.width - 14.0;
+        let gy = self.y + self.height - 14.0;
+        // 三角形区域：x >= gx && y >= gy && (x - gx) + (y - gy) >= 14 (在斜边下方)
+        if x >= gx && y >= gy {
+            let dx = x - gx;
+            let dy = y - gy;
+            dx + dy >= 7.0 // 宽松判定，不必严格在三角形内
+        } else {
+            false
+        }
+    }
+
+    /// 记录拖拽起始状态
+    pub fn begin_resize(&mut self, mx: f32, my: f32) {
+        self.is_resizing = true;
+        self.resize_start_mx = mx;
+        self.resize_start_my = my;
+        self.resize_start_w = self.width;
+        self.resize_start_h = self.height;
+    }
+
+    /// 计算新 width/height（最小 60x40）
+    pub fn update_resize(&mut self, mx: f32, my: f32) {
+        if !self.is_resizing { return; }
+        let dw = mx - self.resize_start_mx;
+        let dh = my - self.resize_start_my;
+        self.width = (self.resize_start_w + dw).max(60.0);
+        self.height = (self.resize_start_h + dh).max(40.0);
+    }
+
+    /// 复位 resize 拖拽状态
+    pub fn end_resize(&mut self) {
+        self.is_resizing = false;
     }
 }
 
@@ -1362,28 +1446,65 @@ impl Widget for TextArea {
         // 轨道覆盖整个内框高度（border 到 border），仅滚动范围/滑块比例按文本视口（扣除上下 padding）计算
         let content_h = self.content_height(render);
         let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
+        // 缓存本次渲染的真实最大滚动范围，供缺少 render 上下文的事件路径（滚轮）钳制 scroll_y 上界。
+        self.max_scroll_cache.set((content_h - visible_h).max(0.0));
         if content_h > visible_h {
             let scrollbar_w = 6.0;
-            let scrollbar_x = self.x + self.width - scrollbar_w - 4.0;
+            let scrollbar_x = self.x + self.width - scrollbar_w - actual_border_width;
             let track_top = self.y + actual_border_width;
             let track_h = self.height - 2.0 * actual_border_width;
             let thumb_h = (visible_h / content_h * track_h).max(20.0);
             let max_scroll = content_h - visible_h;
             let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
 
-            // 轨道
+            // 轨道（极淡底色）
             let track_rect = Rectangle::new(scrollbar_x as i32, track_top as i32, scrollbar_w as i32, track_h as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
                 DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 60))))
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 20))))
                     .clip_mask(clip_rect.clone()))));
 
-            // 滑块
-            let thumb_rect = Rectangle::new(scrollbar_x as i32, thumb_y as i32, scrollbar_w as i32, thumb_h as i32);
+            // 滑块（圆角、半透明深灰）
+            use huiyu_gui_ui::style::radius::Radius as _Radius;
+            use huiyu_gui_ui::style::unit::Unit as _Unit;
+            let thumb_radius = _Radius::new_with_same(_Unit::Px(3));
+            let thumb_rect = Rectangle::new_with_radius(
+                scrollbar_x as i32, thumb_y as i32, scrollbar_w as i32, thumb_h as i32, thumb_radius);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130))))
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(60, 60, 70, 140))))
                     .clip_mask(clip_rect))));
+        }
+
+        // Resize grip（右下角三条短斜线，14x14 区域）
+        if self.resize {
+            let grip_size = 14.0;
+            let gx = self.x + self.width - grip_size - actual_border_width;
+            let gy = self.y + self.height - grip_size - actual_border_width;
+            let grip_color = if self.is_focused {
+                theme.input_border_focused
+            } else {
+                Color::rgba(120, 120, 130, 160)
+            };
+            // 画三条 45° 短斜线（从右下到左上的方向）
+            for i in 0..3u32 {
+                let offset = (i as f32 + 1.0) * 4.0;
+                let x1 = gx + grip_size - offset;
+                let y1 = gy + grip_size;
+                let x2 = gx + grip_size;
+                let y2 = gy + grip_size - offset;
+                let line_rect_w = 1;
+                // 用极小矩形模拟线段（渲染引擎没有画线时使用矩形）
+                let steps = 6;
+                for s in 0..steps {
+                    let t = s as f32 / (steps - 1) as f32;
+                    let px = x1 + (x2 - x1) * t;
+                    let py = y1 + (y2 - y1) * t;
+                    let dot = Rectangle::new(px as i32, py as i32, line_rect_w, line_rect_w);
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(dot,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(grip_color))))));
+                }
+            }
         }
     }
 
@@ -1418,7 +1539,10 @@ impl Widget for TextArea {
         match attr_name {
             // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
             "text" | "value" => {
-                self.text = value.replace("\\n", "\n");
+                let raw = value.replace("\\n", "\n");
+                self.text = if let Some(max) = self.maxlength {
+                    raw.chars().take(max).collect::<String>()
+                } else { raw };
                 self.cursor = self.text.chars().count();
                 return;
             }

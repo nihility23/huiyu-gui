@@ -246,6 +246,13 @@ impl Widget for Link {
         Some(self)
     }
 
+    /// 声明为可交互组件：使 Link 在 ScrollView / Tab 等容器内也被纳入命中集合，
+    /// 从而接收悬停（变色）与点击（@click）转发。顶层路径本就遍历全部 widget 处理其
+    /// hover/click，此能力声明专为容器内场景补齐，与 Button 等既有可交互叶子组件一致。
+    fn is_interactive(&self) -> bool {
+        true
+    }
+
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         // type 为枚举需字符串映射，不走字段宏。
         if attr_name == "type" {

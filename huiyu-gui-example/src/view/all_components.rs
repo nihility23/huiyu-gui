@@ -21,6 +21,7 @@ use huiyu_gui::common::{value, Value};
 use huiyu_gui::core::component::widget::canvas::Canvas;
 use huiyu_gui::core::component::widget::surface::Surface;
 use huiyu_gui::core::component::widget::table::{register_table_span_method, SpanArgs};
+use huiyu_gui::core::component::widget::tab::TabPosition;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::core::theme::Color;
 use huiyu_gui::core::common::global_api;
@@ -887,6 +888,37 @@ impl AllComponents {
         let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
         debug!("[AllComponents] Tab @add -> index={} title={:?}", idx, event.item_data);
     }
+
+    /// TabTemplate 演示：按 DSL `id="tpl_tab"` 定位示例 Tab，运行时切换标签栏方位（tab_position）。
+    /// 竖向(Left/Right)标签条以 `tab_height` 作为条带宽度、需较大值承载标题；横向(Top/Bottom)回归 36。
+    /// `set_tab_position` 会失效各页内容缓存，令下一帧按新方位的内容区矩形重建，故方位切换即时生效。
+    fn apply_tab_position(&mut self, pos: TabPosition, vertical: bool) {
+        // 按当前视图 id 精确定位：规避多视图 Include 同名 id / 导航残留旧视图命中错视图，
+        // 取不到当前视图 id 时回退到遍历所有视图的首命中版。
+        let apply = move |tab: &mut huiyu_gui::core::component::widget::tab::TabControl| {
+            tab.tab_height = if vertical { 110.0 } else { 36.0 };
+            tab.set_tab_position(pos);
+        };
+        let hit = match global_api::get_current_view_id() {
+            Some(vid) => global_api::with_tab_by_id_in_view(vid, "tpl_tab", apply),
+            None => global_api::with_tab_by_id("tpl_tab", apply),
+        };
+        global_api::notification("tab_position", &format!("切换方位，with_tab_by_id 命中={}", hit),
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
+    }
+
+    /// 切换标签栏到「上方」
+    #[callback]
+    async fn on_tab_pos_top(&mut self) { self.apply_tab_position(TabPosition::Top, false); }
+    /// 切换标签栏到「下方」
+    #[callback]
+    async fn on_tab_pos_bottom(&mut self) { self.apply_tab_position(TabPosition::Bottom, false); }
+    /// 切换标签栏到「左侧」
+    #[callback]
+    async fn on_tab_pos_left(&mut self) { self.apply_tab_position(TabPosition::Left, true); }
+    /// 切换标签栏到「右侧」
+    #[callback]
+    async fn on_tab_pos_right(&mut self) { self.apply_tab_position(TabPosition::Right, true); }
 
     #[callback]
     async fn on_slider_change(&mut self, _event: &Event) { debug!("[AllComponents] Slider changed"); }

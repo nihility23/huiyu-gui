@@ -830,6 +830,53 @@ impl WidgetFactory {
         false
     }
 
+    /// 按 `(view_id, DSL id)` 精确定位一个 Tree：只在指定视图的注册表内查找，规避多视图
+    /// Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误（非焦点/陈旧）视图的歧义。
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_tree_by_id_in_view<F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tree::Tree),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_tree_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（如运行时切换 tab_position），
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_tab_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tab::TabControl),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_tab_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `(view_id, DSL id)` 精确定位一个 Tab：只在指定视图的注册表内查找，规避多视图
+    /// Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误（非焦点/陈旧）视图的歧义。
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_tab_by_id_in_view<F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tab::TabControl),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_tab_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
     /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
     pub(crate) fn with_list_by_id<F>(id: &str, mut f: F) -> bool
@@ -837,6 +884,22 @@ impl WidgetFactory {
         F: FnMut(&mut crate::component::widget::list::List),
     {
         for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_list_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `(view_id, DSL id)` 精确定位一个 List：只在指定视图的注册表内查找，规避多视图
+    /// Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误（非焦点/陈旧）视图的歧义。
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_list_by_id_in_view<F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::list::List),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_list_by_id(id, &mut f) {
                 return true;
@@ -861,6 +924,22 @@ impl WidgetFactory {
         F: FnMut(&mut crate::component::widget::menu_bar::MenuBar),
     {
         for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_menu_bar_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `(view_id, DSL id)` 精确定位一个 MenuBar：只在指定视图的注册表内查找，规避多视图
+    /// Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误（非焦点/陈旧）视图的歧义。
+    /// 命中后自动标脏重绘。返回是否命中。
+    pub(crate) fn with_menu_bar_by_id_in_view<F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::menu_bar::MenuBar),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_menu_bar_by_id(id, &mut f) {
                 return true;

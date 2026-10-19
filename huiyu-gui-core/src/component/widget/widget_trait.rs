@@ -1675,6 +1675,10 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
+                        // InputNumber：失焦先把输入解析/钳制/按精度归一化，再据规范化后的文本判断是否变化
+                        if input.is_number {
+                            input.normalize_number();
+                        }
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
                         let changed = input.text != input.text_on_focus;
                         let cur = input.text.clone();
@@ -2571,10 +2575,23 @@ impl WidgetRegistry {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_disabled {
                             // disabled 时不响应点击
+                        } else if let Some(dir) = input.step_button_dir(x, y) {
+                            // InputNumber：命中步进按钮则增减并冒泡 @input/@change（不抢占文本焦点）
+                            let before = input.text.clone();
+                            input.apply_step(dir);
+                            self.dirty_widgets.insert(*id);
+                            if input.text != before {
+                                let v = input.text.clone();
+                                events.push(Event::new(EventType::Input, *id).with_value(v.clone()));
+                                events.push(Event::new(EventType::Change, *id).with_value(v));
+                            }
                         } else if input.is_clear_button_clicked(x, y) {
                             input.clear_text();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Clear, *id));
+                        } else if input.is_password_toggle_clicked(x, y) {
+                            input.toggle_password_visible();
+                            self.dirty_widgets.insert(*id);
                         } else {
                             let was_focused = input.is_focused;
                             input.set_focused(true);
@@ -2590,10 +2607,15 @@ impl WidgetRegistry {
                     } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         let was_focused = textarea.is_focused;
                         textarea.set_focused(true);
-                        if textarea.scrollbar_thumb_hit(x, y, render) {
+                        if textarea.resize_grip_hit(x, y) {
+                            textarea.begin_resize(x, y);
+                            self.dragging_widget_id = Some(*id);
+                        } else if textarea.scrollbar_thumb_hit(x, y, render) {
                             textarea.begin_scrollbar_drag(y, render);
+                            self.dragging_widget_id = Some(*id);
                         } else {
                             textarea.start_drag_selection(x, y, render);
+                            self.dragging_widget_id = Some(*id);
                         }
                         self.dirty_widgets.insert(*id);
                         if !was_focused {
@@ -2650,8 +2672,10 @@ impl WidgetRegistry {
                                 rich.set_focused(true);
                                 if rich.scrollbar_thumb_hit(x, y, render) {
                                     rich.begin_scrollbar_drag(y, render);
+                                    self.dragging_widget_id = Some(*id);
                                 } else {
                                     rich.start_drag_selection(x, y, render);
+                                    self.dragging_widget_id = Some(*id);
                                 }
                                 self.dirty_widgets.insert(*id);
                                 if !was_focused {
@@ -3397,9 +3421,19 @@ impl WidgetRegistry {
                 }
 
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_resizing {
+                        textarea.end_resize();
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if textarea.is_scrollbar_dragging {
                         textarea.is_scrollbar_dragging = false;
                         self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                     if textarea.is_dragging {
                         if let Some(selected_text) = textarea.end_drag_selection() {
@@ -3408,6 +3442,9 @@ impl WidgetRegistry {
                         } else {
                             self.dirty_widgets.insert(*id);
                         }
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                 }
 
@@ -3415,6 +3452,9 @@ impl WidgetRegistry {
                     if rich.is_scrollbar_dragging {
                         rich.is_scrollbar_dragging = false;
                         self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                     if rich.is_dragging {
                         if let Some(selected_text) = rich.end_drag_selection() {
@@ -3422,6 +3462,9 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Select, *id).with_value(selected_text));
                         } else {
                             self.dirty_widgets.insert(*id);
+                        }
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
                         }
                     }
                 }
@@ -3589,7 +3632,12 @@ impl WidgetRegistry {
                     }
                     // TextArea: 滚动条拖拽 / 拖拽选区
                     if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                        if textarea.is_scrollbar_dragging {
+                        if textarea.is_resizing {
+                            any_dragging = true;
+                            textarea.update_resize(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                            self.needs_full_render = true;
+                        } else if textarea.is_scrollbar_dragging {
                             any_dragging = true;
                             textarea.scroll_from_drag(y, render);
                             self.dirty_widgets.insert(drag_id);
@@ -3642,7 +3690,7 @@ impl WidgetRegistry {
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         if tab.is_strip_dragging() {
                             any_dragging = true;
-                            if tab.handle_strip_drag(x) {
+                            if tab.handle_strip_drag(x, y) {
                                 self.dirty_widgets.insert(drag_id);
                             }
                         }
@@ -3801,7 +3849,13 @@ impl WidgetRegistry {
                 }
 
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_scrollbar_dragging {
+                    if textarea.is_resizing {
+                        any_dragging = true;
+                        textarea.update_resize(x, y);
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                        self.dragging_widget_id = Some(*id);
+                    } else if textarea.is_scrollbar_dragging {
                         any_dragging = true;
                         textarea.scroll_from_drag(y, render);
                         self.dirty_widgets.insert(*id);
@@ -5458,9 +5512,10 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    let (wx, wy) = (tab.x, tab.y + tab.tab_height);
-                    let (ww, wh) = (tab.width, tab.height - tab.tab_height);
-                    if x >= wx && x <= wx + ww && y >= tab.y && y < wy {
+                    // 条带/内容区矩形按 tab-position 划分（Top 条带在顶 / Bottom 在底）
+                    let (srx, sry, srw, srh) = tab.strip_rect();
+                    let (cx, cy, cw, ch) = tab.content_rect();
+                    if x >= srx && x <= srx + srw && y >= sry && y <= sry + srh {
                         // 标签条带内：滚轮横向滚动标签条（触控板横向优先，下滚=右移）。
                         // 只要标签条溢出就独占本次滚轮（到达边界后也不外泄），未溢出则不消费留给外层。
                         if tab.strip_can_hscroll() {
@@ -5469,7 +5524,7 @@ impl WidgetRegistry {
                             }
                             strip_consumed_wheel = true;
                         }
-                    } else if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                    } else if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
                         tab.handle_scroll(-delta_y);
                         self.dirty_widgets.insert(*id);
                     }
@@ -5500,7 +5555,10 @@ impl WidgetRegistry {
                     let (wx, wy) = textarea.get_position();
                     let (ww, wh) = textarea.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        textarea.scroll_y = (textarea.scroll_y - delta_y).max(0.0);
+                        // 上下界同时钳制：只钳下界会让内容未溢出的 TextArea 被滚轮无限推大
+                        // scroll_y，把文字整体推出裁剪区（表现为「滚动后文字消失」）。
+                        let ms = textarea.max_scroll_cache.get();
+                        textarea.scroll_y = (textarea.scroll_y - delta_y).clamp(0.0, ms);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -7432,6 +7490,71 @@ impl WidgetRegistry {
         false
     }
 
+    /// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（如运行时切换 `tab_position`），
+    /// 命中后标脏宿主 widget 触发重绘。先查主注册表，未命中再穿透插槽 ScrollView 内部缓存
+    /// （示例里 Tab 常作为片段注入 content_slot ScrollView，故需内部路径）。返回是否命中。
+    pub fn with_tab_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::tab::TabControl),
+    {
+        // 1. 主注册表路径：先收集指针、锁外回调，避免同时持有多把 widget 锁
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    f(tab);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 内部缓存路径（update_region 片段中的 Tab 位于插槽 ScrollView 内部）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::tab::TabControl>()
+                                .map(|tab| tab.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    f(tab);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
     /// 命中后标脏宿主 widget 触发重绘。先查主注册表，未命中再穿透插槽 ScrollView 内部缓存。
     pub fn with_list_by_id<F>(&mut self, id: &str, mut f: F) -> bool
@@ -8403,7 +8526,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
         }
-        "Input" | "TextInput" => {
+        "Input" | "TextInput" | "InputNumber" => {
             let mut input = crate::component::widget::input::Input::new();
             input.x = layout.x;
             input.y = layout.y;
@@ -8452,8 +8575,19 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(password) = get_attr_bool(component, "password") {
                 input.is_password = password;
             }
-            if let Some(show_password) = get_attr_bool(component, "show-password") {
-                input.show_password = show_password;
+            // show-password：是否以明文呈现（初始态）；show-password-icon：是否显示右侧切换按钮（眼睛）。
+            if let Some(revealed) = get_attr_bool(component, "show-password") {
+                input.password_revealed = revealed;
+            }
+            if let Some(show_icon) = get_attr_bool(component, "show-password-icon") {
+                input.show_password_icon = show_icon;
+            }
+            // 眼睛显隐图标可自定义字形（文本/emoji），明文/密文两态分别可配；未配置则回退内置程序化眼睛。
+            if let Some(icon) = get_attr_string(component, "password-hidden-icon") {
+                input.password_hidden_icon = Some(icon);
+            }
+            if let Some(icon) = get_attr_string(component, "password-visible-icon") {
+                input.password_visible_icon = Some(icon);
             }
             if let Some(maxlength) = get_attr_float(component, "maxlength") {
                 input.maxlength = Some(maxlength as usize);
@@ -8492,6 +8626,44 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
                 if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
                     input.hover_border_color = Some(color.clone());
+                }
+            }
+
+            // ===== InputNumber：数字步进模式（复用 Input，仅追加数值约束与步进按钮）=====
+            if component.tag == "InputNumber" {
+                input.is_number = true;
+                input.controls = get_attr_bool(component, "controls").unwrap_or(true);
+                // 数值属性：兼容 Number 与字符串（如负数 "-10"）两种写法
+                let num = |key: &str| -> Option<f64> {
+                    get_attr_float(component, key)
+                        .map(|v| v as f64)
+                        .or_else(|| get_attr_string(component, key).and_then(|s| s.trim().parse::<f64>().ok()))
+                };
+                if let Some(v) = num("min") { input.min = v; }
+                if let Some(v) = num("max") { input.max = v; }
+                if let Some(v) = num("step") { if v != 0.0 { input.step = v; } }
+                if let Some(v) = num("precision") { input.precision = Some(v as usize); }
+                if let Some(v) = get_attr_string(component, "controls-position") { input.controls_position = v; }
+                // value 以 Number 书写时（get_attr_string 不识别 Number），补一次数值读取
+                if input.text.is_empty() {
+                    if let Some(v) = num("value") { input.set_text_number(v); }
+                }
+                // 归一化初值到 [min,max] 并按精度格式化
+                input.normalize_number();
+                // 计算步进按钮宽度并把其占位预留进内边距（文本/光标/命中判定自动避让）
+                let bw = input.height.min(40.0).max(24.0);
+                input.step_button_width = bw;
+                if input.controls {
+                    if input.controls_position == "right" {
+                        input.padding_right += bw;
+                    } else {
+                        input.padding_left += bw;
+                        input.padding_right += bw;
+                    }
+                }
+                // 数字框默认无占位文案（除非显式配置）
+                if input.placeholder == "Enter text..." {
+                    input.placeholder.clear();
                 }
             }
             
@@ -8537,6 +8709,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(wrap) = get_attr_bool(component, "wrap") {
                 textarea.wrap = wrap;
+            }
+            // resize：右下角可拖拽调整尺寸的握把开关。update_region/#[view] 均经
+            // create_widget 构建，静态布尔属性不会被通用 @event/绑定循环应用，必须显式读取。
+            if let Some(resize) = get_attr_bool(component, "resize") {
+                textarea.resize = resize;
+            }
+            if let Some(maxlength) = get_attr_float(component, "maxlength") {
+                textarea.maxlength = Some(maxlength as usize);
             }
 
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
@@ -10451,26 +10631,81 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                     _ => crate::component::widget::tab::TabStyle::Card,
                 };
             }
-            // 从子节点解析标签页
+            // T2/T3：标签栏摆放方位（top/bottom/left/right，缺省 top）
+            if let Some(pos) = get_attr_string(component, "tab-position") {
+                tab.tab_position = match pos.as_str() {
+                    "bottom" => crate::component::widget::tab::TabPosition::Bottom,
+                    "left" => crate::component::widget::tab::TabPosition::Left,
+                    "right" => crate::component::widget::tab::TabPosition::Right,
+                    _ => crate::component::widget::tab::TabPosition::Top,
+                };
+            }
+            // 字符串 id：供 WidgetFactory::with_tab_by_id 命令式按 id 定位（如运行时切换 tab_position）
+            if let Some(id) = get_attr_string(component, "id") {
+                tab.id = id;
+            }
+            // 从子节点解析标签页（T4：命名内容模板池 + type 键 + first-child 包裹修复）
+            let mut item_tpl: Option<huiyu_gui_ui::tree::tokenizer::Component> = None;
+            // 把一段子节点集合折算为内容模板：单→直接取，多→包裹进 VLayout（修复仅首子被采用），空→自身
+            let wrap_content = |c: &huiyu_gui_ui::tree::tokenizer::Component| -> huiyu_gui_ui::tree::tokenizer::Component {
+                use huiyu_gui_ui::tree::tokenizer::Component as Cmp;
+                match c.children.len() {
+                    0 => c.clone(),
+                    1 => c.children.first().unwrap().clone(),
+                    _ => {
+                        let mut v = Cmp::new("VLayout".to_string());
+                        v.children = c.children.clone();
+                        v
+                    }
+                }
+            };
             for child in &component.children {
                 match child.tag.as_str() {
+                    // T1：标签项自定义模板（一段嵌入 DSL），整条标签栏共用；非标签页，采集后于循环后应用以折算各页宽度
+                    "TabItemLayout" | "TabLabelTemplate" => {
+                        item_tpl = Some(child.clone());
+                    }
+                    // T4：命名内容模板入池（键=name/type/key），供 TabPage 以 type 引用、或 data 动态页实例化
+                    "TabTemplate" | "PageTemplate" | "TabContentTemplate" => {
+                        let name = get_attr_string(child, "name")
+                            .or_else(|| get_attr_string(child, "type"))
+                            .or_else(|| get_attr_string(child, "key"))
+                            .unwrap_or_default();
+                        if !name.is_empty() {
+                            let content = wrap_content(child);
+                            tab.register_template(&name, content);
+                        }
+                    }
                     "TabPage" | "TabItem" => {
                         let title = get_attr_string(child, "title")
                             .or_else(|| get_attr_string(child, "text"))
                             .or_else(|| get_attr_string(child, "label"))
                             .unwrap_or_default();
-
-                        if !title.is_empty() {
-                            // 检查是否有内容模板子节点
-                            if let Some(content_child) = child.children.first() {
-                                tab.add_page_with_template(&title, content_child.clone());
-                            } else {
-                                tab.add_page(&title);
+                        if title.is_empty() {
+                            continue;
+                        }
+                        if child.children.is_empty() {
+                            // 无内联内容：带 type 键则引用命名模板（内容构建/渲染时惰性解析），否则空页仅标题
+                            match get_attr_string(child, "type")
+                                .or_else(|| get_attr_string(child, "template"))
+                                .or_else(|| get_attr_string(child, "key"))
+                            {
+                                Some(k) => { tab.add_page_with_type(&title, &k); }
+                                None => { tab.add_page(&title); }
                             }
+                        } else {
+                            // 有内联内容：单子直接取，多子包裹进 VLayout（first-child 包裹修复）
+                            let content = wrap_content(child);
+                            tab.add_page_with_template(&title, content);
                         }
                     }
                     _ => {}
                 }
+            }
+
+            // T1：应用标签项模板（此时所有页已加入，据模板重算各页宽度）
+            if let Some(t) = item_tpl {
+                tab.set_item_template(t);
             }
 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
