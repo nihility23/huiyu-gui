@@ -15,8 +15,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > 触发来源：用户诉求（2026-10）。当前 `tab.rs` 标签栏恒置于内容区**上方**、样式仅
 > `tab-style: Card | Line` 两种内置固定态（选中/未选中配色写死走主题），既无法自定义外观，
 > 也不能改变标签栏摆放方位；且动态 `+` 追加的页 `append_page` 只建空 `TabPage`（无 `content_template`）、
-> 工厂仅构建期调 `add_page_with_template`，运行时无从给动态页配内容。本里程碑四项均为可验收行为增强，
-> **优先级最高，排在其余里程碑之前**。
+> 工厂仅构建期调 `add_page_with_template`，运行时无从给动态页配内容。本里程碑各项均为可验收项
+> （T1–T4 行为增强 + T5 已知缺陷修复），**优先级最高，排在其余里程碑之前**。
 
 - [ ] T1 标签栏自定义模板（嵌入一段 DSL）：支持在 `Tab` 内**嵌入一段自定义 DSL 作为标签项模板**
       （复用框架既有模板机制：`TabPage.content_template` / `List` 的 `ListItemLayout` 单元格模板范式），
@@ -42,9 +42,20 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       （仿 ScrollView L10616）。
       验收 = 示例页展示"多页不同格式 + 点 `+` 按 `add-template` 追加带内容页 + `data` 驱动增删"；
       内容选择走 `type` 而非 label；动态加页后切页/滚动/命中正常
+- [ ] T5 关闭按钮 `×` 不好使（已知缺陷修复，触发来源：用户实机反馈 2026-10）：`closable: true`
+      的标签点 `×` 删除**不稳定**——疑点集中在两处，需先定位再修：① **命中区与绘制位不同源**：
+      × 的点击判定（`handle_mouse_pressed` / `update_strip_hover`）与渲染落点（Card / Line 两风格各自
+      计算 × 坐标）分属多处，任一处几何口径不一致即导致点击落空或误触相邻标签；竖向（left/right）
+      × 已改挂交叉轴，横向（top/bottom）仍需核对；② **片段内派发不稳**：`update_region` 注入宿主
+      ScrollView 的 Tab，其 `@close` 经条带命中→`TabStripAction::Closed`→回调派发链路，删除后
+      `selected_index` 回退、内容缓存失效重建是否即时反映到视图待核。
+      验收 = 四方位（top/bottom/left/right）× 均能删除对应页并派发 `@close`（携 `idx,title`），
+      删后选中索引正确回退、内容区即时重建无残留、相邻标签不误触；命中/绘制几何收敛为单一来源；
+      三配置 check 全绿 + 交用户实机确认手感
 
 **建议交付序**：T1 → T2 → T3；T4 独立于 T1–T3（内容侧，可并行），建议排在 T1 之后、按需插队（动态加页诉求强烈时优先）。
 T2/T3 共享 `tab-position` 枚举与布局重构，先做水平向 T2 再做竖向 T3。
+T5 为独立缺陷修复，不依赖 T1–T4，可插队优先处理（用户实机手感受阻项）。
 
 **验收总则**：沿用项目惯例——行为可见 + 三配置 check 全绿；观感/手感项交用户实机确认；新增 DSL 属性
 须在 `create_widget` 的 Tab 分支显式读取（勿假设通用兜底路径），并同步 `documents/tab.md` 与 `assets/ac` 示例页。
