@@ -739,8 +739,11 @@ impl TabControl {
     }
 
     /// 计算第 i 个标签卡片在主轴上的起止界（与渲染几何一致）。返回 (start, end)。
+    /// 横向(Top/Bottom)closable 时 × 排在主轴末侧、占 `TAB_CLOSE_W`，故命中槽位需一并计入该长度
+    /// （与渲染/偏移推进/`ensure_strip_visible` 的 `main_extent + TAB_CLOSE_W` 一致）；
+    /// 竖向(Left/Right)× 改占交叉轴，不占主轴，槽位仅 `page_main_extent`。
     fn slot_bounds(&self, page: &TabPage, main_offset: f32) -> (f32, f32) {
-        let slot_len = self.page_main_extent(page);
+        let slot_len = self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
         let start = main_offset + TAB_GAP * 0.5;
         (start, start + slot_len)
     }
