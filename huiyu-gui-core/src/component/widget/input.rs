@@ -138,8 +138,20 @@ pub struct Input {
     /// 是否为密码模式（文本渲染为圆点）
     #[bind("password")]
     pub is_password: bool,
-    /// 密码模式下是否显示明文
-    pub show_password: bool,
+    /// 是否在密码框右侧显示「眼睛」切换按钮（对应 DSL 独立属性 show-password-icon）。
+    /// 语义三重解耦：password 决定「是否密码框」，show-password-icon 决定「是否出现切换按钮」，
+    /// show-password 决定「是否以明文呈现」。password:true 不会自动出现眼睛按钮。
+    pub show_password_icon: bool,
+    /// 密码是否以明文呈现（对应 DSL show-password：true=显示明文，false=圆点遮罩）。
+    /// 该值同时是用户点击眼睛按钮后的实际切换态；与 show_password_icon（是否显示按钮）区分。
+    #[bind("show-password")]
+    pub password_revealed: bool,
+    /// 密文态（当前隐藏，password_revealed=false）显示的「眼睛」图标字形（对应 DSL password-hidden-icon）。
+    /// 设为文本/emoji 后取代默认程序化眼睛绘制（此时该态不再画内置眼睛+斜杠）；未设则回退内置图标。
+    pub password_hidden_icon: Option<String>,
+    /// 明文态（当前显示，password_revealed=true）显示的图标字形（对应 DSL password-visible-icon）。
+    /// 设为文本/emoji 后取代默认程序化眼睛绘制；未设则回退内置眼睛（无斜杠）。
+    pub password_visible_icon: Option<String>,
     /// 是否禁用（不可聚焦、不可输入、外观变暗）
     /// 特殊：禁用时需连带清除焦点/悬停/按下态，故不参与字段宏，由 set_attr 手动处理。
     #[bind(skip)]
@@ -222,7 +234,10 @@ impl Default for Input {
             hover_bg_color: None,
             hover_border_color: None,
             is_password: false,
-            show_password: false,
+            show_password_icon: false,
+            password_revealed: false,
+            password_hidden_icon: None,
+            password_visible_icon: None,
             is_disabled: false,
             maxlength: None,
             minlength: None,
@@ -446,7 +461,8 @@ impl Input {
         let mut best_diff = relative_x;
         
         for i in 0..=chars.len() {
-            let text_before: String = chars.iter().take(i).collect();
+            // 用与绘制同源的可见文本（密文态为圆点串）测量，保证点击定位与光标显示一致
+            let text_before = self.display_before_cursor(i);
             let width = render.get_text_width(&text_before, self.font_size);
             let diff = (relative_x - width).abs();
             
@@ -698,7 +714,7 @@ impl Input {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         } else {
             let font = Font::new(self.font_family.clone(), self.font_size);
-            let display_text = if self.is_password && !self.show_password {
+            let display_text = if self.is_password && !self.password_revealed {
                 "\u{2022}".repeat(self.text.chars().count())
             } else {
                 self.text.clone()
@@ -729,6 +745,7 @@ impl Input {
 
         self.render_cursor(render);
         self.render_clear_button(render);
+        self.render_password_toggle(render);
     }
     
     fn render_clear_button(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
@@ -805,7 +822,116 @@ impl Input {
         self.selection_start = None;
         self.selection_end = None;
     }
+
+    /// 密码显隐切换图标（眼睛）的命中矩形 (x, y, size)；非密码模式、未开启 show-password-icon 或禁用时返回 None。
+    /// 与 render_password_toggle / is_password_toggle_clicked 共用同一几何，保证绘制与命中一致。
+    fn password_toggle_rect(&self) -> Option<(f32, f32, f32)> {
+        if !self.is_password || !self.show_password_icon || self.is_disabled {
+            return None;
+        }
+        let size = 16.0f32;
+        let mut x = self.x + self.width - size - 8.0;
+        // 清除按钮同时显示时（可清除 + 有内容 + 悬停/聚焦），图标左移避让，二者不重叠
+        if self.is_clearable && !self.text.is_empty() && (self.is_hovered || self.is_focused) {
+            x -= 20.0;
+        }
+        let y = self.y + (self.height - size) / 2.0;
+        Some((x, y, size))
+    }
+
+    /// 点击是否落在密码显隐切换图标上
+    pub fn is_password_toggle_clicked(&self, click_x: f32, click_y: f32) -> bool {
+        if let Some((x, y, size)) = self.password_toggle_rect() {
+            click_x >= x && click_x <= x + size && click_y >= y && click_y <= y + size
+        } else {
+            false
+        }
+    }
+
+    /// 切换密码明文/密文显示
+    pub fn toggle_password_visible(&mut self) {
+        self.password_revealed = !self.password_revealed;
+    }
+
+    /// 绘制密码显隐切换图标（眼睛）：眼形椭圆轮廓 + 瞳孔；密文态（password_revealed=false）加一条斜杠，
+    /// 直观表达「当前隐藏，点击显示 / 当前显示，点击隐藏」。
+    fn render_password_toggle(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
+        let (bx, by, size) = match self.password_toggle_rect() {
+            Some(r) => r,
+            None => return,
+        };
+
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::circle::Circle;
+        use huiyu_gui_graphics::basic_shape::ellipse::Ellipse;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+        let color = theme.input_placeholder_color;
+        let cx = bx + size / 2.0;
+        let cy = by + size / 2.0;
+
+        // 自定义图标优先：明文/密文两态分别可配（password-visible-icon / password-hidden-icon）。
+        // 配置了当前态对应的字形（文本/emoji）则以字形绘制并取代内置眼睛；未配置回退下方程序化绘制。
+        let custom_icon: Option<&str> = {
+            let raw = if self.password_revealed {
+                self.password_visible_icon.as_deref()
+            } else {
+                self.password_hidden_icon.as_deref()
+            };
+            raw.map(|s| s.trim()).filter(|s| !s.is_empty())
+        };
+        if let Some(icon) = custom_icon {
+            let font = Font::new(self.font_family.clone(), size);
+            let w = render.get_text_width(icon, size);
+            let mut text = Text::new((cx - w / 2.0) as i32, (cy - size / 2.0) as i32, icon.to_string());
+            text.font = font;
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, attr)));
+            return;
+        }
+
+        // 眼形轮廓（横向椭圆描边）
+        let eye = Ellipse {
+            center: Point::new(cx as i32, cy as i32),
+            radius_a: 6.5,
+            radius_b: 4.0,
+        };
+        let eye_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Ellipse(ShapeAttr(eye, eye_attr)));
+
+        // 瞳孔（始终绘制，表示这是一只眼睛）
+        let pupil = Circle::new(cx, cy, 2.0);
+        let pupil_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Circle(ShapeAttr(pupil, pupil_attr)));
+
+        // 密文态：加一条从左上到右下的斜杠（visibility-off 语义）
+        if !self.password_revealed {
+            let slash = Line {
+                p1: Point::new((cx - 6.5) as i32, (cy - 5.0) as i32),
+                p2: Point::new((cx + 6.5) as i32, (cy + 5.0) as i32),
+                width: 1.2,
+                color,
+            };
+            let slash_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Line(ShapeAttr(slash, slash_attr)));
+        }
+    }
     
+    /// 光标绘制与点击定位共用的「游标前可见文本」：密文态返回与 render 绘制同源的
+    /// 圆点串（U+2022 × 游标位置），否则返回真实文本前缀。圆点宽度与真实字符宽度不同，
+    /// 若测量仍用真实文本，光标位置/命中会与实际渲染的圆点串错位。
+    fn display_before_cursor(&self, cursor: usize) -> String {
+        if self.is_password && !self.password_revealed {
+            "\u{2022}".repeat(cursor)
+        } else {
+            self.text.chars().take(cursor).collect()
+        }
+    }
+
     pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         if !self.is_focused || self.is_disabled {
             return;
@@ -819,7 +945,7 @@ impl Input {
         let mut cursor_x = if self.text.is_empty() {
             text_x
         } else {
-            let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+            let text_before_cursor = self.display_before_cursor(self.cursor);
             text_x + render.get_text_width(&text_before_cursor, self.font_size)
         };
         

@@ -2575,6 +2575,9 @@ impl WidgetRegistry {
                             input.clear_text();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Clear, *id));
+                        } else if input.is_password_toggle_clicked(x, y) {
+                            input.toggle_password_visible();
+                            self.dirty_widgets.insert(*id);
                         } else {
                             let was_focused = input.is_focused;
                             input.set_focused(true);
@@ -2590,10 +2593,15 @@ impl WidgetRegistry {
                     } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         let was_focused = textarea.is_focused;
                         textarea.set_focused(true);
-                        if textarea.scrollbar_thumb_hit(x, y, render) {
+                        if textarea.resize_grip_hit(x, y) {
+                            textarea.begin_resize(x, y);
+                            self.dragging_widget_id = Some(*id);
+                        } else if textarea.scrollbar_thumb_hit(x, y, render) {
                             textarea.begin_scrollbar_drag(y, render);
+                            self.dragging_widget_id = Some(*id);
                         } else {
                             textarea.start_drag_selection(x, y, render);
+                            self.dragging_widget_id = Some(*id);
                         }
                         self.dirty_widgets.insert(*id);
                         if !was_focused {
@@ -2650,8 +2658,10 @@ impl WidgetRegistry {
                                 rich.set_focused(true);
                                 if rich.scrollbar_thumb_hit(x, y, render) {
                                     rich.begin_scrollbar_drag(y, render);
+                                    self.dragging_widget_id = Some(*id);
                                 } else {
                                     rich.start_drag_selection(x, y, render);
+                                    self.dragging_widget_id = Some(*id);
                                 }
                                 self.dirty_widgets.insert(*id);
                                 if !was_focused {
@@ -3397,9 +3407,19 @@ impl WidgetRegistry {
                 }
 
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_resizing {
+                        textarea.end_resize();
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if textarea.is_scrollbar_dragging {
                         textarea.is_scrollbar_dragging = false;
                         self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                     if textarea.is_dragging {
                         if let Some(selected_text) = textarea.end_drag_selection() {
@@ -3408,6 +3428,9 @@ impl WidgetRegistry {
                         } else {
                             self.dirty_widgets.insert(*id);
                         }
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                 }
 
@@ -3415,6 +3438,9 @@ impl WidgetRegistry {
                     if rich.is_scrollbar_dragging {
                         rich.is_scrollbar_dragging = false;
                         self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
                     }
                     if rich.is_dragging {
                         if let Some(selected_text) = rich.end_drag_selection() {
@@ -3422,6 +3448,9 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Select, *id).with_value(selected_text));
                         } else {
                             self.dirty_widgets.insert(*id);
+                        }
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
                         }
                     }
                 }
@@ -3589,7 +3618,12 @@ impl WidgetRegistry {
                     }
                     // TextArea: 滚动条拖拽 / 拖拽选区
                     if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                        if textarea.is_scrollbar_dragging {
+                        if textarea.is_resizing {
+                            any_dragging = true;
+                            textarea.update_resize(x, y);
+                            self.dirty_widgets.insert(drag_id);
+                            self.needs_full_render = true;
+                        } else if textarea.is_scrollbar_dragging {
                             any_dragging = true;
                             textarea.scroll_from_drag(y, render);
                             self.dirty_widgets.insert(drag_id);
@@ -3801,7 +3835,13 @@ impl WidgetRegistry {
                 }
 
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_scrollbar_dragging {
+                    if textarea.is_resizing {
+                        any_dragging = true;
+                        textarea.update_resize(x, y);
+                        self.dirty_widgets.insert(*id);
+                        self.needs_full_render = true;
+                        self.dragging_widget_id = Some(*id);
+                    } else if textarea.is_scrollbar_dragging {
                         any_dragging = true;
                         textarea.scroll_from_drag(y, render);
                         self.dirty_widgets.insert(*id);
@@ -8452,8 +8492,19 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(password) = get_attr_bool(component, "password") {
                 input.is_password = password;
             }
-            if let Some(show_password) = get_attr_bool(component, "show-password") {
-                input.show_password = show_password;
+            // show-password：是否以明文呈现（初始态）；show-password-icon：是否显示右侧切换按钮（眼睛）。
+            if let Some(revealed) = get_attr_bool(component, "show-password") {
+                input.password_revealed = revealed;
+            }
+            if let Some(show_icon) = get_attr_bool(component, "show-password-icon") {
+                input.show_password_icon = show_icon;
+            }
+            // 眼睛显隐图标可自定义字形（文本/emoji），明文/密文两态分别可配；未配置则回退内置程序化眼睛。
+            if let Some(icon) = get_attr_string(component, "password-hidden-icon") {
+                input.password_hidden_icon = Some(icon);
+            }
+            if let Some(icon) = get_attr_string(component, "password-visible-icon") {
+                input.password_visible_icon = Some(icon);
             }
             if let Some(maxlength) = get_attr_float(component, "maxlength") {
                 input.maxlength = Some(maxlength as usize);

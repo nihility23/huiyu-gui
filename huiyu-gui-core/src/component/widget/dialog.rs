@@ -249,6 +249,8 @@ impl Dialog {
                 if !input.is_disabled {
                     if input.is_clear_button_clicked(mx, my) {
                         input.clear_text();
+                    } else if input.is_password_toggle_clicked(mx, my) {
+                        input.toggle_password_visible();
                     } else {
                         input.set_focused(true);
                         input.set_cursor_from_click(mx, render);
