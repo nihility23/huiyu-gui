@@ -8641,6 +8641,14 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(wrap) = get_attr_bool(component, "wrap") {
                 textarea.wrap = wrap;
             }
+            // resize：右下角可拖拽调整尺寸的握把开关。update_region/#[view] 均经
+            // create_widget 构建，静态布尔属性不会被通用 @event/绑定循环应用，必须显式读取。
+            if let Some(resize) = get_attr_bool(component, "resize") {
+                textarea.resize = resize;
+            }
+            if let Some(maxlength) = get_attr_float(component, "maxlength") {
+                textarea.maxlength = Some(maxlength as usize);
+            }
 
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
                            textarea.placeholder, textarea.is_readonly, textarea.border_radius);

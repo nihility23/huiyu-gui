@@ -10,6 +10,47 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M11 · Tab 组件增强（P1，最急切）
+
+> 触发来源：用户诉求（2026-10）。当前 `tab.rs` 标签栏恒置于内容区**上方**、样式仅
+> `tab-style: Card | Line` 两种内置固定态（选中/未选中配色写死走主题），既无法自定义外观，
+> 也不能改变标签栏摆放方位；且动态 `+` 追加的页 `append_page` 只建空 `TabPage`（无 `content_template`）、
+> 工厂仅构建期调 `add_page_with_template`，运行时无从给动态页配内容。本里程碑四项均为可验收行为增强，
+> **优先级最高，排在其余里程碑之前**。
+
+- [ ] T1 标签栏自定义模板（嵌入一段 DSL）：支持在 `Tab` 内**嵌入一段自定义 DSL 作为标签项模板**
+      （复用框架既有模板机制：`TabPage.content_template` / `List` 的 `ListItemLayout` 单元格模板范式），
+      每个标签按该模板子树渲染其外观——可自由组合图标、文字、角标、任意子组件，并以当前选中态驱动样式，
+      **取代逐属性配色配置**（不再走"背景色/文字色/圆角…"枚举属性路线）。
+      验收 = `assets/ac/tab.ui` 新增示例页以嵌入 DSL 模板渲染标签栏（含选中/未选中两态）；
+      `create_widget` 的 Tab 分支采集模板子树、标签测量/命中/横滚几何按模板实际尺寸折算
+- [ ] T2 `tab-position` 属性（`top | bottom`）：新增 DSL 属性 `tab-position`，标签栏可置于内容区上方
+      （默认，等价现状）或下方；内容区与标签条的上下划分随之外置，选中/悬停命中坐标同步折算。
+      验收 = 示例页展示 `bottom` 布局、点击/溢出横滚命中无偏移
+- [ ] T3 `tab-position` 属性（`left | right`）：标签栏置于内容区左侧或右侧，标签卡片**竖向堆叠**、
+      内容区按左右划分（较 `top/bottom` 需新增竖向排布与尺寸计算分支）；溢出时改为竖向滚动。
+      验收 = 示例页展示 `left`/`right` 竖排布局 + 溢出滚动可用
+- [ ] T4 内容模板池 + `type` 键 + 数据驱动动态页：解决"每页内容格式不同、且标签可运行时增删"——
+      内容**不由 label 文本决定**（label 只作显示），而由稳定 `type` 键解析一棵预声明的命名模板。
+      ① DSL 新增 `TabTemplate { name: "x" …内容子树… }` 命名模板池（工厂采集进 Tab 的 `name→Component` 表，
+      与 `TabPage.content_template` 懒构建同族）；② `TabPage { title type }` 按 `type` 引用模板（静态页由内联
+      子节点改为可引用命名模板）；③ 动态页三档落点：`add-template: "x"`（`+` 克隆默认模板，零回调）、
+      `@add` 携 `(idx,title)` 交 View 调运行时 API `add_page_typed(title,type)`/`set_page_content(idx,type)`
+      （复用「组件动态编辑 API」三段式：组件层可变方法 + registry `with_tab_by_id` + Factory 分发）、
+      `data: {{tabs}}`（item=`{label,type}`，Tab 按数据建页、按 type 解析内容，push 一条即动态加页，静态/动态统一）；
+      ④ 顺带修 `create_widget` Tab 分支只取 `TabPage.children.first()` 的限制——多子节点包进隐式 `VLayout`
+      （仿 ScrollView L10616）。
+      验收 = 示例页展示"多页不同格式 + 点 `+` 按 `add-template` 追加带内容页 + `data` 驱动增删"；
+      内容选择走 `type` 而非 label；动态加页后切页/滚动/命中正常
+
+**建议交付序**：T1 → T2 → T3；T4 独立于 T1–T3（内容侧，可并行），建议排在 T1 之后、按需插队（动态加页诉求强烈时优先）。
+T2/T3 共享 `tab-position` 枚举与布局重构，先做水平向 T2 再做竖向 T3。
+
+**验收总则**：沿用项目惯例——行为可见 + 三配置 check 全绿；观感/手感项交用户实机确认；新增 DSL 属性
+须在 `create_widget` 的 Tab 分支显式读取（勿假设通用兜底路径），并同步 `documents/tab.md` 与 `assets/ac` 示例页。
+
+---
+
 ## M5 · 生态（P3）——已关闭
 
 → 归档记录见 [RoadmapFinished · M5](RoadmapFinished.md#m5--生态p3已关闭)
