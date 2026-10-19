@@ -35,6 +35,8 @@ const TAB_FONT: f32 = 13.0;
 const TAB_STRIP_SB_H: f32 = 4.0;
 /// 竖向标签栏（Left/Right）每个标签项的主轴（垂直）固有高度
 const TAB_ITEM_H: f32 = 34.0;
+/// 标签条溢出时两端「滚动箭头」按钮的主轴长度（叠加浮动于条带首/末缘，替代旧滚动条）
+const TAB_SCROLL_ARROW_W: f32 = 22.0;
 
 /// 开口边编号：0=上 1=右 2=下 3=左（顺时针）。
 #[derive(Clone, Copy)]
@@ -178,6 +180,8 @@ pub enum TabStripAction {
     Added(usize, String),
     /// 按中标签条溢出滚动条滑块（进入拖拽，无业务语义事件）
     StripThumb,
+    /// 点击标签条首/末滚动箭头，按主轴方向步进滚动（无业务语义事件，仅需重绘）
+    Scrolled,
 }
 
 /// 标签条视觉风格
@@ -316,6 +320,14 @@ pub struct TabControl {
     pub hovered_close: Option<usize>,
     /// 添加按钮(+)是否悬停
     pub hovered_add: bool,
+    /// 标签条溢出滚动「首箭头」是否悬停
+    pub hovered_scroll_prev: bool,
+    /// 标签条溢出滚动「末箭头」是否悬停
+    pub hovered_scroll_next: bool,
+    /// 溢出滚动「首箭头」图标（横向=左 / 竖向=上），可经属性 `scroll-arrow-prev` 配置
+    pub scroll_arrow_prev: String,
+    /// 溢出滚动「末箭头」图标（横向=右 / 竖向=下），可经属性 `scroll-arrow-next` 配置
+    pub scroll_arrow_next: String,
     /// 是否可关闭（每个标签显示 × 删除按钮，默认 false）
     pub closable: bool,
     /// 是否可添加（末尾显示 + 按钮，默认 false）
@@ -377,6 +389,10 @@ impl TabControl {
             hovered_tab: None,
             hovered_close: None,
             hovered_add: false,
+            hovered_scroll_prev: false,
+            hovered_scroll_next: false,
+            scroll_arrow_prev: "<".to_string(),
+            scroll_arrow_next: ">".to_string(),
             closable: false,
             addable: false,
             tab_style: TabStyle::Card,
@@ -739,8 +755,11 @@ impl TabControl {
     }
 
     /// 计算第 i 个标签卡片在主轴上的起止界（与渲染几何一致）。返回 (start, end)。
+    /// 横向(Top/Bottom)closable 时 × 排在主轴末侧、占 `TAB_CLOSE_W`，故命中槽位需一并计入该长度
+    /// （与渲染/偏移推进/`ensure_strip_visible` 的 `main_extent + TAB_CLOSE_W` 一致）；
+    /// 竖向(Left/Right)× 改占交叉轴，不占主轴，槽位仅 `page_main_extent`。
     fn slot_bounds(&self, page: &TabPage, main_offset: f32) -> (f32, f32) {
-        let slot_len = self.page_main_extent(page);
+        let slot_len = self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
         let start = main_offset + TAB_GAP * 0.5;
         (start, start + slot_len)
     }
@@ -773,14 +792,20 @@ impl TabControl {
         self.addable && self.strip_pages_width() + TAB_ADD_W > self.strip_main_extent()
     }
 
-    /// 标签条主轴向 extent（Top/Bottom=水平：可视宽；Left/Right=垂直：可视高）。
-    /// + 钉住时让出按钮长与其前间隙，否则为整个条带主轴 extent。
-    fn strip_viewport_main(&self) -> f32 {
+    /// 标签条主轴可视长度基准（未扣除两端滚动箭头占位，仅按 + 钉住扣减）：
+    /// 作为「是否溢出/是否显示箭头」的判定基准，与 `strip_arrows_shown` 无循环依赖。
+    fn strip_viewport_main_raw(&self) -> f32 {
         if self.strip_add_pinned() {
             (self.strip_main_extent() - TAB_ADD_W - TAB_GAP).max(0.0)
         } else {
             self.strip_main_extent()
         }
+    }
+
+    /// 标签条主轴可视长度（裁剪/滚动实际用）：在 `strip_viewport_main_raw` 基础上再扣除
+    /// 两端溢出滚动箭头占据的固定宽度（箭头不再悬浮覆盖标签，而是与标签同层排布、各让出一端）。
+    fn strip_viewport_main(&self) -> f32 {
+        (self.strip_viewport_main_raw() - self.strip_arrows_reserved_main()).max(0.0)
     }
 
     /// 标签条主轴总 extent（按方位取 Tab 的宽或高）。
@@ -804,9 +829,10 @@ impl TabControl {
         self.strip_viewport_main()
     }
 
-    /// 标签条内容总 extent 末端（主轴方向，含未钉住的 + 按钮），用于主轴越界判定。
+    /// 标签条内容总 extent 末端（主轴方向，含未钉住的 + 按钮）：以让出首箭头占位后的
+    /// 内容起始缘 `strip_content_main_start` 为基准，用于主轴越界判定。
     fn strip_right_edge(&self) -> f32 {
-        let mut x = self.strip_main_start() + self.strip_pages_width();
+        let mut x = self.strip_content_main_start() + self.strip_pages_width();
         if self.addable && !self.strip_add_pinned() {
             x += TAB_ADD_W;
         }
@@ -833,6 +859,58 @@ impl TabControl {
     /// 不再穿透给外层 ScrollView。
     pub fn strip_can_hscroll(&self) -> bool {
         self.strip_max_scroll() > 0.0
+    }
+
+    /// 溢出滚动两端「首/末箭头」按钮是否显示：仅标签总长按主轴溢出（未扣箭头占位的
+    /// 原始可视区 `strip_viewport_main_raw` 口径）时出现，避免与占位扣减互为因果导致抖动。
+    #[inline]
+    fn strip_arrows_shown(&self) -> bool {
+        self.strip_pages_width() > self.strip_viewport_main_raw()
+    }
+
+    /// 溢出滚动两端箭头占据的主轴总长度（显示时=两端宽之和，隐藏时=0）。
+    #[inline]
+    fn strip_arrows_reserved_main(&self) -> f32 {
+        if self.strip_arrows_shown() { TAB_SCROLL_ARROW_W * 2.0 } else { 0.0 }
+    }
+
+    /// 标签可视区主轴起始坐标：在条带起始缘基础上让出首箭头占位宽度（若箭头显示）。
+    /// 卡片绘制起点、裁剪区起点、命中折算均以此为准，使标签不再滚入箭头下方。
+    #[inline]
+    fn strip_content_main_start(&self) -> f32 {
+        self.strip_main_start() + if self.strip_arrows_shown() { TAB_SCROLL_ARROW_W } else { 0.0 }
+    }
+
+    /// 溢出滚动箭头的命中/绘制几何。返回 `Some((prev_main0, prev_main1, next_main0, next_main1, cross0, cross1))`：
+    /// `_main` 为条带主轴坐标（横向=x / 竖向=y），`cross` 为交叉轴（条带厚度方向）区间。
+    /// 首箭头占住条带主轴起始缘的固定宽度（不再悬浮覆盖标签，标签可视区已让开此宽度）；
+    /// 末箭头占住末侧缘，且当 + 按钮钉于末缘时自动让开其长度避免重叠。
+    /// 无溢出（未显示箭头）返回 `None`。供渲染与命中测试共用，保证绘制位置与点击区域严格对齐。
+    fn strip_scroll_arrow_rects(&self) -> Option<(f32, f32, f32, f32, f32, f32)> {
+        if !self.strip_arrows_shown() {
+            return None;
+        }
+        let (sx, sy, sw, sh) = self.strip_rect();
+        let (cross0, cross1) = if self.is_vertical() { (sx, sx + sw) } else { (sy, sy + sh) };
+        let main_start = self.strip_main_start();
+        let main_end = main_start + self.strip_main_extent();
+        let prev = (main_start, main_start + TAB_SCROLL_ARROW_W);
+        // 末缘若被钉住的 + 按钮占用，末箭头改贴其内侧
+        let next_hi = if self.strip_add_pinned() { main_end - TAB_ADD_W } else { main_end };
+        let next = ((next_hi - TAB_SCROLL_ARROW_W).max(prev.1), next_hi);
+        Some((prev.0, prev.1, next.0, next.1, cross0, cross1))
+    }
+
+    /// 点击两端滚动箭头：沿主轴步进滚动一档（forward=true 露出更尾部标签）。
+    /// 步长为可视主轴长的 60%（不足则整体跨度兜底），钳制后返回偏移是否变化。
+    pub fn strip_scroll_step(&mut self, forward: bool) -> bool {
+        let span = self.strip_viewport_main();
+        if span <= 0.0 {
+            return false;
+        }
+        let step = (span * 0.6).max(TAB_SCROLL_ARROW_W * 2.0);
+        let delta = if forward { step } else { -step };
+        self.strip_scroll_by(delta)
     }
 
     /// 按偏移量推动标签条（正值=沿主轴向前露出更多尾部标签），钳制后返回是否发生变化。
@@ -920,6 +998,10 @@ impl TabControl {
 
     /// 按下是否命中标签条溢出滚动条（滑块或轨道带，光标须落在滚动带一行/一列）。
     /// 命中则进入拖拽：按下点吸附到滑块起始缘并记录抓取偏移。
+    ///
+    /// 注：溢出滚动条已改为两端箭头按钮方案（见 `strip_scroll_arrow_rects` / `render_strip_scroll_arrows`），
+    /// 本入口不再由 `handle_mouse_pressed` 触发；保留供未来若重新启用滚动条拖拽时复用。
+    #[allow(dead_code)]
     fn begin_strip_thumb_drag(&mut self, mx: f32, my: f32) -> bool {
         if self.strip_max_scroll() <= 0.0 {
             return false;
@@ -981,37 +1063,41 @@ impl TabControl {
         was
     }
 
-    /// 绘制标签条溢出滚动条（叠加于条带内贴分界线一侧，Card/Line 风格共用）：
-    /// 仅标签总长按主轴溢出时出现；半透明轨道底 + 实心滑块，与 List/Table 滚动条观感一致。
-    fn render_strip_scrollbar(&self, render: &mut dyn Render) {
-        let max = self.strip_max_scroll();
-        if max <= 0.0 || self.strip_main_extent() <= 0.0 {
-            return;
-        }
+    /// 绘制标签条溢出滚动的两端「首/末箭头」按钮（替代旧滚动条，占据条带主轴首/末缘固定宽度，
+    /// 标签可视区已让开此宽度而非被其覆盖，Card/Line 风格共用）：
+    /// 仅标签总长按主轴溢出时出现。图标取 `scroll_arrow_prev`/`scroll_arrow_next`（可经属性配置，竖向语义为上/下），
+    /// 缺省为纯文字 `<`/`>`：无底色、无描边，直接绘于条带背景之上，悬停转主色。
+    /// 几何与命中测试共用 `strip_scroll_arrow_rects`，绘制位置与点击区域严格对齐。
+    fn render_strip_scroll_arrows(&self, render: &mut dyn Render) {
+        let (p0, p1, n0, n1, c0, c1) = match self.strip_scroll_arrow_rects() {
+            Some(r) => r,
+            None => return,
+        };
         let theme = crate::theme::get_theme();
-        let (_, cross_c, _) = self.strip_sb_track();
-        let vp_main = self.strip_viewport_main();
-        let track_color = Color::rgba(
-            theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 22);
-        let track_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
-        let thumb_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
-        if self.strip_main_axis_is_x() {
-            // 水平：轨道横贯可视宽，滚动带贴分界线
-            let track = Rectangle::new(self.strip_main_start() as i32, cross_c as i32, vp_main as i32, TAB_STRIP_SB_H as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(track, track_attr)));
-            if let Some((ts, tl)) = self.strip_sb_thumb() {
-                let thumb = Rectangle::new(ts as i32, (cross_c + 1.0) as i32, tl as i32, (TAB_STRIP_SB_H - 2.0).max(2.0) as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(thumb, thumb_attr)));
-            }
-        } else {
-            // 垂直：轨道纵贯可视高，滚动带贴分界线
-            let track = Rectangle::new(cross_c as i32, self.strip_main_start() as i32, TAB_STRIP_SB_H as i32, vp_main as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(track, track_attr)));
-            if let Some((ts, tl)) = self.strip_sb_thumb() {
-                let thumb = Rectangle::new((cross_c + 1.0) as i32, ts as i32, (TAB_STRIP_SB_H - 2.0).max(2.0) as i32, tl as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(thumb, thumb_attr)));
-            }
-        }
+        let vertical = self.is_vertical();
+        let gs = 14.0_f32;
+        let draw_one = |render: &mut dyn Render, main_lo: f32, main_hi: f32, glyph: &str, hovered: bool| {
+            // 横向：主轴=x、交叉轴=y；竖向：主轴=y、交叉轴=x
+            let (rx, ry, rw, rh) = if vertical {
+                (c0, main_lo, c1 - c0, main_hi - main_lo)
+            } else {
+                (main_lo, c0, main_hi - main_lo, c1 - c0)
+            };
+            // 纯文字箭头：不绘底色、不绘描边，仅保留命中区几何用于居中对齐
+            let gc = if hovered {
+                theme.primary_color
+            } else {
+                Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 140)
+            };
+            let gx = rx + rw * 0.5 - gs * 0.5;
+            let gy = ry + rh * 0.5 - gs * 0.5;
+            let t = Text::new(gx as i32, gy as i32, glyph.to_string())
+                .with_font(Font::new(theme.font_family.clone(), gs));
+            render.draw_shape(Shape::Text(ShapeAttr(t,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(gc))))));
+        };
+        draw_one(render, p0, p1, &self.scroll_arrow_prev, self.hovered_scroll_prev);
+        draw_one(render, n0, n1, &self.scroll_arrow_next, self.hovered_scroll_next);
     }
 
     /// 绘制 + 按钮（addable）于指定左边界：Card 风格带底色 + 描边卡片，Line 风格仅纯文字。
@@ -1118,9 +1204,20 @@ impl TabControl {
             let (idx, title) = self.append_page();
             return TabStripAction::Added(idx, title);
         }
-        // 溢出滚动条优先于标签命中（滑块叠加在贴分界线细带，与卡片边缘区域重叠）
-        if self.begin_strip_thumb_drag(mx, my) {
-            return TabStripAction::StripThumb;
+        // 溢出滚动两端「首/末箭头」（替代旧滚动条，按屏幕坐标直接命中，不随标签滚动折算）：
+        // 优先于标签卡片命中，点击即沿主轴步进滚动一档。
+        if let Some((p0, p1, n0, n1, c0, c1)) = self.strip_scroll_arrow_rects() {
+            let cross = if vertical { mx } else { my };
+            if cross >= c0 && cross <= c1 {
+                if main_screen >= p0 && main_screen <= p1 {
+                    self.strip_scroll_step(false);
+                    return TabStripAction::Scrolled;
+                }
+                if main_screen >= n0 && main_screen <= n1 {
+                    self.strip_scroll_step(true);
+                    return TabStripAction::Scrolled;
+                }
+            }
         }
         let main = main_screen + self.strip_scroll;
         if main > self.strip_right_edge() {
@@ -1131,7 +1228,7 @@ impl TabControl {
         let mut hit = Hit::None;
         {
             let pages = self.pages.borrow();
-            let mut main_offset = self.strip_main_start();
+            let mut main_offset = self.strip_content_main_start();
             for (i, page) in pages.iter().enumerate() {
                 let (card_left, card_right) = self.slot_bounds(page, main_offset);
                 if main >= card_left && main <= card_right {
@@ -1210,26 +1307,50 @@ impl TabControl {
         (idx, title)
     }
 
-    /// 更新标签条悬停态（主体 / × / +），供固有方法与 Hoverable 共用。
+    /// 更新标签条悬停态（主体 / × / + / 滚动箭头），供固有方法与 Hoverable 共用。
     /// 主轴屏幕坐标加回 strip_scroll 折算为标签条内容空间主轴坐标，与点击命中一致。
     fn update_strip_hover(&mut self, mx: f32, my: f32) {
         let mut h_tab = None;
         let mut h_close = None;
         let mut h_add = false;
+        let mut h_prev = false;
+        let mut h_next = false;
         let (srx, sry, srw, srh) = self.strip_rect();
         if my >= sry && my <= sry + srh
             && mx >= srx && mx <= srx + srw {
             let vertical = self.is_vertical();
             let main_screen = if vertical { my } else { mx };
             let strip_end = if vertical { sry + srh } else { srx + srw };
+            // 溢出滚动两端箭头（替代旧滚动条）按屏幕坐标命中，优先于 + 与标签，且不进内容空间折算
+            let on_arrow = match self.strip_scroll_arrow_rects() {
+                Some((p0, p1, n0, n1, c0, c1)) => {
+                    let cross = if vertical { mx } else { my };
+                    if cross >= c0 && cross <= c1 {
+                        if main_screen >= p0 && main_screen <= p1 {
+                            h_prev = true;
+                            true
+                        } else if main_screen >= n0 && main_screen <= n1 {
+                            h_next = true;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            };
             // 钉住的 + 按钮（溢出时）按屏幕坐标命中，不进内容空间折算
-            let pinned_add = self.strip_add_pinned() && main_screen >= strip_end - TAB_ADD_W;
+            let pinned_add = !on_arrow && self.strip_add_pinned() && main_screen >= strip_end - TAB_ADD_W;
             let sx = main_screen + self.strip_scroll;
-            if pinned_add {
+            if on_arrow {
+                // 命中滚动箭头：不悬停任何标签 / + 按钮
+            } else if pinned_add {
                 h_add = true;
             } else if sx <= self.strip_right_edge() {
                 let pages = self.pages.borrow();
-                let mut main_offset = self.strip_main_start();
+                let mut main_offset = self.strip_content_main_start();
                 for (i, page) in pages.iter().enumerate() {
                     let (card_left, card_right) = self.slot_bounds(page, main_offset);
                     if sx >= card_left && sx <= card_right {
@@ -1258,6 +1379,8 @@ impl TabControl {
         self.hovered_tab = h_tab;
         self.hovered_close = h_close;
         self.hovered_add = h_add;
+        self.hovered_scroll_prev = h_prev;
+        self.hovered_scroll_next = h_next;
     }
 
     pub fn handle_mouse_release(&mut self) -> bool {
@@ -2780,12 +2903,14 @@ impl TabControl {
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
 
         // 标签：主轴滚动后起点前移 strip_scroll；裁剪到标签条视口带，滚出边缘的被截断。
-        let mut main_offset = self.strip_main_start() - self.strip_scroll;
+        // 视口起始已让出首箭头占位宽度（若箭头显示），标签不再滚入箭头下方、与其重叠。
+        let content_main_start = self.strip_content_main_start();
+        let mut main_offset = content_main_start - self.strip_scroll;
         let viewport_main = self.strip_viewport_main().max(0.0);
         if vertical {
-            render.push_clip(sx as i32, sy as i32, sw as u32, viewport_main as u32);
+            render.push_clip(sx as i32, content_main_start as i32, sw as u32, viewport_main as u32);
         } else {
-            render.push_clip(sx as i32, sy as i32, viewport_main as u32, sh as u32);
+            render.push_clip(content_main_start as i32, sy as i32, viewport_main as u32, sh as u32);
         }
         for (i, page) in pages.iter().enumerate() {
             let is_selected = i == self.selected_index;
@@ -2909,8 +3034,8 @@ impl TabControl {
                 self.render_add_button(render, pinned_main, false, 0.0, 0.0);
             }
         }
-        // 溢出滚动条（叠加条带贴分界线一侧，无溢出不绘制）
-        self.render_strip_scrollbar(render);
+        // 溢出滚动两端箭头（叠加条带首/末缘，无溢出不绘制）
+        self.render_strip_scroll_arrows(render);
     }
 }
 
@@ -3010,14 +3135,15 @@ impl Widget for TabControl {
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
             }
 
-            // 卡片起点随标签条滚动内移；裁剪只跨可视区（+ 钉住时让出按钮区），滚出边缘的卡片被截断。
+            // 卡片起点随标签条滚动内移；裁剪只跨可视区（+ 钉住/两端箭头各让出占位），滚出边缘的卡片被截断。
             // 竖向：交叉轴宽=条带厚 sw，可视主轴高=viewport；横向：可视主轴宽=viewport，交叉轴高=sh。
+            let content_main_start = self.strip_content_main_start();
             if vertical {
-                render.push_clip(sx as i32, sy as i32, sw as u32, self.strip_viewport_main().max(0.0) as u32);
+                render.push_clip(sx as i32, content_main_start as i32, sw as u32, self.strip_viewport_main().max(0.0) as u32);
             } else {
-                render.push_clip(sx as i32, sy as i32, self.strip_viewport_width().max(0.0) as u32, sh as u32);
+                render.push_clip(content_main_start as i32, sy as i32, self.strip_viewport_width().max(0.0) as u32, sh as u32);
             }
-            let mut main_offset = self.strip_main_start() - self.strip_scroll;
+            let mut main_offset = content_main_start - self.strip_scroll;
 
             for (i, page) in pages.iter().enumerate() {
                 let is_selected = i == self.selected_index;
@@ -3063,11 +3189,12 @@ impl Widget for TabControl {
                 } else {
                     // 未选中：只画三边（开口侧交给分界线），避免重复且错位的贴线描边。
                     // 贴线侧统一留 1px 间隙（卡片外缘在 divider∓1），与分界线描边不重叠。
+                    // Top/Bottom 开口边在交叉轴(y)，故收缩高度；Left/Right 开口边在交叉轴(x)，须收缩宽度。
                     let card_rect = match self.tab_position {
                         TabPosition::Top => (ux0, uy0, uw, divider - 1.0 - uy0),
                         TabPosition::Bottom => (ux0, divider + 1.0, uw, uy0 + uh - divider - 1.0),
-                        TabPosition::Left => (ux0, uy0, uw, divider - 1.0 - uy0),
-                        TabPosition::Right => (ux0, divider + 1.0, uw, uy0 + uh - divider - 1.0),
+                        TabPosition::Left => (ux0, uy0, divider - 1.0 - ux0, uh),
+                        TabPosition::Right => (divider + 1.0, uy0, ux0 + uw - divider - 1.0, uh),
                     };
                     let pts = open_border_points(card_rect, radius as f32, open_side);
                     render.draw_shape(Shape::Polyline(ShapeAttr(Polyline::from_points(pts),
@@ -3161,8 +3288,8 @@ impl Widget for TabControl {
                     self.render_add_button(render, pinned_main, true, card_y, card_h);
                 }
             }
-            // 溢出滚动条（叠加条带内贴分界线，无溢出不绘制）
-            self.render_strip_scrollbar(render);
+            // 溢出滚动两端箭头（叠加条带首/末缘，无溢出不绘制）
+            self.render_strip_scroll_arrows(render);
         }
 
         // 外边框：Card 与 Line 风格均不绘制整体外框，使标签条更简洁（仅保留头部基线分隔线 + 卡片描边）。
@@ -3279,6 +3406,12 @@ impl Widget for TabControl {
                     "right" => TabPosition::Right,
                     _ => TabPosition::Top,
                 };
+            }
+            "scroll-arrow-prev" | "scroll-arrow-left" => {
+                self.scroll_arrow_prev = value.to_string();
+            }
+            "scroll-arrow-next" | "scroll-arrow-right" => {
+                self.scroll_arrow_next = value.to_string();
             }
             "current" | "current-index" | "currentIndex" | "index" => {
                 if let Ok(idx) = value.trim().parse::<usize>() {

@@ -3060,6 +3060,10 @@ impl WidgetRegistry {
                                     self.dirty_widgets.insert(*id);
                                     self.dragging_widget_id = Some(*id);
                                 }
+                                // 点击标签条溢出滚动箭头：标签条已按步进滚动，仅需重绘该组件（无业务语义事件）
+                                TabStripAction::Scrolled => {
+                                    self.dirty_widgets.insert(*id);
+                                }
                                 TabStripAction::Ignored => {
                                     // 点击在内容区域，转发到内容组件
                                     if let Some(handler_name) = tab.handle_content_click(x, y) {
@@ -10624,6 +10628,15 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             }
             if let Some(addable) = get_attr_bool(component, "addable") {
                 tab.addable = addable;
+            }
+            // 溢出滚动两端箭头图标（横向=左/右、竖向=上/下）：可经属性配置，缺省纯文字 "<"/">"
+            if let Some(g) = get_attr_string(component, "scroll-arrow-prev")
+                .or_else(|| get_attr_string(component, "scroll-arrow-left")) {
+                tab.scroll_arrow_prev = g;
+            }
+            if let Some(g) = get_attr_string(component, "scroll-arrow-next")
+                .or_else(|| get_attr_string(component, "scroll-arrow-right")) {
+                tab.scroll_arrow_next = g;
             }
             if let Some(style) = get_attr_string(component, "tab-style") {
                 tab.tab_style = match style.as_str() {
