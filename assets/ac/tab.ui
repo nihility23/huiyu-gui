@@ -79,7 +79,7 @@ VLayout {
     }
 
     Label { text: "命名内容模板池 TabTemplate + type 键引用（closable 显示 × 可删除、addable 显示 + 可添加）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
-    Label { text: "点击下方按钮运行时切换标签栏方位 tab_position（上/下/左/右，命令式按 id 定位本 Tab）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "点击下方按钮运行时切换标签栏方位 tab_position（上/下/左/右，命令式按 id 定位本 Tab；本例 tab-style: line）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
     HLayout { space: 8px width: match_parent height: wrap_content
         Button { text: "标签栏在上" width: 110px height: 34px background-color: #409eff color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_top" }
         Button { text: "标签栏在下" width: 110px height: 34px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_bottom" }
@@ -91,6 +91,7 @@ VLayout {
         width: match_parent
         height: 220px
         tab-height: 36px
+        tab-style: "line"
         closable: true
         addable: true
         @close: "on_tab_close"
