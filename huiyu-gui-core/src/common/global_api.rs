@@ -241,6 +241,36 @@ where
     WidgetFactory::with_tree_by_id(id, f)
 }
 
+/// 按 `(view_id, DSL id)` 精确定位一个 Tree（转发 [`WidgetFactory::with_tree_by_id_in_view`]）。
+/// 相较 [`with_tree_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
+/// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+pub fn with_tree_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    F: FnMut(&mut Tree),
+{
+    WidgetFactory::with_tree_by_id_in_view(view_id, id, f)
+}
+
+/// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（转发 [`WidgetFactory::with_tab_by_id`]）。
+/// 用于运行时命令式切换标签栏方位等（见示例「标签页」页 tab_position 切换按钮）。
+pub fn with_tab_by_id<F>(id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::tab::TabControl),
+{
+    WidgetFactory::with_tab_by_id(id, f)
+}
+
+/// 按 `(view_id, DSL id)` 精确定位一个 Tab（转发 [`WidgetFactory::with_tab_by_id_in_view`]）。
+/// 相较 [`with_tab_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
+/// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+/// 常配合 [`get_current_view_id`] 定位当前焦点视图内的 Tab。
+pub fn with_tab_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::tab::TabControl),
+{
+    WidgetFactory::with_tab_by_id_in_view(view_id, id, f)
+}
+
 /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（转发 [`WidgetFactory::with_list_by_id`]）。
 pub fn with_list_by_id<F>(id: &str, f: F) -> bool
 where
@@ -249,12 +279,32 @@ where
     WidgetFactory::with_list_by_id(id, f)
 }
 
+/// 按 `(view_id, DSL id)` 精确定位一个 List（转发 [`WidgetFactory::with_list_by_id_in_view`]）。
+/// 相较 [`with_list_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
+/// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+pub fn with_list_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    F: FnMut(&mut List),
+{
+    WidgetFactory::with_list_by_id_in_view(view_id, id, f)
+}
+
 /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（转发 [`WidgetFactory::with_menu_bar_by_id`]）。
 pub fn with_menu_bar_by_id<F>(id: &str, f: F) -> bool
 where
     F: FnMut(&mut MenuBar),
 {
     WidgetFactory::with_menu_bar_by_id(id, f)
+}
+
+/// 按 `(view_id, DSL id)` 精确定位一个 MenuBar（转发 [`WidgetFactory::with_menu_bar_by_id_in_view`]）。
+/// 相较 [`with_menu_bar_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
+/// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+pub fn with_menu_bar_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    F: FnMut(&mut MenuBar),
+{
+    WidgetFactory::with_menu_bar_by_id_in_view(view_id, id, f)
 }
 
 /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（转发

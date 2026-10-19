@@ -1460,17 +1460,26 @@ impl ScrollView {
                     table.scroll_by(up_delta * speed);
                     inner_scrolled = true;
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    textarea.scroll_y = (textarea.scroll_y + delta * speed).max(0.0);
-                    inner_scrolled = true;
+                    // 上界按渲染缓存的 max_scroll 钳制：内容未溢出（只读框等）时 max_scroll=0，
+                    // scroll_y 恒为 0，滚轮不改变其状态，避免因只钳下界把文字整体推出裁剪区
+                    // （表现为「滚动后文字消失」）。真有溢出才消费本次滚轮，否则留给外层页面滚动。
+                    let ms = textarea.max_scroll_cache.get();
+                    let ns = (textarea.scroll_y + delta * speed).clamp(0.0, ms);
+                    if (ns - textarea.scroll_y).abs() > 0.01 {
+                        textarea.scroll_y = ns;
+                        inner_scrolled = true;
+                    }
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     rich.scroll_y = (rich.scroll_y + delta * speed).max(0.0);
                     inner_scrolled = true;
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    // 标签条横向滚动：光标在标签条带内且标签条已溢出时，滚轮推动标签条（正值=向下=向右）。
+                    // 标签条溢出滚动：光标在标签条带内且标签条已溢出时，滚轮推动标签条（正值=向下=向右）。
                     // 溢出即独占本次滚轮（到边界后也不外泄），否则用户在外层页面上滚标签
                     // 时会连带整页上下滚动；内容区滚轮不在此消费，仍交由外层 ScrollView（与旧行为一致）。
-                    if adjusted_y >= tab.y && adjusted_y <= tab.y + tab.tab_height
-                        && mx >= tab.x && mx <= tab.x + tab.width && tab.strip_can_hscroll() {
+                    // 条带矩形按 tab_position 划分（Top 在顶 / Bottom 在底），统一用 strip_rect 折算命中。
+                    let (srx, sry, srw, srh) = tab.strip_rect();
+                    if adjusted_y >= sry && adjusted_y <= sry + srh
+                        && mx >= srx && mx <= srx + srw && tab.strip_can_hscroll() {
                         tab.strip_scroll_by(delta);
                         inner_scrolled = true;
                     }
@@ -3013,6 +3022,17 @@ impl ScrollView {
                     if textarea.is_resizing {
                         any_dragging = true;
                         textarea.update_resize(mx, adjusted_y);
+                        // 实时把拖出的尺寸写回内容模板的 width/height 显式属性并整体失效布局缓存，
+                        // 令下一帧 prepare_layout 按流式布局重算——TextArea 下方的兄弟组件随其新高度
+                        // 实时向下让位（顶开），避免被拖大的 TextArea 直接盖住（用户反馈冻结兄弟位
+                        // 置导致遮挡更严重）。update_resize 按「按下初始尺寸+累计位移」算绝对值，故逐帧
+                        // 回写模板不会形成反馈漂移；内容总高随之更新，溢出时可正常滚动。
+                        let cid = self.template_id_of(widget_ptr);
+                        if cid != 0 {
+                            self.set_template_size_attr(cid, "width", textarea.width);
+                            self.set_template_size_attr(cid, "height", textarea.height);
+                            self.cached_layout.replace(None);
+                        }
                         self.mark_child_dirty(widget_ptr);
                         self.needs_full_redraw.set(true);
                     } else if textarea.is_scrollbar_dragging {
@@ -3040,11 +3060,11 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // Tab：标签条溢出横向滚动条滑块拖拽（mx 已折算为内容空间，与按下命中一致）
+                // Tab：标签条溢出滚动条滑块拖拽（mx/adjusted_y 已折算为内容空间，与按下命中一致）
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.is_strip_dragging() {
                         any_dragging = true;
-                        if tab.handle_strip_drag(mx) {
+                        if tab.handle_strip_drag(mx, adjusted_y) {
                             self.mark_child_dirty(widget_ptr);
                         }
                     }
@@ -3168,9 +3188,21 @@ impl ScrollView {
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_resizing {
+                        let (nw, nh) = (textarea.width, textarea.height);
                         textarea.end_resize();
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
+                        // 持久化拖拽得到的尺寸：写回内容模板的 width/height 显式属性（供窗口刷新/
+                        // 重建后仍保持新尺寸），并整体失效布局缓存，令 prepare_layout 按流式布局重算，
+                        // 使 TextArea 下方兄弟组件按其新高度正确让位（顶开、不被遮挡）。拖拽期已逐帧
+                        // 同样回写+失效，故此处最终失效不会造成松手跳变。
+                        let cid = self.template_id_of(widget_ptr);
+                        if cid != 0 {
+                            self.set_template_size_attr(cid, "width", nw);
+                            self.set_template_size_attr(cid, "height", nh);
+                            self.cached_layout.replace(None);
+                        }
+                        self.needs_full_redraw.set(true);
                     }
                     if textarea.is_scrollbar_dragging {
                         textarea.is_scrollbar_dragging = false;
@@ -4717,11 +4749,22 @@ impl ScrollView {
                 if let Ok(mut widget) = widget_ptr.lock() {
                     let (ww, wh) = widget.get_size();
                     let (wx, wy) = widget.get_position();
-                    // 位置/尺寸变化时重置为布局位置
+                    // TextArea 正在拖拽右下角握把改变自身尺寸时，跳过"尺寸复位"：
+                    // 否则本守卫每帧都会把用户刚拖出的新宽高打回 cached_layout 记录的原始
+                    // 布局尺寸（拖拽期间 prepare_layout 不重算，positions 的 w/h 恒为旧值），
+                    // 表现为"握把拖不动"。位置仍照常复位——resize 不改变组件原点。
+                    let resizing_textarea = widget
+                        .as_any()
+                        .downcast_ref::<crate::component::widget::textarea::TextArea>()
+                        .map(|ta| ta.is_resizing)
+                        .unwrap_or(false);
+                    // 位置/尺寸变化时重置为布局位置（正在 resize 的 TextArea 仅跳过尺寸部分）
                     if (wx - x).abs() > 0.5 || (wy - y).abs() > 0.5
-                        || (ww - w).abs() > 1.0 || (wh - h).abs() > 1.0 {
+                        || (!resizing_textarea && ((ww - w).abs() > 1.0 || (wh - h).abs() > 1.0)) {
                         widget.set_position(x, y);
-                        widget.set_size(w, h);
+                        if !resizing_textarea {
+                            widget.set_size(w, h);
+                        }
                     }
                     // 嵌套内层 ScrollView：父在「条带重绘」时仅用条带裁剪，若内层只按条带
                     // 重绘，非条带区域会沿用父 blit 的旧像素而复现错位。这里弹出条带裁剪、

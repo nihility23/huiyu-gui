@@ -108,12 +108,56 @@ Tab {
 - **滚轮归属**：光标落在标签条带内（高度 `tab-height`）且已溢出时，滚轮**独占给标签条**做横向推动（下滚=右移，触控板横向增量优先），即使已到左右边界也不穿透；光标在内容区时滚轮仍交回外层 `ScrollView`。
 - **自动滚入视口**：点选标签、`add_page` / 点击 `+` 新增标签时，若目标卡片在视口外则以最小滚动量对齐左/右缘；删除标签后滚动偏移会回收至新的可滚范围，避免尾部空白。
 
+## 标签栏方位（tab-position）
+
+`tab-position` 决定标签栏相对内容区的摆放方位，值需加引号，缺省 `"top"`：
+
+| 值 | 布局 | 主轴（标签排布 / 溢出滚动方向） |
+|------|------|------|
+| `"top"` | 标签栏在上、内容在下（默认） | 水平（横向溢出滚动） |
+| `"bottom"` | 标签栏在下、内容在上 | 水平（横向溢出滚动，上下镜像） |
+| `"left"` | 标签栏在左、内容在右 | 垂直（竖向堆叠，溢出改竖滚） |
+| `"right"` | 标签栏在右、内容在左 | 垂直（竖向堆叠，溢出改竖滚） |
+
+- 方位为 `"left"` / `"right"` 时标签栏为**竖排**：`tab-height` 此时是标签栏的**宽度**（交叉轴厚度），各标签项沿垂直方向堆叠、按各自固有高度排布；标签项总高超出时溢出滚动条叠加在贴分界线一侧纵贯。
+- 内容区 / 标签条矩形、命中坐标折算、溢出滚动条、`+` 按钮钉位均依 `tab-position` 自动切换，四种方位与 `card` / `line` 两种风格两两组合均生效。
+
+## 命名内容模板 TabTemplate + type 键 + data 驱动动态页
+
+当多个标签页**内容结构相同、仅数据不同**时，可用命名模板避免逐页重复书写：
+
+- **`TabTemplate`（命名内容模板池）**：在 `Tab` 下声明 `TabTemplate { name: "键" …内容… }`，其内容子树入「模板池」。键可用 `name` / `type` / `key`。
+- **`type` 键引用**：`TabPage { title: "订单A" type: "detail" }` 不带内联内容，仅以 `type` 引用池中同名模板；内容在构建 / 渲染时**惰性解析**（模板与页的书写顺序无关）。
+- **first-child 包裹修复**：`TabPage`（或 `TabTemplate`）若直接声明**多个**子节点，会自动包裹进一个 `VLayout` 垂直容器整段渲染；旧实现只取首子、其余被丢弃。单个子节点仍直接采用（零回归）。
+
+```qml
+Tab {
+    width: 460px
+    height: 200px
+    TabTemplate { name: "detail" VLayout { space: 8px Label { text: "详情页标题" } Label { text: "详情内容" } } }
+    TabPage { title: "订单 A" type: "detail" }   // 引用命名模板
+    TabPage { title: "订单 B" type: "detail" }
+    TabPage { title: "多子页" Label { text: "行1" } Label { text: "行2" } }  // 多子自动包裹
+}
+```
+
+- **data 驱动动态页**（命令式 API）：`set_pages_from_data(Vec<TabDynamicPage>)` 以数据列表批量重建标签页——每项据 `type_key` 取池中模板、用 `vars` 实例化其中的 `{{field}}` 占位作为该页内容。详见下节 API。
+
+```rust,ignore
+tab.register_template("detail", detail_tpl);
+tab.set_pages_from_data(vec![
+    TabDynamicPage { title: "订单 A".into(), type_key: "detail".into(),
+        vars: [("name".to_string(), "张三".to_string())].into_iter().collect() },
+]);
+```
+
 ## Tab Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| tab-height | 标签栏高度（px） | number | — | 36 |
+| tab-height | 标签栏高度（px）；`tab-position` 为 `left`/`right` 时为其**宽度** | number | — | 36 |
 | tab-style | 标签栏风格（值需加引号） | string | `"card"`（圆角卡片）/ `"line"`（无边框下划线，别名 `"underline"`） | `"card"` |
+| tab-position | 标签栏摆放方位（值需加引号） | string | `"top"` / `"bottom"` / `"left"` / `"right"` | `"top"` |
 | closable | 每个标签显示 × 删除按钮 | bool | true / false | false |
 | addable | 末尾显示 + 追加按钮 | bool | true / false | false |
 | background-color | 内容区背景色（可渐变，值需加引号） | string | 颜色值 | 无 |
@@ -126,8 +170,9 @@ Tab {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | title | 标签标题（`text` / `label` 为别名） | string | — | `""` |
+| type | 引用 `TabTemplate` 命名内容模板的键（`template` / `key` 为别名）；无内联子组件时生效 | string | — | 无 |
 
-标签页的**子组件**作为该页内容模板；无子组件时该页仅显示标题占位。
+标签页的**子组件**作为该页内容模板（多个子组件自动包裹进 `VLayout` 整段渲染）；无子组件时，若带 `type` 键则引用命名模板作内容，否则该页仅显示标题占位。
 
 ## Tab API
 
@@ -141,6 +186,10 @@ Tab {
 | `handle_mouse_pressed(mx, my)` | 点击标签条：命中主体选中 / × 删除 / + 追加 / 拖动溢出滚动条滑块 | `TabStripAction`（`Selected`/`Closed`/`Added`/`StripThumb`/`Ignored`） |
 | `strip_scroll_by(delta)` | 按偏移推动标签条（正值=右移），钳制后返回是否变化 | `bool` |
 | `strip_can_hscroll()` | 标签条是否已溢出可横向滚动 | `bool` |
+| `set_item_template(template)` | 设置标签项自定义模板（`TabItemLayout`），重算各页宽度 | — |
+| `register_template(name, template)` | 向命名内容模板池登记一个 `TabTemplate`（供 `type` 键引用 / data 实例化） | — |
+| `add_page_with_type(title, type_key)` | 追加一个引用命名模板（`type` 键）的页，内容构建时惰性解析 | `usize` |
+| `set_pages_from_data(items)` | 以 `Vec<TabDynamicPage>` 数据列表批量重建标签页（据 `type_key` 取模板、`vars` 实例化 `{{field}}`），清空既有页与选中/滚动态 | — |
 
 ## Tab Events
 

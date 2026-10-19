@@ -78,6 +78,12 @@ pub struct TextArea {
     /// 垂直滚动偏移
     #[bind(skip)]
     pub scroll_y: f32,
+    /// 最近一次渲染算出的最大纵向滚动范围（content_h - visible_h，已 clamp ≥0）。
+    /// 供滚轮等缺少 render 上下文的事件路径把 scroll_y 钳在上界：只钳下界会让内容未溢出
+    /// （max_scroll=0）的只读框被滚轮无限推大 scroll_y，把文字整体推出裁剪区，表现为
+    /// 「滚动后文字消失」。渲染每帧刷新，交互前必已就绪。
+    #[bind(skip)]
+    pub max_scroll_cache: Cell<f32>,
     /// IME预编辑文本
     #[bind(skip)]
     pub ime_preedit: Option<String>,
@@ -169,6 +175,7 @@ impl Default for TextArea {
             border_color: None,
             border_radius: 4.0,
             scroll_y: 0.0,
+            max_scroll_cache: Cell::new(0.0),
             ime_preedit: None,
             rows: 0,
             wrap: true,
@@ -1439,6 +1446,8 @@ impl Widget for TextArea {
         // 轨道覆盖整个内框高度（border 到 border），仅滚动范围/滑块比例按文本视口（扣除上下 padding）计算
         let content_h = self.content_height(render);
         let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
+        // 缓存本次渲染的真实最大滚动范围，供缺少 render 上下文的事件路径（滚轮）钳制 scroll_y 上界。
+        self.max_scroll_cache.set((content_h - visible_h).max(0.0));
         if content_h > visible_h {
             let scrollbar_w = 6.0;
             let scrollbar_x = self.x + self.width - scrollbar_w - actual_border_width;
