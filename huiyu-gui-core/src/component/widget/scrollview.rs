@@ -1051,7 +1051,7 @@ impl ScrollView {
         // （handle_mouse_release）只能经此处候选名单驱动的 handle_content_drag/释放转发；
         // 漏登记表现为「滑动列表拖不动、松手不回弹」，因内部 SwipeLayout 不在顶层 widgets。
         let candidates: Vec<WidgetPtr> = self.interactive_widgets.borrow().iter()
-            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table" || c.tag == "Scene3D" || c.tag == "SwipeLayout")
+            .filter(|c| c.tag == "Splitter" || c.tag == "Slider" || c.tag == "Input" || c.tag == "InputNumber" || c.tag == "TextArea" || c.tag == "RichEditor" || c.tag == "Tab" || c.tag == "Table" || c.tag == "Scene3D" || c.tag == "SwipeLayout")
             .map(|c| c.widget.clone())
             .collect();
         *self.drag_candidates.borrow_mut() = Some(candidates.clone());
@@ -1068,7 +1068,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
+            "RadioGroup" | "Input" | "InputNumber" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
@@ -2158,7 +2158,25 @@ impl ScrollView {
                 // 事件由 ScrollView 转发，在此处理 focus/光标，否则点击无法聚焦、没有光标）
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if !input.is_disabled {
-                        if input.is_clear_button_clicked(mx, adjusted_y) {
+                        if let Some(dir) = input.step_button_dir(mx, adjusted_y) {
+                            // InputNumber：命中步进按钮则增减并冒泡 @input/@change（不抢占文本焦点）
+                            let before = input.text.clone();
+                            input.apply_step(dir);
+                            if input.text != before {
+                                let tid = self.template_id_of(&widget_ptr);
+                                let v = input.text.clone();
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Input, tid)
+                                        .with_value(v.clone()),
+                                );
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(v),
+                                );
+                            }
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        } else if input.is_clear_button_clicked(mx, adjusted_y) {
                             input.clear_text();
                         } else if input.is_password_toggle_clicked(mx, adjusted_y) {
                             input.toggle_password_visible();
@@ -3792,6 +3810,7 @@ impl ScrollView {
                 let mut changed = false;
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
+                        if input.is_number { input.normalize_number(); }
                         input.set_focused(false);
                         changed = true;
                     }
@@ -3831,7 +3850,7 @@ impl ScrollView {
             if let Ok(mut w) = c.widget.lock() {
                 let mut changed = false;
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused { input.set_focused(false); changed = true; }
+                    if input.is_focused { if input.is_number { input.normalize_number(); } input.set_focused(false); changed = true; }
                     if input.is_hovered { input.is_hovered = false; changed = true; }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {

@@ -1675,6 +1675,10 @@ impl WidgetRegistry {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
+                        // InputNumber：失焦先把输入解析/钳制/按精度归一化，再据规范化后的文本判断是否变化
+                        if input.is_number {
+                            input.normalize_number();
+                        }
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
                         let changed = input.text != input.text_on_focus;
                         let cur = input.text.clone();
@@ -2571,6 +2575,16 @@ impl WidgetRegistry {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_disabled {
                             // disabled 时不响应点击
+                        } else if let Some(dir) = input.step_button_dir(x, y) {
+                            // InputNumber：命中步进按钮则增减并冒泡 @input/@change（不抢占文本焦点）
+                            let before = input.text.clone();
+                            input.apply_step(dir);
+                            self.dirty_widgets.insert(*id);
+                            if input.text != before {
+                                let v = input.text.clone();
+                                events.push(Event::new(EventType::Input, *id).with_value(v.clone()));
+                                events.push(Event::new(EventType::Change, *id).with_value(v));
+                            }
                         } else if input.is_clear_button_clicked(x, y) {
                             input.clear_text();
                             self.dirty_widgets.insert(*id);
@@ -8443,7 +8457,7 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 text, font_size, label.h_align, label.v_align, border_width, label.border_radius);
             Some(Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>)))
         }
-        "Input" | "TextInput" => {
+        "Input" | "TextInput" | "InputNumber" => {
             let mut input = crate::component::widget::input::Input::new();
             input.x = layout.x;
             input.y = layout.y;
@@ -8543,6 +8557,44 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
                 if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
                     input.hover_border_color = Some(color.clone());
+                }
+            }
+
+            // ===== InputNumber：数字步进模式（复用 Input，仅追加数值约束与步进按钮）=====
+            if component.tag == "InputNumber" {
+                input.is_number = true;
+                input.controls = get_attr_bool(component, "controls").unwrap_or(true);
+                // 数值属性：兼容 Number 与字符串（如负数 "-10"）两种写法
+                let num = |key: &str| -> Option<f64> {
+                    get_attr_float(component, key)
+                        .map(|v| v as f64)
+                        .or_else(|| get_attr_string(component, key).and_then(|s| s.trim().parse::<f64>().ok()))
+                };
+                if let Some(v) = num("min") { input.min = v; }
+                if let Some(v) = num("max") { input.max = v; }
+                if let Some(v) = num("step") { if v != 0.0 { input.step = v; } }
+                if let Some(v) = num("precision") { input.precision = Some(v as usize); }
+                if let Some(v) = get_attr_string(component, "controls-position") { input.controls_position = v; }
+                // value 以 Number 书写时（get_attr_string 不识别 Number），补一次数值读取
+                if input.text.is_empty() {
+                    if let Some(v) = num("value") { input.set_text_number(v); }
+                }
+                // 归一化初值到 [min,max] 并按精度格式化
+                input.normalize_number();
+                // 计算步进按钮宽度并把其占位预留进内边距（文本/光标/命中判定自动避让）
+                let bw = input.height.min(40.0).max(24.0);
+                input.step_button_width = bw;
+                if input.controls {
+                    if input.controls_position == "right" {
+                        input.padding_right += bw;
+                    } else {
+                        input.padding_left += bw;
+                        input.padding_right += bw;
+                    }
+                }
+                // 数字框默认无占位文案（除非显式配置）
+                if input.placeholder == "Enter text..." {
+                    input.placeholder.clear();
                 }
             }
             
