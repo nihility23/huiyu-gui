@@ -635,6 +635,7 @@ impl Application {
                                 // windows 写锁释放后补调一次，令 Html 组件真正叠加。新建窗口路径无此问题
                                 // （insert 时 view_id 已绑定）。sync 内部只取读锁，此处无锁持有，安全。
                                 WidgetFactory::sync_html_for_view(new_view_id);
+                                WidgetFactory::sync_video_for_view(new_view_id);
                                 
                                 if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
                                     let mut v = vr.lock().await;
