@@ -25,7 +25,28 @@ use crate::ui::view::View;
 use crate::ui::widget_factory::{ViewRef, WidgetFactory};
 use crate::ui::ViewId;
 use huiyu_gui_ui::tree::tokenizer::Component;
+use once_cell::sync::Lazy;
 use std::sync::{Arc, Mutex};
+
+// ==================== 全局默认窗口图标 ====================
+
+/// 进程级默认窗口图标资源路径（标题栏 / Windows 任务栏图标）。
+///
+/// 建窗时若某窗口 DSL 未声明 `icon`，各平台 backend 回退使用此路径（见 desktop
+/// `handler.rs` 的 `with_window_icon`）。空串表示不设默认（用系统默认图标）。
+static DEFAULT_WINDOW_ICON: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+
+/// 设置全局默认窗口图标资源路径（如 `assets/image/xxx.png`）；空串清除。
+///
+/// 通常在应用装配阶段（`configure`）调用一次，之后所建窗口（未显式声明 `icon` 者）即沿用。
+pub fn set_default_window_icon(path: &str) {
+    *DEFAULT_WINDOW_ICON.lock().unwrap() = path.to_string();
+}
+
+/// 读取全局默认窗口图标资源路径（空串表示未设置）。
+pub fn get_default_window_icon() -> String {
+    DEFAULT_WINDOW_ICON.lock().unwrap().clone()
+}
 
 // ==================== 视图工厂 / 注册表 ====================
 
