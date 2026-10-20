@@ -10,6 +10,7 @@
 Window {
     title: "Huiyu GUI - 无边框窗口"
     borderless: true
+    icon: "assets/image/huiyu图标_深空蓝_透明底.png"
     width: 720px
     height: 460px
     min-width: 520px
@@ -63,6 +64,17 @@ Window {
             Label { text: "2. 自绘标题条按住即拖动：MouseArea @mousedown 回调里调 Application::drag_current_window()。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
             Label { text: "3. ✕ 按钮关窗：回调里调 Application::close_current_window()；在主线程销毁本窗口，若是最后一个窗口则退出应用。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
             Label { text: "4. 亦可按窗口 ID 精确操作：Application::close_window(id) / Application::drag_window(id)。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+            Label { text: "5. 任务栏/标题栏图标：示例经 configure() 设全局默认图标 huiyu图标_深空蓝_透明底.png；本窗 DSL 亦声明同名 icon。下方按钮演示运行时替换 Application::set_current_window_icon()，传空串则恢复系统默认。" font-size: 13px color: #47505c width: match_parent height: wrap_content }
+
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                Button { text: "换成气泡图标" width: 132px height: 36px font-size: 13px color: #ffffff background-color: #3a7afe border-width: 0 border-radius: 6px :hover { background-color: #5a8dff } @click: "on_icon_bubble_click" }
+                Button { text: "换回全局图标" width: 148px height: 36px font-size: 13px color: #ffffff background-color: #1a3a6b border-width: 0 border-radius: 6px :hover { background-color: #2a4f88 } @click: "on_icon_deepblue_click" }
+                Button { text: "恢复默认图标" width: 132px height: 36px font-size: 13px color: #1f2329 background-color: #e6e9ef border-width: 0 border-radius: 6px :hover { background-color: #d6dae2 } @click: "on_icon_reset_click" }
+            }
+
             Label { text: "关闭本窗口后会自动回到仍开着的启动中心窗口。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
 
             BoxLayout {

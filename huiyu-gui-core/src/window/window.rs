@@ -174,6 +174,8 @@ pub struct WindowAttr{
     pub fullscreen: bool,
     /// 是否拥有焦点
     pub focused: bool,
+    /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
+    pub icon: String,
 }
 
 impl WindowAttr{
@@ -200,6 +202,7 @@ impl WindowAttr{
             visible: true,
             fullscreen: false,
             focused: true,
+            icon: String::new(),
         }
     }
     
@@ -229,6 +232,7 @@ impl WindowAttr{
             visible: config.visible,
             fullscreen: config.fullscreen,
             focused: config.focused,
+            icon: config.icon.clone(),
         }
     }
 }

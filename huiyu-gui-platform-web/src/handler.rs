@@ -283,6 +283,8 @@ impl ApplicationHandler<UserEvent> for WebApp {
             }
             // 无边框窗口拖动为桌面概念；Web 页面窗口由浏览器管理，兜底忽略。
             UserEvent::DragWindow(_) => {}
+            // 运行时替换窗口图标为桌面概念；Web 页面图标由浏览器/标签管理，兜底忽略。
+            UserEvent::SetWindowIcon(_, _) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));

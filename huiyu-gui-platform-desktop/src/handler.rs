@@ -33,6 +33,34 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// 由资源路径构造 winit 窗口图标（用于标题栏 / Windows 任务栏图标）。
+///
+/// 经 core 的 `asset_image::load_rgba` 解码为 straight RGBA8（走平台 `AssetProvider`，
+/// 桌面读文件、Web/Android 读内嵌资源，且命中全局解码缓存），再交给 `Icon::from_rgba`。
+/// 路径为空 / 加载失败 / 尺寸非法均返回 `None`（调用方据此保留系统默认图标，不阻断建窗）。
+fn build_window_icon(path: &str) -> Option<winit::window::Icon> {
+    if path.is_empty() {
+        return None;
+    }
+    let rgba = huiyu_gui_core::common::asset_image::load_rgba(path)?;
+    match winit::window::Icon::from_rgba(rgba.data.to_vec(), rgba.width, rgba.height) {
+        Ok(icon) => Some(icon),
+        Err(e) => {
+            warn!("窗口图标 '{}' 构造失败: {:?}", path, e);
+            None
+        }
+    }
+}
+
+/// 解析建窗应使用的图标路径：DSL 声明 `declared` 非空则用之，否则回退全局默认图标
+/// （见 [`huiyu_gui_core::common::global_api::set_default_window_icon`]）。二者皆空返回空串（用系统默认）。
+fn resolve_window_icon_path(declared: &str) -> String {
+    if !declared.is_empty() {
+        return declared.to_string();
+    }
+    huiyu_gui_core::common::global_api::get_default_window_icon()
+}
+
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
@@ -224,6 +252,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             
             window_attrs = window_attrs.with_active(window_def.config.focused);
 
+            // 窗口图标（标题栏 / 任务栏）：DSL 声明优先，否则回退全局默认；均空则保留系统默认图标。
+            if let Some(icon) = build_window_icon(&resolve_window_icon_path(&window_def.config.icon)) {
+                window_attrs = window_attrs.with_window_icon(Some(icon));
+            }
+
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
@@ -376,6 +409,19 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 if let Some(w) = handle {
                     let winit = { w.lock().unwrap().winit_window.clone() };
                     let _ = winit.drag_window();
+                }
+            }
+            // 运行时替换窗口图标（Application::set_window_icon / set_current_window_icon）：回投主线程
+            // 执行 winit set_window_icon()。锁序同 DragWindow：先读锁 clone 窗口句柄并释放，再锁窗口
+            // clone winit 指针后释放，避免持锁调用 winit。图标解码失败（路径空 / 加载失败）则跳过。
+            UserEvent::SetWindowIcon(window_id, path) => {
+                let handle = {
+                    app.windows.blocking_read().get(&window_id).cloned()
+                };
+                if let Some(w) = handle {
+                    let icon = build_window_icon(&path);
+                    let winit = { w.lock().unwrap().winit_window.clone() };
+                    winit.set_window_icon(icon);
                 }
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
@@ -996,6 +1042,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
                     
                     window_attrs = window_attrs.with_active(window_config.focused);
+                    
+                    // 窗口图标（标题栏 / 任务栏）：DSL 声明优先，否则回退全局默认；均空则保留系统默认图标。
+                    if let Some(icon) = build_window_icon(&resolve_window_icon_path(&window_config.icon)) {
+                        window_attrs = window_attrs.with_window_icon(Some(icon));
+                    }
                     
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);

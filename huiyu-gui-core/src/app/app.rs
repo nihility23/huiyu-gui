@@ -926,6 +926,37 @@ impl Application {
         false
     }
 
+    /// 运行时替换指定窗口的图标（标题栏 / Windows 任务栏图标）：投递
+    /// [`UserEvent::SetWindowIcon`] 回 winit 主线程执行 `set_window_icon`。
+    ///
+    /// `path` 为图标资源路径（同 DSL `Window { icon: "..." }`，经 `asset_image::load_rgba`
+    /// 解码为 RGBA8）。桌面端即时生效；无系统窗口概念的平台（android/web）静默无效。
+    /// 发送失败（事件循环已退出等）静默忽略，不会 panic。
+    pub fn set_window_icon(window_id: u64, path: &str) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::SetWindowIcon(window_id, path.to_string()));
+        }
+    }
+
+    /// 替换「当前活跃窗口」的图标，目标窗口解析规则同 [`Application::close_current_window`]。
+    /// 返回是否成功解析到目标窗口并投递事件。
+    pub fn set_current_window_icon(path: &str) -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::set_window_icon(window_id, path);
+            return true;
+        }
+        false
+    }
+
+    /// 设置**全局默认窗口图标**（标题栏 / Windows 任务栏图标）的资源路径。
+    ///
+    /// 通常在应用装配阶段（`configure`）调用一次：此后各平台建窗时，凡 DSL **未**声明
+    /// `icon` 的窗口都回退使用此图标；已显式声明 `icon` 的窗口仍以自身声明为准。传空串清除。
+    /// 仅桌面端有系统任务栏/标题栏图标概念（Web/Android 忽略）。
+    pub fn set_default_window_icon(path: &str) {
+        crate::common::global_api::set_default_window_icon(path);
+    }
+
     /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
@@ -1674,6 +1705,11 @@ pub enum UserEvent {
     /// backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
     /// 变体无条件定义（跨 target 类型一致）；无系统窗口概念的 backend（android/web）兜底忽略。
     DragWindow(u64),
+    /// 替换窗口图标事件（携带目标窗口 ID 与图标资源路径）：专供运行时动态替换
+    /// 标题栏 / Windows 任务栏图标。因 `set_window_icon` 需在持有窗口的 winit 主线程调用，
+    /// 故由各 backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
+    /// 变体无条件定义（跨 target 类型一致）；无系统窗口概念的 backend（android/web）兜底忽略。
+    SetWindowIcon(u64, String),
     /// Web(wasm32) 启动期异步注册完成后，回投以在持有 `ActiveEventLoop` 的回调里同步建窗。
     /// 变体无条件定义（跨 target 类型一致）；原生 backend 收到时兜底忽略。
     StartupWindowsReady,

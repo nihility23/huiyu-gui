@@ -325,6 +325,8 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 无边框窗口拖动为桌面概念；Android 无系统窗口可拖，兜底忽略。
             UserEvent::DragWindow(_) => {}
+            // 运行时替换窗口图标为桌面概念；Android 无系统任务栏图标可换，兜底忽略。
+            UserEvent::SetWindowIcon(_, _) => {}
             UserEvent::CloseWindow(window_id) => {
                 if let Some(sender) = &app.ui_sender {
                     let _ = sender.send(UiMessage::CloseWindow(window_id));

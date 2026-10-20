@@ -75,6 +75,8 @@ pub struct WindowConfig {
     pub visible: bool,
     pub fullscreen: bool,
     pub focused: bool,
+    /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
+    pub icon: String,
 }
 
 impl WindowConfig {
@@ -100,6 +102,7 @@ impl WindowConfig {
             visible: true,
             fullscreen: false,
             focused: true,
+            icon: String::new(),
         }
     }
 
@@ -176,6 +179,10 @@ impl WindowConfig {
         }
         if let Some(v) = get_bool_attr(component, "focused") {
             config.focused = v;
+        }
+        // 窗口图标资源路径（标题栏/任务栏图标）；空则用系统默认。
+        if let Some(AttrValue::String(p)) = component.attributes.get("icon") {
+            config.icon = p.clone();
         }
         
         config
