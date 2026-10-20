@@ -1868,6 +1868,9 @@ impl WidgetFactory {
             let cascader_data = widget_registry.get_all_cascader_data();
             // TreeSelect 树数据与已勾选叶子集合同样需在重建前抓出：重建后新实例无数据
             let tree_select_data = widget_registry.get_all_tree_select_data();
+            // SpeedDial 运行期显隐与拖拽后坐标同理需在重建前抓出：新实例复位为 DSL 默认
+            // （visible:false + 声明坐标），不回注则窗口最大化/缩放重建后悬浮按钮偶发消失
+            let speed_dial_states = widget_registry.get_all_speed_dial_states();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -2035,6 +2038,10 @@ impl WidgetFactory {
             widget_registry.restore_stacked_selections(&stacked_selections);
 
             widget_registry.restore_tree_states(&tree_states);
+
+            // SpeedDial 运行期态回注：按 name 恢复显隐与拖拽坐标，并据此重注册/注销常驻
+            // Overlay（build 期只按 DSL 默认注册），杜绝整树重建后 FAB 丢失/闪烁。
+            widget_registry.restore_speed_dial_states(&speed_dial_states);
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 

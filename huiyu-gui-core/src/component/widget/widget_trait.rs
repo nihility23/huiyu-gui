@@ -8330,6 +8330,55 @@ impl WidgetRegistry {
         None
     }
 
+    /// 采集全部具名 SpeedDial 的运行期态 `(name, is_visible, x, y)`，供整树重建后回注。
+    /// 与滚动偏移同理：`is_visible` 的 DSL 默认为 false、拖动后的坐标也不在 DSL 里，
+    /// 重建后新实例一律复位，表现为悬浮按钮在窗口最大化/缩放等重建时偶发消失或跳回原位，
+    /// 须在 `clear()` 前抓出、建树后按 name 回注。
+    pub fn get_all_speed_dial_states(&self) -> Vec<(String, bool, f32, f32)> {
+        let mut out = Vec::new();
+        for (_id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    // 仅记录具名实例：显隐门面按 name 寻址，无名实例无法回注归属
+                    if !sd.name.is_empty() {
+                        out.push((sd.name.clone(), sd.is_visible, sd.x, sd.y));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 按 name 恢复 SpeedDial 运行期态：回注显隐与拖拽后坐标，并据此重注册/注销常驻 Overlay。
+    /// 幂等：状态与新实例一致且坐标未变时不动 Overlay（build 期已按 DSL 默认正确注册）。
+    pub fn restore_speed_dial_states(&mut self, states: &[(String, bool, f32, f32)]) {
+        for (name, vis, x, y) in states {
+            let Some(id) = self.find_speed_dial_by_name(name) else { continue };
+            let Some(widget) = self.widgets.get(&id) else { continue };
+            let mut pos_changed = false;
+            let mut cur_vis = false;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    pos_changed = (sd.x - x).abs() > 0.5 || (sd.y - y).abs() > 0.5;
+                    if pos_changed {
+                        sd.x = *x;
+                        sd.y = *y;
+                    }
+                    cur_vis = sd.is_visible;
+                }
+            }
+            if *vis {
+                // 需重注册：状态跃变（build 期因 DSL 默认不可见未注册）或坐标变化（旧条目捕获了过期坐标）
+                if !cur_vis || pos_changed {
+                    self.show_speed_dial(id);
+                }
+            } else if cur_vis {
+                // DSL 声明可见但运行期已被隐藏：注销 build 期注册的 Overlay
+                self.hide_speed_dial(id);
+            }
+        }
+    }
+
     /// 查找第一个 FileDialog 类型的 widget id
     pub fn find_file_dialog_id(&self) -> Option<u64> {
         for (id, widget) in &self.widgets {

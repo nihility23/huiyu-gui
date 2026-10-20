@@ -646,11 +646,9 @@ impl AllComponents {
             global_api::get_instance().request_redraw();
         }
 
-        // SpeedDial 幂等重设显隐：切页/缩放会整树重建，SpeedDial 的 `is_visible` 复位为 DSL
-        // 默认 false，而 build 自动注册循环只在 `is_visible` 时重注册 → 重建后 FAB 丢失/闪烁。
-        // 此处比对「目标可见态（current_page 是否 SpeedDial 页）」与「实际可见态」，仅在状态跃变
-        // 时才 show/hide（show 内已 register + needs_full_render）。非跃变帧为纯只读判定、无副作用，
-        // 避免每次 update 都触发整屏重合成引入新的抖动。
+        // SpeedDial 显隐兜底（框架层已跨重建持久化运行期态，此处仅作幂等保险）：
+        // 比对「目标可见态（current_page 是否 SpeedDial 页）」与「实际可见态」，仅在状态跃变
+        // 时才 show/hide。非跃变帧为纯只读判定、无副作用，避免每次 update 都触发整屏重合成。
         let is_sd_page = PAGES.get(self.current_page).map(|p| *p == "ac/speed_dial").unwrap_or(false);
         for name in ["sd_linear", "sd_grid", "sd_pill"] {
             let currently_visible = global_api::is_speed_dial_visible_by_name(name).unwrap_or(false);

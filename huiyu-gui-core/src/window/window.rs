@@ -312,9 +312,38 @@ impl Window {
         }
         self.sync_theme_clear_color();
         self.resize_surface();
+        // 整帧即将重建，旧背景快照随之作废：先清除（与 render_dirty_window 全量分支同语义），
+        // 否则后续 overlay 帧 restore_background 会回滚到陈旧画面。
+        self.render.clear_saved_background();
         self.render.clear();
+        // 锁序 window→widget_registry：draw() 的调用方（主线程 RedrawRequested）已持本窗口锁。
+        let widget_registry = self
+            .view_id
+            .and_then(|view_id| WidgetFactory::get_widget_registry_sync(view_id));
         if let Some(view_id) = self.view_id {
+            if let Some(registry) = &widget_registry {
+                let registry = registry.lock().unwrap();
+                registry.update_scroll_offsets(self.render.as_mut());
+            }
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
+        }
+        // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
+        // Widget::render 为空实现（浮层范式），其像素仅靠 save_background→render_overlays
+        // 合成上屏。此前本函数缺此步，任何 needs_full_redraw 帧（鼠标移入/焦点恢复/
+        // 遮挡恢复/resize）都会抹掉浮层且不重画，与相邻带 overlay 的脏渲染帧交替即表现为
+        // 「悬浮按钮鼠标滑动一闪一闪、滚动直接消失」。
+        // 注意：render_tree 只把图元缓冲进 layers 未落 pixmap，必须先 flush 再 save，
+        // 否则快照到 clear 后纯色底，后续 restore 会导致整页黑屏。
+        if let Some(registry) = &widget_registry {
+            let registry = registry.lock().unwrap();
+            if registry.has_overlay() {
+                self.render.flush_shapes();
+                self.render.save_background();
+                registry.render_overlays(self.render.as_mut());
+            }
+            if registry.has_notifications() {
+                registry.render_notifications(self.render.as_mut());
+            }
         }
         self.present();
         // 全量重绘完成（已整幅提交），后续 OS 自发重绘请求走增量脏渲染路径；

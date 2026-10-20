@@ -343,10 +343,27 @@ impl Application {
                 if let Some(window) = windows_read.get(&window_id) {
                     let mut win = window.lock().unwrap();
                     win.resize_surface();
+                    // 整帧 clear 重建，旧背景快照作废：先清除，避免后续 overlay 帧 restore 回陈旧画面。
+                    win.render.clear_saved_background();
                     if let Some(view_id) = win.view_id {
                         let render = win.render.as_mut();
                         render.clear();
                         WidgetFactory::render_tree_for_view_sync(render, view_id);
+                        // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
+                        // Widget::render 为空实现，本帧不合成 overlay 就会抹掉浮层且不重画，
+                        // 与相邻带 overlay 的脏渲染帧交替即表现为「悬浮按钮鼠标滑动一闪一闪」。
+                        // 先 flush 再 save：避免快照到 clear 后纯色底引发整页黑屏。
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let registry = widget_registry.lock().unwrap();
+                            if registry.has_overlay() {
+                                render.flush_shapes();
+                                render.save_background();
+                                registry.render_overlays(render);
+                            }
+                            if registry.has_notifications() {
+                                registry.render_notifications(render);
+                            }
+                        }
                     }
                     win.present();
                 }
@@ -594,7 +611,19 @@ impl Application {
                                         let mut win = window.lock().unwrap();
                                         win.view_id = Some(new_view_id);
                                         win.resize_surface();
+                                        // 导航后首帧同样需清除陈旧背景快照并合成 Overlay：
+                                        // build 期已按 is_visible 重注册常驻浮层（如 SpeedDial），
+                                        // 若不合成，切换页面后的首帧浮层缺失且无后续脏事件补画。
+                                        win.render.clear_saved_background();
                                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
+                                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(new_view_id) {
+                                            let registry = widget_registry.lock().unwrap();
+                                            if registry.has_overlay() {
+                                                win.render.flush_shapes();
+                                                win.render.save_background();
+                                                registry.render_overlays(win.render.as_mut());
+                                            }
+                                        }
                                         win.present();
                                     }
                                 }
