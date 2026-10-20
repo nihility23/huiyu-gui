@@ -96,8 +96,13 @@ pub struct Link {
     /// 鼠标是否悬停
     #[bind(skip)]
     pub is_hovered: bool,
-    /// 点击跳转的链接地址（可选，仅作数据记录，点击回调中由业务处理）
+    /// 点击跳转的链接地址（可选）：非空时点击自动经平台能力槽打开——
+    /// 桌面调起默认浏览器，Web 按 `target` 同页跳转/开新标签，Android/iOS 无操作；
+    /// 同时仍派发 @click 供业务叠加处理
     pub href: Option<String>,
+    /// 跳转方式（可选，仿 HTML target）：`_blank` 新标签页（仅 Web 有意义），
+    /// 空/`_self` 当前页跳转；桌面由默认浏览器自行呈现，移动端忽略
+    pub target: Option<String>,
     /// 前置图标（可选，作为文本前的字形/短字符绘制）
     pub icon: Option<String>,
     /// 显式文本颜色覆盖（可选，优先级高于类型色）
@@ -119,6 +124,7 @@ impl Link {
             is_disabled: false,
             is_hovered: false,
             href: None,
+            target: None,
             icon: None,
             text_color: None,
             click_callback: None,
@@ -139,7 +145,16 @@ impl Link {
         if self.is_disabled {
             return false;
         }
-        mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height
+        let hit = mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height;
+        // 命中且配置了 href：自动经平台能力槽跳转（桌面默认浏览器 / Web 按 target /
+        // Android・iOS no-op）。放在命中判定位而非 Clickable::on_click：顶层 registry、
+        // ScrollView/Tab 内冒泡等全部点击路径都汇聚到本方法，单一收口不重不漏。
+        if hit {
+            if let Some(href) = self.href.as_deref() {
+                crate::platform::open_url(href, self.target.as_deref().unwrap_or(""));
+            }
+        }
+        hit
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {

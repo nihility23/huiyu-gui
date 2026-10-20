@@ -101,17 +101,32 @@ pub trait WebviewOps: Send + Sync {
     fn close(&self, handle: &str, window_id: u64);
 }
 
+/// 外部浏览器打开抽象（Link 组件 href 跳转后端）。
+///
+/// 与剪贴板/WebView 同款能力槽：core 只定义 trait 与调用入口 [`open_url`]，
+/// 真实实现由各平台 backend 注入：
+/// - **Web**：`huiyu-gui-platform-web` 注入 web-sys 实现，按 `target` 语义决定
+///   当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
+/// - **桌面**：无需注入，[`open_url`] 回退内建实现（cmd start / open / xdg-open）
+///   调起系统默认浏览器打开 URL。
+/// - **Android / iOS**：不注入且无内建回退，[`open_url`] 安全 no-op。
+pub trait BrowserOps: Send + Sync {
+    /// 按 `target` 语义打开 `url`：`""`/`"_self"` 当前页跳转；`"_blank"`/具名 开新标签页。
+    fn open(&self, url: &str, target: &str);
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
     picker: Option<Arc<dyn FilePickerOps>>,
     webview: Option<Arc<dyn WebviewOps>>,
+    browser: Option<Arc<dyn BrowserOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, browser: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -130,6 +145,55 @@ pub fn set_file_picker_ops(ops: Arc<dyn FilePickerOps>) {
 pub fn set_webview_ops(ops: Arc<dyn WebviewOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.webview = Some(ops);
+}
+
+/// 注入外部浏览器实现（平台 backend 启动时调用；桌面无需，走内建回退）。
+pub fn set_browser_ops(ops: Arc<dyn BrowserOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.browser = Some(ops);
+}
+
+fn browser_ops() -> Option<Arc<dyn BrowserOps>> {
+    slots().lock().expect("platform slots lock poisoned").browser.clone()
+}
+
+/// 桌面内建默认浏览器回退（仅原生桌面目标编译；Android/iOS/wasm 天然排除）。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn desktop_open_url(url: &str) {
+    use std::process::{Command, Stdio};
+    // Windows 用 explorer 而非 cmd start：explorer 是 GUI 程序，不会像 cmd 那样
+    // 闪一个新控制台窗口（GUI 子系统应用 spawn 控制台程序会分配新控制台）。
+    #[cfg(windows)]
+    let mut cmd = { let mut c = Command::new("explorer"); c.arg(url); c };
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = Command::new("open"); c.arg(url); c };
+    #[cfg(target_os = "linux")]
+    let mut cmd = { let mut c = Command::new("xdg-open"); c.arg(url); c };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // spawn 后立即丢弃句柄：子进程存续与 GUI 应用无关，不等待退出避免阻塞点击回调。
+}
+
+/// 用系统浏览器打开 URL 的统一入口（Link 组件 href 点击经此分发）。
+/// 优先槽实现（Web 按 target 语义跳转/开新标签）；桌面未注入时回退内建
+/// 默认浏览器打开；Android/iOS 两端既无注入也无内建实现，安全 no-op。
+pub fn open_url(url: &str, target: &str) {
+    if url.is_empty() {
+        return;
+    }
+    if let Some(ops) = browser_ops() {
+        ops.open(url, target);
+        return;
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    desktop_open_url(url);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (url, target);
+    }
 }
 
 fn webview_ops() -> Option<Arc<dyn WebviewOps>> {

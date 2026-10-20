@@ -7,6 +7,7 @@
 //!   不支持时回退隐藏 `<input type="file">` + change 监听；
 //!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
 //! - [`WebWebview`]：Html 组件的 iframe 叠加层（wasm 单线程直接操作 DOM，无需事件循环代理）。
+//! - [`WebBrowser`]：Link 组件 href 跳转（按 target 语义同页导航或开新标签页）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -15,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
+use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::JsValue;
 use wasm_bindgen::JsCast;
@@ -182,11 +183,42 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     ))
 }
 
-/// 构造 Web 剪贴板/选择器/WebView 并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/浏览器并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
     huiyu_gui_core::platform::set_webview_ops(Arc::new(WebWebview));
+    huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
+}
+
+// ---------------------------------------------------------------------------
+// 外部浏览器（Link href 跳转）
+// ---------------------------------------------------------------------------
+
+/// Link 组件 href 的 Web 后端：按 HTML `target` 语义分流——
+/// 空/`_self` 用 `location.href` 当前页跳转；`_blank` 及具名 target 用
+/// `window.open(url, target)` 开新标签页（具名则复用同名窗口/标签）。
+pub struct WebBrowser;
+
+impl BrowserOps for WebBrowser {
+    fn open(&self, url: &str, target: &str) {
+        let Some(window) = web_sys::window() else { return };
+        match target {
+            "" | "_self" => {
+                if let Err(e) = window.location().set_href(url) {
+                    tracing::warn!("Link href 跳转失败: {:?}", e);
+                }
+            }
+            // _blank 与具名 target：window.open 第二参直接传语义值
+            _ => {
+                if window.open_with_url_and_target(url, target).is_err() {
+                    // 弹窗被浏览器拦截等失败：降级为当前页跳转，不静默丢失点击
+                    tracing::warn!("window.open({:?}) 失败，回退当前页跳转", target);
+                    let _ = window.location().set_href(url);
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +228,9 @@ pub fn install() {
 thread_local! {
     /// handle -> 已挂载的 `<iframe>`。web 单线程、典型单窗口，按 handle 全局唯一即可，
     /// 无需按 `window_id` 分桶（多窗口场景由 DOM body 的同一叠加层容纳，重叠由 widget 矩形决定）。
-    static WEBVIEWS: RefCell<HashMap<String, HtmlIFrameElement>> = const { RefCell::new(HashMap::new()) };
+    /// 注：web-sys 0.3.106 起不再提供 `Window::eval` 绑定，执行 JS 改经 Reflect 取 iframe
+    /// 窗口的 eval 函数调用（见 evaluate）。
+    static WEBVIEWS: RefCell<HashMap<String, HtmlIFrameElement>> = RefCell::new(HashMap::new());
 }
 
 /// 把逻辑像素矩形写成 iframe 的 CSS 定位（画布为 `position:fixed; inset:0` 全屏，
@@ -251,8 +285,8 @@ impl WebviewOps for WebWebview {
                     }
                 }
                 HtmlContent::Html(s) => {
-                    // get_attribute 返回 Result<Option<String>>：取内层值再比较。
-                    let cur = frame.get_attribute("srcdoc").ok().flatten();
+                    // web-sys 0.3.106 起 get_attribute 直接返回 Option<String>（不再 Result）。
+                    let cur = frame.get_attribute("srcdoc");
                     if cur.as_deref() != Some(s.as_str()) {
                         frame.set_srcdoc(s);
                     }
@@ -280,8 +314,14 @@ impl WebviewOps for WebWebview {
     fn evaluate(&self, handle: &str, _window_id: u64, js: &str) {
         WEBVIEWS.with(|cell| {
             if let Some(frame) = cell.borrow().get(handle) {
+                // web-sys 0.3.106 移除了 Window::eval 绑定：经 Reflect 取 iframe 窗口的
+                // eval 全局函数再 call1 执行，语义与原 win.eval(js) 等价（火后不管）。
                 if let Some(win) = frame.content_window() {
-                    let _ = win.eval(js);
+                    if let Ok(eval_val) = js_sys::Reflect::get(win.as_ref(), &JsValue::from_str("eval")) {
+                        if let Some(eval_fn) = eval_val.dyn_ref::<js_sys::Function>() {
+                            let _ = eval_fn.call1(win.as_ref(), &JsValue::from_str(js));
+                        }
+                    }
                 }
             }
         });

@@ -19,4 +19,9 @@ VLayout {
         Link { text: "带图标" icon: "✎" type: "primary" width: 100px height: 28px @click: "on_link_click" }
         Link { text: "自定义色" color: "#ff5500" width: 100px height: 28px @click: "on_link_click" }
     }
+    Label { text: "外链跳转：配置 href 后点击自动打开（桌面调起默认浏览器；Web 按 target 同页跳转或开新标签页；Android/iOS 无操作）" font-size: 12px color: #8a8f99 width: match_parent height: 20px }
+    HLayout { width: match_parent height: wrap_content space: 20px v-align: center
+        Link { text: "新标签页打开 Gitee" href: "https://gitee.com" target: "_blank" type: "primary" width: 160px height: 28px }
+        Link { text: "当前页打开 Gitee" href: "https://gitee.com" target: "_self" type: "primary" width: 140px height: 28px }
+    }
 }

@@ -8901,6 +8901,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(href) = get_attr_string(component, "href") {
                 link.href = Some(href);
             }
+            if let Some(target) = get_attr_string(component, "target") {
+                link.target = Some(target);
+            }
             if let Some(icon) = get_attr_string(component, "icon") {
                 link.icon = Some(icon);
             }
