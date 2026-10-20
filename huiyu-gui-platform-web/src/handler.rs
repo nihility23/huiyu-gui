@@ -55,9 +55,11 @@ static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
 /// Web 渲染缓冲封顶的最大 devicePixelRatio：超过它的高分屏（Retina/4K/手机）按此比降采样，
-/// 削减 tiny-skia 光栅化与 canvas 上传的物理像素数（单线程 web 卡顿主因）。1.5 兼顾清晰度，
-/// 想更省 CPU 可降到 1.0。仅影响 web，桌面/Android/iOS 的 `render_scale` 恒为 1.0。
-const WEB_RENDER_SCALE_CAP: f32 = 1.5;
+/// 削减 tiny-skia 光栅化与 canvas 上传的物理像素数。实测卡顿主因已由 WebCanvasSurface 的
+/// 逐脏矩形上传解决，降采样只会让高分屏文字发虚（canvas 被浏览器拉伸），故取极大值 =
+/// **关闭降采样**、保清晰度；若日后需要再省 CPU，把此值调低（如 1.5）即可。
+/// 仅影响 web，桌面/Android/iOS 的 `render_scale` 恒为 1.0。
+const WEB_RENDER_SCALE_CAP: f32 = f32::MAX;
 
 /// 由真 DPR 求渲染缩放比：`min(dpr, CAP)/dpr`（dpr≤CAP → 1.0，不降采样；高于 CAP 按比例缩）。
 fn web_render_scale(dpr: f32) -> f32 {
