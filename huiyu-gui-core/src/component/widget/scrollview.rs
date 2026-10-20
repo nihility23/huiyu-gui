@@ -1997,6 +1997,11 @@ impl ScrollView {
                             self.mark_child_dirty(&widget_ptr);
                             return Some(String::new());
                         }
+                        // 内部 Tab 点击溢出滚动箭头：标签条已按步进滚动，标脏子组件重绘即可（无业务语义事件）
+                        TabStripAction::Scrolled => {
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
                         TabStripAction::Ignored => {
                             if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
                                 self.mark_child_dirty(&widget_ptr);
