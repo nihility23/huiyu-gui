@@ -185,6 +185,10 @@ pub struct Input {
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
     #[bind(skip)]
     pub text_on_focus: String,
+    /// 异步粘贴回投认领态（仅 Web：Ctrl+V 发起剪贴板读取 Promise 后置位，
+    /// 结果经主循环回投到 [`Input::apply_paste_result`）。桌面同步剪贴板不使用此位。
+    #[bind(skip)]
+    pub paste_pending: bool,
 }
 
 /// 文本对齐方式枚举
@@ -281,6 +285,7 @@ impl Default for Input {
             maxlength: None,
             minlength: None,
             text_on_focus: String::new(),
+            paste_pending: false,
         }
     }
 }
@@ -427,6 +432,109 @@ impl Input {
         }
         self.selection_start = None;
         self.selection_end = None;
+    }
+
+    /// 全选：光标移到末尾，选区覆盖整段文本。
+    pub fn select_all(&mut self) {
+        let len = self.text.chars().count();
+        self.cursor = len;
+        self.selection_start = Some(0);
+        self.selection_end = Some(len);
+    }
+
+    /// 在光标处插入一段字符串（先删除现有选区），用于粘贴。
+    /// 单行输入框：过滤掉换行/回车，避免粘贴多行文本破坏单行语义；并受 maxlength 约束。
+    pub fn insert_str(&mut self, s: &str) {
+        if self.is_readonly {
+            return;
+        }
+        if self.selection_start.is_some() && self.selection_end.is_some() {
+            self.delete_selection();
+        }
+        let filtered = s.replace(['\r', '\n'], "");
+        let s = if let Some(max) = self.maxlength {
+            let remaining = max.saturating_sub(self.text.chars().count());
+            filtered.chars().take(remaining).collect::<String>()
+        } else {
+            filtered
+        };
+        if s.is_empty() {
+            return;
+        }
+        // 数字模式：仅保留合法数值字符，与 insert_char 的输入约束保持一致。
+        let s = if self.is_number {
+            s.chars().filter(|c| self.is_number_char_allowed(*c)).collect::<String>()
+        } else {
+            s
+        };
+        if s.is_empty() {
+            return;
+        }
+        let byte_idx = self.char_index_to_byte(self.cursor);
+        self.text.insert_str(byte_idx, &s);
+        self.cursor += s.chars().count();
+    }
+
+    /// 集中处理 Input 的键盘事件（含 Ctrl 组合键：全选/复制/剪切/粘贴），返回是否已处理（需重绘）。
+    /// 调用方（registry）已保证仅在聚焦、非只读、非禁用时派发，故此处编辑类操作不再重复只读守卫。
+    pub fn handle_key(&mut self, key: &str) -> bool {
+        match key {
+            "Backspace" => { self.backspace(); true }
+            "Delete" => { self.delete(); true }
+            "ArrowLeft" => { self.move_cursor_left(); true }
+            "ArrowRight" => { self.move_cursor_right(); true }
+            "Home" => { self.move_cursor_home(); true }
+            "End" => { self.move_cursor_end(); true }
+            "Ctrl+a" => { self.select_all(); true }
+            "Ctrl+c" => {
+                if let Some(t) = self.get_selected_text() { crate::platform::clipboard_put(&t); }
+                true
+            }
+            "Ctrl+x" => {
+                if let Some(t) = self.get_selected_text() {
+                    crate::platform::clipboard_put(&t);
+                    self.delete_selection();
+                    true
+                } else {
+                    false
+                }
+            }
+            "Ctrl+v" => {
+                // Web：浏览器剪贴板读取只能是 Promise，发起异步请求并标记 pending，
+                // 结果经主循环回投到 [`Input::apply_paste_result`]。
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if crate::platform::clipboard_needs_async_paste() {
+                        crate::platform::request_paste();
+                        self.paste_pending = true;
+                        return true;
+                    }
+                }
+                if let Some(t) = crate::platform::clipboard_get() {
+                    self.insert_str(&t);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// 应用异步粘贴回投结果（仅 `paste_pending` 状态生效）：有选区先替换选区，
+    /// 无选区在光标处插入。返回是否发生插入（需重绘）。
+    pub fn apply_paste_result(&mut self, text: Option<String>) -> bool {
+        if !self.paste_pending {
+            return false;
+        }
+        self.paste_pending = false;
+        if self.is_readonly {
+            return false;
+        }
+        match text {
+            Some(t) => { self.insert_str(&t); true }
+            None => false,
+        }
     }
 
     pub fn update_scroll_offset(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {

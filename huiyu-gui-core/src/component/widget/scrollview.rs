@@ -3547,19 +3547,10 @@ impl ScrollView {
                             }
                             return true;
                         }
-                        let mut text_changed = false;
-                        let handled = match key {
-                            "Backspace" => { input.backspace(); text_changed = true; true }
-                            "Delete" => { input.delete(); text_changed = true; true }
-                            "ArrowLeft" => { input.move_cursor_left(); true }
-                            "ArrowRight" => { input.move_cursor_right(); true }
-                            "Home" => { input.move_cursor_home(); true }
-                            "End" => { input.move_cursor_end(); true }
-                            _ => false,
-                        };
-                        if handled {
-                            // 删除类按键改变了文本，需同步冒泡 @input（与 handle_char_input 一致）
-                            if text_changed {
+                        // 其余按键（含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴）统一交由组件处理。
+                        if input.handle_key(key) {
+                            // 删除/剪切/粘贴类按键改变了文本，需同步冒泡 @input（与 handle_char_input 一致）
+                            if matches!(key, "Backspace" | "Delete" | "Ctrl+x" | "Ctrl+v") {
                                 let tid = self.template_id_of(wp);
                                 if tid != 0 {
                                     self.pending_events.borrow_mut().push(
@@ -3742,10 +3733,18 @@ impl ScrollView {
         false
     }
 
-    /// 转发异步粘贴结果到内部处于 `paste_pending` 认领态的 TextArea（只查聚焦缓存）
+    /// 转发异步粘贴结果到内部处于 `paste_pending` 认领态的 Input/TextArea（只查聚焦缓存）
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(mut w) = wp.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && input.paste_pending {
+                        if input.apply_paste_result(text.clone()) {
+                            self.mark_child_dirty(wp);
+                            return true;
+                        }
+                    }
+                }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused && textarea.paste_pending {
                         if textarea.apply_paste_result(text) {

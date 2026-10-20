@@ -5364,34 +5364,8 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Confirm, *id).with_value(input.text.clone()));
                             continue;
                         }
-                        let handled = match key {
-                            "Backspace" => {
-                                input.backspace();
-                                true
-                            }
-                            "Delete" => {
-                                input.delete();
-                                true
-                            }
-                            "ArrowLeft" => {
-                                input.move_cursor_left();
-                                true
-                            }
-                            "ArrowRight" => {
-                                input.move_cursor_right();
-                                true
-                            }
-                            "Home" => {
-                                input.move_cursor_home();
-                                true
-                            }
-                            "End" => {
-                                input.move_cursor_end();
-                                true
-                            }
-                            _ => false,
-                        };
-                        if handled {
+                        // 其余按键（含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴）统一交由组件处理。
+                        if input.handle_key(key) {
                             self.dirty_widgets.insert(*id);
                             let value = input.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
@@ -6058,6 +6032,14 @@ impl WidgetRegistry {
         let mut applied = false;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && input.paste_pending {
+                        if input.apply_paste_result(text.clone()) {
+                            self.dirty_widgets.insert(*id);
+                            applied = true;
+                        }
+                    }
+                }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused && textarea.paste_pending {
                         if textarea.apply_paste_result(text.clone()) {
