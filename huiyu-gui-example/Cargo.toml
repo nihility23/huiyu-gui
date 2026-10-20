@@ -81,7 +81,9 @@ huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false
 [package.metadata.hygui]
 android-package = "com.huiyu.gui.example"
 
-# wasm-pack 自带的旧版 wasm-opt 不识别现代 rustc/LLVM 输出的 bulk-memory 等
-# 后段（validator 直接报错）；关掉体积优化，产物仍可直接运行。
+# wasm-pack 的 wasm-opt（Binaryen）后段对最终 .wasm 做二次优化（内联/死码消除/指令级），
+# 是 wasm 运行速度 + 体积的最大单项收益，故 release 走 -O3。
+# 前提：需新版 wasm-pack 自带的新版 binaryen（旧版校验器不认 rustc/LLVM 的 bulk-memory 等后段会
+# 报错）；若 web 打包报 wasm-opt 校验失败，先执行 `cargo install -f wasm-pack` 升级工具链。
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = false
+wasm-opt = ["-O3"]

@@ -29,6 +29,8 @@ mod executor;
 mod handler;
 #[cfg(target_arch = "wasm32")]
 mod web_platform;
+#[cfg(target_arch = "wasm32")]
+mod web_surface;
 
 #[cfg(target_arch = "wasm32")]
 pub use run_pub::*;

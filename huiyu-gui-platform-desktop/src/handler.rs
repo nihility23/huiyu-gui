@@ -283,6 +283,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 ),
                 window_attr,
                 scale_factor,
+                render_scale: 1.0,
                 last_physical_size: (physical_width, physical_height),
                 render: {
                     let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
@@ -1069,6 +1070,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         ),
                         window_attr,
                         scale_factor,
+                        render_scale: 1.0,
                         last_physical_size: (physical_width, physical_height),
                         render: {
                             let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));

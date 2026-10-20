@@ -37,6 +37,8 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, Wind
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowId};
+use winit::platform::web::WindowExtWebSys;
+use crate::web_surface::WebCanvasSurface;
 
 thread_local! {
     /// `startup_wasm` 异步注册完成后的就绪窗口列表，等待 `StartupWindowsReady` 回投建窗。
@@ -51,6 +53,20 @@ static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
 /// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
+
+/// Web 渲染缓冲封顶的最大 devicePixelRatio：超过它的高分屏（Retina/4K/手机）按此比降采样，
+/// 削减 tiny-skia 光栅化与 canvas 上传的物理像素数（单线程 web 卡顿主因）。1.5 兼顾清晰度，
+/// 想更省 CPU 可降到 1.0。仅影响 web，桌面/Android/iOS 的 `render_scale` 恒为 1.0。
+const WEB_RENDER_SCALE_CAP: f32 = 1.5;
+
+/// 由真 DPR 求渲染缩放比：`min(dpr, CAP)/dpr`（dpr≤CAP → 1.0，不降采样；高于 CAP 按比例缩）。
+fn web_render_scale(dpr: f32) -> f32 {
+    if dpr > WEB_RENDER_SCALE_CAP && dpr > 0.0 {
+        WEB_RENDER_SCALE_CAP / dpr
+    } else {
+        1.0
+    }
+}
 
 /// Web ApplicationHandler 壳：仅持有非阻塞执行器；应用状态全在 core 单例。
 pub(crate) struct WebApp {
@@ -152,10 +168,15 @@ impl WebApp {
         let win = event_loop.create_window(window_attrs).expect("wasm: create_window failed");
         let arc_win = Arc::new(win);
         arc_win.set_ime_allowed(true);
-        let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).expect("wasm: SoftbufferSurface 创建失败");
+        // web 专属呈现表面：直接拿 winit 的 canvas 元素，逐脏矩形上传（见 web_surface 模块注释）。
+        let canvas = arc_win.canvas().expect("wasm: 窗口未附带 canvas 元素");
+        let surface = WebCanvasSurface::new(canvas);
 
         let window_attr = WindowAttr::from_window_config(&window_def.config);
         let scale_factor = arc_win.scale_factor() as f32;
+        // 封顶渲染分辨率（见 WEB_RENDER_SCALE_CAP）：输入坐标换算仍用真 scale_factor，
+        // render_scale 仅缩渲染缓冲尺寸与上传像素数（由 core resize_surface 应用）。
+        let render_scale = web_render_scale(scale_factor);
         let physical_size = arc_win.inner_size();
         let mut physical_width = physical_size.width;
         let mut physical_height = physical_size.height;
@@ -171,6 +192,7 @@ impl WebApp {
             surface: Box::new(surface),
             window_attr,
             scale_factor,
+            render_scale,
             last_physical_size: (physical_width, physical_height),
             render: {
                 let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
@@ -375,7 +397,10 @@ impl ApplicationHandler<UserEvent> for WebApp {
                         let view_id = {
                             let mut win = window.lock().unwrap();
                             win.scale_factor = new_scale;
-                            win.render.set_scale_factor(new_scale);
+                            // DPR 变化时同步重算封顶缩放比（否则高分→低分切换会停在旧的降采样比）。
+                            let rs = web_render_scale(new_scale);
+                            win.render_scale = rs;
+                            win.render.set_scale_factor(new_scale * rs);
                             win.needs_full_redraw = true;
                             win.winit_window.request_redraw();
                             win.view_id

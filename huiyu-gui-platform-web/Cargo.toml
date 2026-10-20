@@ -66,4 +66,8 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "Blob",
     "BlobPropertyBag",
+    # WebCanvasSurface（web_surface.rs）：直驱 <canvas> 逐脏矩形上传。
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "ImageData",
 ] }
