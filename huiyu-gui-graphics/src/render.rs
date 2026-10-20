@@ -171,6 +171,24 @@ pub trait Render: Send + Sync {
     /// 将渲染结果写入像素缓冲区
     fn render_to_buffer(&mut self, buffer: &mut [u32]);
 
+    /// 语义同 [`render_to_buffer`](Self::render_to_buffer)（同一套脏区记账，含
+    /// `Some(空)=跳过 / Some(rects)=局部 / None=全量`），但缓冲是**持久 RGBA8 字节缓冲**
+    /// （stride = width*4，长度 = width*height*4）。供 Web `<canvas>` 呈现路径直用
+    /// （`ImageData` 吃的就是 RGBA 字节），免去调用侧逐像素 u32→RGBA 重排。
+    /// 默认实现经 `render_to_buffer` + 逐像素转换兜底（alpha 固定 255），任意渲染器可用；
+    /// 内部本就持有 RGBA 像素图的渲染器（tiny-skia）应覆写为按行 memcpy。
+    fn render_to_buffer_rgba(&mut self, buffer: &mut [u8]) {
+        let mut tmp = vec![0u32; buffer.len() / 4];
+        self.render_to_buffer(&mut tmp);
+        for (i, &p) in tmp.iter().enumerate() {
+            let o = i * 4;
+            buffer[o] = (p >> 16) as u8;
+            buffer[o + 1] = (p >> 8) as u8;
+            buffer[o + 2] = p as u8;
+            buffer[o + 3] = 255;
+        }
+    }
+
     /// 设置裁剪区域，后续绘制只在该矩形范围内可见
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32);
 

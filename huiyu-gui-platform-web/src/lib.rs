@@ -76,6 +76,7 @@ mod run_pub {
 
         let windows = app.windows.clone();
         let notification_timer_active = app.notification_timer_active.clone();
+        let loading_timer_active = app.loading_timer_active.clone();
         // app 为 &'static 引用，drop 实为 no-op（与桌面成员同源写法），改显式 let _ 消警。
         let _ = app;
 
@@ -109,13 +110,19 @@ mod run_pub {
             }
         });
 
-        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画）
+        // Loading 动画定时器（33ms ≈ 30fps，驱动旋转动画/光标闪烁/摄像头帧）。
+        // 空闲门控：无动画/聚焦输入/摄像头时不投递消息，避免每秒 30 次唤醒事件循环
+        // 与 future 调度的后台噪声（JS 定时器本身仍在，回调仅一次原子 load，开销近零）。
+        // 标志由 core 在 LoadingTick 内回写、任何真实 UI 消息重新置位（见 loading_timer_active）。
+        // 桌面/Android/iOS 不做此门控：原生事件循环本就被 OS 消息驱动，保持既有行为。
         let loading_timer_sender = ui_sender.clone();
         executor.spawn(async move {
             let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
             loop {
                 interval.tick().await;
-                let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+                if loading_timer_active.load(Ordering::Relaxed) {
+                    let _ = loading_timer_sender.send(UiMessage::LoadingTick);
+                }
             }
         });
 

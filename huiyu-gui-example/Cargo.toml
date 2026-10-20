@@ -83,7 +83,11 @@ android-package = "com.huiyu.gui.example"
 
 # wasm-pack 的 wasm-opt（Binaryen）后段对最终 .wasm 做二次优化（内联/死码消除/指令级），
 # 是 wasm 运行速度 + 体积的最大单项收益，故 release 走 -O3。
+# --strip-debug 额外去除 DWARF 调试段与函数名段（新版 binaryen 的 --strip-debug 已含 names）：
+# 纯体积收益（首屏下载更快），代价是浏览器崩溃栈只剩函数索引不可读，调试期可临时去掉。
 # 前提：需新版 wasm-pack 自带的新版 binaryen（旧版校验器不认 rustc/LLVM 的 bulk-memory 等后段会
 # 报错）；若 web 打包报 wasm-opt 校验失败，先执行 `cargo install -f wasm-pack` 升级工具链。
+# 另：部署层开启 gzip/brotli（wasm 通常可压到 25–40%）是比上选项更大的首屏收益；
+# 本地验证用 `npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1 --gzip`。
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3"]
+wasm-opt = ["-O3", "--strip-debug"]

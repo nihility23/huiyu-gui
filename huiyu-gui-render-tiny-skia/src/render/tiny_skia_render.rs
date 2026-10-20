@@ -2097,6 +2097,94 @@ impl Render for TinySkiaRender {
         Some((self.width, self.height))
     }
 
+    /// Web 呈现路径（见 `Render::render_to_buffer_rgba`）：与 `render_to_buffer` 同构的
+    /// 「光栅化 + 脏区记账」，唯一区别是缓冲写入 RGBA8 字节——pixmap 本身就是预乘
+    /// RGBA，脏区按行 memcpy 即可，省去 RGBA→0RGB 逐像素重排与调用侧 0RGB→RGBA 再重排
+    /// 两道转换（canvas `ImageData` 直接吃该字节流）。不透明清底下 pixmap alpha 恒为
+    /// 255，预乘=直通，无需额外处理；历史上 web 路径也从未依赖过打洞透明。
+    fn render_to_buffer_rgba(&mut self, buffer: &mut [u8]) {
+        {
+            if let Ok(layers) = self.layers.read() {
+                for layer in layers.iter() {
+                    for shape in layer.shapes.iter() {
+                        match shape {
+                            Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                            Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                            Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
+                            Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                            Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                            Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                            Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                            Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                            Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                            Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                            Shape::Image(img_data) => self.draw_image_shape(img_data),
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
+        }
+
+        // 脏区判定与 render_to_buffer 完全同策略（首帧/resize 整幅；无变化 Some(空) 跳过；
+        // 超 60% 回退全量），仅拷入目标缓冲的字节形式不同。
+        let full = self.full_damage.swap(false, Ordering::Relaxed);
+        let rects: Vec<(i32, i32, i32, i32)> = {
+            let mut d = self.damage.lock().unwrap();
+            std::mem::take(&mut *d)
+        };
+        let pw = self.width as usize;
+        let ph = self.height as usize;
+        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
+
+        if rects.is_empty() && !full && self.frame_reusable {
+            *self.present_rects.lock().unwrap() = Some(Vec::new());
+            return;
+        }
+
+        if let Ok(pix) = self.pixmap.read() {
+            let pixmap_data = pix.data();
+            if use_full {
+                let len = buffer.len().min(pixmap_data.len());
+                buffer[..len].copy_from_slice(&pixmap_data[..len]);
+                *self.present_rects.lock().unwrap() = None;
+            } else {
+                let buf_px = buffer.len() / 4;
+                let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+                for &(rx, ry, rw, rh) in &rects {
+                    let rx = rx.max(0) as usize;
+                    let ry = ry.max(0) as usize;
+                    let rw = (rw.max(0) as usize).min(pw.saturating_sub(rx));
+                    let rh = (rh.max(0) as usize).min(ph.saturating_sub(ry));
+                    if rw == 0 || rh == 0 {
+                        continue;
+                    }
+                    // 越界保护：确保 [base, base+rw) 落在缓冲与 pixmap 内（与 u32 版同一判据）
+                    if (ry + rh - 1) * pw + rw > buf_px || ((ry + rh - 1) * pw + rw) * 4 > pixmap_data.len() {
+                        continue;
+                    }
+                    for row in ry..ry + rh {
+                        let span = (row * pw + rx) * 4..(row * pw + rx + rw) * 4;
+                        buffer[span.clone()].copy_from_slice(&pixmap_data[span]);
+                    }
+                    out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
+                }
+                *self.present_rects.lock().unwrap() = if out.is_empty() { None } else { Some(out) };
+            }
+        } else {
+            tracing::error!("render_to_buffer_rgba: 读取 pixmap 失败");
+        }
+
+        self.frame_reusable = true;
+    }
+
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
         if let Ok(mut stack) = self.clip_stack.write() {
             stack.push((x as f32, y as f32, width as f32, height as f32));

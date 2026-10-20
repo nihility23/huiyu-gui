@@ -6,17 +6,16 @@
 //! 位移转换，再对每个子矩形 `putImageData`。交互帧的脏区往往是**分散的小矩形**
 //! （几个按钮/悬停态），并集包围盒却常常横跨大半屏 → 白白转换+上传一大片，且每帧
 //! 一次大块堆分配。本实现改为：
-//! - **逐矩形**（面积之和）转换上传，分散小脏区只刷各自小块；
-//! - 复用一块持久 `scratch: Vec<u8>` 做 RGBA 暂存（`resize` 到当前矩形所需，不逐帧新建）；
-//! - 自带持久 `pixels: Vec<u32>` 后备缓冲（跨帧保留上一帧画面，增量帧 render_to_buffer
-//!   只覆写脏区，其余像素沿用），语义与 softbuffer 的内部 buffer 一致。
+//! - **逐矩形**（面积之和）上传，分散小脏区只刷各自小块；
+//! - 像素走 [`Render::render_to_buffer_rgba`]：渲染器（tiny-skia）的 pixmap 本就是
+//!   RGBA8 字节，脏区**按行 memcpy** 进持久后备缓冲，上传时再按行拷入 `scratch`——
+//!   全程无逐像素移位转换（旧 u32 `render_to_buffer` 路径要 RGBA→0RGB→RGBA 两道重排）；
+//! - 复用持久 `rgba` / `scratch: Vec<u8>`（容量按需增长，不逐帧新建堆分配）。
 //!
-//! `Render` trait 只吃 `&mut [u32]`（不耦合 softbuffer 类型），故本 surface 完全自洽、
-//! 无需改 core。缩放/尺寸契约由 core `Window::resize_surface` 统一驱动（`surface.resize`
-//! 与 `render.resize` 同尺寸、`render_to_buffer` 切片长度 = `width*height`）。
-//!
-//! 像素字节序：core 渲染写入的是 `0x00RRGGBB`（tiny-skia `render_to_buffer` 约定），
-//! 与 softbuffer web 后端一致地转成 RGBA（`R=p>>16, G=p>>8, B=p&0xFF, A=255`）。
+//! `PresentSurface` 的尺寸契约由 core `Window::resize_surface` 统一驱动
+//! （`surface.resize` 与 `render.resize` 同尺寸、RGBA 缓冲长度 = `width*height*4`）。
+//! 脏区契约与桌面 present 同源：`take_present_damage()` →
+//! `Some(空)=跳过 / Some(rects)=逐矩形 / None=整幅`；首帧/resize 后 `force_full_damage`。
 
 use huiyu_gui_core::window::window::PresentSurface;
 use huiyu_gui_graphics::render::{DamageRect, Render};
@@ -29,9 +28,11 @@ pub struct WebCanvasSurface {
     canvas: HtmlCanvasElement,
     /// 缓存的 2D 上下文（避免每帧再 `get_context`）。
     ctx: CanvasRenderingContext2d,
-    /// 持久像素后备（`0x00RRGGBB`，长度 = `width*height`）。跨帧保留上一帧画面。
-    pixels: Vec<u32>,
-    /// RGBA 暂存（逐矩形转换上传时复用，避免每帧堆分配）。
+    /// 持久 RGBA8 后备（stride = width*4，长度 = width*height*4）。跨帧保留上一帧
+    /// 画面（增量帧渲染器只覆写脏区行，其余沿用），语义与旧 u32 后备一致。
+    rgba: Vec<u8>,
+    /// 单矩形 RGBA 打包暂存（把后备中 stride=width 的脏区行压成 ImageData 要求的
+    /// stride=rect.width 连续行；复用容量，不逐帧新建）。
     scratch: Vec<u8>,
     /// 当前物理宽（0 表示尚未 resize）。
     width: u32,
@@ -55,7 +56,7 @@ impl WebCanvasSurface {
         Self {
             canvas,
             ctx,
-            pixels: Vec::new(),
+            rgba: Vec::new(),
             scratch: Vec::new(),
             width: 0,
             height: 0,
@@ -63,16 +64,16 @@ impl WebCanvasSurface {
         }
     }
 
-    /// 把一个物理像素矩形从 `pixels`（`0x00RRGGBB`）转成 RGBA 并 `putImageData` 到 canvas。
-    /// 越界自动裁剪；面积为 0 直接返回。`scratch` 按需 `resize`、复用，不逐帧新建。
+    /// 把一个物理像素矩形从 RGBA 后备按行拷入 `scratch` 并 `putImageData` 到 canvas。
+    /// 越界自动裁剪；面积为 0 直接返回。
     fn upload_rect(&mut self, rect: &DamageRect) {
-        let w = self.width;
-        let h = self.height;
-        // 裁剪到缓冲边界（core 已 clamp，这里再兜底防越界 panic）。
-        let x = rect.x.min(w) as usize;
-        let y = rect.y.min(h) as usize;
-        let rw = rect.width.min(w.saturating_sub(rect.x)) as usize;
-        let rh = rect.height.min(h.saturating_sub(rect.y)) as usize;
+        let w = self.width as usize;
+        let h = self.height as usize;
+        // 裁剪到缓冲边界（渲染层已 clamp，这里再兜底防越界 panic）。
+        let x = (rect.x as usize).min(w);
+        let y = (rect.y as usize).min(h);
+        let rw = (rect.width as usize).min(w.saturating_sub(x));
+        let rh = (rect.height as usize).min(h.saturating_sub(y));
         if rw == 0 || rh == 0 {
             return;
         }
@@ -80,22 +81,15 @@ impl WebCanvasSurface {
         let need = rw * rh * 4;
         self.scratch.clear();
         self.scratch.resize(need, 0);
-        // 逐行把 u32(0x00RRGGBB) 拆成 RGBA 字节写入 scratch（行主序、stride=rw）。
+        // 逐行 memcpy：后备行 [x, x+rw) → scratch 连续行（无逐像素转换）。
         for row in 0..rh {
-            let base = (y + row) * w as usize + x;
-            let src = &self.pixels[base..base + rw];
-            let doff = row * rw * 4;
-            for (i, &p) in src.iter().enumerate() {
-                let o = doff + i * 4;
-                self.scratch[o] = (p >> 16) as u8; // R
-                self.scratch[o + 1] = (p >> 8) as u8; // G
-                self.scratch[o + 2] = p as u8; // B
-                self.scratch[o + 3] = 255; // A（画布不透明）
-            }
+            let src = ((y + row) * w + x) * 4..((y + row) * w + x + rw) * 4;
+            let dst_off = row * rw * 4;
+            self.scratch[dst_off..dst_off + rw * 4].copy_from_slice(&self.rgba[src]);
         }
 
         // ImageData 单参构造：宽 = rw，高由字节数/(4*rw) 推得 = rh。
-        let data = match ImageData::new_with_u8_clamped_array(Clamped(&self.scratch), rw as u32) {
+        let data = match ImageData::new_with_u8_clamped_array(Clamped(&self.scratch[..need]), rw as u32) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!("wasm present: ImageData 构造失败 {e:?}");
@@ -104,6 +98,25 @@ impl WebCanvasSurface {
         };
         if let Err(e) = self.ctx.put_image_data(&data, x as f64, y as f64) {
             tracing::warn!("wasm present: putImageData 失败 {e:?}");
+        }
+    }
+
+    /// 整幅提交：后备本身就是紧凑 RGBA 帧（stride=width），直接构造全屏 ImageData 上传。
+    fn upload_full(&mut self) {
+        let w = self.width as usize;
+        let len = w * self.height as usize * 4;
+        if self.rgba.len() < len {
+            return;
+        }
+        let data = match ImageData::new_with_u8_clamped_array(Clamped(&self.rgba[..len]), w as u32) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!("wasm present: 整幅 ImageData 构造失败 {e:?}");
+                return;
+            }
+        };
+        if let Err(e) = self.ctx.put_image_data(&data, 0.0, 0.0) {
+            tracing::warn!("wasm present: 整幅 putImageData 失败 {e:?}");
         }
     }
 }
@@ -118,8 +131,8 @@ impl PresentSurface for WebCanvasSurface {
         self.canvas.set_height(height);
         self.width = width;
         self.height = height;
-        self.pixels
-            .resize(width as usize * height as usize, 0xFF00_0000);
+        self.rgba
+            .resize(width as usize * height as usize * 4, 0);
         self.presented = false;
     }
 
@@ -131,8 +144,8 @@ impl PresentSurface for WebCanvasSurface {
         if !self.presented {
             render.force_full_damage();
         }
-        // 把渲染结果按脏区写入持久后备缓冲（增量帧只覆写变化矩形，其余沿用上一帧）。
-        render.render_to_buffer(&mut self.pixels);
+        // RGBA 直通：渲染器把脏区行 memcpy 进持久后备（其余沿用上一帧），无逐像素重排。
+        render.render_to_buffer_rgba(&mut self.rgba);
         match render.take_present_damage() {
             // Some(空)：本帧无变化（空闲帧），canvas 已持有上一帧画面，跳过提交。
             Some(rects) if rects.is_empty() => {}
@@ -143,15 +156,7 @@ impl PresentSurface for WebCanvasSurface {
                 }
             }
             // None：全量提交（整幅变化 / 脏区过多 / 画面不可复用）。
-            None => {
-                let (w, h) = (self.width, self.height);
-                self.upload_rect(&DamageRect {
-                    x: 0,
-                    y: 0,
-                    width: w,
-                    height: h,
-                });
-            }
+            None => self.upload_full(),
         }
         self.presented = true;
     }

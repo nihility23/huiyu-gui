@@ -139,6 +139,12 @@ pub struct Application {
     pub pending_create_windows: Arc<Mutex<Vec<u64>>>,
     /// 通知定时器是否激活。供平台 backend 使用（backend 创建驱动定时器）
     pub notification_timer_active: Arc<AtomicBool>,
+    /// 动画/摄像头/光标闪烁定时器保活标志（LoadingTick，与 notification_timer_active
+    /// 同源机制）。LoadingTick 处理内回写「当前是否仍活跃」；任何非 tick 消息置回
+    /// true（交互/重建/数据推送都可能引入动画、聚焦输入或摄像头启动）。
+    /// 目前仅 Web backend 据此在空闲时跳过 33ms 空投递（降后台噪声/耗电）；
+    /// 原生 backend 仍无条件发送 LoadingTick，行为不变。
+    pub loading_timer_active: Arc<AtomicBool>,
     /// 组件级拖拽是否进行中（Slider / Splitter / Canvas / 滚动条滑块 / 文本选区等
     /// 需要连续位置采样的交互）。由 core 处理 MouseMoveEvent 时按拖拽结果写入、
     /// MouseReleaseEvent 时清除；供触屏 backend 判定 Moved 是否仍需下发 MouseMoveEvent。
@@ -183,6 +189,8 @@ impl Application {
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
             notification_timer_active: Arc::new(AtomicBool::new(false)),
+            // 初值 true：启动后至少驱动一次 tick 探测，无活跃则处理内自行置回 false。
+            loading_timer_active: Arc::new(AtomicBool::new(true)),
             pointer_drag_active: Arc::new(AtomicBool::new(false)),
             focused_window: Arc::new(AtomicU64::new(0)),
             cached_scale_factor: 1.0,
@@ -334,6 +342,14 @@ impl Application {
     ///
     /// 供平台 backend 使用（backend 的 UI 消息循环任务调用）。
     pub async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
+        // 动画定时器保活（Web 空闲门控，见 loading_timer_active）：任何非 tick 源消息都可能
+        // 引入新动画/聚焦输入/摄像头启动，统一置回活跃；tick 消息自身不置（否则永不停止）。
+        // 仅影响 Web 的发送侧门控，原生 backend 无条件发 LoadingTick 不受该标志影响。
+        if !matches!(msg, UiMessage::LoadingTick | UiMessage::NotificationTick) {
+            Self::get_instance()
+                .loading_timer_active
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         match msg {
             UiMessage::InnerEvent(window_id, event) => {
                 Self::handle_inner_event(windows, window_id, event).await;
@@ -421,6 +437,9 @@ impl Application {
                 // 放入窗循环会重复消耗新帧序号）；命中的曲面已在内部标脏。
                 let camera_painted =
                     crate::component::widget::camera::Camera::tick_paint_all();
+                // 本帧定时器活跃探测（回写 loading_timer_active，供 Web 空闲门控）：
+                // 摄像头有新帧 / 存在聚焦输入 / 存在动画组件任一即为活跃。
+                let mut timer_active = camera_painted;
 
                 for window_id in window_keys {
                     let view_id = {
@@ -439,13 +458,18 @@ impl Application {
                             // 且其状态变化必须触发一次重绘，否则光标不会闪烁。
                             let (has_loading, anim_events, cursor_changed) = {
                                 let mut registry = widget_registry.lock().unwrap();
-                                let cursor_changed = if registry.has_focused_input() {
+                                let has_focus = registry.has_focused_input();
+                                let cursor_changed = if has_focus {
                                     registry.tick_cursor_blink()
                                 } else {
                                     false
                                 };
                                 // 快速检查：无动画组件时跳过动画遍历，避免 30fps 空转
-                                if !registry.has_animation_widgets() {
+                                let has_anim = registry.has_animation_widgets();
+                                if has_focus || has_anim {
+                                    timer_active = true;
+                                }
+                                if !has_anim {
                                     (false, Vec::new(), cursor_changed)
                                 } else {
                                     let (hl, ev) = registry.tick_loading_widgets();
@@ -468,6 +492,9 @@ impl Application {
                         }
                     }
                 }
+                // 回写定时器保活标志：Web 侧据此在空闲时停发 LoadingTick（任何真实 UI
+                // 消息会重新置位）；原生侧不读该标志，行为不变。
+                Application::get_instance().loading_timer_active.store(timer_active, std::sync::atomic::Ordering::Relaxed);
             }
             UiMessage::ShowNotification { title, message, message_type, duration_ms, position } => {
                 // 激活通知定时器
