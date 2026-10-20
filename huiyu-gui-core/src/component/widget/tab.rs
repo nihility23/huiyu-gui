@@ -1460,16 +1460,8 @@ impl TabControl {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
-                        let handled = match key {
-                            "Backspace" => { input.backspace(); true }
-                            "Delete" => { input.delete(); true }
-                            "ArrowLeft" => { input.move_cursor_left(); true }
-                            "ArrowRight" => { input.move_cursor_right(); true }
-                            "Home" => { input.move_cursor_home(); true }
-                            "End" => { input.move_cursor_end(); true }
-                            _ => false,
-                        };
-                        if handled { return true; }
+                        // 含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴，统一交由组件处理。
+                        if input.handle_key(key) { return true; }
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -1550,11 +1542,18 @@ impl TabControl {
         false
     }
 
-    /// 转发异步粘贴结果到内容组件中处于 `paste_pending` 认领态的 TextArea
+    /// 转发异步粘贴结果到内容组件中处于 `paste_pending` 认领态的 Input/TextArea
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && input.paste_pending {
+                        if input.apply_paste_result(text.clone()) {
+                            return true;
+                        }
+                    }
+                }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused && textarea.paste_pending {
                         if textarea.apply_paste_result(text.clone()) {

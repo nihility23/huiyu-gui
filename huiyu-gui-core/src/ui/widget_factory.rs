@@ -531,6 +531,80 @@ impl WidgetFactory {
         }
     }
 
+    /// 按 FloatLayout 的 `name` 显示悬浮窗：遍历所有 view 的 widget_registry，
+    /// 命中同名 FloatLayout 则注册其 Overlay。
+    pub(crate) fn show_float_layout_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_float_layout_by_name(name) {
+                reg.show_float_layout(id);
+            }
+        }
+    }
+
+    /// 按 FloatLayout 的 `name` 隐藏悬浮窗（注销 Overlay）。
+    pub(crate) fn hide_float_layout_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_float_layout_by_name(name) {
+                reg.hide_float_layout(id);
+            }
+        }
+    }
+
+    /// 按 FloatLayout 的 `name` 切换悬浮窗显隐。
+    pub(crate) fn toggle_float_layout_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_float_layout_by_name(name) {
+                reg.toggle_float_layout(id);
+            }
+        }
+    }
+
+    /// 按 SpeedDial 的 `name` 显示悬浮按钮：遍历所有 view 的 widget_registry，
+    /// 命中同名 SpeedDial 则注册其常驻浮层 Overlay。
+    pub(crate) fn show_speed_dial_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_speed_dial_by_name(name) {
+                reg.show_speed_dial(id);
+            }
+        }
+    }
+
+    /// 按 SpeedDial 的 `name` 隐藏悬浮按钮（注销 Overlay）。
+    pub(crate) fn hide_speed_dial_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_speed_dial_by_name(name) {
+                reg.hide_speed_dial(id);
+            }
+        }
+    }
+
+    /// 按 SpeedDial 的 `name` 切换悬浮按钮显隐。
+    pub(crate) fn toggle_speed_dial_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_speed_dial_by_name(name) {
+                reg.toggle_speed_dial(id);
+            }
+        }
+    }
+
+    /// 按 SpeedDial 的 `name` 查询当前是否可见（供示例 `on_update` 幂等重设显隐）。
+    /// 命中同名组件返回其 `is_visible`；遍历所有视图注册表，任一命中即返回。
+    pub(crate) fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let reg = widget_registry.lock().unwrap();
+            if let Some(vis) = reg.is_speed_dial_visible_by_name(name) {
+                return Some(vis);
+            }
+        }
+        None
+    }
+
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
@@ -2820,7 +2894,9 @@ impl WidgetFactory {
                 }
 
                 // 自动注册可见的浮动组件到 Overlay 层
-                if component.tag == "Popup" || component.tag == "Dialog" || component.tag == "Drawer" {
+                // SpeedDial 纳入其中：整树重建（切页/缩放）后按新坐标重注册，消除旧 Overlay
+                // 闭包捕获的过期坐标导致的位置错位/闪烁。
+                if component.tag == "Popup" || component.tag == "Dialog" || component.tag == "Drawer" || component.tag == "FloatLayout" || component.tag == "SpeedDial" {
                     if let Some(widget_ptr) = registry.get(layout.id) {
                         if let Ok(w) = widget_ptr.lock() {
                             let should_register = if let Some(popup) = w.as_any().downcast_ref::<crate::component::widget::popup::Popup>() {
@@ -2829,6 +2905,10 @@ impl WidgetFactory {
                                 dialog.is_visible
                             } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
                                 drawer.is_visible
+                            } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                                fl.is_visible
+                            } else if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                                sd.is_visible
                             } else {
                                 false
                             };
@@ -2843,6 +2923,12 @@ impl WidgetFactory {
                                         registry.register_overlay(overlay);
                                     } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
                                         let overlay = drawer.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                                        let overlay = fl.create_overlay_entry(layout.id, registry.window_width, registry.window_height);
+                                        registry.register_overlay(overlay);
+                                    } else if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                                        let overlay = sd.create_overlay_entry(layout.id);
                                         registry.register_overlay(overlay);
                                     }
                                 }
@@ -2933,8 +3019,8 @@ impl WidgetFactory {
                 if !component.children.is_empty() {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }
-            } else if component.tag == "Dialog" || component.tag == "Drawer" {
-                // Dialog/Drawer 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
+            } else if component.tag == "Dialog" || component.tag == "Drawer" || component.tag == "FloatLayout" {
+                // Dialog/Drawer/FloatLayout 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
                 if !component.children.is_empty() {
@@ -3215,6 +3301,9 @@ impl WidgetFactory {
                 // MenuBar/ToolBar 自渲染其菜单条与下拉 Overlay；其 Menu/MenuItem 子节点
                 // 不进主 registry。若在此递归主渲染，子节点会因 registry.get 落空而走
                 // render_default 被画成深灰占位块（含 "MenuItem" 标签名文字）覆盖在头部之上。
+            } else if component.tag == "SpeedDial" {
+                // SpeedDial 自渲染触发钮与子菜单 Overlay；其 SpeedDialItem 子节点为数据子项、
+                // 不进主 registry，递归主渲染会被画成深灰占位块。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }

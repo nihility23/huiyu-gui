@@ -39,6 +39,27 @@ impl BorderlessWindow {
         debug!("[BorderlessWindow] titlebar pressed, start system drag");
         Application::drag_current_window();
     }
+
+    /// 「换成气泡图标」按钮：运行时替换当前窗口的任务栏/标题栏图标为 bubble.png。
+    #[callback]
+    async fn on_icon_bubble_click(&mut self) {
+        debug!("[BorderlessWindow] switch window icon to bubble.png");
+        Application::set_current_window_icon("assets/image/bubble.png");
+    }
+
+    /// 「换回全局图标」按钮：运行时替换回示例的全局默认图标（深空蓝·透明底）。
+    #[callback]
+    async fn on_icon_deepblue_click(&mut self) {
+        debug!("[BorderlessWindow] switch window icon back to global default");
+        Application::set_current_window_icon("assets/image/huiyu图标_深空蓝_透明底.png");
+    }
+
+    /// 「恢复默认图标」按钮：传空串清除自定义图标，回退系统默认。
+    #[callback]
+    async fn on_icon_reset_click(&mut self) {
+        debug!("[BorderlessWindow] reset window icon to default");
+        Application::set_current_window_icon("");
+    }
 }
 
 #[cfg(test)]
@@ -52,10 +73,14 @@ mod tests {
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "borderless_window empty content");
         assert!(global_api::check_ui_is_window_root("ac/borderless_window"));
-        // 无边框属性 + 拖动/关闭回调齐备
+        // 无边框属性 + 图标声明 + 拖动/关闭/换图标回调齐备
         assert!(ui.contains("borderless"), "missing borderless attr");
+        assert!(ui.contains("icon"), "missing icon attr");
         assert!(ui.contains("MouseArea"), "missing MouseArea drag layer");
         assert!(ui.contains("on_titlebar_mousedown"), "missing drag callback");
         assert!(ui.contains("on_close_click"), "missing close callback");
+        assert!(ui.contains("on_icon_bubble_click"), "missing icon switch callback");
+        assert!(ui.contains("on_icon_deepblue_click"), "missing deep-blue icon callback");
+        assert!(ui.contains("on_icon_reset_click"), "missing icon reset callback");
     }
 }

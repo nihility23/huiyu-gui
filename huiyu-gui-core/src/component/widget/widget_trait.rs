@@ -534,6 +534,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::badge::Badge>().is_some()
                     || any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
                     || any.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
+                    || any.downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
                 {
                     ids.push(*id);
@@ -563,6 +564,7 @@ impl WidgetRegistry {
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         if let Some(widget_ptr) = self.widgets.get(&id) {
+            let mut float_visible: Option<bool> = None;
             if let Ok(mut w) = widget_ptr.lock() {
                 // Label 绑定文本「发生变化」→ 强制一次全量渲染：
                 // Label 的增量自擦除依赖 prev_bg_w 与 get_text_width_font 测量宽度，二者在
@@ -593,6 +595,19 @@ impl WidgetRegistry {
                 if text_changed {
                     self.needs_full_render = true;
                 }
+                // FloatLayout `{{visible}}` 绑定：记录目标显隐，锁释放后再切换（避免二次加锁死锁）
+                if attr_name == "visible"
+                    && w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
+                {
+                    float_visible = Some(matches!(value.trim(), "true" | "1" | "on"));
+                }
+            }
+            if let Some(vis) = float_visible {
+                if vis {
+                    self.show_float_layout(id);
+                } else {
+                    self.hide_float_layout(id);
+                }
             }
             return;
         }
@@ -617,6 +632,13 @@ impl WidgetRegistry {
                 // Drawer：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
                 if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
                     if drawer.set_inner_widget_attr(id, attr_name, value) {
+                        self.pending_overlay_reregister.insert(*sid);
+                        return;
+                    }
+                }
+                // FloatLayout：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.set_inner_widget_attr(id, attr_name, value) {
                         self.pending_overlay_reregister.insert(*sid);
                         return;
                     }
@@ -1028,6 +1050,29 @@ impl WidgetRegistry {
             if let Ok(w) = widget.lock() {
                 if let Some(mb) = w.as_any().downcast_ref::<crate::component::widget::menu_bar::MenuBar>() {
                     if mb.is_open() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找当前展开的 SpeedDial（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_speed_dial(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.is_open() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.is_open() {
                         return Some((*id, std::sync::Arc::clone(widget)));
                     }
                 }
@@ -1522,6 +1567,13 @@ impl WidgetRegistry {
                             } else {
                                 None
                             }
+                        } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                            // FloatLayout：同 Dialog，内容子组件状态变化 → 以新快照重注册 Overlay 全量重画面板
+                            if fl.is_visible {
+                                Some(fl.create_overlay_entry(id, self.window_width, self.window_height))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -1610,6 +1662,11 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_visible && fl.has_focused_input() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1654,6 +1711,12 @@ impl WidgetRegistry {
                     }
                 } else if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
                     if drawer.is_visible && drawer.tick_cursor() {
+                        changed = true;
+                        // 同 Dialog：光标闪烁仅需重绘 Overlay 层（不重注册，避免条目抖动）
+                        self.overlay_dirty = true;
+                    }
+                } else if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_visible && fl.tick_cursor() {
                         changed = true;
                         // 同 Dialog：光标闪烁仅需重绘 Overlay 层（不重注册，避免条目抖动）
                         self.overlay_dirty = true;
@@ -2112,6 +2175,35 @@ impl WidgetRegistry {
                             crate::component::widget::menu_bar::MenuBarClickAction::Ignored => {}
                         }
                     }
+                    // SpeedDial：FAB 本体即浮层，常驻 Overlay。触发器/子项/面板外的点击都经 Overlay
+                    // 命中回到这里。收起态仍须保留仅触发器的 Overlay（绝不 Unregister 本体），故
+                    // Expand/Collapse 均重注册一份反映新状态的常驻 Overlay。
+                    // 屏幕坐标换算为内容坐标（内部需加回滚动偏移）
+                    if let Some(speed_dial) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                        let so = speed_dial.scroll_offset;
+                        let action = speed_dial.handle_press(x, y + so, hit_source_id);
+                        self.dirty_widgets.insert(hit_source_id);
+                        match action {
+                            // 按下落在触发器：进入「点击/拖动」待判定态，暂不改 Overlay，
+                            // 由 handle_mouse_drag（越过阈值移动）或 handle_mouse_release（纯点击开合）再决定。
+                            crate::component::widget::speed_dial::SpeedDialPressAction::StartDrag => {}
+                            crate::component::widget::speed_dial::SpeedDialPressAction::Expand(entry) => {
+                                // 展开（或点禁用项刷新悬停）：重注册反映展开态的常驻 Overlay
+                                overlay_action = Some(OverlayAction::Register(entry));
+                            }
+                            crate::component::widget::speed_dial::SpeedDialPressAction::CollapseWith(handler) => {
+                                // 收起：is_open 已为 false，重注册退化为仅触发器态（不注销本体）
+                                overlay_action = Some(OverlayAction::Register(
+                                    speed_dial.create_overlay_entry(hit_source_id),
+                                ));
+                                self.needs_full_render = true;
+                                if let Some(h) = handler {
+                                    events.push(Event::new(EventType::Click, hit_source_id).with_value(h));
+                                }
+                            }
+                            crate::component::widget::speed_dial::SpeedDialPressAction::Ignored => {}
+                        }
+                    }
                     // Dialog handling
                     if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                         if dialog.is_visible {
@@ -2158,6 +2250,20 @@ impl WidgetRegistry {
                             } else if drawer.is_visible {
                                 // 仍显示：内容子件视觉状态变化需全量重画面板 → 重注册 Overlay
                                 let overlay = drawer.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
+                                overlay_action = Some(OverlayAction::Register(overlay));
+                            }
+                        }
+                    }
+                    // FloatLayout handling（非模态悬浮窗：点面板外不关闭，显隐只由 API/绑定驱动）
+                    if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                        if fl.is_visible {
+                            // 命中面板（含收起球）→ 分发子件事件并置拖拽/缩放/收起态
+                            let _hit = fl.handle_mouse_click(x, y, render);
+                            // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                            events.extend(fl.take_pending_events());
+                            if fl.is_visible {
+                                // 仍显示：位置/尺寸/收起态或子件视觉状态可能变化 → 重注册 Overlay 全量重画
+                                let overlay = fl.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
                                 overlay_action = Some(OverlayAction::Register(overlay));
                             }
                         }
@@ -2473,6 +2579,23 @@ impl WidgetRegistry {
                     self.dirty_widgets.insert(mb_id);
                     self.unregister_overlay(mb_id);
                     self.overlay_inner_sources.remove(&mb_id);
+                    self.needs_full_render = true;
+                }
+            }
+            return events;
+        }
+
+        // 2.8 检查是否有展开的 SpeedDial（含内部），点击非 Overlay 区域时收起子菜单
+        let expanded_sd = self.find_expanded_speed_dial();
+        if let Some((sd_id, widget)) = expanded_sd {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(speed_dial) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    // 点击落在子菜单/触发器之外 → 收起子菜单（非模态，点外收起）。
+                    // FAB 本体即常驻浮层，close() 后重注册为仅触发器态，绝不注销本体。
+                    speed_dial.close();
+                    self.dirty_widgets.insert(sd_id);
+                    let entry = speed_dial.create_overlay_entry(sd_id);
+                    self.register_overlay(entry);
                     self.needs_full_render = true;
                 }
             }
@@ -2873,6 +2996,8 @@ impl WidgetRegistry {
                                 crate::component::widget::menu_bar::MenuBarClickAction::Ignored => {}
                             }
                         }
+                        // SpeedDial：FAB 本体即常驻浮层，点击一律经 Overlay 命中路径处理（见上），
+                        // 基础层不再消费 SpeedDial 点击。
                         if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
                             if let Some(idx) = collapse.handle_click(x, y) {
                                 self.dirty_widgets.insert(*id);
@@ -3161,6 +3286,18 @@ impl WidgetRegistry {
                                 }
                             }
                         }
+                        // FloatLayout handling（非模态悬浮窗，按下直穿此路径，点面板外不关闭）
+                        if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                            if fl.is_visible {
+                                let _hit = fl.handle_mouse_click(x, y, render);
+                                // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
+                                events.extend(fl.take_pending_events());
+                                if fl.is_visible {
+                                    let overlay = fl.create_overlay_entry(*id, self.window_width, self.window_height);
+                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                }
+                            }
+                        }
                         // Popup handling
                         if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                             if popup.is_visible {
@@ -3314,6 +3451,9 @@ impl WidgetRegistry {
 
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
+        // SpeedDial 释放收尾需在循环外重注册 Overlay（循环持有 self.widgets 借用，
+        // 不能中途调用 &mut self 的 register_overlay），故先收集待注册条目。
+        let mut sd_reregister: Vec<OverlayEntry> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // Canvas 鼠标交互：抬起时若当前拖拽目标为该画布 → 派发 @mouseup（画布局部坐标）
@@ -3502,6 +3642,49 @@ impl WidgetRegistry {
                 if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
                     drawer.handle_mouse_release();
                 }
+                // FloatLayout：结束拖拽/缩放并吸边；吸边/尺寸变化 → 登记 Overlay 重注册（下一帧 process_overlay_reregister 全量重画）
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_dragging || fl.is_resizing {
+                        fl.handle_mouse_release(self.window_width, self.window_height);
+                        self.pending_overlay_reregister.insert(*id);
+                        self.overlay_dirty = true;
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
+                }
+                // SpeedDial：浮层 FAB 释放收尾。
+                // - 拖拽中：结束拖拽并把 FAB 夹回窗口范围，重注册 Overlay 反映新坐标。
+                // - 仅待判定（纯点击，未越过阈值）：据按下瞬间的开/合态切换菜单，重注册 Overlay 并派发子项 @click。
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.is_dragging {
+                        sd.end_drag(self.window_width, self.window_height);
+                        sd_reregister.push(sd.create_overlay_entry(*id));
+                        self.dirty_widgets.insert(*id);
+                        self.overlay_dirty = true;
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    } else if sd.drag_pending {
+                        match sd.release_toggle(*id) {
+                            crate::component::widget::speed_dial::SpeedDialPressAction::Expand(entry) => {
+                                sd_reregister.push(entry);
+                            }
+                            crate::component::widget::speed_dial::SpeedDialPressAction::CollapseWith(handler) => {
+                                sd_reregister.push(sd.create_overlay_entry(*id));
+                                self.needs_full_render = true;
+                                if let Some(h) = handler {
+                                    events.push(Event::new(EventType::Click, *id).with_value(h));
+                                }
+                            }
+                            _ => {}
+                        }
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
+                }
                 // TabControl: 转发 release 到内容组件（Splitter/Slider 等）；同时复位溢出滚动条滑块拖拽
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.end_strip_drag() {
@@ -3549,6 +3732,10 @@ impl WidgetRegistry {
                     }
                 }
             }
+        }
+        // SpeedDial：循环收集的 Overlay 重注册，在借用释放后统一应用。
+        for entry in sd_reregister {
+            self.register_overlay(entry);
         }
         events
     }
@@ -3706,6 +3893,27 @@ impl WidgetRegistry {
                             dialog.handle_mouse_move(x, y);
                             let overlay = dialog.create_overlay_entry(drag_id, self.window_width, self.window_height);
                             overlay_actions.push(OverlayAction::Register(overlay));
+                        }
+                    }
+                    // FloatLayout（非模态悬浮窗：拖拽移动 / 右下角缩放跟手，经 Overlay 重注册刷新）
+                    if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                        if fl.is_dragging || fl.is_resizing {
+                            any_dragging = true;
+                            fl.handle_mouse_move(x, y);
+                            let overlay = fl.create_overlay_entry(drag_id, self.window_width, self.window_height);
+                            overlay_actions.push(OverlayAction::Register(overlay));
+                        }
+                    }
+                    // SpeedDial：浮层 FAB 拖拽。按下触发器登记待判定态后，移动经 handle_drag 判定：
+                    // 越过阈值转拖拽平移本体，位移变化即重注册 Overlay（以新坐标刷新）。
+                    if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                        if sd.is_gesturing() {
+                            any_dragging = true;
+                            let so = sd.scroll_offset;
+                            if sd.handle_drag(x, y + so) {
+                                let overlay = sd.create_overlay_entry(drag_id);
+                                overlay_actions.push(OverlayAction::Register(overlay));
+                            }
                         }
                     }
                     // Splitter
@@ -3920,6 +4128,28 @@ impl WidgetRegistry {
                         dialog.handle_mouse_move(x, y);
                         let overlay = dialog.create_overlay_entry(*id, self.window_width, self.window_height);
                         overlay_actions.push(OverlayAction::Register(overlay));
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+                // FloatLayout（非模态悬浮窗慢速路径：首次拖拽/缩放移动时补登记拖拽目标）
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_dragging || fl.is_resizing {
+                        any_dragging = true;
+                        fl.handle_mouse_move(x, y);
+                        let overlay = fl.create_overlay_entry(*id, self.window_width, self.window_height);
+                        overlay_actions.push(OverlayAction::Register(overlay));
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+                // SpeedDial（浮层 FAB 慢速路径：按下触发器后的首次移动，判定拖动并补登记拖拽目标）
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.is_gesturing() {
+                        any_dragging = true;
+                        let so = sd.scroll_offset;
+                        if sd.handle_drag(x, y + so) {
+                            let overlay = sd.create_overlay_entry(*id);
+                            overlay_actions.push(OverlayAction::Register(overlay));
+                        }
                         self.dragging_widget_id = Some(*id);
                     }
                 }
@@ -4315,6 +4545,21 @@ impl WidgetRegistry {
                 }
             }
 
+            // 展开的 SpeedDial：子项悬停高亮（悬停变化只重绘 Overlay 层，不重注册）
+            if let Some((sd_id, widget)) = self.find_expanded_speed_dial() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(speed_dial) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                        let (base_changed, panel_changed) = speed_dial.handle_mouse_move(x, y);
+                        if base_changed {
+                            self.dirty_widgets.insert(sd_id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
             // 打开的上下文菜单（ContextMenu）：菜单项悬停高亮 + 级联子菜单展开。
             // 悬停/展开路径变化时以新 bounds 重注册 Overlay（子面板可能超出原并集矩形）。
             {
@@ -4329,23 +4574,27 @@ impl WidgetRegistry {
                         }
                     }
                 }
-                for pid in menu_refresh {
-                    let entry = {
-                        match self.widgets.get(&pid) {
-                            Some(widget) => {
-                                if let Ok(w) = widget.lock() {
-                                    w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>()
-                                        .map(|m| m.create_overlay_entry(pid, self.window_width, self.window_height))
-                                } else { None }
+                // 仅当确有 ContextMenu 需要刷新时才标脏并重注册，避免常驻 FAB 每次悬停
+                // 移动都强制走 Overlay 整屏重合成路径造成高频抖动。
+                if !menu_refresh.is_empty() {
+                    for pid in menu_refresh {
+                        let entry = {
+                            match self.widgets.get(&pid) {
+                                Some(widget) => {
+                                    if let Ok(w) = widget.lock() {
+                                        w.as_any().downcast_ref::<crate::component::widget::context_menu::ContextMenu>()
+                                            .map(|m| m.create_overlay_entry(pid, self.window_width, self.window_height))
+                                    } else { None }
+                                }
+                                None => None,
                             }
-                            None => None,
+                        };
+                        if let Some(e) = entry {
+                            self.register_overlay(e);
                         }
-                    };
-                    if let Some(e) = entry {
-                        self.register_overlay(e);
                     }
+                    self.overlay_dirty = true;
                 }
-                self.overlay_dirty = true;
             }
 
             // 鼠标在 overlay 区域内，清除所有基础层组件的 hover 状态
@@ -4940,6 +5189,13 @@ impl WidgetRegistry {
                         self.pending_overlay_reregister.insert(*id);
                     }
                 }
+                // FloatLayout: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_visible && fl.handle_char_input(c) {
+                        events.extend(fl.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
                 // Table: 编辑模式下的字符输入
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
@@ -5108,34 +5364,8 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Confirm, *id).with_value(input.text.clone()));
                             continue;
                         }
-                        let handled = match key {
-                            "Backspace" => {
-                                input.backspace();
-                                true
-                            }
-                            "Delete" => {
-                                input.delete();
-                                true
-                            }
-                            "ArrowLeft" => {
-                                input.move_cursor_left();
-                                true
-                            }
-                            "ArrowRight" => {
-                                input.move_cursor_right();
-                                true
-                            }
-                            "Home" => {
-                                input.move_cursor_home();
-                                true
-                            }
-                            "End" => {
-                                input.move_cursor_end();
-                                true
-                            }
-                            _ => false,
-                        };
-                        if handled {
+                        // 其余按键（含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴）统一交由组件处理。
+                        if input.handle_key(key) {
                             self.dirty_widgets.insert(*id);
                             let value = input.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
@@ -5236,6 +5466,13 @@ impl WidgetRegistry {
                             // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
                             self.pending_overlay_reregister.insert(*id);
                         }
+                    }
+                }
+                // FloatLayout: 转发按键到聚焦的内容子组件（非模态：Escape 不关闭，显隐只由 API/绑定驱动）
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_visible && fl.handle_key_event(key, mods) {
+                        events.extend(fl.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
                     }
                 }
                 // Table: 编辑模式下的键盘处理
@@ -5698,6 +5935,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // FloatLayout: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if let Some(ref t) = text {
+                        if fl.is_visible && fl.handle_ime_preedit(t) {
+                            self.pending_overlay_reregister.insert(*id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -5759,6 +6004,13 @@ impl WidgetRegistry {
                         self.pending_overlay_reregister.insert(*id);
                     }
                 }
+                // FloatLayout: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.is_visible && fl.handle_ime_commit(text) {
+                        events.extend(fl.take_pending_events());
+                        self.pending_overlay_reregister.insert(*id);
+                    }
+                }
                 // Table: 编辑模式下的 IME 输入
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
@@ -5780,6 +6032,14 @@ impl WidgetRegistry {
         let mut applied = false;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if input.is_focused && input.paste_pending {
+                        if input.apply_paste_result(text.clone()) {
+                            self.dirty_widgets.insert(*id);
+                            applied = true;
+                        }
+                    }
+                }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused && textarea.paste_pending {
                         if textarea.apply_paste_result(text.clone()) {
@@ -5903,6 +6163,26 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // FloatLayout 内容子组件同样不进主 widgets，其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定需回写模型
+                if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                    for (cid, cw) in fl.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -5968,6 +6248,8 @@ impl WidgetRegistry {
                         dialog.find_widget_by_id(widget_id)
                     } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
                         drawer.find_widget_by_id(widget_id)
+                    } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                        fl.find_widget_by_id(widget_id)
                     } else {
                         None
                     }
@@ -7901,6 +8183,151 @@ impl WidgetRegistry {
         if should_unregister {
             self.unregister_overlay(id);
         }
+    }
+
+    /// 显示 FloatLayout（注册 Overlay 悬浮面板）
+    pub fn show_float_layout(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    fl.show();
+                    overlay_entry = Some(fl.create_overlay_entry(id, self.window_width, self.window_height));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 FloatLayout（注销 Overlay）
+    pub fn hide_float_layout(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
+                    fl.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.overlay_inner_sources.remove(&id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 切换 FloatLayout 显隐（当前可见则隐藏，反之显示）
+    pub fn toggle_float_layout(&mut self, id: u64) {
+        let is_visible = self.widgets.get(&id).and_then(|widget| {
+            widget.lock().ok().and_then(|w| {
+                w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>().map(|fl| fl.is_visible)
+            })
+        }).unwrap_or(false);
+        if is_visible {
+            self.hide_float_layout(id);
+        } else {
+            self.show_float_layout(id);
+        }
+    }
+
+    /// 按 name 查找 FloatLayout 的 widget id（供按钮/API 按名切换显隐）
+    pub fn find_float_layout_by_name(&self, name: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                    if fl.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 显示 SpeedDial（注册常驻浮层 Overlay：FAB 本体即浮层，收起态仅触发器）
+    pub fn show_speed_dial(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    sd.show();
+                    overlay_entry = Some(sd.create_overlay_entry(id));
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 隐藏 SpeedDial（注销常驻浮层 Overlay）
+    pub fn hide_speed_dial(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    sd.hide();
+                    should_unregister = true;
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.overlay_inner_sources.remove(&id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// 切换 SpeedDial 显隐（当前可见则隐藏，反之显示）
+    pub fn toggle_speed_dial(&mut self, id: u64) {
+        let is_visible = self.widgets.get(&id).and_then(|widget| {
+            widget.lock().ok().and_then(|w| {
+                w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>().map(|sd| sd.is_visible)
+            })
+        }).unwrap_or(false);
+        if is_visible {
+            self.hide_speed_dial(id);
+        } else {
+            self.show_speed_dial(id);
+        }
+    }
+
+    /// 按 name 查询 SpeedDial 当前是否可见（供分类页 on_update 幂等重设显隐门控）。
+    /// 未找到同名组件时返回 `None`。
+    pub fn is_speed_dial_visible_by_name(&self, name: &str) -> Option<bool> {
+        for (_id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.name == name {
+                        return Some(sd.is_visible);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 按 name 查找 SpeedDial 的 widget id（供分类页按名显隐门控）
+    pub fn find_speed_dial_by_name(&self, name: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    if sd.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 查找第一个 FileDialog 类型的 widget id
@@ -10346,6 +10773,56 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 layout.x, layout.y, layout.width, layout.height, dialog.title, dialog.is_modal, dialog.is_visible, dialog.show_buttons, dialog.content_children.len());
             Some(Arc::new(Mutex::new(Box::new(dialog) as Box<dyn Widget>)))
         }
+        "FloatLayout" => {
+            let mut fl = crate::component::widget::float_layout::FloatLayout::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // 组件名（供 find_float_layout_by_name 按名显隐）/ 字符串 id
+            if let Some(AttrValue::String(s)) = component.attributes.get("name") {
+                fl.name = s.clone();
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("id") {
+                fl.id = s.clone();
+            }
+            // 布尔属性兼容两种写法：`visible: true`（Bool token）与 `visible: "true"`（字符串）
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => fl.is_visible = *b,
+                Some(AttrValue::String(s)) => fl.is_visible = s == "true" || s == "1",
+                _ => {}
+            }
+            if let Some(v) = get_attr_float(component, "min-width") { fl.min_width = v; }
+            if let Some(v) = get_attr_float(component, "min-height") { fl.min_height = v; }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                fl.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                fl.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                fl.border_width = Some(bw);
+            }
+            if let Some(r) = get_attr_float(component, "border-radius") {
+                fl.border_radius = r;
+            }
+            // 记录 Overlay 源 id（事件打标签用），= FloatLayout 的 component.id
+            fl.float_id = component.id;
+            // 构建自定义内容子组件：内容区绝对矩形 = 面板整块四边各留 PAD。
+            // 子件由 FloatLayout 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
+            {
+                const PAD: f32 = 16.0;
+                let cx = layout.x + PAD;
+                let cy = layout.y + PAD;
+                let cw = (layout.width - 2.0 * PAD).max(0.0);
+                let ch = (layout.height - 2.0 * PAD).max(0.0);
+                if !component.children.is_empty() {
+                    fl.build_content_children(&component.children, cx, cy, cw, ch);
+                }
+            }
+
+            tracing::debug!("Created FloatLayout at ({}, {}) size ({}, {}), name='{}', visible={}, children={}",
+                layout.x, layout.y, layout.width, layout.height, fl.name, fl.is_visible, fl.children.len());
+            Some(Arc::new(Mutex::new(Box::new(fl) as Box<dyn Widget>)))
+        }
         "Drawer" => {
             let mut drawer = crate::component::widget::drawer::Drawer::new(
                 layout.x, layout.y, layout.width, layout.height, ""
@@ -11165,6 +11642,107 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
                 }
             }
             Some(Arc::new(Mutex::new(Box::new(mb) as Box<dyn Widget>)))
+        }
+        "SpeedDial" => {
+            use crate::component::widget::speed_dial::{
+                SpeedDial, SpeedDialArrangement, SpeedDialDirection, SpeedDialItem, SpeedDialItemShape,
+            };
+            // 触发钮默认圆形 56x56；显式给定宽高时尊重之
+            let w = if layout.width > 1.0 { layout.width } else { 56.0 };
+            let mut sd = SpeedDial::new(layout.x, layout.y, w);
+            sd.height = if layout.height > 1.0 { layout.height } else { w };
+            if let Some(id) = get_attr_string(component, "id") {
+                sd.id = id;
+            }
+            // 名称标识（供 find_speed_dial_by_name 按名显隐）
+            if let Some(AttrValue::String(s)) = component.attributes.get("name") {
+                sd.name = s.clone();
+            }
+            // 可见性（浮层常驻 Overlay 注册开关）：兼容 `visible: true`（Bool）与 `visible: "true"`（字符串），默认 false
+            match component.attributes.get("visible") {
+                Some(AttrValue::Bool(b)) => sd.is_visible = *b,
+                Some(AttrValue::String(s)) => sd.is_visible = s == "true" || s == "1",
+                _ => {}
+            }
+            if let Some(icon) = get_attr_string(component, "icon") {
+                sd.icon = icon;
+            }
+            if let Some(c) = get_attr_color(component, "background-color") {
+                sd.bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "icon-color") {
+                sd.icon_color = c;
+            }
+            if let Some(d) = get_attr_string(component, "direction") {
+                sd.direction = match d.trim().to_lowercase().as_str() {
+                    "down" => SpeedDialDirection::Down,
+                    "left" => SpeedDialDirection::Left,
+                    "right" => SpeedDialDirection::Right,
+                    _ => SpeedDialDirection::Up,
+                };
+            }
+            if let Some(a) = get_attr_string(component, "arrangement") {
+                sd.arrangement = match a.trim().to_lowercase().as_str() {
+                    "grid" => SpeedDialArrangement::Grid,
+                    _ => SpeedDialArrangement::Linear,
+                };
+            }
+            if let Some(s) = get_attr_string(component, "item-shape") {
+                sd.item_shape = match s.trim().to_lowercase().as_str() {
+                    "pill" => SpeedDialItemShape::Pill,
+                    _ => SpeedDialItemShape::Circle,
+                };
+            }
+            if let Some(v) = get_attr_float(component, "item-size") {
+                sd.item_size = v;
+            }
+            if let Some(v) = get_attr_float(component, "item-width") {
+                sd.item_width = v;
+            }
+            if let Some(v) = get_attr_float(component, "spacing") {
+                sd.spacing = v;
+            }
+            if let Some(b) = get_attr_bool(component, "show-panel-bg") {
+                sd.show_panel_bg = b;
+            }
+            if let Some(c) = get_attr_color(component, "panel-bg-color") {
+                sd.panel_bg_color = c;
+            }
+            if let Some(r) = get_attr_float(component, "panel-radius") {
+                sd.panel_radius = r;
+            }
+            // 子项解析：SpeedDialItem { label icon enabled background-color @click }
+            for child in &component.children {
+                let tagl = child.tag.to_lowercase();
+                if tagl == "speeddialitem" || tagl == "speed-dial-item" {
+                    let label = get_attr_string(child, "label")
+                        .or_else(|| get_attr_string(child, "text"))
+                        .unwrap_or_default();
+                    let mut item = SpeedDialItem::new(&label);
+                    if let Some(ic) = get_attr_string(child, "icon") {
+                        item = item.with_icon(ic);
+                    }
+                    if let Some(h) = get_attr_string(child, "@click") {
+                        item = item.with_click_handler(&h);
+                    }
+                    if let Some(c) = get_attr_color(child, "background-color") {
+                        item = item.with_background_color(c);
+                    }
+                    let enabled = match child.attributes.get("enabled") {
+                        Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => !(s == "false" || s == "0"),
+                        _ => true,
+                    };
+                    let disabled = match child.attributes.get("disabled") {
+                        Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => s != "false" && s != "0",
+                        _ => false,
+                    };
+                    item = item.with_enabled(enabled && !disabled);
+                    sd.add_item(item);
+                }
+            }
+            Some(Arc::new(Mutex::new(Box::new(sd) as Box<dyn Widget>)))
         }
         "ToolBar" => {
             use crate::component::widget::tool_bar::ToolBar;

@@ -25,7 +25,28 @@ use crate::ui::view::View;
 use crate::ui::widget_factory::{ViewRef, WidgetFactory};
 use crate::ui::ViewId;
 use huiyu_gui_ui::tree::tokenizer::Component;
+use once_cell::sync::Lazy;
 use std::sync::{Arc, Mutex};
+
+// ==================== 全局默认窗口图标 ====================
+
+/// 进程级默认窗口图标资源路径（标题栏 / Windows 任务栏图标）。
+///
+/// 建窗时若某窗口 DSL 未声明 `icon`，各平台 backend 回退使用此路径（见 desktop
+/// `handler.rs` 的 `with_window_icon`）。空串表示不设默认（用系统默认图标）。
+static DEFAULT_WINDOW_ICON: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
+
+/// 设置全局默认窗口图标资源路径（如 `assets/image/xxx.png`）；空串清除。
+///
+/// 通常在应用装配阶段（`configure`）调用一次，之后所建窗口（未显式声明 `icon` 者）即沿用。
+pub fn set_default_window_icon(path: &str) {
+    *DEFAULT_WINDOW_ICON.lock().unwrap() = path.to_string();
+}
+
+/// 读取全局默认窗口图标资源路径（空串表示未设置）。
+pub fn get_default_window_icon() -> String {
+    DEFAULT_WINDOW_ICON.lock().unwrap().clone()
+}
 
 // ==================== 视图工厂 / 注册表 ====================
 
@@ -101,6 +122,42 @@ pub fn show_drawer_by_ui_name(ui_name: &str) {
 /// 通过 ui_name 隐藏 Drawer 侧滑抽屉（转发 [`WidgetFactory::hide_drawer_by_ui_name`]）。
 pub fn hide_drawer_by_ui_name(ui_name: &str) {
     WidgetFactory::hide_drawer_by_ui_name(ui_name)
+}
+
+/// 按 FloatLayout 的 `name` 显示悬浮窗（转发 [`WidgetFactory::show_float_layout_by_name`]）。
+pub fn show_float_layout_by_name(name: &str) {
+    WidgetFactory::show_float_layout_by_name(name)
+}
+
+/// 按 FloatLayout 的 `name` 隐藏悬浮窗（转发 [`WidgetFactory::hide_float_layout_by_name`]）。
+pub fn hide_float_layout_by_name(name: &str) {
+    WidgetFactory::hide_float_layout_by_name(name)
+}
+
+/// 按 FloatLayout 的 `name` 切换悬浮窗显隐（转发 [`WidgetFactory::toggle_float_layout_by_name`]）。
+pub fn toggle_float_layout_by_name(name: &str) {
+    WidgetFactory::toggle_float_layout_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 [`WidgetFactory::show_speed_dial_by_name`]）。
+pub fn show_speed_dial_by_name(name: &str) {
+    WidgetFactory::show_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 隐藏悬浮按钮（转发 [`WidgetFactory::hide_speed_dial_by_name`]）。
+pub fn hide_speed_dial_by_name(name: &str) {
+    WidgetFactory::hide_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 [`WidgetFactory::toggle_speed_dial_by_name`]）。
+pub fn toggle_speed_dial_by_name(name: &str) {
+    WidgetFactory::toggle_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 查询当前是否可见（转发 [`WidgetFactory::is_speed_dial_visible_by_name`]）。
+/// 未找到同名组件时返回 `None`，供示例按 `current_page` 幂等重设 FAB 显隐。
+pub fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
+    WidgetFactory::is_speed_dial_visible_by_name(name)
 }
 
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。

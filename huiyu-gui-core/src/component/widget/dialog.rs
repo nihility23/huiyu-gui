@@ -812,18 +812,10 @@ impl Dialog {
                         }
                         return true;
                     }
-                    let mut text_changed = false;
-                    let handled = match key {
-                        "Backspace" => { input.backspace(); text_changed = true; true }
-                        "Delete" => { input.delete(); text_changed = true; true }
-                        "ArrowLeft" => { input.move_cursor_left(); true }
-                        "ArrowRight" => { input.move_cursor_right(); true }
-                        "Home" => { input.move_cursor_home(); true }
-                        "End" => { input.move_cursor_end(); true }
-                        _ => false,
-                    };
-                    if handled {
-                        if text_changed && cid != 0 {
+                    // 其余按键（含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴）统一交由组件处理；
+                    // 仅在会改变文本的按键上冒泡 @input（与 handle_char_input 一致）。
+                    if input.handle_key(key) {
+                        if matches!(key, "Backspace" | "Delete" | "Ctrl+x" | "Ctrl+v") && cid != 0 {
                             self.pending_events.push(
                                 Event::new(EventType::Input, cid).with_value(input.text.clone()),
                             );
