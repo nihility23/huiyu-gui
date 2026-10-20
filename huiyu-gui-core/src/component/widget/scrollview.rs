@@ -1078,7 +1078,9 @@ impl ScrollView {
             // Pagination：页数卡片/跳转子/每页条数 chips 点击冒泡 @change/@sizechange
             "Pagination" |
             // Scene3D（仅 3d 构建存在）：orbit 拖拽旋转按下命中；非 3d 构建不会出现该标签，无副作用
-            "Scene3D"
+            "Scene3D" |
+            // FloatLayout：非模态悬浮窗（浮层组件，Overlay 渲染），命中转发交由 registry 下钻
+            "FloatLayout"
         )
     }
 

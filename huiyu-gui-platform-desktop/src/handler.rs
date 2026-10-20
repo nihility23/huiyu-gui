@@ -1063,6 +1063,17 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
                     if window_config.visible {
                         arc_win.set_visible(true);
+                        // 关键修复（镜像首窗路径 L293）：上面的 render_tree + present 发生在窗口
+                        // 仍 with_visible(false)、尚未被 OS 映射时，对未映射窗口的 present 不会被
+                        // Windows 合成器保留；窗口真正显示后画面会停留在白屏（尤其 SpeedDial 这类
+                        // 无持续脏区来源的静态浮层，直到用户手动 resize 才刷新）。置位 needs_full_redraw
+                        // 并主动请求重绘，让“可见且映射完成后” OS 派发的 RedrawRequested 走一次全量
+                        // draw()（resize_surface→full_damage→整幅提交），可靠地把首帧刷到屏幕。
+                        {
+                            let mut win_guard = win.lock().unwrap();
+                            win_guard.needs_full_redraw = true;
+                        }
+                        arc_win.request_redraw();
                     }
                     
                     if let Some(sender) = &app.ui_sender {

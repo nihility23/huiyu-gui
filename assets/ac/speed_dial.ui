@@ -1,0 +1,13 @@
+# 片段：悬浮按钮 Speed-Dial（Floating Action Button，浮层组件）
+# FAB 本体不占布局、声明在 shell 根并以 Overlay 常驻绘制，浮于内容之上；非模态、点击外部自动收起。
+# direction 支持 up/down/left/right；arrangement 支持 linear/grid；item-shape 支持 circle/pill。
+# 子项 SpeedDialItem 携带 icon/label/enabled/@click，命中后按 handler 名派发 @click。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 20px
+    padding: 28px
+    Label { text: "悬浮按钮 Speed-Dial" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "右下角/左下/右上为三个浮动 FAB（不占布局、浮于内容之上，内容在其下滚动）。点触发钮展开子菜单、点外部收起；子项为数据项 + Overlay 自绘，非模态。" font-size: 14px color: #909399 width: match_parent height: 40px }
+    Label { text: "最近触发：{{speed_dial_status}}" font-size: 14px color: #409EFF width: match_parent height: 24px }
+}

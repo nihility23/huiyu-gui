@@ -103,6 +103,42 @@ pub fn hide_drawer_by_ui_name(ui_name: &str) {
     WidgetFactory::hide_drawer_by_ui_name(ui_name)
 }
 
+/// 按 FloatLayout 的 `name` 显示悬浮窗（转发 [`WidgetFactory::show_float_layout_by_name`]）。
+pub fn show_float_layout_by_name(name: &str) {
+    WidgetFactory::show_float_layout_by_name(name)
+}
+
+/// 按 FloatLayout 的 `name` 隐藏悬浮窗（转发 [`WidgetFactory::hide_float_layout_by_name`]）。
+pub fn hide_float_layout_by_name(name: &str) {
+    WidgetFactory::hide_float_layout_by_name(name)
+}
+
+/// 按 FloatLayout 的 `name` 切换悬浮窗显隐（转发 [`WidgetFactory::toggle_float_layout_by_name`]）。
+pub fn toggle_float_layout_by_name(name: &str) {
+    WidgetFactory::toggle_float_layout_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 [`WidgetFactory::show_speed_dial_by_name`]）。
+pub fn show_speed_dial_by_name(name: &str) {
+    WidgetFactory::show_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 隐藏悬浮按钮（转发 [`WidgetFactory::hide_speed_dial_by_name`]）。
+pub fn hide_speed_dial_by_name(name: &str) {
+    WidgetFactory::hide_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 [`WidgetFactory::toggle_speed_dial_by_name`]）。
+pub fn toggle_speed_dial_by_name(name: &str) {
+    WidgetFactory::toggle_speed_dial_by_name(name)
+}
+
+/// 按 SpeedDial 的 `name` 查询当前是否可见（转发 [`WidgetFactory::is_speed_dial_visible_by_name`]）。
+/// 未找到同名组件时返回 `None`，供示例按 `current_page` 幂等重设 FAB 显隐。
+pub fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
+    WidgetFactory::is_speed_dial_visible_by_name(name)
+}
+
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
 pub fn show_message_box_by_ui_name(ui_name: &str) {
     WidgetFactory::show_message_box_by_ui_name(ui_name)

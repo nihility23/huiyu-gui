@@ -1,0 +1,18 @@
+# 片段：悬浮窗 FloatLayout（非模态悬浮面板，按钮/API/visible 绑定切换显隐）
+# 面板内承载可交互真实子件（Input/CheckBox/Button），支持空白处拖拽移动、右下角缩放、
+# 拖近窗口边缘自动吸边、右上角收起为悬浮球（点球复展）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 14px
+    padding: 28px
+    Label { text: "FloatLayout 悬浮窗" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "非模态悬浮面板：点面板外不关闭，显隐由按钮 / API / visible 绑定驱动。" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Label { text: "空白处可拖拽移动；右下角手柄拖拽缩放（不小于 min）；拖近窗口边缘自动吸边；右上角圆钮收起为悬浮球，点球复展。" font-size: 13px color: #909399 width: match_parent height: 40px }
+
+    HLayout { width: match_parent height: wrap_content space: 12px
+        Button { text: "显示 / 隐藏悬浮窗" width: 160px height: 38px background-color: #409eff color: #ffffff @click: "on_toggle_float" }
+    }
+    Label { text: {{float_visible_status}} font-size: 14px color: #606266 width: match_parent height: 26px }
+    Label { text: "悬浮窗本体（FloatLayout）声明在 shell 根部（浮层组件须脱离 content_slot ScrollView，方能被按名命中），本按钮经 API 切换其显隐。" font-size: 13px color: #909399 width: match_parent height: 40px }
+}

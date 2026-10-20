@@ -50,7 +50,7 @@ fn get_bool_attr(component: &Component, key: &str) -> Option<bool> {
 
 /// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
 fn is_floating_component(tag: &str) -> bool {
-    matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
+    matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FloatLayout" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog" | "SpeedDial")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -475,7 +475,10 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
                 // Dialog / Popup 未显式设 position 时默认居中弹出（除非显式给了 x/y 绝对坐标）；
                 // 其余浮层（如 ContextMenu 于光标处弹出）沿用 x/y 属性
                 let has_xy = component.attributes.contains_key("x") || component.attributes.contains_key("y");
-                if !has_xy && matches!(component.tag.as_str(), "Dialog" | "Popup") {
+                if !has_xy && component.tag.as_str() == "SpeedDial" {
+                    // SpeedDial 悬浮按钮：未声明 position/x/y 时默认贴窗口右下角（典型 FAB 锚定位）
+                    compute_floating_pos("bottom-right", fw, fh, context)
+                } else if !has_xy && matches!(component.tag.as_str(), "Dialog" | "Popup") {
                     compute_floating_pos("center", fw, fh, context)
                 } else {
                     let x = get_attr_as_float(component, "x", 0.0);

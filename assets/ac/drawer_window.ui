@@ -32,6 +32,7 @@ Window {
 
             Button { text: "打开抽屉" width: 120px height: 38px font-size: 14px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "open_drawer" }
             Button { text: "编程关闭" width: 120px height: 38px font-size: 14px color: #1f2329 background-color: #ffffff border: 1px solid #c8ccd4 border-radius: 6px :hover { background-color: #f0f2f5 } @click: "close_drawer" }
+            Button { text: "← 返回首页" width: 120px height: 38px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
         }
     }
 

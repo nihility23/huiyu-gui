@@ -181,6 +181,98 @@ VLayout {
         }
     }
 
+    # ===== 悬浮窗 FloatLayout（Overlay 层非模态浮窗，供「悬浮窗」页按钮按名切换显隐）=====
+    # 浮层组件须声明在 shell 根部，脱离 content_slot ScrollView 的 inner 缓存，方能被 find_float_layout_by_name 命中。
+    FloatLayout {
+        name: "fl_demo"
+        visible: false
+        x: 240
+        y: 160
+        width: 320
+        height: 220
+        min-width: 200
+        min-height: 140
+        background-color: #ffffff
+        border-color: #dcdfe6
+        border-width: 1px
+        border-radius: 10px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 10px
+            Label { text: "悬浮窗内容" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+            Input { placeholder: "请输入姓名" text: {{float_name}} width: match_parent height: 34px }
+            CheckBox { text: "同意条款" checked: {{float_checked}} width: match_parent height: 28px }
+            Button { text: "提交" width: 100px height: 34px background-color: #67c23a color: #ffffff @click: "on_float_submit" }
+        }
+    }
+
+    # ===== 悬浮按钮 SpeedDial（浮层组件，声明在 shell 根：不占布局、浮于内容之上）=====
+    # 仅在选中「悬浮按钮 SpeedDial」分类页时经 show_speed_dial_by_name 按名显示，切走即隐藏。
+    # 九宫格 position 落位避免三钮重叠；direction 决定子菜单展开方向。默认 visible:false（首屏隐藏）。
+    SpeedDial {
+        name: "sd_linear"
+        visible: false
+        position: "bottom-right"
+        width: 56px
+        height: 56px
+        icon: "+"
+        background-color: #2196F3
+        icon-color: #ffffff
+        direction: up
+        arrangement: linear
+        item-shape: circle
+        item-size: 44px
+        spacing: 12px
+        SpeedDialItem { icon: "★" @click: "on_sd_fav" }
+        SpeedDialItem { icon: "✎" @click: "on_sd_edit" }
+        SpeedDialItem { icon: "↑" @click: "on_sd_top" }
+        SpeedDialItem { icon: "⚙" enabled: false }
+    }
+    SpeedDial {
+        name: "sd_pill"
+        visible: false
+        position: "top-right"
+        width: 56px
+        height: 56px
+        icon: "☰"
+        background-color: #67C23A
+        icon-color: #ffffff
+        direction: down
+        arrangement: linear
+        item-shape: pill
+        item-size: 44px
+        item-width: 120px
+        spacing: 10px
+        show-panel-bg: true
+        panel-bg-color: #ffffff
+        panel-radius: 22px
+        SpeedDialItem { icon: "★" label: "收藏" @click: "on_sd_fav" }
+        SpeedDialItem { icon: "↗" label: "分享" @click: "on_sd_share" }
+        SpeedDialItem { icon: "✎" label: "编辑" @click: "on_sd_edit" }
+    }
+    SpeedDial {
+        name: "sd_grid"
+        visible: false
+        position: "bottom-left"
+        width: 56px
+        height: 56px
+        icon: "+"
+        background-color: #E6A23C
+        icon-color: #ffffff
+        direction: up
+        arrangement: grid
+        item-shape: circle
+        item-size: 42px
+        spacing: 14px
+        SpeedDialItem { icon: "★" @click: "on_sd_fav" }
+        SpeedDialItem { icon: "↗" @click: "on_sd_share" }
+        SpeedDialItem { icon: "✎" @click: "on_sd_edit" }
+        SpeedDialItem { icon: "↑" @click: "on_sd_top" }
+        SpeedDialItem { icon: "⌠" @click: "on_sd_call" }
+        SpeedDialItem { icon: "☰" @click: "on_sd_menu" }
+    }
+
     # ===== 专用对话框（Overlay 层渲染，供「专用对话框」页按钮触发，点击任意处关闭）=====
     FileDialog {
         x: 0

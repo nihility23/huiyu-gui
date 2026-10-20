@@ -218,8 +218,8 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 46 页）
-const PAGES: [&str; 46] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 48 页）
+const PAGES: [&str; 48] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -266,6 +266,8 @@ const PAGES: [&str; 46] = [
     "ac/path_layout",
     "ac/swipe_layout",
     "ac/behavior_animation",
+    "ac/speed_dial",
+    "ac/float_layout",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -326,8 +328,18 @@ pub struct AllComponents {
     pub dlg_name: String,
     /// Dialog 自定义内容：是否启用（`{{dlg_enabled}}` 双向绑定，演示 CheckBox 状态回写）
     pub dlg_enabled: bool,
+    /// FloatLayout 悬浮窗内容：姓名（`{{float_name}}` 双向绑定，演示悬浮窗内 Input 输入回写）
+    pub float_name: String,
+    /// FloatLayout 悬浮窗内容：是否同意（`{{float_checked}}` 双向绑定，演示悬浮窗内 CheckBox 勾选回写）
+    pub float_checked: bool,
+    /// FloatLayout 显隐状态回显（`{{float_visible_status}}` 绑定）
+    pub float_visible_status: String,
+    /// FloatLayout 当前是否已显示（本地跟踪，供 on_toggle_float 更新状态文本）
+    pub float_shown: bool,
     /// MenuBar/ToolBar 最近一次 @click 触发状态（`{{menu_toolbar_status}}` 绑定）
     pub menu_toolbar_status: String,
+    /// SpeedDial 子项最近一次 @click 触发状态（`{{speed_dial_status}}` 绑定）
+    pub speed_dial_status: String,
     /// MenuBar 动态编辑演示计数（点「新建」次数）：作为代码注入子菜单项的编号
     pub menu_dyn_count: i32,
     /// ContextMenu 动态编辑演示计数（右键弹出次数）：作为代码注入菜单项的编号
@@ -366,7 +378,7 @@ impl AllComponents {
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
 
-        // 分类项顺序 == PAGES 顺序（共 46 页）；每项带一枚图标（assets/image 下的图片），
+        // 分类项顺序 == PAGES 顺序（共 47 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
             ("assets/image/总览.png", "总览 Overview"),
@@ -415,6 +427,8 @@ impl AllComponents {
             ("assets/image/网格布局.png", "路径布局 PathLayout"),
             ("assets/image/列表.png", "滑动操作 SwipeLayout"),
             ("assets/image/动画.png", "行为联动 BehaviorAnimation"),
+            ("assets/image/徽标-copy.png", "悬浮按钮 SpeedDial"),
+            ("assets/image/遮罩.png", "悬浮窗 FloatLayout"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -574,7 +588,12 @@ impl AllComponents {
         self.file_status = "尚未选择文件".to_string();
         self.dlg_name = String::new();
         self.dlg_enabled = false;
+        self.float_name = String::new();
+        self.float_checked = false;
+        self.float_shown = false;
+        self.float_visible_status = "悬浮窗：隐藏".to_string();
         self.menu_toolbar_status = "未触发".to_string();
+        self.speed_dial_status = "未触发".to_string();
         self.menu_dyn_count = 0;
         self.ctx_dyn_count = 0;
         self.ctx_status = "尚未触发右键（在「标签 Label」页右键蓝色标签体验 @contextmenu）".to_string();
@@ -626,6 +645,21 @@ impl AllComponents {
             }
             global_api::get_instance().request_redraw();
         }
+
+        // SpeedDial 幂等重设显隐：切页/缩放会整树重建，SpeedDial 的 `is_visible` 复位为 DSL
+        // 默认 false，而 build 自动注册循环只在 `is_visible` 时重注册 → 重建后 FAB 丢失/闪烁。
+        // 此处比对「目标可见态（current_page 是否 SpeedDial 页）」与「实际可见态」，仅在状态跃变
+        // 时才 show/hide（show 内已 register + needs_full_render）。非跃变帧为纯只读判定、无副作用，
+        // 避免每次 update 都触发整屏重合成引入新的抖动。
+        let is_sd_page = PAGES.get(self.current_page).map(|p| *p == "ac/speed_dial").unwrap_or(false);
+        for name in ["sd_linear", "sd_grid", "sd_pill"] {
+            let currently_visible = global_api::is_speed_dial_visible_by_name(name).unwrap_or(false);
+            if is_sd_page && !currently_visible {
+                global_api::show_speed_dial_by_name(name);
+            } else if !is_sd_page && currently_visible {
+                global_api::hide_speed_dial_by_name(name);
+            }
+        }
     }
 
     /// 左侧分类点选：经 update_region 局部重建右侧 content_slot 子树（单层 ScrollView，
@@ -668,6 +702,16 @@ impl AllComponents {
             global_api::with_list_by_id("ac_category_list", |list| {
                 list.set_selected_index(index);
             });
+            // SpeedDial 为 shell 根浮层（不随 content_slot 重建），仅在选中「悬浮按钮 SpeedDial」
+            // 分类页时显示三个 FAB，切走即隐藏。默认 visible:false，首屏隐藏。
+            let is_sd_page = PAGES.get(index).map(|p| *p == "ac/speed_dial").unwrap_or(false);
+            for name in ["sd_linear", "sd_grid", "sd_pill"] {
+                if is_sd_page {
+                    global_api::show_speed_dial_by_name(name);
+                } else {
+                    global_api::hide_speed_dial_by_name(name);
+                }
+            }
         }
     }
 
@@ -1019,6 +1063,20 @@ impl AllComponents {
     #[callback]
     async fn on_tool_redo(&mut self) { self.menu_toolbar_status = "ToolBar: 重做".to_string(); }
 
+    // ===== SpeedDial 悬浮按钮子项 @click 回调（更新 speed_dial_status 状态标签） =====
+    #[callback]
+    async fn on_sd_fav(&mut self) { self.speed_dial_status = "收藏（on_sd_fav）".to_string(); }
+    #[callback]
+    async fn on_sd_edit(&mut self) { self.speed_dial_status = "编辑（on_sd_edit）".to_string(); }
+    #[callback]
+    async fn on_sd_top(&mut self) { self.speed_dial_status = "置顶（on_sd_top）".to_string(); }
+    #[callback]
+    async fn on_sd_share(&mut self) { self.speed_dial_status = "分享（on_sd_share）".to_string(); }
+    #[callback]
+    async fn on_sd_call(&mut self) { self.speed_dial_status = "呼叫（on_sd_call）".to_string(); }
+    #[callback]
+    async fn on_sd_menu(&mut self) { self.speed_dial_status = "菜单（on_sd_menu）".to_string(); }
+
     // ===== 右键菜单 =====
     /// Label 页右键演示：@contextmenu 派发（value="x,y" 窗口坐标），
     /// 写入状态文本并弹通知；真实场景可据坐标弹出菜单（show_popup 等）
@@ -1147,6 +1205,29 @@ impl AllComponents {
         debug!("[AllComponents] Dialog 内部提交 -> name={:?} enabled={}", self.dlg_name, self.dlg_enabled);
         global_api::notification("Dialog 内部提交",
             &format!("姓名: {}  启用: {}", if self.dlg_name.is_empty() { "(空)" } else { &self.dlg_name }, self.dlg_enabled),
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
+    }
+
+    // ===== 悬浮窗 FloatLayout =====
+    /// 切换悬浮窗显隐（按名命中 fl_demo），并更新状态文本回显。
+    #[callback]
+    async fn on_toggle_float(&mut self) {
+        self.float_shown = !self.float_shown;
+        global_api::toggle_float_layout_by_name("fl_demo");
+        self.float_visible_status = if self.float_shown {
+            "悬浮窗：显示中".to_string()
+        } else {
+            "悬浮窗：隐藏".to_string()
+        };
+        debug!("[AllComponents] toggle FloatLayout fl_demo -> shown={}", self.float_shown);
+    }
+    /// 悬浮窗内部 Button「提交」@click（经事件 value 冒泡命中本回调）：
+    /// 读取悬浮窗内 `{{float_name}}` / `{{float_checked}}` 回写的模型值，演示内容子件交互。
+    #[callback]
+    async fn on_float_submit(&mut self) {
+        debug!("[AllComponents] FloatLayout 提交 -> name={:?} checked={}", self.float_name, self.float_checked);
+        global_api::notification("悬浮窗提交",
+            &format!("姓名: {}  同意: {}", if self.float_name.is_empty() { "(空)" } else { &self.float_name }, self.float_checked),
             huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
@@ -1391,6 +1472,18 @@ impl AcDate {}
 pub struct AcTooltip;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTooltip {}
+
+/// 片段：悬浮按钮 SpeedDial
+#[view("ac/speed_dial.ui")]
+pub struct AcSpeedDial;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcSpeedDial {}
+
+/// 片段：悬浮窗 FloatLayout
+#[view("ac/float_layout.ui")]
+pub struct AcFloatLayout;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcFloatLayout {}
 
 /// 片段：画布
 #[view("ac/canvas.ui")]
@@ -1765,6 +1858,8 @@ mod tests {
             "ac/path_layout",
             "ac/swipe_layout",
             "ac/behavior_animation",
+            "ac/speed_dial",
+            "ac/float_layout",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);
