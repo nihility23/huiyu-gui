@@ -223,12 +223,27 @@ B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
 >
 > **排期前置**：W1/W2/W5 的收益与优先级须以浏览器 DevTools Performance + Memory 基线为准
 > （该轮只做到四目标 check 全绿与产物核对，无任何运行时数据）。
+>
+> **基线现状（2026-10-21 探针取证）**：探针已入库 = `scripts/web-probe/serve.js` + `probe.html`
+> （COOP/COEP 开 `measureUserAgentSpecificMemory`、`--compress` 切 brotli 对照；结果走
+> `console` 的 `PROBE|` 行与标签页标题）。跑法见 ReadMe §10.2。**已实测成立**：① 画布
+> `3072x1666 @dpr2` = 5.1Mpx → 整幅 RGBA 一份 **20.5MB**（present 与 ImageData 的成本基准面）；
+> ② 内存驻留：预取后 JS 堆 `19.8MB`（就是那份字体 `Uint8Array`），首帧后 `wasm 线性内存 4.3 → 59.3MB`、
+> JS 堆 78–130MB（W1 量级成立）；③ 传输：`msyh.ttc` brotli q5 = **57.5%**、q9 = **53.3%**、
+> gzip9 = 63.2%；wasm 7.93MB → br q5 **41.5%** → 首屏总传输 26.7MB → **14.1MB**（W2 收益下限已坐实）；
+> ④ 本地回环冷启动：字体 fetch 19.7MB/274ms、与 wasm 8.31MB 下载并行，`init()` 152ms。
+> **尚缺**：逐帧节奏与长任务分布——本机自动化浏览器页面始终 `visibilityState=hidden`（rAF 实质冻结，
+> 8s 仅 2 帧，只有截图能顶出帧），帧类数据不可信。现有少量真实帧样本（同尺寸下帧内主线程耗时
+> `p50 4.7–10.1ms / p95 14.6–19.3ms`）提示**单帧已超 60fps 预算**，但该数字含事件+渲染+present，
+> 且无法区分空闲帧——故 W1/W5 排序仍需一次**可见前台浏览器**跑（用户侧执行探针页即可）。
 
 - [ ] W1 字体字节多份驻留（外置方案的净增内存代价）：**根因** = `platform-web/src/web_asset.rs`
       的 `PrefetchAssetProvider::load` 每次命中预取表都 `Uint8Array::to_vec()`（拷 18.8MB），而宿主侧
       `window.__hyguiAssets` 那份**无释放通道、永久驻留**；fontdb 经 `load_font_data(Vec<u8>)` 又自持一份，
       且每新建一个窗口就多一个 `TinySkiaRender::new()` → 多一套 `FontSystem` + 多一次读取。
       稳态 = JS 1 份 + fontdb N 份（N=窗口数）；JS 那份可消，fontdb 那份因其 API 要求 owned 字节而难以归零。
+      **已实测**：预取完成后 JS 堆 +19.8MB（即字体本体），wasm 线性内存从 init 后的 4.3MB 涨到
+      59.3MB（含 5.1Mpx 的 20.5MB pixmap + 字体拷入份），两者相加就是单窗口稳态开销。
       **方案** = ① 取完即释放：宿主补 `window.hyguiReleaseAsset(path)`（`delete` 掉表项），Rust 侧加一次性
       memo（`OnceLock<Vec<u8>>`）供后续渲染器共享，避免二次取数落空；② 更省则 `hyguiGetAsset` 返回后
       由 Rust 立即通知释放（与 ① 同构，只是时机不同）；③ 多窗口共享同一 `FontSystem`（改渲染层构造，
@@ -237,8 +252,11 @@ B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
       （临时计数日志或单测断言）；三配置 check 全绿
 - [ ] W2 字体明文分发且阻塞 `init()`：**根因** = `stage_web_fonts` 原样 `fs::copy`（`assets/fonts/msyh.ttc`
       19,704,352B 未压缩），宿主页虽与 wasm 下载**并行**发起 fetch，但必须 `await` 完才 `init()`，
-      首屏时间取决于「最慢那份」。**方案** = ① 文档化传输层压缩：服务器开 gzip/brotli 即可（TTF/glyf
-      通常可减 30–50%），浏览器透明解压、`index.html` 与 Rust 侧**均无需改动**，补进 ReadMe §10.2；
+      首屏时间取决于「最慢那份」。**实测压缩收益**（本机 brotli/gzip 直接压产物）：
+      `msyh.ttc` 18.79MB → br q5 10.81MB（57.5%）/ br q9 10.02MB（53.3%）/ gzip9 11.87MB（63.2%）；
+      `wasm` 7.93MB → br q5 3.29MB（41.5%）——即仅开服务器压缩，首屏传输 26.7MB → 14.1MB。
+      **方案** = ① 文档化传输层压缩：服务器开 gzip/brotli 即可（上面的实测就是依据），浏览器透明解压、
+      `index.html` 与 Rust 侧**均无需改动**，补进 ReadMe §10.2；
       ② 可选离线子集化，但**格式受限**：fontdb/ttf-parser 不认 woff2，外置只能是 `.ttf/.otf/.ttc`，
       且子集须覆盖中文 + Emoji/拉丁回退所需字形，缺字风险由示例页全量目视把关；③ 「字体未就绪先用
       后备」需把 shaping 改异步或留兜底，改动面过大，**明确本期不做**、只登记。

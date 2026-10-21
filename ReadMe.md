@@ -135,9 +135,9 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 ## 3. 快速开始
 
-### 3.1 程序入口（`app_main!` 宏统一三端）
+### 3.1 程序入口（`app_main!` 宏统一四端）
 
-应用入口由门面宏 `app_main!` 在 **lib.rs crate 根**一次性生成桌面 / Web(WASM) / Android 三端入口，
+应用入口由门面宏 `app_main!` 在 **lib.rs crate 根**一次性生成桌面 / Web(WASM) / Android / iOS 四端入口，
 启动页由宏参数指定（其余参数均可省略，每个参数行尾逗号必须保留）：
 
 ```rust
@@ -149,13 +149,14 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) { /* 主题等装
 huiyu_gui::app_main! {
     start_view = "zoo",                        // 与 #[view("zoo.ui")] 的视图名对应（启动页）
     configure = crate::configure,              // 可选：装配钩子 fn(&mut Application)
-    assets = crate::assets::install_embedded_assets,     // 可选：Web/Android 内嵌资源注入
+    assets = crate::assets::install_embedded_assets,     // 可选：Web/Android 内嵌资源注入（iOS 未内嵌，见 §10.4）
     desktop_setup = crate::init_logging,       // 可选：仅桌面前置（如日志）
 }
 ```
 
-桌面 bin 外壳仅两行（Web/Android 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
-入口，Android 由系统按 `android_main` 导出符号调入，两者已由宏生成）：
+桌面 bin 外壳仅两行（Web/Android/iOS 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
+入口，Android 由系统按 `android_main` 导出符号调入，iOS 由 Xcode 壳的 `AppDelegate` 调
+`huiyu_ios_main()`，三者均由宏生成）：
 
 ```rust
 // src/main.rs
@@ -219,22 +220,23 @@ gpu = ["huiyu-gui/gpu"]
 
 ### 3.5 分端渲染路径总览（呈现层）
 
-所有平台的**光栅化完全相同**——tiny-skia 在 CPU 上把组件树画成一帧 `&[u32]` 像素；
-平台差异只在「**最后一帧怎么上屏**」。呈现层由 core 的 `PresentSurface` trait 抽象
-（`Window.surface: Box<dyn PresentSurface>`），除 iOS 由 platform-ios 直接注入
-`MetalSurface` 外，其余端经 `create_present_surface()` 工厂按 feature/目标择一实现：
+所有平台的**光栅化完全相同**——tiny-skia 在 CPU 上把组件树画成一帧像素；平台差异只在
+「**最后一帧怎么上屏**」。呈现层由 core 的 `PresentSurface` trait 抽象
+（`Window.surface: Box<dyn PresentSurface>`）：**桌面/Android** 经 `create_present_surface()`
+工厂按 feature/目标择一实现；**Web/iOS** 因为需要平台专属句柄（`<canvas>` 元素 /
+`CAMetalLayer`），由各自 platform 成员在建窗时直接注入，**不走工厂**：
 
 ```mermaid
 flowchart TD
     EVT["事件 / 动画 / 回调触发重绘"] --> RDW["render_dirty_window() 或 draw()<br/>脏区增量 或 全量整树重建"]
     RDW --> TINY["tiny-skia CPU 光栅化<br/>（所有端一致，无 GPU 渲染管线）"]
-    TINY --> PIX["Window pixmap：一帧 &amp;[u32] 像素"]
-    PIX --> SEL{"呈现表面选择<br/>create_present_surface()<br/>（iOS 由 platform-ios 注入，不走工厂）"}
+    TINY --> PIX["Window pixmap：一帧像素（内部预乘 RGBA8，stride = width*4）"]
+    PIX --> SEL{"呈现表面选择<br/>桌面/Android：create_present_surface()<br/>Web/iOS：platform 成员建窗时直接注入"}
     SEL -->|"桌面 win/mac/linux<br/>gpu feature 关（默认）"| SB1["SoftbufferSurface<br/>GDI / CoreGraphics / X11 CPU 拷贝<br/>present p50 ≈ 100ms"]
     SEL -->|"桌面<br/>gpu feature 开"| WGPU["WgpuSurface<br/>wgpu swapchain 纹理拷贝提交 ≈ 5ms"]
     WGPU -.->|"GPU 初始化失败<br/>运行时自动回退"| SB1
     SEL -->|"Android"| SB2["SoftbufferSurface<br/>ANativeWindow 队列 buffer 提交"]
-    SEL -->|"Web wasm32"| SB3["SoftbufferSurface<br/>canvas 2D ImageData 提交<br/>浏览器合成器上屏"]
+    SEL -->|"Web wasm32"| WCV["WebCanvasSurface（platform-web 实现）<br/>present_rgba 零拷贝取 pixmap 本体<br/>常驻 ImageData + 逐脏矩形 putImageData"]
     SEL -->|"iOS"| METAL["MetalSurface（platform-ios 实现）<br/>CAMetalLayer：memcpy 进 drawable 纹理后 present<br/>（softbuffer 0.4.8 无 iOS 后端）"]
 ```
 
@@ -243,20 +245,28 @@ flowchart TD
 | 桌面（默认） | `SoftbufferSurface` | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
 | 桌面（`--features gpu`） | `WgpuSurface` | wgpu swapchain 纹理拷贝提交 | 仅换「上屏」一步；运行时失败回退 softbuffer |
 | Android | `SoftbufferSurface` | `ANativeWindow` 队列 buffer 提交 | 无 GPU 呈现路径 |
-| Web (wasm32) | `SoftbufferSurface` | canvas 2D `ImageData`，浏览器合成器负责合成 | 无 GPU 呈现路径 |
+| Web (wasm32) | `WebCanvasSurface`（platform-web） | 常驻全屏 `ImageData` 原位写入 + 逐脏矩形 `putImageData`，浏览器合成器负责合成 | 经 `present_rgba` 零拷贝取帧，无全幅中转缓冲；无 GPU 呈现路径 |
 | iOS | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 纹理 memcpy 后 present | softbuffer 无 iOS 后端，故自研实现 |
+
+**Web 高分屏封顶开关**：core `Window` 另有 `render_scale`（与 `scale_factor` 分离）——渲染缓冲尺寸
+= 物理尺寸 × `render_scale`，输入坐标换算仍用真 `scale_factor`。桌面/Android/iOS 恒为 `1.0`；Web 由
+`web_render_scale(dpr)` 求值，上限常量 `WEB_RENDER_SCALE_CAP`（`huiyu-gui-platform-web/src/handler.rs`）
+现为 `f32::MAX` = **不降采样**（降采样会让高分屏文字发虚，而卡顿主因已由逐脏矩形上传解决）；
+日后要再省 CPU，把它调低（如 `1.5`）即可。
 
 > **为什么 `gpu` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），限制在
 > 本项目的接线范围：`WgpuSurface` 的 cfg 门控为
 > `all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux"))`
 > （`huiyu-gui-core/src/window/window.rs`），且该 feature 只解决桌面 softbuffer 的
-> GDI 整幅拷贝痛点。移动端/Web 各有独立呈现路径且无等价瓶颈，若要接入需分别处理
-> SurfaceTexture 生命周期 / CAMetalLayer / WebGPU canvas，属独立的移植任务。
+> GDI 整幅拷贝痛点。Android/Web 各有独立呈现路径（ANativeWindow / canvas）且无等价瓶颈，
+> 若要接 WebGPU 属独立的移植任务；iOS 的呈现本就是自研 `MetalSurface`，与 `gpu` feature 无关。
 >
 > 源码锚点：`PresentSurface` / `SoftbufferSurface` / `create_present_surface` 见
 > `huiyu-gui-core/src/window/window.rs`；`WgpuSurface` 见
 > `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
-> `huiyu-gui-platform-ios/src/metal_surface.rs`。
+> `huiyu-gui-platform-ios/src/metal_surface.rs`；`WebCanvasSurface` 见
+> `huiyu-gui-platform-web/src/web_surface.rs`。两个不走工厂的表面，注入点都在各自
+> `handler.rs` 的建窗函数内。
 
 ### 3.6 2D 图层模型与渲染管线
 
@@ -268,18 +278,18 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["组件树 render 阶段<br/>widget.render() 不直接写像素"] -->|"draw_shape / draw_image<br/>压入时烘焙当前裁剪交集"| B["显示列表 layers[0]<br/>Shape 图元（矩形/多边形/圆/线/文本/位图…）"]
-    B -->|"present 时随 render_to_buffer / render_to_rgba 回放<br/>或 save_background 快照前显式 flush_shapes()"| C["tiny-skia CPU 逐图元光栅化<br/>登记脏区"]
+    B -->|"present 时逐图元回放（flush_shapes / 呈现路径内联 dispatch）<br/>或 save_background 快照前显式 flush_shapes()"| C["tiny-skia CPU 逐图元光栅化<br/>登记脏区"]
     C --> D["持久 pixmap 画布<br/>（帧间不清空、不交换）"]
     D --> E["脏区记账 present_rects<br/>None＝全量 / Some(空)＝跳过 / Some(rects)＝局部"]
-    E --> F["呈现层上屏（§3.4 / §3.5）<br/>softbuffer / wgpu / Metal"]
+    E --> F["呈现层上屏（§3.4 / §3.5）<br/>softbuffer / wgpu / Metal / canvas"]
 ```
 
 #### 图层＝单层显示列表（延迟光栅化）
 
 `Layer`（`huiyu-gui-graphics/src/layer.rs`）= 一组 `Shape` 图元 + 尺寸；渲染器的 `layers`
 是图层栈类型，但**当前全管线只用 `layers[0]` 单层**——组件 `render()` 阶段只把图元按绘制
-顺序追加进列表，真正的像素写入推迟到回放（`flush_shapes()`，或呈现时
-`render_to_buffer`/`render_to_rgba` 内嵌的同构 dispatch）。因此：
+顺序追加进列表，真正的像素写入推迟到回放（`flush_shapes()`，或呈现路径内的同构 dispatch）。
+因此：
 
 - **z-order 由声明/绘制顺序决定**（后画的盖先画的），不存在独立图层序——`Surface` 的
   `z-order-on-top` 只是合成提示，`Html` 原生 WebView 叠加是例外（系统合成器负责）。
@@ -294,9 +304,12 @@ flowchart TD
 变化，`draw_shape` 在**压入时**就把栈上全部矩形的**交集**烘焙进图元属性——嵌套容器
 （如 ScrollView 内 List）的子件永远受父视口约束，不会因子件自身 push 而「逃逸」。本框架
 裁剪区恒为轴对齐矩形，回放矢量图元时把矩形物化成 tiny-skia `Mask` 参与 fill/stroke；
-mask 按「裁剪窗矩形签名」**单槽缓存**：同一父视口下的多个子件直接复用，跳过逐图元重建
-全屏 mask（曾是「只重绘一小块动画却耗时数毫秒」的主因）。滚动条带的裁剪边界按
-**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
+mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同一父视口下的多个子件直接复用，
+跳过重建遮罩；**切换到新 clip 时也不再整幅 `mask.clear()`**（tiny-skia 要求遮罩与 pixmap 同
+尺寸，典型 2MB memset），而是只清上一轮 `fill_path` 真正写脏的那块（缓存里的 `filled` 区域，
+遮罩只有这一处写入入口，故非零区必落在旧 clip 矩形内）——代价与裁剪窗面积成正比而非与全屏
+成正比（页内多个不同视口——ScrollView + Table + Tab 等——交替裁剪时每帧固定耗时的主因）。
+滚动条带的裁剪边界按**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
 
 #### 持久画布与滚动原地平移
 
@@ -311,14 +324,29 @@ mask 按「裁剪窗矩形签名」**单槽缓存**：同一父视口下的多�
 
 每个光栅操作即时登记脏区（矢量图元集中在 `draw_path` 一处：包围盒含用户变换、描边宽度
 外扩、并与裁剪窗求交）。`full_damage` 原子标记覆盖首帧、resize、`clear()`、主题底色变化
-等整屏场景。呈现时（`render_to_buffer` 写 softbuffer `&[u32]`，`render_to_rgba` 写 wgpu
-staging `Vec<u8>`，两者同构）取脏区并归并为三态：
+等整屏场景。呈现路径有四条取帧形态：`render_to_buffer`（写 softbuffer `&[u32]`，逐像素 RGBA8→0RGB 重排）、
+`render_to_rgba`（写 wgpu staging `Vec<u8>`，无重排）、`present_rgba`（**零拷贝**：把 tiny-skia 的
+pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 用，省掉一份全幅 RGBA 后备与每帧整幅
+memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识 RGBA 内部缓冲的
+渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
+但**目前尚未收敛到同一函数**：`present_rgba` 走 `flush_layers()` + `take_frame_damage()`（后者把
+三态归一成 `FrameDamage::{Skip,Full,Rects}` 并统一把矩形裁到画布内），其余两条仍在函数体内联
+同一套图元 dispatch 与判定——**新增图元变体时这几处必须同步改**（漏一处则该路径不画该图元）。
+脏区归并为三态：
 
 | present_rects | 语义 |
 |---------------|------|
 | `Some(空)` | 画面无变化 → 呈现层**整帧跳过提交** |
 | `None` | 全量提交（`full_damage`，或脏区总面积超窗口 **60%** 时升级为全量，逐块反而更慢） |
-| `Some(rects)` | 只提交脏矩形（softbuffer `present_with_damage` / wgpu 局部上传记账） |
+| `Some(rects)` | 只提交脏矩形（softbuffer `present_with_damage` / wgpu 局部上传记账 / canvas 逐矩形 `putImageData` 的 dirty 参数） |
+
+> **例外：iOS `MetalSurface` 拿不到脏区收益。** `nextDrawable` 返回的 drawable 是池化的、
+> 内容未定义，无法只更新脏区，故它走 `render_to_buffer` + **始终整幅** `replaceRegion` 上传；
+> 仅靠 `Some(空)` 跳过无变化的帧（否则空闲时白耗 GPU 并闪烁）。要拿脏区需改用
+> 持久纹理 + 局部上传，属独立优化。
+>
+> `present_rgba` 交出的像素切片**只在回调期间有效**（即渲染器的 pixmap 本体，下一帧会改写它），
+> 呈现层不得跨帧持有，必须当场写进自己的缓冲（Web 侧就是当场写进常驻 `ImageData`）。
 
 #### 浮层的「分层」：背景快照式两段合成
 
@@ -1344,8 +1372,8 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
 | release 编译档 | 工作区根已配好 `opt-level=3` + `lto="fat"` + `codegen-units=1` + `panic="unwind"` + `strip=false`（**速度优先、保留符号以便回溯/profiling**），无需额外配置；另有体积/编译速度权衡用的 `release-fast`（thin LTO + `codegen-units=16`，经 `--fast` 选用，见 §10.0.1） |
 | dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
-| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫 `assets/` 经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2） |
-| 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
+| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫 `assets/` 经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2）；**iOS 两个分支都不命中**（`build.rs` 只认 wasm32/android），见图资源缺口 §10.4 |
+| 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`；iOS：`cargo check -p huiyu-gui-platform-ios --target aarch64-apple-ios`（均需 EXIT=0） |
 
 ### 10.0.1 统一打包入口 huiyu-gui-build（推荐）
 
@@ -1431,7 +1459,7 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   仅重工具链（NDK/JDK）与 gradle 发行包本身无法内嵌——前者靠自动发现、后者由 wrapper 钉定版本联网拉取；
 - **退出码**：`0` 成功 / `1` 打包失败（含平台步骤失败）/ `2` 参数错误（自动附 usage）；
 - `cargo hygui all` 在非 Windows 主机用 `pwsh`（PowerShell 7+）调脚本；
-- iOS 暂无打包档（门面 `ios` feature 仍为空占位，方案见 §10.4）；
+- iOS 不在工具的平台档里（链接/签名必须 Xcode），打包走 `scripts/ios/` 两段式流水线，见 §10.4；
 - 本工具为仓内开发/发布辅助（`publish = false`），不参与库发布与依赖树。
 - **被打包 crate（位置参数）**：工具内无硬编码包名。位置参数 `[crate]` 指定被打包
   的 Cargo package 名（驱动 `cargo build -p`/`--bin`、`wasm-pack build`、android 的 `-Crate`与 `.so` 名）；
@@ -1503,7 +1531,7 @@ cargo hygui android my_app --debug            # 出 debug APK（缺 android/ 自
 HYGUI_ROOT=~/code/myws cargo hygui android my_app --debug
 ```
 
-**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 名为 workspace 成员子目录、建 ASCII）；结构不同需改工具或手敲底层命令。仅支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 暂无档。
+**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 名为 workspace 成员子目录、建 ASCII）；结构不同需改工具或手敲底层命令。只支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 需 Xcode 工具链，不在此工具内（走 `scripts/ios/`，见 §10.4）。
 
 ### 10.1 桌面（Windows / Linux / macOS）
 
@@ -1583,6 +1611,22 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
 7. `wasm-opt` 依赖 wasm-pack 自带的新版 binaryen（本机实测 0.13.1 / binaryen 117，默认已认 bulk-memory）。
    旧版校验器不认 bulk-memory 时曾只能设 `wasm-opt = false`，现已无需回退；若 web 打包报 wasm-opt 校验
    失败，先 `cargo install -f wasm-pack` 升级工具链，实在不行才把该项临时改回 `false`。
+8. **性能基线探针**（`scripts/web-probe/`，给路线图 M12 这类需真实运行时数据的项用）：
+
+   ```bash
+   node scripts/web-probe/serve.js                 # 不压缩：现状基线（默认 8090）
+   node scripts/web-probe/serve.js --compress      # brotli：传输层优化对照
+   # 用**可见的前台浏览器窗口**打开 http://127.0.0.1:8090/probe.html
+   ```
+
+   它不替换 `index.html`（产物照旧），只额外挂一层探针：预取/wasm 下载/init/首帧分段计时、
+   逐帧主线程耗时（空闲帧 vs 重绘帧）、长任务与事件耗时、JS 堆与 **wasm 线性内存**（拦
+   `WebAssembly.instantiate` 捞 `exports.memory`，`performance.memory` 不含这部分），并自动跑
+   空闲/悬停/滚轮/点击/拖拽五个相位（合成事件直接派发到 canvas，无需外部注入）。结果看
+   DevTools Console 的 `PROBE|` 行（最后一行 `PROBE|SUMMARY` 为全量 JSON），不开控制台时看标签页标题。
+   服务必须给 COOP/COEP（否则 `measureUserAgentSpecificMemory` 不可用），故不能直接用 `http-server` 替。
+   **一个坑**：页面处于隐藏态（后台标签/最小化/非交互桌面会话）时 rAF 实质冻结，帧类采样
+   全部失真（探针会直接报 `vis=hidden`、`frames` 几乎不涨）——此时只有内存与传输数字可信。
 
 ### 10.3 Android
 
@@ -1659,74 +1703,85 @@ Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndk
 
 ### 10.4 iOS
 
-当前 `ios` feature 为空占位（门面 `Cargo.toml` 里 `ios = []`，无 backend 成员），
-**尚不可打包发布**。本节给出完整的接入方案与发布步骤；因 iOS 链接/签名必须依赖
-macOS + Xcode，A 部分的编译预检可在 Windows 完成，B 部分未在本仓库实测（如实标注）。
+`huiyu-gui-platform-ios` 已是真实的 workspace 成员（门面 `ios = ["dep:huiyu-gui-platform-ios"]`），
+后端与 desktop/android 成员同构、代码**已落地**；`cargo check --target aarch64-apple-ios` 在本机
+（Windows，无需 Apple SDK）可通过。但 **iOS 不在 `cargo hygui` 的平台档里**（链接/签名必须 Xcode），
+打包走 `scripts/ios/` 的两段式流水线；**真机/模拟器运行从未实测**（无 Apple 设备与签名），
+下述「已实现」均只到「编译通路与接线就绪」这一层。
 
-**A. 代码集成（新增平台成员，与 -desktop/-android/-web 同构）**
+**代码接线（已完成）**
 
-1. 新建 workspace 成员 `huiyu-gui-platform-ios`，目录结构对齐 `-android`：
-   `lib.rs`（事件循环入口）、`handler.rs`（窗口构建与事件转换）、`executor.rs`（tokio
-   current-thread 运行时，从 android/desktop 成员复制即可，iOS 非受限 async 环境）；
-   `[lib] crate-type = ["staticlib", "rlib"]`，内部按 `cfg(target_os = "ios")` 短路成空壳，
-   host 构建互不干扰。
-2. 门面接线：`huiyu-gui/Cargo.toml` 加 `huiyu-gui-platform-ios = { workspace = true, optional = true }`
-   并把 `ios = []` 改为 `ios = ["dep:huiyu-gui-platform-ios"]`（不开 sys-*，与 web/android 对齐）；
-   workspace `[dependencies]` 表与 `members` 同步登记。
-3. 事件循环：winit 0.30 自带 iOS（UIKit）后端，但 iOS 真正的进程入口是
-   `UIApplicationMain`，没有 `main()`：用 objc2 实现 AppDelegate，在
-   `didFinishLaunchingWithOptions` 里创建 `EventLoop` 并进入 `run_app`；触摸事件映射到
-   现有 Pointer* 事件链（参考 android 成员 handler.rs 的事件分发骨架）。
-4. 渲染 surface（**核心难点**）：softbuffer 0.4.8 不支持 iOS——其 cg 后端只匹配
-   `RawWindowHandle::MacOS`，iOS handle 落 `Unsupported`（已核实其源码
-   `backends/cg.rs`）。需把 `TinySkiaRender` 的像素提交层换为：
-   - 首选：`CAMetalLayer`（CamdenKit 或 objc2-metal），每帧把 tiny-skia 位图 memcpy 进
-     drawable texture 后 present（与 android 成员用 ANativeWindow 同位替代）；
-   - 起步备选：`CALayer.contents` 直接挂 CGImage（实现简单但每帧全量拷贝，仅验证用）。
-5. example 入口 `src/ios.rs`：复用 `crate::configure(app)` 装配；导出 `#[no_mangle]
-   pub extern "C" fn huiyu_ios_main()` 供 ObjC 侧 AppDelegate 调用（与 web/android 入口同模式）。
-6. Windows 上可做的验证（无需 Xcode）：
-   ```bash
-   rustup target add aarch64-apple-ios
-   cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-example
-   ```
-   check 不链接系统框架故可通过；真正的链接必须在 Mac 上进行。
+| 模块 | 内容 |
+|------|------|
+| `lib.rs::run()` | winit `EventLoop` + UI 消息通道（专用 `huiyu-ui-loop` 线程 `block_on`，守住 thread_local 单线程契约）+ 通知/Loading 定时器 |
+| `handler.rs` | 建全屏窗与事件转换，逐行沿用 android：`Touch`→鼠标语义、双击判定、`Resized`/`ScaleFactorChanged`、`Occluded`/`Focused`、软键盘 IME |
+| `metal_surface.rs` | `PresentSurface` 的 Metal 实现（建窗时注入，不走 core 工厂）：`CAMetalLayer` 挂到 winit `WinitView` 的 backing layer 作子层，每帧 `render_to_buffer` → `nextDrawable` → `replaceRegion` 整幅上传 → `present`；objc2 的 `MainThreadOnly` 以 `unsafe impl Send` 封装（见其 SAFETY 注释） |
+| `ios_platform.rs` | `UIPasteboard` 剪贴板、`UIDocumentPickerViewController` 文件选择（主线程 dispatch + delegate 回投） |
+| `ios_camera.rs` | `Camera` 组件采集后端（AVFoundation 会话 + 推帧回调） |
+| `webview.rs`（`sys-webview`） | `Html` 组件的 wry/WKWebView 叠加，与桌面后端同构（指令回投主线程） |
+| `logging.rs` | tracing → `NSLog` 桥（iOS 无控制台，不装订阅者则诊断日志全丢） |
 
-**B. 打包发布步骤（在 macOS / CI 上执行，未实测）**
+入口由 `app_main!` 生成：iOS 无 `main`，`#[no_mangle] extern "C" fn huiyu_ios_main()` 由 Xcode 壳
+工程的 `AppDelegate` 在 `didFinishLaunching` 后调用（符号名固定，壳工程模板按此声明 `extern`）。
+产物是 `staticlib`（`.a`），区别于 Android 的 `.so`——iOS 不能动态加载 Rust 代码。
 
-前置：macOS + Xcode 15+；`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`；
-Apple Developer 账号（免费个人账号可真机跑，上架发布需付费 $99/年）。
+**打包（两段式，详表见 [scripts/ios/README.md](scripts/ios/README.md)）**
+
+`rustc` 为 `aarch64-apple-ios` 生成机器码时强制依赖 Apple 的 `iPhoneOS.sdk`（经 `xcrun` 取得），
+SDK 不随 Xcode 之外分发，故分两段：
+
+```powershell
+# Windows：类型检查 + 生成 Mac 包（不含 .a）
+powershell -ExecutionPolicy Bypass -File scripts\ios\build_ios_windows.ps1
+# 进阶：自备抽出的 iPhoneOS.sdk + 支持 arm64-apple-ios 的 clang 时，可在 Windows 真交叉编出 .a
+#   $env:IOS_SDK_PATH="D:\ios_sdk\iPhoneOS.sdk"; $env:IOS_CLANG="D:\llvm\bin\clang.exe"
+```
 
 ```bash
-# 1) 编出静态库（含 A 部分集成完成后的 example）
-cargo build --release -p huiyu-gui-example --target aarch64-apple-ios
-# 产物：target/aarch64-apple-ios/release/libhuiyu_gui_example.a
+# Mac（场景 A，最简）：仓根一键出包
+brew install xcodegen && rustup target add aarch64-apple-ios
+TEAM_ID=<你的AppleTeamID> bash scripts/ios/package_ios_mac.sh
+# 产物：scripts/ios/export/HuiyuApp.app；设了 TEAM_ID 时另有 HuiyuApp.ipa
+# 场景 B：把 Windows 生成的 target/ios-bundle/ 拷到 Mac，在该目录内跑同一个脚本
+```
 
-# 2) 生成 Xcode 壳工程（二选一）
-#    a. cargo install cargo-ios → cargo ios init com.huiyu.gui demo-ios
-#       （自动管理 rust/ios 集成依赖，cargo ios build 一步出包）
-#    b. xcodegen：手写 yml，声明壳工程：链接第 1 步的 .a + UIKit/Metal framework，
-#       并在 ObjC AppDelegate 中调 huiyu_ios_main()
+壳工程在 `scripts/ios/ios-shell/`（XcodeGen：`project.yml` + `main.m`/`AppDelegate` + `Info.plist` + entitlements）。
 
-# 3) 真机/模拟器调试：Xcode GUI 打开壳工程选 Signing Team 直接 Run
+要点与**已知缺口**：
 
-# 4) 归档上传（App Store / TestFlight）
-xcodebuild archive -scheme HuiyuExample -archivePath build/Huiyu.xcarchive
+- **资源未内嵌**：`build.rs` 只对 `wasm32` 与 `android` 目标生成 `include_bytes!` 资源表，
+  **iOS 不在其列**，壳工程也不搬 `assets/`。而 `load_msyh_font()` 靠 `AssetProvider` 取
+  `assets/fonts/msyh.ttc`，桌面档的 `FsAssetProvider` 在 iOS 上按 cwd（`/`）读不到 →
+  **当前 iOS 产物没有字体（也无图片资源）**。补齐路子二选一：`build.rs` 把 ios 也归入内嵌档
+  （与 Android 同），或把 `assets/` 加进壳工程 bundle 资源并将资源根指向 `[NSBundle mainBundle]`。
+  真机首跑若文字空白/在 shaping 处报错，先查这一条。
+- **Metal 呈现拿不到脏区**：drawable 池化、内容未定义，故始终整幅 `replaceRegion`，仅靠
+  `Some(空)` 跳过无变化帧（详见 [§3.6](#36-2d-图层模型与渲染管线)）。
+- `Html` 叠加需显式开 `webview` feature 转发；真机若 wry 的 `build_as_child` 不被支持会
+  warn 后退为占位底色，不 panic。
+- 模拟器目标是 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器产物。
+  壳工程 `Info.plist` 已声明 `UISupportedInterfaceOrientations` 与 `NSCameraUsageDescription`（摄像头
+  权限文案，缺它 `requestAccessForMediaType` 直接返回 Denied），自写壳勿漏；Bundle Identifier 必须
+  与开发者账号 App ID 一致，否则签名失败；免费个人账号可真机跑，上架需付费账号。
+
+**上架归档**（`package_ios_mac.sh` 只做到 build + 手工 zip 出 `.ipa`，不跑 archive）：
+
+```bash
+xcodebuild archive -scheme HuiyuApp -archivePath build/Huiyu.xcarchive
 xcodebuild -exportArchive -archivePath build/Huiyu.xcarchive \
   -exportOptionsPlist ExportOptions.plist -exportPath build/   # App Store Connect API Key 签名
 xcrun altool --upload-app -f build/Huiyu.ipa -t ios \
   --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>                    # 或 Xcode Organizer 直传
 ```
 
-要点：
+Windows 上可做的预检（无需 Xcode）：
 
-- `.ui`/字体/图片资源仍编译期内嵌（`assets.rs` 的 `include_bytes!`），壳工程无需附带资源目录；
-  但 iOS 不能动态加载 Rust 代码，务必走 staticlib（区别于 Android 的 `.so`）。
-- 模拟器目标为 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器目标产物。
-- Info.plist 声明 `UISupportedInterfaceOrientations`；Bundle Identifier 必须与开发者账号
-  App ID 一致，否则签名失败。
-- 剪贴板/文件选择等 sys-* 能力在 iOS 无一档接入（与 web/android 同口径），后续如需
-  再单独扩展 objc2 实现。
+```bash
+rustup target add aarch64-apple-ios
+cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-example
+```
+
+`check` 不链接系统框架故可通过；真正的链接必须在 Mac 上进行。
 
 ### 10.5 库发布（crates.io）
 
@@ -1747,13 +1802,17 @@ cargo publish --workspace
 # 桌面（默认即 windows+linux+mac 全开，可直接用默认 feature）
 huiyu-gui = "0.1"
 
-# Web / Android：关默认后只开对应平台
+# Web / Android / iOS：关默认后只开对应平台
 default-features = false
-huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
+huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["ios"]
 ```
 
-> 注意：`web`/`android`/`ios` 不开 sys-filedialog/sys-clipboard/sys-audio/hot-reload
-> 等系统能力（受限平台无对应后端）；发布前建议跑一遍 §10.0 的三端发布前自检。
+> 注意：`web`/`android`/`ios` 是「受限平台」档，**不转发** core 的
+> sys-filedialog/sys-clipboard/sys-audio/hot-reload（故 `cargo` 层面看不到这些 feature），但平台
+> 成员会**无条件注入自有实现**——iOS 的 `UIPasteboard` 剪贴板、`UIDocumentPicker` 文件选择、
+> `AVFoundation` 摄像头都在 `platform-ios` 内部装好（见 §10.4），Android 经 JNI 桥同理。
+> `Html` 的原生叠加则需显式开 `webview` feature（桌面/iOS/Android 三档转发）。
+> 发布前建议跑一遍 §10.0 的四端发布前自检。
 
 ---
 
@@ -1793,8 +1852,8 @@ mdbook serve site               # 本地预览 http://localhost:3000，内置全
 mdbook build site               # 静态产物 site/_build/，可托管任意静态服务器
 ```
 
-已完成基线：桌面 / Web / Android 三端实测跑通、50+ DSL 组件、平台后端成员拆分、
-三端统一入口宏 `app_main!`（§3.1）。
+已完成基线：桌面 / Web / Android **三端实测跑通**（iOS 代码与打包流水线就绪，真机未验）、
+50+ DSL 组件、平台后端成员拆分、四端统一入口宏 `app_main!`（§3.1）。
 
 ---
 

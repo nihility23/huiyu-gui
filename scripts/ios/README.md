@@ -98,24 +98,36 @@ TEAM_ID=<你的AppleTeamID> ./package_ios_mac.sh
 
 ---
 
-## iOS 后端现状与已知限制（须 Mac 侧最终验证）
+## iOS 后端现状与待验证项
 
-本仓 iOS 后端为**新建骨架**，已在 Windows 通过 `cargo check --target aarch64-apple-ios`（类型/接线正确），
-但以下**运行期**部分受「Windows 无 SDK / 无法跑 iOS」限制，需在 Mac + 真机/模拟器上补全与验证：
+`huiyu-gui-platform-ios` 的后端代码**已落地**，已在 Windows 通过 `cargo check --target aarch64-apple-ios`（类型/接线正确）。
+以下各项均为**代码就绪、运行期待 Mac + 真机/模拟器验证**（本仓无 Apple 设备与签名，从未跑过 iOS 进程）：
 
-1. **Metal 呈现**（`huiyu-gui-platform-ios/src/metal_surface.rs`）：当前为结构化占位，
-   `CAMetalLayer` 的 `nextDrawable → replaceRegion(上传 CPU &[u32]) → present` 尚未落地；
-   `MetalSurface::new` 需从 winit 窗口的 `rootViewController.view.layer` 挂 `CAMetalLayer`。
-   ⚠ `CAMetalLayer`/`UIView` 在 objc2 里多为 `MainThreadOnly`（非 `Send`），而 core `Window` 需 `Send`——
-   接线时需以主线程隔离或安全封装解决。
-2. **handler 建窗 + 触摸/IME**（`handler.rs`）：`resumed` 内 `load_ui` + 建全屏窗 + 首帧、
-   `window_event` 的 `Touch`/`RedrawRequested`/`ScaledResize`/软键盘 IME 映射待自 android handler 迁移。
-3. **文件选择**（`ios_platform.rs`）：`UIDocumentPickerViewController` 需 objc2 定义 delegate 子类并经
-   `didFinishPicking` 回投，暂以能力槽未注入优雅降级（文件选择不可用）；剪贴板 `UIPasteboard` 已实装。
-4. **生命周期接线**：`main.m`/`AppDelegate` 采用「ObjC 持 `UIApplicationMain`、`didFinishLaunching`
-   后异步派发 Rust `huiyu_ios_main`」模型。若实测 winit 需自持 `UIApplicationMain`，切换为
-   `main.m` 直接调 `huiyu_ios_main()`（见 `main.m` 注释）。
-5. **日志**（`logging.rs`）：占位 no-op；iOS 无控制台，应桥接 `os_log`/`NSLog` 方可见诊断。
+1. **Metal 呈现**（`metal_surface.rs`）：已完整实装——`CAMetalLayer` 作子层挂在 winit `WinitView` 的
+   backing layer 上，每帧 `render_to_buffer` → `nextDrawable` → `replaceRegion`（BGRA8Unorm）→ `present`。
+   objc2 的 `MainThreadOnly` 与 core `PresentSurface: Send` 的冲突已由 `MainThreadLayer` 的
+   `unsafe impl Send` 封装解决（`resize`/`present` 只在主事件循环线程被调，`Mutex` 保证独占）。
+   ⚠ 拿不到脏区收益：drawable 池化、内容未定义，故**始终整幅上传**，仅在渲染层报「本帧无变化」时跳过 present。
+2. **handler 建窗 + 触摸/IME**（`handler.rs`）：已从 android handler 迁移完毕（全屏建窗、`Touch`→鼠标语义、
+   双击判定、`Resized`/`ScaleFactorChanged`/旋转、软键盘 IME）。
+3. **平台能力**（`ios_platform.rs`）：`UIPasteboard` 剪贴板与 `UIDocumentPickerViewController` 文件选择均已实装
+   （选择经主线程 dispatch 呈现 + 动态注册的 delegate 子类回投结果）。
+4. **摄像头**（`ios_camera.rs`）：AVFoundation 会话 + 推帧回调已实装；壳工程 `Resources/Info.plist` **已声明**
+   `NSCameraUsageDescription`（缺它 `requestAccessForMediaType` 直接返回 `Denied`，且进程会被判违规使用摄像头），自写壳勿漏。
+5. **Html 叠加**（`webview.rs`，feature `sys-webview`）：wry/WKWebView 后端与桌面同构。⚠ wry 在 iOS 的子窗口/边界
+   能力弱于桌面，真机若 `build_as_child` 不被支持会 warn 后退为占位底色（不 panic）。
+6. **生命周期接线**：`main.m`/`AppDelegate` 采用「ObjC 持 `UIApplicationMain`、`didFinishLaunching` 建全屏 window
+   后 `dispatch_async` 到下一轮再调 Rust `huiyu_ios_main`」（避免嵌套 runloop 抢占）。若实测 winit 需自持
+   `UIApplicationMain`，切换为 `main.m` 直接调 `huiyu_ios_main()`（见 `main.m` 注释）。
+7. **日志**（`logging.rs`）：tracing → `NSLog` 桥已实装（iOS 无控制台），Xcode Console / Console.app 可见。
+
+**已知的硬缺口（不补就跑不出文字）**：
+
+- **资源未内嵌**：`build.rs` 只对 `wasm32` 与 `android` 目标生成 `include_bytes!` 资源表，**iOS 不在其列**，
+  壳工程也不搬 `assets/`。而 `load_msyh_font()` 经 `AssetProvider` 取 `assets/fonts/msyh.ttc`，iOS 上默认的
+  `FsAssetProvider` 按 cwd（`/`）读不到 → 无中文字体（也无图片）。两条补齐路子：
+  (a) `build.rs` 把 ios 归入内嵌档（与 Android 同，最省事）；
+  (b) 给壳工程 `Resources` 加 `assets/` 目录，并把资源根指向 `[NSBundle mainBundle]`。
 
 > 结论：**打包流水线（本目录）端到端可用**；`cargo check` 保证 Rust→iOS 编译通路，脚本保证 Mac 一键出包。
-> 画面真正渲染出来依赖上述 1–4 的 Mac 侧补全，属运行时联调范畴。
+> 画面真正渲染出来依赖上述缺口的补齐与 1–7 的真机联调，属运行时联调范畴（对应路线图 M6「iOS 真机可交付」）。
