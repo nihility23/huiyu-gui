@@ -1344,7 +1344,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
 | release 编译档 | 工作区根已配好 `opt-level=3` + `lto="fat"` + `codegen-units=1` + `panic="unwind"` + `strip=false`（**速度优先、保留符号以便回溯/profiling**），无需额外配置；另有体积/编译速度权衡用的 `release-fast`（thin LTO + `codegen-units=16`，经 `--fast` 选用，见 §10.0.1） |
 | dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
-| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；Web/Android 另将字体/图片经 `include_bytes!` 内嵌（`example/src/assets.rs`），**无文件系统也能跑** |
+| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫 `assets/` 经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2） |
 | 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
 
 ### 10.0.1 统一打包入口 huiyu-gui-build（推荐）
@@ -1381,7 +1381,7 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 | 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
 |--------|-------------|------|
 | windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
-| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`），serve 根即此目录（不污染源码 crate） |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
 | android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
@@ -1462,6 +1462,12 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 | `cargo hygui-win` / `-web` / `-android` / `-all` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <platform> huiyu-gui-example`，免安装、改源码即时生效 |
 
 > ⚠ 本仓**故意不再定义 `hygui` 别名**：若同时存在 `hygui` 别名与已安装的 `cargo-hygui`，cargo 会报「别名遮蔽外部子命令」（将来变硬错误，rust-lang/cargo#10049）。仓内统一靠子命令，仓外也一样。cargo 外部子命令会把子命令名 `hygui` 作为首参传入，工具内部已自动吞掉。
+>
+> ⚠ **旧安装会静默按旧逻辑出包**（退出码 0、看不出异常），改 `huiyu-gui-build` 源码后务必
+> `cargo install --path huiyu-gui-build --force` 重装，或改用仓内别名。实证：Web 字体外置那轮之后，
+> 未重装的 `cargo hygui web` 不拷 `assets/fonts/`、不写 `assets/hygui-assets.json`、仍生成旧 `index.html`
+> （无预取逻辑），而 wasm 里已不含字体 → 这组合会让页面直接缺字；用 `Get-Command cargo-hygui` 看
+> `LastWriteTime` 即可判断 PATH 上那份是不是旧的。
 
 **仓根定位**（三级解析，决定去哪找 `<crate>/Cargo.toml` 与写产物）：
 
@@ -1545,10 +1551,15 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1   # 根 = target/web/<crate>
    # 访问 http://localhost:8080/
    ```
-3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/js/`）打包即可，保持 index.html 与 assets/js 的相对位置；
-   字体/图片已编译进 `.wasm`（无需额外资源目录）；全站为纯静态资源，可直接丢任意 CDN / Nginx / GitHub Pages。
+3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/`）打包即可，保持 index.html 与 assets 的相对位置；
+   图片已编译进 `.wasm`，**字体不在**——它随产物以 `assets/hygui-assets.json` + `assets/fonts/*` 分发，宿主页在 `init()` 前
+   fetch 进 `window.__hyguiAssets`，wasm 内经 `PrefetchAssetProvider`（`huiyu-gui-platform-web/src/web_asset.rs`）同步取字节。
+   这样 wasm 从 26.7MB 降到约 8MB，字体走浏览器 HTTP 缓存、与 wasm 并行下载；漏拷 `assets/` 会在宿主页直接硬报错并拒绝启动
+   （字体缺失下 wasm 会在 shaping 处 panic，报错点更远）。全站为纯静态资源，可直接丢任意 CDN / Nginx / GitHub Pages。
 4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
-   `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定。
+   `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定；自写宿主页还需保留
+   `window.hyguiGetAsset(path)`（同步返回 `Uint8Array`，未预取到返回 `null`）与 init() 前完成预取的时序，
+   否则字体取不到。
 5. **wasm 优化的三处杠杆**（缺一处都会白干，配置已在仓内落位）：
 
    | 杠杆 | 落点 | 现值 |
@@ -1620,8 +1631,8 @@ Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndk
 
 要点：
 
-- 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `assets.rs` 的 `include_bytes!` 注入，
-  APK 无需附带 `assets/` 目录。
+- 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `build.rs` 扫 `assets/` 的 `include_bytes!` 注入，
+  APK 无需附带 `assets/` 目录（Android 无同源静态服务器，故字体仍内嵌，与 Web 相反）。
 - 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
   把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
 - release 签名由工具**托管**：`cargo hygui android`（非 `--debug`）打包前检查 `<crate>/android/keystore.properties`，
@@ -1767,6 +1778,11 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"]
   无损往返与代码生成、工程化接入四大域 14 子项
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
+- **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
+  命名内容模板池 + `type` 键数据驱动动态页，及 `×` 关闭按钮命中缺陷修复
+- **M12 · Web 字体外置与呈现层遗留成本（P2）**：字体字节多份驻留、明文分发阻塞首屏、
+  缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
+  26.7MB→7.9MB（本轮已交付）带出的五项代价，均非阻塞、待浏览器基线数据后排序
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

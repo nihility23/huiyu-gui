@@ -5,22 +5,58 @@
 //! **并集包围盒**，每次 present 都新建一块 `union_w*union_h*4` 字节的 `Vec` 做逐像素
 //! 位移转换，再对每个子矩形 `putImageData`。交互帧的脏区往往是**分散的小矩形**
 //! （几个按钮/悬停态），并集包围盒却常常横跨大半屏 → 白白转换+上传一大片，且每帧
-//! 一次大块堆分配。本实现改为：
-//! - **逐矩形**（面积之和）上传，分散小脏区只刷各自小块；
-//! - 像素走 [`Render::render_to_buffer_rgba`]：渲染器（tiny-skia）的 pixmap 本就是
-//!   RGBA8 字节，脏区**按行 memcpy** 进持久后备缓冲，上传时再按行拷入 `scratch`——
-//!   全程无逐像素移位转换（旧 u32 `render_to_buffer` 路径要 RGBA→0RGB→RGBA 两道重排）；
-//! - 复用持久 `rgba` / `scratch: Vec<u8>`（容量按需增长，不逐帧新建堆分配）。
+//! 一次大块堆分配。本实现三点改动：
+//! - **零拷贝取帧**：像素走 [`Render::present_rgba`]，渲染器（tiny-skia）把它的 pixmap
+//!   本体直接交出，本表面不再持有任何全幅中转缓冲（旧版是一块常驻 `width*height*4`
+//!   的 `rgba` 后备 + 每帧一次整幅 memcpy）；
+//! - **常驻全屏 [`ImageData`] + 原位写入**：pixmap 与本表面的 ImageData 的 stride 都是
+//!   `width*4`，故脏区行**原位**写入即可，无需再按矩形宽度压缩到 scratch；写 JS 侧只走
+//!   `TypedArray.set`（[`Uint8ClampedArray::copy_from`]），不再逐帧新建 `ImageData`
+//!   ——全帧提交时那是 8MB 的 JS 堆分配 + 逐字节 clamp；
+//! - **逐矩形提交**：用 `putImageData` 的 dirty 参数只刷各脏区，分散小块不会被并集放大。
 //!
 //! `PresentSurface` 的尺寸契约由 core `Window::resize_surface` 统一驱动
-//! （`surface.resize` 与 `render.resize` 同尺寸、RGBA 缓冲长度 = `width*height*4`）。
-//! 脏区契约与桌面 present 同源：`take_present_damage()` →
-//! `Some(空)=跳过 / Some(rects)=逐矩形 / None=整幅`；首帧/resize 后 `force_full_damage`。
+//! （`surface.resize` 与 `render.resize` 同尺寸）。脏区契约与桌面 present 同源：
+//! `present_rgba` 交出的 `damage` = `Some(空)=跳过 / Some(rects)=逐矩形 / None=整幅`；
+//! 首帧/resize 后由本表面调 `force_full_damage` 走整幅提交。
 
 use huiyu_gui_core::window::window::PresentSurface;
 use huiyu_gui_graphics::render::{DamageRect, Render};
-use wasm_bindgen::{Clamped, JsCast};
+use js_sys::Uint8ClampedArray;
+use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
+
+// web_sys 的 `ImageData::data()` 签名是 `Clamped<Vec<u8>>`——把整幅像素**拷出**到 Rust，
+// 拿不到可写的 JS 侧引用，无法实现「常驻 ImageData + 原位增量写入」。
+// 此处按同一 JS 类补声明一个返回活视图（`Uint8ClampedArray`）的 getter：写它就写
+// ImageData 的内部缓冲，随后的 `putImageData` 才能看到本帧新像素。
+#[wasm_bindgen]
+unsafe extern "C" {
+    /// `ImageData` 的等价句柄类型（与 `web_sys::ImageData` 是同一个 JS 对象，经
+    /// `unchecked_ref` 互转）。
+    type ImageDataHandle;
+
+    #[wasm_bindgen(method, getter, js_name = data)]
+    fn data(this: &ImageDataHandle) -> Uint8ClampedArray;
+}
+
+/// 取 `ImageData` 的可写像素视图（长度 = `width*height*4`）。
+fn pixels_of(img: &ImageData) -> Uint8ClampedArray {
+    img.unchecked_ref::<ImageDataHandle>().data()
+}
+
+/// 把 wasm 线性内存中的 `[start, end)` 字节写入 JS 侧 `data` 的同一区间。
+///
+/// 两侧本就是同尺寸、同起点的 RGBA 行带（stride 均为 `width*4`），故偏移原样复用。
+/// `copy_from` 编译成 `new Uint8Array(buf, off, len).set(src)`——一次 native memcpy，
+/// 没有逐元素装箱/clamp；越界一律静默丢弃（宁可少刷一块，也不 panic 拖垮整个事件循环）。
+fn write_rows(data: &Uint8ClampedArray, px: &[u8], start: usize, end: usize) {
+    if start >= end || end > px.len() || end > data.length() as usize {
+        return;
+    }
+    data.subarray(start as u32, end as u32).copy_from(&px[start..end]);
+}
 
 /// web `<canvas>` 呈现表面。
 pub struct WebCanvasSurface {
@@ -28,12 +64,9 @@ pub struct WebCanvasSurface {
     canvas: HtmlCanvasElement,
     /// 缓存的 2D 上下文（避免每帧再 `get_context`）。
     ctx: CanvasRenderingContext2d,
-    /// 持久 RGBA8 后备（stride = width*4，长度 = width*height*4）。跨帧保留上一帧
-    /// 画面（增量帧渲染器只覆写脏区行，其余沿用），语义与旧 u32 后备一致。
-    rgba: Vec<u8>,
-    /// 单矩形 RGBA 打包暂存（把后备中 stride=width 的脏区行压成 ImageData 要求的
-    /// stride=rect.width 连续行；复用容量，不逐帧新建）。
-    scratch: Vec<u8>,
+    /// 常驻全屏 `ImageData`：始终镜像**最近一帧已提交的画面**。每帧只把脏区行原位
+    /// 写入，再按脏区 `putImageData`；resize 后置空，下次 present 重新按新尺寸创建。
+    img: Option<ImageData>,
     /// 当前物理宽（0 表示尚未 resize）。
     width: u32,
     /// 当前物理高（0 表示尚未 resize）。
@@ -56,68 +89,102 @@ impl WebCanvasSurface {
         Self {
             canvas,
             ctx,
-            rgba: Vec::new(),
-            scratch: Vec::new(),
+            img: None,
             width: 0,
             height: 0,
             presented: false,
         }
     }
 
-    /// 把一个物理像素矩形从 RGBA 后备按行拷入 `scratch` 并 `putImageData` 到 canvas。
-    /// 越界自动裁剪；面积为 0 直接返回。
-    fn upload_rect(&mut self, rect: &DamageRect) {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        // 裁剪到缓冲边界（渲染层已 clamp，这里再兜底防越界 panic）。
-        let x = (rect.x as usize).min(w);
-        let y = (rect.y as usize).min(h);
-        let rw = (rect.width as usize).min(w.saturating_sub(x));
-        let rh = (rect.height as usize).min(h.saturating_sub(y));
-        if rw == 0 || rh == 0 {
-            return;
-        }
-
-        let need = rw * rh * 4;
-        self.scratch.clear();
-        self.scratch.resize(need, 0);
-        // 逐行 memcpy：后备行 [x, x+rw) → scratch 连续行（无逐像素转换）。
-        for row in 0..rh {
-            let src = ((y + row) * w + x) * 4..((y + row) * w + x + rw) * 4;
-            let dst_off = row * rw * 4;
-            self.scratch[dst_off..dst_off + rw * 4].copy_from_slice(&self.rgba[src]);
-        }
-
-        // ImageData 单参构造：宽 = rw，高由字节数/(4*rw) 推得 = rh。
-        let data = match ImageData::new_with_u8_clamped_array(Clamped(&self.scratch[..need]), rw as u32) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("wasm present: ImageData 构造失败 {e:?}");
-                return;
-            }
+    /// 取（必要时按当前尺寸重建）常驻 `ImageData`。重建只发生在首帧/resize，代价是一次
+    /// `createImageData`；此后每帧只增量写入，不再有逐帧大块 JS 分配与 GC 压力。
+    fn frame_image(&mut self, width: u32, height: u32) -> Option<ImageData> {
+        let stale = match &self.img {
+            Some(i) => i.width() != width || i.height() != height,
+            None => true,
         };
-        if let Err(e) = self.ctx.put_image_data(&data, x as f64, y as f64) {
-            tracing::warn!("wasm present: putImageData 失败 {e:?}");
+        if stale {
+            self.img = match self
+                .ctx
+                .create_image_data_with_sw_and_sh(width as f64, height as f64)
+            {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    tracing::warn!("wasm present: createImageData 失败 {e:?}");
+                    None
+                }
+            };
         }
+        self.img.clone()
     }
 
-    /// 整幅提交：后备本身就是紧凑 RGBA 帧（stride=width），直接构造全屏 ImageData 上传。
-    fn upload_full(&mut self) {
-        let w = self.width as usize;
-        let len = w * self.height as usize * 4;
-        if self.rgba.len() < len {
-            return;
+    /// 整幅提交：把交出的像素一次性写入常驻 ImageData，再全量 `putImageData`。
+    /// 返回是否真的提交成功（失败时调用方须保持「未提交」状态，下帧继续走整幅）。
+    fn upload_full(&mut self, px: &[u8], width: u32, height: u32) -> bool {
+        if width != self.width || height != self.height {
+            // 渲染器与 surface 尺寸不一致（resize 时序异常）：本帧放弃，resize 后会有整幅帧。
+            tracing::warn!("wasm present: 渲染尺寸 {width}x{height} 与 canvas 尺寸不符");
+            return false;
         }
-        let data = match ImageData::new_with_u8_clamped_array(Clamped(&self.rgba[..len]), w as u32) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("wasm present: 整幅 ImageData 构造失败 {e:?}");
-                return;
-            }
+        let Some(img) = self.frame_image(width, height) else {
+            return false;
         };
-        if let Err(e) = self.ctx.put_image_data(&data, 0.0, 0.0) {
+        write_rows(&pixels_of(&img), px, 0, px.len());
+        if let Err(e) = self.ctx.put_image_data(&img, 0.0, 0.0) {
             tracing::warn!("wasm present: 整幅 putImageData 失败 {e:?}");
+            return false;
         }
+        true
+    }
+
+    /// 逐矩形提交：先把各脏区行原位写入常驻 ImageData，再对每个矩形按 dirty 区域上传。
+    fn upload_rects(&mut self, px: &[u8], width: u32, height: u32, rects: &[DamageRect]) -> bool {
+        if width != self.width || height != self.height {
+            tracing::warn!("wasm present: 渲染尺寸 {width}x{height} 与 canvas 尺寸不符");
+            return false;
+        }
+        let Some(img) = self.frame_image(width, height) else {
+            return false;
+        };
+        let data = pixels_of(&img);
+        let stride = width as usize * 4;
+        let w_px = width as usize;
+        let h_px = height as usize;
+        // 1) 写入 ImageData。整行带（脏区横贯整幅，滚动帧的常见形态）合并成一次连续拷贝，
+        //    其余按行拷贝——两侧 stride 相同，偏移原样复用。
+        for r in rects {
+            let (rx, ry, rw, rh) = (r.x as usize, r.y as usize, r.width as usize, r.height as usize);
+            if rw == 0 || rh == 0 || rx + rw > w_px || ry + rh > h_px {
+                continue;
+            }
+            if rx == 0 && rw == w_px {
+                write_rows(&data, px, ry * stride, (ry + rh) * stride);
+            } else {
+                for row in 0..rh {
+                    let off = (ry + row) * stride + rx * 4;
+                    write_rows(&data, px, off, off + rw * 4);
+                }
+            }
+        }
+        // 2) 逐矩形上传：dirty 参数只刷各自小块，避免并集包围盒把小脏区放大成大块传输。
+        for r in rects {
+            if let Err(e) = self
+                .ctx
+                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                    &img,
+                    0.0,
+                    0.0,
+                    r.x as f64,
+                    r.y as f64,
+                    r.width as f64,
+                    r.height as f64,
+                )
+            {
+                tracing::warn!("wasm present: putImageData 失败 {e:?}");
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -126,13 +193,12 @@ impl PresentSurface for WebCanvasSurface {
         if self.width == width && self.height == height {
             return;
         }
-        // 尺寸变化：canvas 后备缓冲重设（浏览器随之清空画布），旧像素作废。
+        // 尺寸变化：canvas 后备缓冲重设（浏览器随之清空画布），旧像素与旧 ImageData 作废。
         self.canvas.set_width(width);
         self.canvas.set_height(height);
         self.width = width;
         self.height = height;
-        self.rgba
-            .resize(width as usize * height as usize * 4, 0);
+        self.img = None;
         self.presented = false;
     }
 
@@ -140,25 +206,24 @@ impl PresentSurface for WebCanvasSurface {
         if self.width == 0 || self.height == 0 {
             return;
         }
-        // 首帧 / resize 后：目标画面不可复用，告知渲染层本帧整幅拷贝并全量提交。
+        // 首帧 / resize 后：目标画面不可复用，告知渲染层本帧整幅交出并全量提交。
         if !self.presented {
             render.force_full_damage();
         }
-        // RGBA 直通：渲染器把脏区行 memcpy 进持久后备（其余沿用上一帧），无逐像素重排。
-        render.render_to_buffer_rgba(&mut self.rgba);
-        match render.take_present_damage() {
+        // 零拷贝：`px` 即渲染器内部 pixmap 的当前帧（预乘 RGBA8，stride = width*4），
+        // 仅在本次回调期间有效——写入 ImageData 必须在此完成，不得跨帧持有。
+        let mut committed = false;
+        render.present_rgba(&mut |px, w, h, damage| match damage {
             // Some(空)：本帧无变化（空闲帧），canvas 已持有上一帧画面，跳过提交。
-            Some(rects) if rects.is_empty() => {}
+            Some(rects) if rects.is_empty() => committed = true,
             // Some(rects)：逐矩形局部上传。
-            Some(rects) => {
-                for r in &rects {
-                    self.upload_rect(r);
-                }
-            }
+            Some(rects) => committed = self.upload_rects(px, w, h, &rects),
             // None：全量提交（整幅变化 / 脏区过多 / 画面不可复用）。
-            None => self.upload_full(),
-        }
-        self.presented = true;
+            None => committed = self.upload_full(px, w, h),
+        });
+        // 只在真提交后置位：尺寸不符/上传失败下保持 false，下一帧仍强制整幅提交，
+        // 避免被跳过的帧之后长期只按脏区增量上传（canvas 上是旧画面）。
+        self.presented = committed;
     }
 }
 

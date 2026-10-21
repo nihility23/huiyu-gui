@@ -75,8 +75,14 @@ const GRADLE_WRAPPER: &[(&str, &[u8])] = &[
 ];
 
 /// 内嵌的 Web 宿主页模板（index.html）。每次构建用它生成到 `target/web/<crate>/index.html`，
-/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/<crate>/）。字体/图片已编译进 .wasm，无需外部资源。
+/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/<crate>/）。
+/// 图片等小资源已在 .wasm 内；**字体随产物分发**（见 `stage_web_fonts`），由本页 init() 前预取。
 const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
+
+/// Web 需外置（不内嵌进 wasm）的字体扩展名（小写）。
+/// ⚠ 与 `rust-template/build.rs` 的 `is_font_ext` 同源判据：那边 Web 不内嵌的，这边就必须
+/// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
+const WEB_ASSET_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Platform {
@@ -224,6 +230,9 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     let web_root = root.join("target").join("web").join(pkg);
     let out_dir = web_root.join("assets").join("js");
     write_web_host(&web_root, pkg)?;
+    // 字体不进 wasm（体积大头），拷到产物目录并写清单供宿主页 init() 前预取。
+    let staged = stage_web_fonts(root, &web_root)?;
+    println!("   外置资源: {staged} 项随产物分发（assets/hygui-assets.json）");
     let mut cmd = Command::new("wasm-pack");
     cmd.current_dir(root)
         .args(["build", pkg, "--target", "web", "--out-dir"])
@@ -377,7 +386,10 @@ fn report_artifacts(root: &Path, o: &Opts, name: &str) {
             vec![]
         }
     } else if name.starts_with("web") {
-        collect(&root.join("target").join("web").join(&o.pkg), &["html", "js", "wasm"])
+        // 产物清单含外置资源（字体 + 清单），便于核对「整目录分发」到底缺了什么。
+        let mut exts = vec!["html", "js", "wasm", "json"];
+        exts.extend_from_slice(WEB_ASSET_EXTS);
+        collect(&root.join("target").join("web").join(&o.pkg), &exts)
     } else if name == "android" {
         let out = root
             .join(&o.pkg)
@@ -550,6 +562,48 @@ fn write_web_host(web_root: &Path, pkg: &str) -> Result<(), String> {
     let index = web_root.join("index.html");
     fs::write(&index, filled.as_bytes()).map_err(|e| format!("写入 web 宿主页 {} 失败: {e}", index.display()))?;
     Ok(())
+}
+
+/// 把 Web 不内嵌的字体按原相对路径拷进产物目录，并写资源清单 `assets/hygui-assets.json`。
+///
+/// 清单是相对 URL 的 JSON 数组（键与 build.rs 的内嵌键一致，均为 `assets/<相对路径>`），
+/// 宿主页据此逐个 fetch 进 `window.__hyguiAssets`，wasm 内 `PrefetchAssetProvider` 同步取字节。
+/// 没有字体时仍写空清单——宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
+fn stage_web_fonts(root: &Path, web_root: &Path) -> Result<usize, String> {
+    let assets_root = root.join("assets");
+    let mut keys: Vec<String> = Vec::new();
+    if assets_root.is_dir() {
+        for path in collect(&assets_root, WEB_ASSET_EXTS) {
+            let Ok(rel) = path.strip_prefix(&assets_root) else { continue };
+            // 与 build.rs 同一归一化规则：键用 `/` 分隔，跨平台一致。
+            let key = format!("assets/{}", rel.to_string_lossy().replace('\\', "/"));
+            let dest = web_root.join(&key);
+            if let Some(d) = dest.parent() {
+                fs::create_dir_all(d)
+                    .map_err(|e| format!("创建资源目录 {} 失败: {e}", d.display()))?;
+            }
+            fs::copy(&path, &dest).map_err(|e| format!("拷贝资源 {} 失败: {e}", path.display()))?;
+            keys.push(key);
+        }
+    }
+    let manifest = web_root.join("assets").join("hygui-assets.json");
+    if let Some(d) = manifest.parent() {
+        fs::create_dir_all(d)
+            .map_err(|e| format!("创建资源目录 {} 失败: {e}", d.display()))?;
+    }
+    let body = keys
+        .iter()
+        .map(|k| format!("  {k:?}"))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let json = if body.is_empty() {
+        "[]\n".to_string()
+    } else {
+        format!("[\n{body}\n]\n")
+    };
+    fs::write(&manifest, json.as_bytes())
+        .map_err(|e| format!("写入资源清单 {} 失败: {e}", manifest.display()))?;
+    Ok(keys.len())
 }
 
 /// 把内嵌的 Gradle Wrapper 写入 `<root>/<pkg>/android/`（字节原样写出，覆盖为钉定版本）。

@@ -47,10 +47,14 @@ pub use android_activity;
 /// → `Application::new()` → 用户 `configure` → `set_start_view(start_view)` →
 /// 对应平台 backend 成员的 `run()` / `start()`（事件循环接缝，见各 platform 成员）。
 ///
-/// **资源内嵌无需在应用侧声明**：字体/图片等二进制资源由打包时 `build.rs`（huiyu-gui-build 托管
+/// **资源内嵌无需在应用侧声明**：图片等二进制资源由打包时 `build.rs`（huiyu-gui-build 托管
 /// 生成）扫描 `assets/` 自动生成为 `$OUT_DIR/hygui_assets.rs` 并置 `cfg(hygui_embedded_assets)`；
 /// 本宏据此在 Web/Android 入口自动调用安装函数。应用侧不再手写 `assets.rs`，宏也不再收 `assets` 参数。
 /// 桌面不置该 cfg，走运行期 `FsAssetProvider`（文件系统），零内嵌开销。
+///
+/// **例外：Web 的字体不内嵌**（一份 msyh.ttc 近 19MB，内嵌后 wasm 达 26.7MB，首屏下载成最大瓶颈）：
+/// 改由打包工具随产物分发 + 宿主页 `init()` 前 fetch，本宏随后调 `install_prefetched_assets()`
+/// 在内嵌表外再包一层预取表（见 `huiyu-gui-platform-web::web_asset`）。
 ///
 /// **调用位置：应用 crate 的 `src/lib.rs` crate 根**（`[lib] crate-type = ["cdylib", "rlib"]`：
 /// cdylib 承载 wasm / Android 入口，桌面 bin 调用生成的 [`desktop_main`]）：
@@ -83,7 +87,10 @@ pub use android_activity;
 ///    必须写 `crate::` 全路径（web/android 入口展开在嵌套 mod 内，裸名不可见）；
 /// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；
 /// 4. 资源内嵌依赖 crate 存在 `build.rs`（由 `cargo hygui` 打包或 `init` 托管生成）；缺失时
-///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）。
+///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）；
+/// 5. Web 部署必须把 `target/web/<crate>/assets/`（字体 + `hygui-assets.json` 清单）与 index.html
+///    一同分发，且自写宿主页需在 `init()` 前完成预取并暴露 `window.hyguiGetAsset(path)`；
+///    字体缺失下 wasm 会在文本 shaping 处 panic（宿主页模板已改为预取失败即硬报错、不启动）。
 #[macro_export]
 macro_rules! app_main {
     (
@@ -120,6 +127,9 @@ macro_rules! app_main {
                 // 编译期内嵌资源注入（build.rs 生成表时才有；否则桌面式回退不生效）。
                 #[cfg(hygui_embedded_assets)]
                 crate::__hygui_install_embedded_assets();
+                // 宿主页预取表包一层：Web 的字体不再内嵌（省掉 wasm 里约 19MB），
+                // 改由 index.html 在 init() 前 fetch；必须紧跟在内嵌表装配之后。
+                $crate::platform_web::install_prefetched_assets();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
