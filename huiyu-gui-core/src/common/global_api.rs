@@ -28,6 +28,9 @@ use huiyu_gui_ui::tree::tokenizer::Component;
 use once_cell::sync::Lazy;
 use std::sync::{Arc, Mutex};
 
+// 摄像头设备列表的返回项：随门面一同导出，调用方不必再深入 `component::widget::camera` 路径取类型。
+pub use crate::component::widget::camera::CameraDevice;
+
 // ==================== 全局默认窗口图标 ====================
 
 /// 进程级默认窗口图标资源路径（标题栏 / Windows 任务栏图标）。
@@ -501,9 +504,30 @@ pub fn request_redraw_dirty_for_view(view_id: ViewId) {
 // ==================== Camera 摄像头 ====================
 
 /// 打开摄像头并启动持续采集（转发 [`Camera::open`]）。
-/// 返回是否成功打开；仅原生桌面平台支持，其余平台返回 false。
+///
+/// **异步受理语义**：返回 `true` 只代表「请求已发出」（桌面已起采集线程 / Web 与移动端已发起
+/// 授权与开流），**不代表已就绪**——真正的就绪/失败稍后由采集侧回报，框架会弹一条全局通知，
+/// 预览帧到达后自动上屏。返回 `false` 才表示彻底不可用（本平台无摄像头后端）。
+/// 需要精确状态时轮询 [`camera_is_open`] / [`camera_error`]。
 pub fn camera_open(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
     Camera::open(id, index, width, height, fps)
+}
+
+/// 当前平台是否具备可用的摄像头采集后端（转发 [`Camera::supported`]）。
+/// 桌面内建 nokhwa 恒为真；Web/Android/iOS 取决于对应 backend 是否已注入能力槽。
+pub fn camera_supported() -> bool {
+    Camera::supported()
+}
+
+/// 枚举系统上可用的摄像头设备（转发 [`Camera::list_devices`]）。
+///
+/// 返回项的 `index` 可直接传给 [`camera_open`] 选中指定的镜头（多摄笔记本、手机前后置等）。
+/// 各端时延与完整度不同：桌面/Android/iOS 当场枚举并全量返回（只读设备清单，不碰设备也不开流，
+/// 不会弹系统授权框）；Web 因 `enumerateDevices` 只能异步，本函数立即返回后端缓存并在后台刷新，
+/// **首次调用很可能为空表**，成功开过一次摄像头后再调才是带名称的完整信息。
+/// 无后端或枚举失败时返回空表。
+pub fn camera_list_devices() -> Vec<CameraDevice> {
+    Camera::list_devices()
 }
 
 /// 关闭摄像头并释放设备（转发 [`Camera::close`]）。返回是否实际关闭了一个实例。
@@ -522,6 +546,8 @@ pub fn camera_error(id: &str) -> Option<String> {
 }
 
 /// 把摄像头帧上屏目标绑定到指定 Surface（转发 [`Camera::bind_surface`]）。
+///
+/// 无需等摄像头就绪：open 刚受理时就可以（也应该）先绑定，帧一到就能上屏。
 pub fn camera_bind_surface(id: &str, surface_id: &str) -> bool {
     Camera::bind_surface(id, surface_id)
 }

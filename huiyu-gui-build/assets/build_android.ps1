@@ -227,12 +227,30 @@ $toolchainDir = Join-Path $NdkHome "toolchains\llvm\prebuilt\$hostTag"
 if (-not (Test-Path $toolchainDir)) {
     Write-Error "NDK layout mismatch: $toolchainDir does not exist (check -NdkHome points at the android-ndk-rXX root)"
 }
-# API-21 stub libs (cover all symbols needed by minSdk 24) + API-31 dir as fallback for newer libs
-# (libaaudio for cpal/sys-audio only exists from API 29+; linked .so needs device API>=29 at runtime)
-# + clang runtime libs (libunwind; version dir by wildcard).
+# Sysroot stub-lib search dirs. rust-lld resolves `-l<name>` against the FIRST -L dir that has the
+# file, and each NDK per-API dir is a *symbol-filtered* stub set: a lib present in an older dir may
+# simply not export the newer symbols yet. Hence the minSdk dir must lead (see $apiMin below), then
+# API-21 as legacy fallback, then the lowest API>=31 dir for newer-only libs (libaaudio for
+# cpal/sys-audio exists from API 29+; the linked .so then needs device API>=29 at runtime), then
+# clang runtime libs (libunwind; version dir by wildcard).
 $sysrootBase = Join-Path $toolchainDir 'sysroot\usr\lib\aarch64-linux-android'
 $sysrootLib = Join-Path $sysrootBase '21'
 $apiFallback = Get-ChildItem $sysrootBase -Directory | Where-Object { [int]$_.Name -ge 31 } | Sort-Object { [int]$_.Name } | Select-Object -First 1
+# The lowest API dir that covers minSdk 24 (app/build.gradle). FIRST in the search order, on two
+# counts proven against NDK r27 (llvm-readelf on the stubs):
+#   * libcamera2ndk.so does not exist below API 24 at all -> `-lcamera2ndk` would be "library not
+#     found" if only the 21 / >=31 dirs were reachable before it;
+#   * libmediandk.so DOES exist in the API-21 dir but exports no AImage*/AImageReader* (added in
+#     API 24). Picking that stub leaves the symbols undefined, and because a shared object permits
+#     undefined symbols lld stays silent and (--as-needed) drops DT_NEEDED for libmediandk.so ->
+#     the APK only dies at dlopen with "cannot locate symbol AImageReader_new". Leading with the
+#     API-24 stub resolves them and records both DT_NEEDED entries.
+$apiMin = Get-ChildItem $sysrootBase -Directory |
+    Where-Object { $_.Name -match '^\d+$' -and [int]$_.Name -ge 24 } |
+    Sort-Object { [int]$_.Name } | Select-Object -First 1
+if (-not $apiMin) {
+    Write-Error "NDK sysroot has no API>=24 lib dir under $sysrootBase (needed for libcamera2ndk.so / AImage*)"
+}
 $clangDir = Get-ChildItem (Join-Path $toolchainDir 'lib\clang') -Directory | Select-Object -First 1
 if (-not $clangDir) { Write-Error "NDK missing lib\clang\<ver>\lib\linux\aarch64 under: $toolchainDir" }
 $clangLib = Join-Path $clangDir.FullName "lib\linux\aarch64"
@@ -240,8 +258,10 @@ $clangLib = Join-Path $clangDir.FullName "lib\linux\aarch64"
 # CAUTION: env vars are parsed as plain strings; on Windows the quotes in `-L "path"` are NOT
 # stripped and reach lld verbatim, making EVERY system library (-lc/-ldl/-lm/...) unresolvable.
 # Therefore use the single-argument `-L<path>` form: no spaces, no quotes (paths have no spaces).
-# Search order: API-21 first (bionic basics), then API>=31 stubs (aaudio), then clang runtime.
-$rflags = "-L$($sysrootLib -replace '\\','/')"
+# Search order: minSdk(API-24) stubs first (AImage*/camera2ndk), then API-21 fallback (bionic
+# basics), then API>=31 stubs (aaudio), then clang runtime.
+$rflags = "-L$($apiMin.FullName -replace '\\','/')"
+$rflags += " -L$($sysrootLib -replace '\\','/')"
 if ($apiFallback) { $rflags += " -L$($apiFallback.FullName -replace '\\','/')" }
 $rflags += " -L$($clangLib -replace '\\','/')"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = $rflags

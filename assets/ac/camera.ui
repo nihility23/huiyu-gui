@@ -1,5 +1,6 @@
 # 摄像头实时预览示例（Camera + Surface 联动）
-# 从启动中心卡片进入：Camera（非 DSL 组件门面）经 nokhwa 在采集线程持续抓取摄像头帧，
+# 从启动中心卡片进入：Camera（非 DSL 组件门面）按平台分叉采集（桌面 nokhwa / Web getUserMedia /
+# Android NDK Camera2 / iOS AVFoundation），open 是异步受理——返回 true 只代表请求已发出。
 # 绑定到本页 Surface 后由 LoadingTick（33ms）驱动把最新帧提交到曲面双缓冲实时上屏。
 # 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
 # 交互逻辑见 view/camera.rs（CameraView）。

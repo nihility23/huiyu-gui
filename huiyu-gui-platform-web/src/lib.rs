@@ -28,6 +28,8 @@ mod executor;
 #[cfg(target_arch = "wasm32")]
 mod handler;
 #[cfg(target_arch = "wasm32")]
+mod web_camera;
+#[cfg(target_arch = "wasm32")]
 mod web_platform;
 #[cfg(target_arch = "wasm32")]
 mod web_surface;

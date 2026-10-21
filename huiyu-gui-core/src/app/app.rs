@@ -439,7 +439,10 @@ impl Application {
                     crate::component::widget::camera::Camera::tick_paint_all();
                 // 本帧定时器活跃探测（回写 loading_timer_active，供 Web 空闲门控）：
                 // 摄像头有新帧 / 存在聚焦输入 / 存在动画组件任一即为活跃。
-                let mut timer_active = camera_painted;
+                // 额外并入「有摄像头实例仍在等就绪」：open 改异步受理后，授权弹窗期间既无帧
+                // 也无动画，不保活则 Web 侧定时器会先停发 tick，授权通过后没人驱动首帧上屏。
+                let mut timer_active = camera_painted
+                    || crate::component::widget::camera::Camera::has_active();
 
                 for window_id in window_keys {
                     let view_id = {

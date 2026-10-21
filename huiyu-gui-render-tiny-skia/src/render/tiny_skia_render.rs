@@ -84,6 +84,10 @@ pub struct TinySkiaRender {
     /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
     /// WgpuSurface drain 侧同源）。非 3D / 未置位平台保持 0。
     window_id: u64,
+    /// 当前字体库中**实际存在**的倾斜样式集合（Normal/Italic/Oblique 的子集）。
+    /// 由 [`TinySkiaRender::new`] 装完字体后探测一次，供 [`TinySkiaRender::style_attrs`]
+    /// 判断能否按请求样式直接取字面。
+    slant_styles: Vec<Style>,
 }
 
 /// 缓存的单行文本光栅化结果。
@@ -226,6 +230,22 @@ impl TinySkiaRender {
             tracing::error!("Failed to load font for cosmic-text");
         }
 
+        // 登记库里实际存在的倾斜样式。cosmic-text 的 `get_font_matches` 用 `Attrs::matches`
+        // （`face.style == attrs.style`）对候选字面做**硬过滤**：请求一个库里没有的样式，候选表
+        // 就为空，`FontFallbackIter::next()` 返回 None，shaping 直接 `expect("no default font found")`
+        // panic。桌面有系统字体（含各家族 Italic）兜底所以从不触发；Web 只内嵌 msyh.ttc
+        // （Regular/Bold，均为 Normal），富文本工具栏那个斜体 "I" 图标第一帧就会踩中。
+        // 因此这里探测一次，后续按请求回退为合成斜体（见 [`TinySkiaRender::style_attrs`]）。
+        let mut slant_styles: Vec<Style> = Vec::with_capacity(3);
+        for face in font_system.db().faces() {
+            if !slant_styles.contains(&face.style) {
+                slant_styles.push(face.style);
+            }
+            if slant_styles.len() == 3 {
+                break; // Style 只有 Normal/Italic/Oblique 三个取值，凑齐即可停
+            }
+        }
+
         let swash_cache = SwashCache::new();
 
         Self {
@@ -247,6 +267,7 @@ impl TinySkiaRender {
             clear_rgba: [30, 30, 35, 255],
             present_rects: Mutex::new(None),
             window_id: 0,
+            slant_styles,
         }
     }
 
@@ -278,6 +299,22 @@ impl TinySkiaRender {
         )
     }
 
+    /// 把框架的字体样式映射为可安全用于 shaping 的 `(Style, CacheKeyFlags)`。
+    ///
+    /// 请求的倾斜样式在当前字体库中没有对应字面时，退回 `Style::Normal` 并打上
+    /// [`CacheKeyFlags::FAKE_ITALIC`]，改由光栅化阶段倾斜 14° 合成斜体——cosmic-text 的
+    /// `Buffer::draw` 与本文件的子像素路径都识别该标记。既避免候选字面被过滤为空导致
+    /// panic（成因见 [`TinySkiaRender::new`] 里的说明），又保留视觉上的斜体效果。
+    /// 合成斜体只变换轮廓、不改变 advance 宽度，故宽度测量取 `.0`（Normal）即与实际绘制一致。
+    fn style_attrs(&self, s: FontStyle) -> (Style, CacheKeyFlags) {
+        let want = map_style(s);
+        if want == Style::Normal || self.slant_styles.contains(&want) {
+            (want, CacheKeyFlags::empty())
+        } else {
+            (Style::Normal, CacheKeyFlags::FAKE_ITALIC)
+        }
+    }
+
     /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
     /// 带 (text, size, bold, italic, family) 缓存，避免重复 shaping。
     fn measure_text_width(&self, text: &str, font_size: f32, bold: bool, italic: bool, family: Option<&str>) -> f32 {
@@ -304,7 +341,8 @@ impl TinySkiaRender {
             attrs = attrs.weight(Weight::BOLD);
         }
         if italic {
-            attrs = attrs.style(Style::Italic);
+            // 经 style_attrs 而非直接写 Style::Italic：字体库无斜体字面时硬要 Italic 会 panic。
+            attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
         }
         if let Some(fam) = family {
             attrs = attrs.family(Family::Name(fam));
@@ -875,10 +913,13 @@ impl TinySkiaRender {
         let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
         buffer.set_size(max_width, None);
 
+        // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
+        let (style, flags) = self.style_attrs(text.font.style);
         let attrs = Attrs::new()
             .family(Family::Name(&text.font.family))
             .weight(map_weight(text.font.weight))
-            .style(map_style(text.font.style));
+            .style(style)
+            .cache_key_flags(flags);
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
@@ -982,10 +1023,14 @@ impl TinySkiaRender {
             let mut buffer = buffer.borrow_with(&mut font_system);
             let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
             buffer.set_size(max_width, None);
+            // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体
+            // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
+            let (style, flags) = self.style_attrs(text.font.style);
             let attrs = Attrs::new()
                 .family(Family::Name(&text.font.family))
                 .weight(map_weight(text.font.weight))
-                .style(map_style(text.font.style));
+                .style(style)
+                .cache_key_flags(flags);
             buffer.set_text(&text.content, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(true);
 
@@ -2424,5 +2469,56 @@ mod gradient_tests {
         let b = Rect::from_xywh(0.0, 0.0, 100.0, 50.0).unwrap();
         let g = Gradient::linear((0.0, 1.0), &[]);
         assert!(TinySkiaRender::gradient_shader(&g, b).is_none());
+    }
+}
+
+/// 斜体字面缺失时的 shaping 兜底回归：复刻 Web 端的字体环境（只内嵌 msyh.ttc、无 Italic 字面），
+/// 验证 [`TinySkiaRender::style_attrs`] 折算出的「Normal 字面 + FAKE_ITALIC」配方能正常排版，
+/// 不再触发 cosmic-text 的 `no default font found` panic。
+#[cfg(test)]
+mod text_style_tests {
+    use super::*;
+
+    #[test]
+    fn italic_request_survives_font_db_without_italic_face() {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/fonts/msyh.ttc"))
+            .expect("仓库内嵌的字体文件应可读");
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(data);
+        let mut font_system = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
+
+        // 前提：这份字体不含任何斜体字面——正是 Web/移动端与桌面（有系统字体）的差异所在
+        assert!(
+            !font_system.db().faces().any(|f| f.style == Style::Italic),
+            "msyh.ttc 若已带 Italic 字面，需重新评估本用例的前提"
+        );
+
+        // 复刻 style_attrs 在无斜体字面时给出的配方（等价于 self.style_attrs(FontStyle::Italic)）
+        let metrics = Metrics::new(14.0, 17.0);
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut font_system);
+        buffer.set_size(None, None);
+        let attrs = Attrs::new()
+            .family(Family::Name("Microsoft YaHei"))
+            .weight(Weight::NORMAL)
+            .style(Style::Normal)
+            .cache_key_flags(CacheKeyFlags::FAKE_ITALIC);
+        buffer.set_text("斜体 Italic", &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        let mut width = 0.0f32;
+        let mut flags = None;
+        for run in buffer.layout_runs() {
+            width = width.max(run.line_w);
+            if let Some(glyph) = run.glyphs.first() {
+                flags = Some(glyph.physical((0., 0.), 1.0).cache_key.flags);
+            }
+        }
+        assert!(width > 0.0, "无斜体字面时应用 Normal 字面排出宽度，而不是 panic");
+        assert_eq!(
+            flags.map(|f| f.contains(CacheKeyFlags::FAKE_ITALIC)),
+            Some(true),
+            "FAKE_ITALIC 需随字形进入缓存键，光栅化阶段才会做 14° 斜切合成斜体"
+        );
     }
 }

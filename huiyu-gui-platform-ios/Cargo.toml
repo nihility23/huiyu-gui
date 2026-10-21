@@ -37,7 +37,7 @@ tracing = { workspace = true }
 # 通过类型校验；实际链接/运行需 macOS + Xcode/iOS SDK。
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSThread", "NSString", "NSData", "NSArray", "NSURL"] }
+objc2-foundation = { version = "0.3", features = ["NSThread", "NSString", "NSData", "NSArray", "NSURL", "NSValue", "NSDictionary"] }
 objc2-ui-kit = "0.3"
 # 构建 dispatch_async 主队列跳转用的 Objective-C block（文件选择呈现须跳主线程）。
 block2 = "0.6"
@@ -46,6 +46,20 @@ objc2-metal = "0.3"
 objc2-quartz-core = "0.3"
 # 取 winit iOS 窗口的底层 UIView（raw handle），在其 layer 上挂 CAMetalLayer 做呈现。
 raw-window-handle = "0.6"
+# Camera 组件采集后端（ios_camera.rs）：AVFoundation 采集会话 + CoreVideo 像素缓冲。
+# 用类型化绑定而非文件里那套裸 msg_send：本仓只能在 Windows 上
+# `cargo check --target aarch64-apple-ios`，selector / 参数写错在裸调用里不报错、到真机才
+# 崩（unrecognized selector），而类型化绑定能把它们全部挡在编译期。
+# ⚠ `objc2-core-media` feature **必须显式开**：它不在 objc2-av-foundation 的 default 列表里，
+#   而 `AVCaptureVideoDataOutputSampleBufferDelegate` 的两个 captureOutput 方法被
+#   `#[cfg(feature = "objc2-core-media")]` 门控——漏开时协议是空的，写实现会报“方法不存在”，
+#   排查方向极易被带偏（看着像签名写错）。
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-core-video = "0.3"
+# CMSampleBuffer：delegate 回调的帧载体（av-foundation 只作可选依赖引入，命名类型仍需直接依赖）。
+objc2-core-media = "0.3"
+# AVCaptureVideoDataOutput 的回调队列（同 av-foundation 的可选依赖，需直接依赖才能写类型）。
+dispatch2 = "0.3"
 # 系统 WebView（Html 组件）后端：仅当 "sys-webview" 开启时引入 wry（WKWebView）。
 wry = { workspace = true, optional = true }
 

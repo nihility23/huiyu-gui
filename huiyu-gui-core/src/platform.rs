@@ -19,6 +19,7 @@
 //! `WidgetRegistry` 按 token 送达发起组件（组件以 `paste_pending` / `pick_token` 认领）。
 
 use crate::app::app::Application;
+use crate::component::widget::camera::CameraDevice;
 use crate::event::UiMessage;
 use std::future::Future;
 use std::pin::Pin;
@@ -166,6 +167,35 @@ pub trait WindowOps: Send + Sync {
     fn open_view_window(&self, ui_name: &str) -> bool;
 }
 
+/// 摄像头采集能力抽象（`Camera` 门面在非桌面平台的后端）。
+///
+/// 桌面（Windows/macOS/Linux）由 core 内建的 nokhwa 采集线程承担，**不注入**本槽；其余三端各自注入：
+/// - **Web**：`navigator.mediaDevices.getUserMedia` 拿流，离屏 `<canvas>` 每帧 `drawImage`+`getImageData` 取 RGBA；
+/// - **Android**：NDK `ACameraManager` + `AImageReader`（YUV_420_888）在专用线程采集；
+/// - **iOS**：`AVCaptureSession` + `AVCaptureVideoDataOutput`（32BGRA）样本回调取帧。
+///
+/// ⚠ **打开是异步的**：`open` 只表示「请求已受理」——Web/iOS 还要弹系统授权框、Android 还要申请运行时
+/// 权限，都不可能在本次调用内完成。真正的终态由实现方在回调里回报
+/// [`Camera::report_opened`](crate::component::widget::camera::Camera::report_opened) /
+/// [`Camera::report_error`](crate::component::widget::camera::Camera::report_error)，帧经
+/// [`Camera::publish`](crate::component::widget::camera::Camera::publish) 写进 core 的共享注册表。
+/// 因此 UI 侧的预览上屏 / 截帧 / 帧号逻辑完全平台无关，不必感知后端是谁。
+pub trait CameraOps: Send + Sync {
+    /// 受理一次打开请求。返回 `false` 表示连请求都发不出去（平台 API 不可用、无权限入口、参数非法），
+    /// core 据此立即把该实例标记为失败；返回 `true` 表示已发起，终态稍后经 report_* 回报。
+    fn open(&self, id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool;
+
+    /// 停止采集并释放设备。**绝不得阻塞**调用线程——它通常是唯一的 UI 消息循环线程
+    /// （Web 是浏览器主线程），一阻塞整条事件循环就停摆（同 `Camera::close` 不 join 的理由）。
+    fn close(&self, id: &str);
+
+    /// 枚举系统上的摄像头设备。同样**不得长时阻塞**调用线程：原生端（Android/iOS）的设备清单
+    /// 只是一次轻量的系统查询，当场返回即可；Web 的 `enumerateDevices` 只能异步，故实现侧采取
+    /// 「返回上次缓存 + 后台发起一次刷新」，首次调用返回为空是正常的。
+    /// 无能力或枚举失败时返回空表。
+    fn list_devices(&self) -> Vec<CameraDevice>;
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -174,12 +204,13 @@ struct Slots {
     video: Option<Arc<dyn VideoOps>>,
     browser: Option<Arc<dyn BrowserOps>>,
     window: Option<Arc<dyn WindowOps>>,
+    camera: Option<Arc<dyn CameraOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -231,6 +262,44 @@ pub fn open_view_window(ui_name: &str) -> bool {
     match window_ops() {
         Some(ops) => ops.open_view_window(ui_name),
         None => false,
+    }
+}
+
+fn camera_ops() -> Option<Arc<dyn CameraOps>> {
+    slots().lock().expect("platform slots lock poisoned").camera.clone()
+}
+
+/// 注入摄像头采集实现（Web/Android/iOS backend 启动时调用；桌面走内建 nokhwa，不注入）。
+pub fn set_camera_ops(ops: Arc<dyn CameraOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.camera = Some(ops);
+}
+
+/// 是否存在可注入的摄像头后端（非桌面平台据此区分「有后端」与「真不支持」）。
+pub fn camera_ops_available() -> bool {
+    camera_ops().is_some()
+}
+
+/// 把一次打开请求转交平台后端；未注入时返回 `false`（调用方按「本平台不支持」处置）。
+pub fn open_camera_view(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
+    match camera_ops() {
+        Some(ops) => ops.open(id, index, width, height, fps),
+        None => false,
+    }
+}
+
+/// 把一次关闭请求转交平台后端；未注入时为安全 no-op。
+pub fn close_camera_view(id: &str) {
+    if let Some(ops) = camera_ops() {
+        ops.close(id);
+    }
+}
+
+/// 把一次设备列表枚举请求转交平台后端；未注入时返回空表。
+pub fn list_camera_devices() -> Vec<CameraDevice> {
+    match camera_ops() {
+        Some(ops) => ops.list_devices(),
+        None => Vec::new(),
     }
 }
 

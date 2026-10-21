@@ -9,7 +9,9 @@
 //!   startActivityForResult），Activity 在 `onActivityResult` 用 ContentResolver
 //!   读字节后调 `static native nDeliver` 回投——本模块导出该 JNI 符号，
 //!   经全局 oneshot 通道唤醒 await 中的 `pick_open` future；
-//!   文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
+//!   文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）；
+//! - `android_camera::AndroidCamera`：NDK Camera2（`ACameraManager` +
+//!   `AImageReader`）真采集，在独立采集线程里跑，经 `Camera::publish` 交 core 上屏。
 //!
 //! ⚠ `nDeliver` 的 JNI 符号名与壳工程包名/类名严格对应：
 //! `com.huiyu.gui.example.HuiyuActivity` → `Java_com_huiyu_gui_example_HuiyuActivity_nDeliver`。
@@ -203,6 +205,9 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(AndroidClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(AndroidPicker));
+    // Camera 组件：NDK Camera2 采集后端（纯 FFI，无 Java 桥类）；open 只受理请求并在采集
+    // 线程里等权限/建会话，终态与帧回报走 Camera::report_opened / report_error / publish。
+    huiyu_gui_core::platform::set_camera_ops(Arc::new(crate::android_camera::AndroidCamera));
     // Html 组件 WebView：feature `sys-webview` 开时注入 JNI 真嵌实现（见 [`crate::webview`]，
     // 把 android.webkit.WebView 叠加到 NativeActivity 窗口）；关时注入 no-op 桩——
     // Html 组件退化为占位色块（既有默认行为，零回归）。

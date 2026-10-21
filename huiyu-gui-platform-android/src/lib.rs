@@ -10,7 +10,9 @@
 //!   core 的 `Application` 单例）；
 //! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）；
 //! - [`logging`]：tracing → logcat 桥，使 `[PERF]`/`[SV_SCROLL]` 等诊断日志在
-//!   `adb logcat -s HuiyuGui` 中可见（Android 无控制台，不装订阅者则全部丢弃）。
+//!   `adb logcat -s HuiyuGui` 中可见（Android 无控制台，不装订阅者则全部丢弃）；
+//! - `android_camera`：Camera 组件的 NDK Camera2 真采集后端（`ACameraManager` +
+//!   `AImageReader` 纯 Rust FFI），`install()` 注入 core 的 CameraOps 能力槽。
 //!
 //! 使用方式（应用侧，android-activity native-activity 模式）：
 //! ```ignore
@@ -38,6 +40,9 @@ mod logging;
 // Html 组件 JNI 真嵌 WebView 后端（feature 门控；未开启时由 android_platform 注入 no-op 桩）。
 #[cfg(all(target_os = "android", feature = "sys-webview"))]
 mod webview;
+// Camera 组件的 NDK Camera2 采集后端（android_camera.rs）：由 android_platform::install 注入。
+#[cfg(target_os = "android")]
+mod android_camera;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
 

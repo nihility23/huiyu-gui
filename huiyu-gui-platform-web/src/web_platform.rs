@@ -10,6 +10,8 @@
 //! - [`WebBrowser`]：Link 组件 href 跳转（按 target 语义同页导航或开新标签页）。
 //! - [`WebWindow`]：`Window` 根视图的承载策略（浏览器没有页内第二个顶层窗口，
 //!   改以一个**标签页**为一个窗口；配套 [`startup_view_from_url`] 读 URL 参数定启动页）。
+//! - [`WebCamera`](super::web_camera::WebCamera)：摄像头采集（getUserMedia 取流 +
+//!   离屏 canvas 逐帧取 RGBA，实现在同目录 `web_camera.rs`）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -185,7 +187,7 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     ))
 }
 
-/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口/摄像头并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
@@ -193,6 +195,7 @@ pub fn install() {
     huiyu_gui_core::platform::set_video_ops(Arc::new(WebVideo));
     huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
     huiyu_gui_core::platform::set_window_ops(Arc::new(WebWindow));
+    huiyu_gui_core::platform::set_camera_ops(Arc::new(super::web_camera::WebCamera));
 }
 
 // ---------------------------------------------------------------------------

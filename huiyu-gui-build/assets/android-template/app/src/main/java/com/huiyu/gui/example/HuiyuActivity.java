@@ -19,6 +19,9 @@ import java.io.InputStream;
  *       读字节后经 {@link #nDeliver} 回投（符号
  *       {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
  *       由 huiyu-gui-platform-android 导出）；</li>
+ *   <li>CAMERA 运行期授权弹窗——{@code Activity.requestPermissions} 只能在主线程调，
+ *       而摄像头采集跑在 Rust 专用线程，故由 {@link #requestCameraPermission} 切线程投递；
+ *       采集本身（Camera2 + AImageReader）走 NDK 纯 native，不经本类；</li>
  *   <li>清单里的 activity 由 {@code android.app.NativeActivity} 改指向本类
  *       （同时移除 {@code hasCode=false}，需要 dex 装载本类）。</li>
  * </ul>
@@ -33,6 +36,9 @@ public class HuiyuActivity extends NativeActivity {
     /** startActivityForResult 请求码（与 Rust 侧协议对应，仅内部使用）。 */
     private static final int REQ_PICK = 0x4842;
 
+    /** requestPermissions 请求码（Camera 授权，结果不回投 Rust，见 {@link #requestCameraPermission}）。 */
+    private static final int REQ_CAMERA = 0x4843;
+
     /**
      * 由 Rust 经 JNI 静态调用（可能来自非 UI 线程）：切到主线程拉起 SAF 打开面板。
      */
@@ -44,6 +50,30 @@ public class HuiyuActivity extends NativeActivity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
                 activity.startActivityForResult(intent, REQ_PICK);
+            }
+        });
+    }
+
+    /**
+     * 由 Rust 采集线程经 JNI 静态调用：切到主线程弹出运行期授权框。
+     *
+     * <p>{@code Activity.requestPermissions} 内部是 FragmentManager 事务（{@code commitNow}），
+     * <b>只能在主线程调用</b>，而本项目在 Android 上只有 NativeActivity + 一个后台 UI 消息
+     * 循环线程，摄像头 open 又在采集专用线程里等权限，故经本桥 {@code runOnUiThread} 投递。
+     * 授权结果无需回投：NativeActivity 不会把 {@code onRequestPermissionsResult} 转发到
+     * native，Rust 侧改为轮询 {@code checkSelfPermission} 确认（见
+     * huiyu-gui-platform-android/src/android_camera.rs）；此处就地吞掉异常（Activity 非前台/
+     * 已销毁），由 Rust 侧轮询超时给出终态提示，不致于让 native 调用栈带着挂起异常返回。
+     */
+    public static void requestCameraPermission(final Activity activity, final String[] permissions) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    activity.requestPermissions(permissions, REQ_CAMERA);
+                } catch (Throwable ignored) {
+                    // 非前台/已销毁：Rust 侧轮询超时后会报“权限未授予”
+                }
             }
         });
     }

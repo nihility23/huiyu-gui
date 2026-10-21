@@ -1,10 +1,13 @@
 //! 摄像头实时预览示例（Camera + Surface 联动）
 //!
 //! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/camera`）。
-//! 演示**非 DSL 组件** [`Camera`]（core 内静态门面，nokhwa 后端）与 DSL `Surface` 的配合：
+//! 演示**非 DSL 组件** [`Camera`]（core 内静态门面，四端各有一套采集后端）与 DSL `Surface` 的配合：
 //!
-//! 1. 「打开摄像头」→ `global_api::camera_open` 启动采集线程（0 号设备，1280x720），
-//!    成功后 `camera_bind_surface` 把帧上屏目标绑定到本页 `cam_surface` 曲面；
+//! 1. 「打开摄像头」→ `global_api::camera_open` 发出打开请求（0 号设备，1280x720）。
+//!    ⚠ **本调用是异步受理**：返回 true 只代表「请求已发出」——桌面要重开设备、Web 要走
+//!    `getUserMedia`、Android/iOS 要过系统授权，都不会在本次调用内出结果；故紧接着就用
+//!    `camera_bind_surface` 把帧上屏目标绑定到本页 `cam_surface` 曲面（绑定时不要求已就绪），
+//!    终态由 core 弹全局通知播报；
 //! 2. 实时预览无需任何手动重绘：`LoadingTick`（33ms）驱动 `Camera::tick_paint_all`
 //!    把「比上次已上屏更新的帧」以 `Shape::Image` 提交到曲面双缓冲并只标脏该曲面，
 //!    随后框架自动走**增量重绘**（只重画曲面矩形，不整窗全量重渲，保证连续帧帧率）；
@@ -13,7 +16,10 @@
 //!    设备回收改由生命周期钩子 `on_leave`（导航离开 / 关窗）兜住。
 //!
 //! 状态文本经 `{{status_label}}` 属性绑定动态更新（回调后框架自动 apply_attr_bindings）。
-//! 仅原生桌面平台（Windows/macOS/Linux）支持；其余平台 open 返回 false 并给出错误提示。
+//! 四端均可采集：桌面（nokhwa）/ Web（`getUserMedia` + 离屏 canvas 取帧）/ Android（NDK
+//! Camera2）/ iOS（AVFoundation）。`open` 返回 `false` 只发生在「本平台发不出请求」时
+//! （未注入后端、或 Web 不在 HTTPS/localhost 安全上下文）。真机侧需事先声明权限：
+//! Android `android.permission.CAMERA`、iOS `NSCameraUsageDescription`。
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
@@ -50,7 +56,7 @@ impl CameraView {
         self.status_label = "点击「打开摄像头」开始实时预览".to_string();
     }
 
-    /// 「打开摄像头」：启动采集线程并绑定预览曲面
+    /// 「打开摄像头」：发出打开请求并绑定预览曲面
     #[callback]
     async fn open_camera(&mut self) {
         diag("[DIAG camera] open_camera callback FIRED");
@@ -59,17 +65,19 @@ impl CameraView {
             return;
         }
         // 0 号设备、期望 1280x720@30fps（后端按该分辨率取可用最高帧率格式）
-        if global_api::camera_open(CAM_ID, 0, 1280, 720, 30) {
-            let bound = global_api::camera_bind_surface(CAM_ID, SURFACE_ID);
-            self.status_label = if bound {
-                "摄像头已打开，帧流已绑定预览曲面（实时上屏中）".to_string()
-            } else {
-                "摄像头已打开，但未找到预览曲面（无法实时上屏）".to_string()
-            };
-        } else {
+        if !global_api::camera_open(CAM_ID, 0, 1280, 720, 30) {
+            // 只有「请求根本没发出去」才走到这里（无后端 / Web 非安全上下文），后续不会再有回报
             let err = global_api::camera_error(CAM_ID).unwrap_or_else(|| "未知错误".to_string());
             self.status_label = format!("打开摄像头失败：{}", err);
+            return;
         }
+        // 异步受理：此刻设备多半还在授权/开流中，先把上屏目标登记好，就绪后画面自动上屏
+        let bound = global_api::camera_bind_surface(CAM_ID, SURFACE_ID);
+        self.status_label = if bound {
+            "已请求打开摄像头（首次会弹系统授权），就绪后画面自动上屏".to_string()
+        } else {
+            "已请求打开摄像头，但未找到预览曲面（无法实时上屏）".to_string()
+        };
     }
 
     /// 「抓取一帧」：只读访问最新帧，汇报尺寸与帧号（不拷贝像素）
@@ -90,7 +98,7 @@ impl CameraView {
         }
     }
 
-    /// 「关闭摄像头」：停止采集线程并释放设备
+    /// 「关闭摄像头」：通知采集侧退出并立即返回（不 join，不等设备真正释放）
     #[callback]
     async fn close_camera(&mut self) {
         let before = global_api::camera_is_open(CAM_ID);

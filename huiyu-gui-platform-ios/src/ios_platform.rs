@@ -7,6 +7,8 @@
 //!   把「构建+呈现面板」跳到主线程；结果由动态注册的 `UIDocumentPickerDelegate` 子类经全局
 //!   oneshot 通道回投 await 中的 future；选中文件字节注册进 common 动态资源表，返回虚拟路径
 //!   （`picked://名称`），与 web/android 契约一致。
+//! - 摄像头：能力槽后端在兄弟成员 [`ios_camera`](crate::ios_camera)（AVFoundation 推帧），
+//!   同样在此注入——它的授权弹窗由系统负责，不需要像文件选择那样跳主线程。
 //!
 //! ⚠ 运行期正确性（安全作用域资源、主线程时序、delegate 持有）无法在 Windows 侧验证；本文件
 //!   仅保证 `cargo check --target aarch64-apple-ios` 通过，真机联调由 Mac 侧负责。
@@ -217,4 +219,6 @@ fn present_picker() {
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(IosClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(IosPicker));
+    // 摄像头采集：open 是异步受理语义（起线程即返回，终态由采集线程回报），故无需在此前备授权。
+    huiyu_gui_core::platform::set_camera_ops(Arc::new(super::ios_camera::IosCamera));
 }

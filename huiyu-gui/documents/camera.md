@@ -2,13 +2,20 @@
 
 ## 概述
 
-摄像头采集（Camera）是基于 nokhwa 库的**原生平台摄像头门面**：独立采集线程按帧抓取、RGBA8888 格式写入共享状态，UI 侧将帧blit到 DSL [Surface](surface.md) 上屏即得**实时预览**。
+摄像头采集（Camera）是**按平台分叉后端的摄像头门面**：采集侧按帧抓取、RGBA8888 格式写入共享状态，UI 侧将帧 blit 到 DSL [Surface](surface.md) 上屏即得**实时预览**。帧的**消费侧完全平台无关**，四端只是「谁把帧写进来」不同：
+
+| 平台 | 后端 | 采集方式 |
+|------|------|----------|
+| 桌面（Windows=MSMF / macOS=AVFoundation / Linux=V4L2） | core 内建 `nokhwa` | 独立采集线程 |
+| Web | `huiyu-gui-platform-web` 注入 `CameraOps` | `getUserMedia` 拿流 + 离屏 `<canvas>` 逐帧取像素 |
+| Android | `huiyu-gui-platform-android` 注入 `CameraOps` | NDK `ACameraManager` + `AImageReader`（`libcamera2ndk`） |
+| iOS | `huiyu-gui-platform-ios` 注入 `CameraOps` | `AVCaptureSession` + `AVCaptureVideoDataOutput` 回调帧 |
 
 ::: warning Camera 不是 DSL 组件
 `Camera` 标签不会被 `create_widget` 解析——它是一个**纯静态 API 门面**（按 `id` 管理多路摄像头），在 Rust 回调中命令式调用；DSL 侧只需要声明承接画面的 `Surface`。
 :::
 
-仅支持**原生桌面平台**（Windows=MSMF / macOS=AVFoundation / Linux=V4L2）；Web / Android / iOS 上 `open` 返回 false 且 `error` 提示"当前平台不支持摄像头采集（仅 Windows/macOS/Linux）"。
+非桌面端的能力由平台 crate 在启动时经 `platform::set_camera_ops` 注入；未注入（如自建宿主）时 `open` 返回 `false` 且 `error` 给出「当前平台不支持摄像头采集」。
 
 ## 代码演示
 
@@ -32,14 +39,16 @@ use huiyu_gui::core::common::global_api;
 
 #[callback]
 async fn open_camera(&mut self) {
-    // 同步等待打开结果（内部超时 ≤3s）；重复 open 同一 id 会先关闭旧会话
-    let ok = global_api::camera_open("cam0", 0, 1280, 720, 30);
-    if ok {
-        // 绑定到 DSL Surface：采集线程按曲面尺寸做 contain 适配预降采样
-        global_api::camera_bind_surface("cam0", "cam_surface");
-    } else if let Some(err) = global_api::camera_error("cam0") {
-        self.status = err;
+    // ⚠ **异步受理**：返回 true 只代表「请求已发出」，此刻设备多半还在授权 / 开流中。
+    // UI 消息循环是单线程顺序消费，回调里任何长等待都会冻结整条循环，故不再同步等结果。
+    if !global_api::camera_open("cam0", 0, 1280, 720, 30) {
+        // 返回 false 只表示「本平台根本发不出请求」（未注入后端 / Web 非安全上下文），后续不会再有回报
+        self.status = global_api::camera_error("cam0").unwrap_or_else(|| "打开失败".to_string());
+        return;
     }
+    // 紧接着绑定即可：bind 不要求已就绪，就绪后由 LoadingTick 自动把帧上屏
+    global_api::camera_bind_surface("cam0", "cam_surface");
+    self.status = "已请求打开（首次会弹系统授权），就绪后画面自动上屏".to_string();
 }
 
 #[callback]
@@ -53,7 +62,7 @@ async fn capture_frame(&mut self) {
 
 #[callback]
 async fn close_camera(&mut self) {
-    global_api::camera_close("cam0"); // 立即返回，线程回收交由后台，不阻塞 UI
+    global_api::camera_close("cam0"); // 立即返回：只置停止标志，线程/设备回收交由采集侧，不阻塞 UI
 }
 ```
 
@@ -63,24 +72,66 @@ async fn close_camera(&mut self) {
 
 | 函数 | 说明 |
 |------|------|
-| `camera_open(id, index, width, height, fps) -> bool` | 打开第 `index` 号摄像头（同步等待结果，内部超时 ≤3s）；同 id 重复调用先关旧再开新 |
-| `camera_close(id) -> bool` | 关闭并请求回收采集线程（立即返回，不等 join，避免冻结 UI 事件循环） |
-| `camera_is_open(id) -> bool` | 该路是否处于采集状态 |
-| `camera_error(id) -> Option<String>` | 最近一次打开 / 采集错误描述 |
-| `camera_bind_surface(id, surface_id) -> bool` | 绑定上屏曲面：采集帧按曲面尺寸 contain 适配后写入 |
+| `camera_open(id, index, width, height, fps) -> bool` | **异步受理**打开第 `index` 号摄像头：`true` 仅表示请求已发出，终态稍后回报；同 id 重复调用先关旧再开新 |
+| `camera_close(id) -> bool` | 关闭并请求回收采集侧（立即返回，不等 join，避免冻结 UI 事件循环） |
+| `camera_is_open(id) -> bool` | 该路是否已**真正就绪**（采集侧回报后置位，非「已受理」） |
+| `camera_error(id) -> Option<String>` | 最近一次打开 / 采集错误描述（授权被拒、设备被占、停帧等） |
+| `camera_bind_surface(id, surface_id) -> bool` | 绑定上屏曲面：**不要求已就绪**，采集侧按曲面尺寸 contain 适配后预降采样 |
+| `camera_supported() -> bool` | 当前平台是否具备可用采集后端（供页面提前给出「本平台不支持」文案） |
+| `camera_list_devices() -> Vec<CameraDevice>` | 枚举可用摄像头，返回项的 `index` 即 `camera_open` 要用的序号（详见下方「设备枚举」） |
 | `camera_capture(id) -> Option<CameraFrame>` | 取最近一帧快照（RGBA8888 非预乘，克隆拷贝） |
 | `camera_read(id, f) -> Option<R>` | 免拷贝读帧：闭包内直接访问共享帧数据 |
 | `camera_frame_seq(id) -> Option<u64>` | 帧序号（自增），UI 侧用于判断是否有新帧 |
 
+## 设备枚举
+
+多摄机器（笔记本内置 + USB、手机前/后置）需要让用户挑其中一颗，用 `camera_list_devices()` 拿到清单：
+
+```rust
+let devices = global_api::camera_list_devices();
+for d in &devices {
+    // CameraDevice { index, name, unique_id }：index 可直接传给 camera_open
+    println!("[{}] {} ({})", d.index, d.name, d.unique_id);
+}
+if let Some(front) = devices.iter().find(|d| d.name.contains("前置")) {
+    global_api::camera_open("cam0", front.index, 1280, 720, 30);
+}
+```
+
+枚举只读设备清单，**不碰设备、不开流、不弹系统授权框**，与 `camera_open` 的异步受理是两回事。但四端能给出的信息完整度不同（由平台枚举接口本身的形态决定）：
+
+| 平台 | 时机 | 名称 / 标识 |
+|------|------|-------------|
+| 桌面 | 当场向系统查询，数十毫秒内返回 | 设备友好名 + 平台标识（Windows 符号链接等） |
+| Android | 当场返回，**无需 CAMERA 运行时权限** | NDK 不给友好名，`name` 形如「摄像头 1（系统 id 1）」 |
+| iOS | 当场返回，**无需摄像头授权** | `localizedName` + 括注「前置/后置」，`unique_id` 为 `uniqueID` |
+| Web | `enumerateDevices` 是 Promise，不能同步等 | **立即返回缓存并在后台刷新**：首次调用多半是空表 |
+
+::: warning Web 端要调两次
+浏览器的设备名称（`label`）在用户授权前一律为空、`deviceId` 也可能只是临时值，而枚举又是异步的。故 Web 上正确的用法是：**先 `camera_open` 走完一次授权**，之后再调 `camera_list_devices()` 才会拿到带真名称的完整列表（后续调用会一次比一次新）。
+:::
+
 ## 渲染管线
 
-采集线程 → `CameraShared`（帧缓冲 + `AtomicU64` 帧序号，无锁读写）→ 33ms 节拍发现新帧标脏 → 曲面 render 时 RGBA 转 pixmap 上屏。降采样在采集线程完成，UI 线程零解码开销。
+采集侧（桌面/Android/iOS 为独立采集线程，Web 为 `requestAnimationFrame`/定时回调）→ `CameraShared`（帧缓冲 + `AtomicU64` 帧序号，无锁读写）→ 33ms 节拍发现新帧标脏 → 曲面 render 时 RGBA 转 pixmap 上屏。预降采样在**采集侧**完成（目标尺寸由 `Camera::preview_target` 读出），UI 线程零解码开销。
+
+后端与 core 的契约固定四步：`open` 受理 → `report_opened` / `report_error` 报终态 → 持续 `publish(id, rgba, w, h)` → `close` 只置停止标志。设备/会话资源由采集侧自行回收，**core 永不 join**。
+
+## 平台权限要求
+
+| 平台 | 需事先声明 | 运行时行为 |
+|------|------------|------------|
+| 桌面 | 无（系统隐私设置可全局拒绝） | 打开失败直接经 `error` 回报 |
+| Web | 页面必须在**安全上下文**（HTTPS 或 `localhost`），否则拿不到 `navigator.mediaDevices` | 浏览器弹授权框；拒绝后回报错误 |
+| Android | `AndroidManifest.xml`：`<uses-permission android:name="android.permission.CAMERA"/>`（建议同时声明 `<uses-feature ... android:required="false"/>`） | CAMERA 是危险权限，采集线程等授权结果后再开流；被拒提示去系统设置开启 |
+| iOS | `Info.plist`：`NSCameraUsageDescription`（缺失时系统直接判 Denied，并可能判为违规使用） | `requestAccessForMediaType` 弹授权框；被拒提示去系统设置开启 |
 
 ::: warning 注意
 - 预览刷新节拍为 33ms（≈30fps 上限），与 `fps` 参数（采集帧率）相互独立。
 - `close` 后曲面残留最后一帧，需自行清屏（重写 Surface 内容或置背景）。
-- `index` 为系统枚举序号，无效序号时 `open` 返回 false，具体原因经 `error(id)` 查询。
-- 非桌面平台调用 `open` 直接失败，不会 panic；跨端工程应先行降级提示。
+- `index` 为系统枚举序号（iOS 用作前置/后置切换，Web 按 `enumerate_devices` 的 videoinput 顺序，0 走浏览器默认设备）；无效序号不会让 `open` 返回 false，而是稍后经 `error(id)` 回报。想精确挑镜头请先用 `camera_list_devices()` 枚举。
+- 就绪后若设备**停止出帧**（被其他应用收回、系统回收），采集侧看门狗会在约 10s 内报一条终态错误，不会默默黑屏。
+- 平台没有摄像头能力时（未注入后端）`open` 返回 `false` 且不会 panic；跨端工程可用 `camera_supported()` 先行降级提示。
 :::
 
 ## 相关组件

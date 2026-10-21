@@ -5,6 +5,15 @@
          (HuiyuWebview.java); without INTERNET every http(s) navigation fails with @load("error"). -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Camera component: captured by NDK Camera2 (libcamera2ndk, see android_camera.rs in
+         huiyu-gui-platform-android), not by any Java camera API. CAMERA is a *dangerous* runtime
+         permission, so the grant dialog is bridged to the main thread by
+         HuiyuActivity.requestCameraPermission, and Rust polls checkSelfPermission for the result.
+         The required=false feature keeps the APK installable on devices with no camera (the
+         Camera widget then reports a terminal error instead of crashing). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <!-- Shell WITH dex code: the Rust cdylib entry is still loaded by lib_name meta-data (crate
          name, hyphens become underscores), while HuiyuActivity (fixed FQN, see
          app/src/main/java/...) carries the SAF file-picker callback, so hasCode must NOT be

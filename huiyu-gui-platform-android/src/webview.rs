@@ -265,7 +265,7 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
                     &[
                         JValue::Object(activity),
                         JValue::Object(&jk),
-                        JValue::Bool(is_url),
+                        JValue::Bool(is_url as u8), // jni 0.21 的 jboolean 就是 u8（0/1）
                         JValue::Object(&jc),
                         JValue::Int(px),
                         JValue::Int(py),
@@ -308,7 +308,7 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
                     BRIDGE_CLASS,
                     "setVisible",
                     "(Landroid/app/Activity;Ljava/lang/String;Z)V",
-                    &[JValue::Object(activity), JValue::Object(&jk), JValue::Bool(visible)],
+                    &[JValue::Object(activity), JValue::Object(&jk), JValue::Bool(visible as u8)],
                 )
                 .map(|_| ())
             });
