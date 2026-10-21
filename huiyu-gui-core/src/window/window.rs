@@ -253,6 +253,13 @@ pub struct Window{
     pub view_id: Option<ViewId>,
     /// 缩放因子（DPI 缩放）
     pub scale_factor: f32,
+    /// 渲染分辨率缩放比（相对 OS 物理像素）。默认 `1.0`：桌面/Android/iOS 从不改它，
+    /// 呈现缓冲尺寸 = OS `inner_size()`、`set_scale_factor` 乘数 = `scale_factor*1.0`，
+    /// 与既有行为逐像素完全一致（零回归）。
+    /// Web 端据此**封顶高分屏 backing store**：设成 `min(dpr, CAP)/dpr`，把 tiny-skia
+    /// 光栅化与 canvas 上传的物理像素数按比例降下来（单线程下光栅化是耗时大头），
+    /// 代价是高 DPI 屏文字略软。输入坐标换算仍用真 `scale_factor`，与本字段无关。
+    pub render_scale: f32,
     /// 最后一次有效的物理尺寸（宽、高）。
     /// winit(web) 的 inner_size 由 ResizeObserver 异步回填，首帧前恒为 0×0；
     /// resize_surface 据此保持建窗时按请求尺寸推算的缓冲区，避免 0 尺寸 panic。
@@ -312,9 +319,38 @@ impl Window {
         }
         self.sync_theme_clear_color();
         self.resize_surface();
+        // 整帧即将重建，旧背景快照随之作废：先清除（与 render_dirty_window 全量分支同语义），
+        // 否则后续 overlay 帧 restore_background 会回滚到陈旧画面。
+        self.render.clear_saved_background();
         self.render.clear();
+        // 锁序 window→widget_registry：draw() 的调用方（主线程 RedrawRequested）已持本窗口锁。
+        let widget_registry = self
+            .view_id
+            .and_then(|view_id| WidgetFactory::get_widget_registry_sync(view_id));
         if let Some(view_id) = self.view_id {
+            if let Some(registry) = &widget_registry {
+                let registry = registry.lock().unwrap();
+                registry.update_scroll_offsets(self.render.as_mut());
+            }
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
+        }
+        // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
+        // Widget::render 为空实现（浮层范式），其像素仅靠 save_background→render_overlays
+        // 合成上屏。此前本函数缺此步，任何 needs_full_redraw 帧（鼠标移入/焦点恢复/
+        // 遮挡恢复/resize）都会抹掉浮层且不重画，与相邻带 overlay 的脏渲染帧交替即表现为
+        // 「悬浮按钮鼠标滑动一闪一闪、滚动直接消失」。
+        // 注意：render_tree 只把图元缓冲进 layers 未落 pixmap，必须先 flush 再 save，
+        // 否则快照到 clear 后纯色底，后续 restore 会导致整页黑屏。
+        if let Some(registry) = &widget_registry {
+            let registry = registry.lock().unwrap();
+            if registry.has_overlay() {
+                self.render.flush_shapes();
+                self.render.save_background();
+                registry.render_overlays(self.render.as_mut());
+            }
+            if registry.has_notifications() {
+                registry.render_notifications(self.render.as_mut());
+            }
         }
         self.present();
         // 全量重绘完成（已整幅提交），后续 OS 自发重绘请求走增量脏渲染路径；
@@ -406,9 +442,21 @@ impl Window {
             return;
         }
     
-        self.surface.resize(width, height);
-        self.render.resize(width, height);
-        self.render.set_scale_factor(self.scale_factor);
+        // 按 render_scale 封顶渲染分辨率（默认 1.0 → sw/sh 恒等 width/height，桌面零变化）。
+        // last_physical_size 仍保存 OS 原始物理尺寸，供 0 尺寸回退与 transition 变化检测用。
+        let rs = self.render_scale;
+        let (sw, sh) = if rs > 0.0 && (rs - 1.0).abs() > f32::EPSILON {
+            (
+                ((width as f32 * rs).round() as u32).max(1),
+                ((height as f32 * rs).round() as u32).max(1),
+            )
+        } else {
+            (width, height)
+        };
+
+        self.surface.resize(sw, sh);
+        self.render.resize(sw, sh);
+        self.render.set_scale_factor(self.scale_factor * rs);
         self.sync_theme_clear_color();
         self.render.clear();
     }

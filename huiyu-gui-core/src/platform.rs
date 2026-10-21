@@ -101,17 +101,66 @@ pub trait WebviewOps: Send + Sync {
     fn close(&self, handle: &str, window_id: u64);
 }
 
+/// 视频播放能力抽象（Video 组件在 wasm 下的原生 `<video>` 叠加层后端）。
+///
+/// wasm32-unknown-unknown 单线程世界无法 `std::thread::spawn`/`sleep`，纯 Rust
+/// [`VideoEngine`]（依赖解码线程）无法运行，故 Web 端把视频**委托给浏览器原生
+/// `<video>` 元素**（GPU 解码/合成），由 `huiyu-gui-platform-web` 注入本 trait 实现。
+/// 与 [`WebviewOps`] 同款：方法**同步、发射后不管**，`bounds`（`x/y/w/h`）为窗口客户区
+/// 逻辑像素；`src_path` 为 `.ui` 里的资源路径，实现内部经 `global_provider().load` 取
+/// 内嵌字节转 Blob/objectURL 交给 `<video>`。桌面/Android 不注入本槽（走内建 [`VideoEngine`]），
+/// 故这些门面函数在这两端为安全 no-op。
+pub trait VideoOps: Send + Sync {
+    /// 幂等：句柄不存在则创建 `<video>` 叠加层并载入 `src_path` 字节，已存在则仅更新位置尺寸。
+    /// `autoplay`/`r#loop`/`volume` 在创建时应用为元素属性；后续状态变更走专门方法。
+    fn upsert(&self, handle: &str, window_id: u64, src_path: &str, x: f32, y: f32, w: f32, h: f32, autoplay: bool, r#loop: bool, volume: f32);
+    /// 仅更新既有 `<video>` 的位置尺寸（widget/窗口/DPI 变化时）。
+    fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32);
+    /// 显示/隐藏叠加层（widget 不可见时隐藏，避免叠加层残留）。
+    fn set_visible(&self, handle: &str, window_id: u64, visible: bool);
+    /// 播放。
+    fn play(&self, handle: &str, window_id: u64);
+    /// 暂停。
+    fn pause(&self, handle: &str, window_id: u64);
+    /// 停止（暂停并回到起点）。
+    fn stop(&self, handle: &str, window_id: u64);
+    /// 跳转到指定秒。
+    fn seek(&self, handle: &str, window_id: u64, secs: f64);
+    /// 设置音量 0.0~1.0。
+    fn set_volume(&self, handle: &str, window_id: u64, volume: f32);
+    /// 设置循环。
+    fn set_loop(&self, handle: &str, window_id: u64, r#loop: bool);
+    /// 销毁叠加层（视图移除/窗口关闭时调用，防 objectURL/DOM 泄漏）。
+    fn close(&self, handle: &str, window_id: u64);
+}
+
+/// 外部浏览器打开抽象（Link 组件 href 跳转后端）。
+///
+/// 与剪贴板/WebView 同款能力槽：core 只定义 trait 与调用入口 [`open_url`]，
+/// 真实实现由各平台 backend 注入：
+/// - **Web**：`huiyu-gui-platform-web` 注入 web-sys 实现，按 `target` 语义决定
+///   当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
+/// - **桌面**：无需注入，[`open_url`] 回退内建实现（cmd start / open / xdg-open）
+///   调起系统默认浏览器打开 URL。
+/// - **Android / iOS**：不注入且无内建回退，[`open_url`] 安全 no-op。
+pub trait BrowserOps: Send + Sync {
+    /// 按 `target` 语义打开 `url`：`""`/`"_self"` 当前页跳转；`"_blank"`/具名 开新标签页。
+    fn open(&self, url: &str, target: &str);
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
     picker: Option<Arc<dyn FilePickerOps>>,
     webview: Option<Arc<dyn WebviewOps>>,
+    video: Option<Arc<dyn VideoOps>>,
+    browser: Option<Arc<dyn BrowserOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -130,6 +179,61 @@ pub fn set_file_picker_ops(ops: Arc<dyn FilePickerOps>) {
 pub fn set_webview_ops(ops: Arc<dyn WebviewOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.webview = Some(ops);
+}
+
+/// 注入视频播放实现（Web backend 启动时调用；桌面/Android 走内建 VideoEngine，不注入）。
+pub fn set_video_ops(ops: Arc<dyn VideoOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.video = Some(ops);
+}
+
+/// 注入外部浏览器实现（平台 backend 启动时调用；桌面无需，走内建回退）。
+pub fn set_browser_ops(ops: Arc<dyn BrowserOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.browser = Some(ops);
+}
+
+fn browser_ops() -> Option<Arc<dyn BrowserOps>> {
+    slots().lock().expect("platform slots lock poisoned").browser.clone()
+}
+
+/// 桌面内建默认浏览器回退（仅原生桌面目标编译；Android/iOS/wasm 天然排除）。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn desktop_open_url(url: &str) {
+    use std::process::{Command, Stdio};
+    // Windows 用 explorer 而非 cmd start：explorer 是 GUI 程序，不会像 cmd 那样
+    // 闪一个新控制台窗口（GUI 子系统应用 spawn 控制台程序会分配新控制台）。
+    #[cfg(windows)]
+    let mut cmd = { let mut c = Command::new("explorer"); c.arg(url); c };
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = Command::new("open"); c.arg(url); c };
+    #[cfg(target_os = "linux")]
+    let mut cmd = { let mut c = Command::new("xdg-open"); c.arg(url); c };
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // spawn 后立即丢弃句柄：子进程存续与 GUI 应用无关，不等待退出避免阻塞点击回调。
+}
+
+/// 用系统浏览器打开 URL 的统一入口（Link 组件 href 点击经此分发）。
+/// 优先槽实现（Web 按 target 语义跳转/开新标签）；桌面未注入时回退内建
+/// 默认浏览器打开；Android/iOS 两端既无注入也无内建实现，安全 no-op。
+pub fn open_url(url: &str, target: &str) {
+    if url.is_empty() {
+        return;
+    }
+    if let Some(ops) = browser_ops() {
+        ops.open(url, target);
+        return;
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    desktop_open_url(url);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (url, target);
+    }
 }
 
 fn webview_ops() -> Option<Arc<dyn WebviewOps>> {
@@ -208,6 +312,90 @@ pub fn html_query_history(handle: &str, window_id: u64) {
 /// 销毁 Html 叠加层。未注入后端时 no-op。
 pub fn html_close(handle: &str, window_id: u64) {
     if let Some(ops) = webview_ops() {
+        ops.close(handle, window_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 视频播放统一入口（Web 原生 <video> 叠加；桌面/Android 未注入→no-op）
+// ---------------------------------------------------------------------------
+
+fn video_ops() -> Option<Arc<dyn VideoOps>> {
+    slots().lock().expect("platform slots lock poisoned").video.clone()
+}
+
+/// 是否存在可用的视频后端（决定 Video 组件走原生叠加层还是内建引擎/占位）。
+pub fn video_available() -> bool {
+    video_ops().is_some()
+}
+
+/// 幂等创建/更新一个 `<video>` 叠加层。未注入后端时为安全 no-op。
+#[allow(clippy::too_many_arguments)]
+pub fn video_upsert(handle: &str, window_id: u64, src_path: &str, x: f32, y: f32, w: f32, h: f32, autoplay: bool, r#loop: bool, volume: f32) {
+    if let Some(ops) = video_ops() {
+        ops.upsert(handle, window_id, src_path, x, y, w, h, autoplay, r#loop, volume);
+    }
+}
+
+/// 更新既有 `<video>` 叠加层的位置尺寸。未注入后端时 no-op。
+pub fn video_set_bounds(handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32) {
+    if let Some(ops) = video_ops() {
+        ops.set_bounds(handle, window_id, x, y, w, h);
+    }
+}
+
+/// 显示/隐藏 `<video>` 叠加层。未注入后端时 no-op。
+pub fn video_set_visible(handle: &str, window_id: u64, visible: bool) {
+    if let Some(ops) = video_ops() {
+        ops.set_visible(handle, window_id, visible);
+    }
+}
+
+/// 播放。未注入后端时 no-op。
+pub fn video_play(handle: &str, window_id: u64) {
+    if let Some(ops) = video_ops() {
+        ops.play(handle, window_id);
+    }
+}
+
+/// 暂停。未注入后端时 no-op。
+pub fn video_pause(handle: &str, window_id: u64) {
+    if let Some(ops) = video_ops() {
+        ops.pause(handle, window_id);
+    }
+}
+
+/// 停止。未注入后端时 no-op。
+pub fn video_stop(handle: &str, window_id: u64) {
+    if let Some(ops) = video_ops() {
+        ops.stop(handle, window_id);
+    }
+}
+
+/// 跳转秒数。未注入后端时 no-op。
+pub fn video_seek(handle: &str, window_id: u64, secs: f64) {
+    if let Some(ops) = video_ops() {
+        ops.seek(handle, window_id, secs);
+    }
+}
+
+/// 设置音量。未注入后端时 no-op。
+pub fn video_set_volume(handle: &str, window_id: u64, volume: f32) {
+    if let Some(ops) = video_ops() {
+        ops.set_volume(handle, window_id, volume);
+    }
+}
+
+/// 设置循环。未注入后端时 no-op。
+pub fn video_set_loop(handle: &str, window_id: u64, r#loop: bool) {
+    if let Some(ops) = video_ops() {
+        ops.set_loop(handle, window_id, r#loop);
+    }
+}
+
+/// 销毁 `<video>` 叠加层。未注入后端时 no-op。
+pub fn video_close(handle: &str, window_id: u64) {
+    if let Some(ops) = video_ops() {
         ops.close(handle, window_id);
     }
 }

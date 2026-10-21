@@ -47,6 +47,8 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Window",
+    "Location",
+    "History",
     "Navigator",
     "Clipboard",
     "Document",
@@ -54,10 +56,18 @@ web-sys = { version = "0.3", features = [
     "HtmlElement",
     "HtmlInputElement",
     "HtmlIFrameElement",
+    "HtmlVideoElement",
+    "HtmlMediaElement",
+    "Url",
     "CssStyleDeclaration",
     "Event",
     "EventTarget",
     "File",
     "FileList",
     "Blob",
+    "BlobPropertyBag",
+    # WebCanvasSurface（web_surface.rs）：直驱 <canvas> 逐脏矩形上传。
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "ImageData",
 ] }

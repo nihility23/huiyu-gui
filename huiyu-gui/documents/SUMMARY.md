@@ -12,6 +12,7 @@
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
 - [行为联动动画 behaviorAnimation](behavior_animation.md)
+- [路径动画 pathAnimation](path_animation.md)
 
 # 布局与容器
 
@@ -23,6 +24,8 @@
 - [滚动视图 scrollview](scrollview.md)
 - [分栏 splitter](splitter.md)
 - [渲染面板 surface](surface.md)
+- [滑动操作容器 swipeLayout](swipe_layout.md)
+- [路径布局 pathLayout](path_layout.md)
 
 # 按钮与选择
 
@@ -32,6 +35,7 @@
 - [开关 switch](switch.md)
 - [链接 link](link.md)
 - [徽标 badge](badge.md)
+- [悬浮按钮 speedDial](speed_dial.md)
 
 # 输入与表单
 
@@ -40,6 +44,7 @@
 - [多行文本 textarea](textarea.md)
 - [下拉选择 select](select.md)
 - [级联选择 cascader](cascader.md)
+- [下拉树选择 treeSelect](tree_select.md)
 - [日期选择器 datePicker](date_picker.md)
 - [颜色选择器 colorPicker](color_picker.md)
 - [上传 upload](upload.md)
@@ -75,6 +80,8 @@
 
 - [对话框 dialog](dialog.md)
 - [侧滑抽屉 drawer](drawer.md)
+- [悬浮窗 floatLayout](float_layout.md)
+- [右键菜单 contextMenu](context_menu.md)
 - [完整案例：动物对话框](animal_dialog.md)
 - [消息对话框 messageBox](message_dialog.md)
 - [进度对话框 progressDialog](progress_dialog.md)
@@ -92,6 +99,7 @@
 - [音频 audio](audio.md)
 - [视频 video](video.md)
 - [Html 网页](html.md)
+- [摄像头采集 camera](camera.md)
 
 # 三维渲染
 

@@ -63,6 +63,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/container.md)                   |
 | 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/container.md)                   |
 | 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md)                 |
+| 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/path_layout.md)                 |
+| 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/swipe_layout.md)               |
 | 布局 | `Splitter` | — | 可拖拽分隔条（`direction` / `ratio`） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
 | 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
 | 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
@@ -71,6 +73,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
 | 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
 | 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
+| 表单 | `TreeSelect` | — | 下拉树勾选多选（数据与 Tree 同构） | [tree_select.md](huiyu-gui/documents/tree_select.md)               |
 | 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md)                         |
 | 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md)                         |
 | 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md)                         |
@@ -93,6 +96,9 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
 | 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/drawer.md)                         |
 | 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
+| 浮层 | `FloatLayout` | 内容子组件 | 非模态悬浮窗（拖拽/缩放/吸边/悬浮球） | [float_layout.md](huiyu-gui/documents/float_layout.md)             |
+| 浮层 | `SpeedDial` | `SpeedDialItem` | 悬浮按钮 FAB + 快捷动作子项 | [speed_dial.md](huiyu-gui/documents/speed_dial.md)                 |
+| 浮层 | `ContextMenu` | `ContextMenuItem` / `ContextMenuSeparator` | 右键菜单（支持级联），经 `@contextmenu` 弹出 | [context_menu.md](huiyu-gui/documents/context_menu.md)             |
 | 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md)             |
 | 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md)               |
 | 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/message_dialog.md)         |
@@ -101,6 +107,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md)     |
 | 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md)       |
 | 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
+| 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/path_animation.md)         |
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
@@ -108,6 +115,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 |------|--------|------|
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
+| 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面 + DSL `Surface` 承接上屏 |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -531,6 +539,29 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 
 > 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
+
+### 4.5 浮层组件对比与选型
+
+框架中共有 **10 个浮层（悬浮）组件**——权威定义见 `huiyu-gui-ui/src/tree/locate.rs` 的 `is_floating_component`：它们**不参与父容器排布**、经 Overlay 层两段合成绘制在内容之上（机制见 [§3.6](#36-2d-图层模型与渲染管线)），均须声明在 `Window` 根部方能被按名 API 命中（放进 `update_region` 插槽的 ScrollView 片段内将无法命中）。差异在于**模态性、触发方式与内容承载形态**：
+
+| 组件 | 模态 | 显隐控制 | 内容形态 | 定位 | 典型用途 |
+|------|------|----------|----------|------|----------|
+| `Dialog` | ✅ 遮罩阻断底层 | `visible` + `show/hide_dialog_by_ui_name` | **真实交互子件**（内部持有，事件下钻转发）+ 内置标题栏 / 确认取消按钮 | `position` 九宫格（默认居中） | 表单确认、需要用户必答复的弹窗 |
+| `Drawer` | ✅ 遮罩阻断底层 | `show/hide_drawer_by_ui_name` | 真实交互子件 | `placement: left/right/top/bottom` 贴边滑出（左右全高、上下全宽，不走九宫格） | 侧边筛选面板、详情滑栏 |
+| `FloatLayout` | ❌ 点外**不关** | `show/hide/toggle_float_layout_by_name`（按 `name` 属性命中） | 真实交互子件 + 空白拖拽 / 手柄缩放 / 吸边 / 收起悬浮球 | `x/y` 或 `position` 九宫格 | 常驻工具小窗、可拖拽悬浮面板 |
+| `Popup` | ❌ 点外可关（`close-on-click-outside`） | `show/hide_popup_by_ui_name` | 文本 / 简单内容面板，无内置装饰 | 显式坐标 / 九宫格 | 非阻断提示卡、气泡面板 |
+| `ContextMenu` | ❌ 点外关闭不派发 | 任意组件 `@contextmenu` → `show_context_menu(name, x, y)` | **数据项自绘**：`ContextMenuItem` 子节点，支持级联 / 分割线 / 禁用 / 富样式 | 弹出在传入窗口坐标处，越界自动翻转 | 右键菜单（叶子点击派发菜单级 `@select`） |
+| `SpeedDial` | ❌ 非模态子菜单 | 常驻 `visible` + `show/hide/toggle_speed_dial_by_name`（按 `name` 属性命中） | **数据项自绘**：`SpeedDialItem` 子项（circle/pill，linear/grid） | FAB 本体 `position` 九宫格，可拖动改位 | 悬浮按钮 + 一组快捷动作 |
+| `MessageBox` | ✅ 模态 | `show_message_box_by_ui_name` | 内置图标 + 消息文本（`type: info/warning/error/success`），点即确认 | 居中 | 轻提示 / 确认消息 |
+| `ProgressDialog` | ✅ 模态阻塞 | `show_progress_dialog_by_ui_name`，`set_progress` / 点 Overlay 即取消 | 内置进度条（`min/max/progress`） | 居中 | 耗时任务进度 |
+| `FileDialog` | ✅ 模态 | `show_file_dialog_by_ui_name` | 内置文件列表（`mode: open/save/directory` + `filters`） | 居中 | 应用内文件选择 |
+| `AnimalDialog` | ✅ 模态 | `show_animal_dialog_by_ui_name` | 示例封装：`AnimalOption` 选择列表 | 居中 | 业务自定义弹窗的参考样板 |
+
+**命名命中两套口径**：`Dialog` / `Drawer` / `Popup` / `MessageBox` / `ProgressDialog` / `FileDialog` / `AnimalDialog` 按视图 **ui_name** 命中（`*_by_ui_name`）；`FloatLayout` / `SpeedDial` 按组件 `name` 属性命中（`*_by_name`），`ContextMenu` 同样按 `name`（`show_context_menu(name, x, y)`，另有 `with_context_menu_by_name` / `set_context_menu_items` 动态改写菜单项）。
+
+**选型一句话**：要用户**必答复**→ `Dialog` / `MessageBox`；从边缘**滑出大面板**→ `Drawer`；常驻可拖的**工具小窗**→ `FloatLayout`；就地**气泡提示**→ `Popup`；**右键菜单**→ `ContextMenu`；**快捷动作钮**→ `SpeedDial`；选文件 / 报进度 → `FileDialog` / `ProgressDialog`。
+
+**两个相关但不在此列的浮层机制**：`Tooltip`（悬停自动弹出跟随锚点，无需显式 show）与 `Notification`（`Application::notification` 弹出，窗口四角常驻、永远最顶层、自带超时淡出）——它们有独立的自动管理链路，不走 `is_floating_component` 排布豁免。各组件属性/事件详见 `huiyu-gui/documents/` 对应分文档（dialog / drawer / float_layout / popup / context_menu / speed_dial / message_dialog / progress_dialog / file_dialog / animal_dialog）。
 
 ---
 

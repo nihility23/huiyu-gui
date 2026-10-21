@@ -71,6 +71,33 @@ Link {
 }
 ```
 
+### 外链跳转（href / target）
+
+配置 `href` 后，点击链接会**自动**按平台语义打开目标地址，无需业务回调参与（`@click` 仍会同时派发，可叠加处理）：
+
+| 平台 | 行为 |
+|------|------|
+| Desktop | 调起系统**默认浏览器**打开 `href`（`target` 不参与分支，由浏览器自行呈现） |
+| Web | 按 `target` 分流：空/`_self` → 当前页跳转；`_blank`/具名 target → `window.open` 开新标签页（弹窗被拦截时降级为同页跳转） |
+| Android / iOS | 暂不支持，无任何操作（安全 no-op） |
+
+```qml
+Link {
+    text: "新标签页打开官网"
+    href: "https://gitee.com"
+    target: "_blank"
+    type: "primary"
+}
+Link {
+    text: "当前页打开官网"
+    href: "https://gitee.com"
+    target: "_self"
+}
+```
+
+> 实现机制：跳转统一经 core 的平台能力槽 `BrowserOps` 分发——Web 由 backend 注入
+> web-sys 实现；桌面为内建回退（explorer / open / xdg-open）；移动端不注入也不回退。
+
 ## Link Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -80,18 +107,19 @@ Link {
 | underline | 是否显示下划线 | boolean | true / false | true |
 | disabled | 是否禁用（置灰、不可点击） | boolean | true / false | false |
 | icon | 文字前的图标字形 | string | — | — |
-| href | 跳转地址（仅作数据记录，由业务在回调中处理） | string | — | — |
+| href | 跳转地址；非空时点击自动打开（见「外链跳转」） | string | — | — |
+| target | 跳转方式（仿 HTML target，配合 `href`）：`_blank` 新标签页（仅 Web 有意义），空/`_self` 当前页；桌面由默认浏览器呈现，移动端忽略 | string | _blank / _self / 具名 | — |
 | color | 显式文字颜色，覆盖 `type` | string | 颜色值 | — |
 | font-size | 文字字号 | number (px) | — | 14 |
 | width / height | 点击命中区域尺寸 | number (px) | — | — |
 
-运行期可通过 `set_widget_attr` 动态修改：`text` / `type` / `underline` / `disabled` / `color` / `href` / `font-size`。
+运行期可通过 `set_widget_attr` 动态修改：`text` / `type` / `underline` / `disabled` / `color` / `href` / `target` / `font-size`。
 
 ## Link Events
 
 | 事件名 | 说明 | 回调参数 |
 |--------|------|----------|
-| @click | 链接点击时触发（禁用状态不触发） | 可无参，或接收 `&Event`（含 `widget_id`） |
+| @click | 链接点击时触发（禁用状态不触发）；若配置了 `href`，跳转在点击时自动执行，与本回调并行 | 可无参，或接收 `&Event`（含 `widget_id`） |
 
 ## 相关组件
 

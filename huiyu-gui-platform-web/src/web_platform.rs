@@ -7,6 +7,7 @@
 //!   不支持时回退隐藏 `<input type="file">` + change 监听；
 //!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
 //! - [`WebWebview`]：Html 组件的 iframe 叠加层（wasm 单线程直接操作 DOM，无需事件循环代理）。
+//! - [`WebBrowser`]：Link 组件 href 跳转（按 target 语义同页导航或开新标签页）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -15,12 +16,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps, HtmlContent, WebviewOps};
+use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, VideoOps, WebviewOps};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::JsValue;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Event, HtmlIFrameElement, HtmlInputElement, Window};
+use web_sys::{Blob, BlobPropertyBag, Event, HtmlIFrameElement, HtmlInputElement, HtmlVideoElement, Url, Window};
 
 // 与 core/lib 成员同款别名：oneshot 通道类型经 tokio_with_wasm 放宽 Send 约束。
 use tokio_with_wasm as tokio;
@@ -182,11 +183,43 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     ))
 }
 
-/// 构造 Web 剪贴板/选择器/WebView 并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
     huiyu_gui_core::platform::set_webview_ops(Arc::new(WebWebview));
+    huiyu_gui_core::platform::set_video_ops(Arc::new(WebVideo));
+    huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
+}
+
+// ---------------------------------------------------------------------------
+// 外部浏览器（Link href 跳转）
+// ---------------------------------------------------------------------------
+
+/// Link 组件 href 的 Web 后端：按 HTML `target` 语义分流——
+/// 空/`_self` 用 `location.href` 当前页跳转；`_blank` 及具名 target 用
+/// `window.open(url, target)` 开新标签页（具名则复用同名窗口/标签）。
+pub struct WebBrowser;
+
+impl BrowserOps for WebBrowser {
+    fn open(&self, url: &str, target: &str) {
+        let Some(window) = web_sys::window() else { return };
+        match target {
+            "" | "_self" => {
+                if let Err(e) = window.location().set_href(url) {
+                    tracing::warn!("Link href 跳转失败: {:?}", e);
+                }
+            }
+            // _blank 与具名 target：window.open 第二参直接传语义值
+            _ => {
+                if window.open_with_url_and_target(url, target).is_err() {
+                    // 弹窗被浏览器拦截等失败：降级为当前页跳转，不静默丢失点击
+                    tracing::warn!("window.open({:?}) 失败，回退当前页跳转", target);
+                    let _ = window.location().set_href(url);
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +229,9 @@ pub fn install() {
 thread_local! {
     /// handle -> 已挂载的 `<iframe>`。web 单线程、典型单窗口，按 handle 全局唯一即可，
     /// 无需按 `window_id` 分桶（多窗口场景由 DOM body 的同一叠加层容纳，重叠由 widget 矩形决定）。
-    static WEBVIEWS: RefCell<HashMap<String, HtmlIFrameElement>> = const { RefCell::new(HashMap::new()) };
+    /// 注：web-sys 0.3.106 起不再提供 `Window::eval` 绑定，执行 JS 改经 Reflect 取 iframe
+    /// 窗口的 eval 函数调用（见 evaluate）。
+    static WEBVIEWS: RefCell<HashMap<String, HtmlIFrameElement>> = RefCell::new(HashMap::new());
 }
 
 /// 把逻辑像素矩形写成 iframe 的 CSS 定位（画布为 `position:fixed; inset:0` 全屏，
@@ -251,8 +286,8 @@ impl WebviewOps for WebWebview {
                     }
                 }
                 HtmlContent::Html(s) => {
-                    // get_attribute 返回 Result<Option<String>>：取内层值再比较。
-                    let cur = frame.get_attribute("srcdoc").ok().flatten();
+                    // web-sys 0.3.106 起 get_attribute 直接返回 Option<String>（不再 Result）。
+                    let cur = frame.get_attribute("srcdoc");
                     if cur.as_deref() != Some(s.as_str()) {
                         frame.set_srcdoc(s);
                     }
@@ -280,8 +315,14 @@ impl WebviewOps for WebWebview {
     fn evaluate(&self, handle: &str, _window_id: u64, js: &str) {
         WEBVIEWS.with(|cell| {
             if let Some(frame) = cell.borrow().get(handle) {
+                // web-sys 0.3.106 移除了 Window::eval 绑定：经 Reflect 取 iframe 窗口的
+                // eval 全局函数再 call1 执行，语义与原 win.eval(js) 等价（火后不管）。
                 if let Some(win) = frame.content_window() {
-                    let _ = win.eval(js);
+                    if let Ok(eval_val) = js_sys::Reflect::get(win.as_ref(), &JsValue::from_str("eval")) {
+                        if let Some(eval_fn) = eval_val.dyn_ref::<js_sys::Function>() {
+                            let _ = eval_fn.call1(win.as_ref(), &JsValue::from_str(js));
+                        }
+                    }
                 }
             }
         });
@@ -332,6 +373,198 @@ impl WebviewOps for WebWebview {
             if let Some(frame) = cell.borrow_mut().remove(handle) {
                 // HtmlIFrameElement 经 Deref 链到 Element::remove()，直接从 DOM 摘除。
                 frame.remove();
+            }
+        });
+    }
+}
+// ---------------------------------------------------------------------------
+// 原生 <video> 叠加层（Video 组件 Web 后端）
+// ---------------------------------------------------------------------------
+
+/// 已挂载的 `<video>` 及其 objectURL（close 时 revoke 防泄漏）。
+struct VideoEntry {
+    el: HtmlVideoElement,
+    object_url: String,
+}
+
+thread_local! {
+    /// handle -> 已挂载的 `<video>`。web 单线程、典型单窗口，按 handle 全局唯一即可
+    /// （与 WEBVIEWS 同款：多窗口场景由同一 body 叠加层容纳，重叠由 widget 矩形决定）。
+    static VIDEOS: RefCell<HashMap<String, VideoEntry>> = RefCell::new(HashMap::new());
+}
+
+/// 按资源路径后缀推断 MIME（供 Blob 类型标注；浏览器仍可嗅探容器，缺省按 mp4）。
+fn video_mime(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".ogg") || lower.ends_with(".ogv") {
+        "video/ogg"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else {
+        "video/mp4"
+    }
+}
+
+/// 把逻辑像素矩形写成 `<video>` 的 CSS 定位（同 iframe：画布 `position:fixed; inset:0` 全屏，
+/// 故 widget 的逻辑坐标即等于视口 CSS 坐标，无需叠加画布偏移或乘 DPR）。
+fn apply_video_bounds(el: &HtmlVideoElement, x: f32, y: f32, w: f32, h: f32) {
+    let style = el.style();
+    let _ = style.set_property("position", "fixed");
+    let _ = style.set_property("left", &format!("{}px", x.round() as i32));
+    let _ = style.set_property("top", &format!("{}px", y.round() as i32));
+    let _ = style.set_property("width", &format!("{}px", w.max(0.0).round() as i32));
+    let _ = style.set_property("height", &format!("{}px", h.max(0.0).round() as i32));
+    // 与组件 render 的 contain 语义对齐：画面完整显示、等比缩放、留黑边。
+    let _ = style.set_property("object-fit", "contain");
+    let _ = style.set_property("background", "#000");
+    let _ = style.set_property("z-index", "1");
+}
+
+/// Video 组件 Web 后端：以绝对定位的浏览器原生 `<video>` 叠加在满屏画布之上，覆盖 Video 组件的
+/// 逻辑矩形。视频字节由 `.ui` 声明的资源路径经全局资源提供者（wasm 内嵌字节表）取出，转
+/// `Blob → objectURL` 交给元素；解码/渲染/音频全部交浏览器原生实现（GPU 合成），彻底规避
+/// wasm32 单线程世界无法 `std::thread::spawn`/`sleep` 跑纯 Rust 解码线程的限制。
+///
+/// 方法语义与 [`WebWebview`] 对齐：`upsert` 幂等（首次创建取字节，之后仅校正 bounds，避免重复
+/// 下载/重建 objectURL），`set_bounds`/`set_visible` 直接改 CSS，播放控制直调媒体元素方法。
+/// 已知限制：有声 `autoplay` 可能被浏览器自动播放策略拦截（需用户手势），此时首帧为黑——属平台
+/// 侧策略，非框架缺陷；`@time`/`@ended` 回传在 Web 端暂不接（与 Html `@evalresult` 同源缺口）。
+pub struct WebVideo;
+
+impl VideoOps for WebVideo {
+    fn upsert(&self, handle: &str, _window_id: u64, src_path: &str, x: f32, y: f32, w: f32, h: f32, autoplay: bool, r#loop: bool, volume: f32) {
+        let document = match web_sys::window().and_then(|w| w.document()) {
+            Some(d) => d,
+            None => return,
+        };
+        VIDEOS.with(|cell| {
+            let mut map = cell.borrow_mut();
+            // 已创建：仅校正位置尺寸（src/属性以首次创建为准，运行期变更走专门方法）。
+            if let Some(entry) = map.get(handle) {
+                apply_video_bounds(&entry.el, x, y, w, h);
+                return;
+            }
+            // 首次创建：取内嵌字节 → Blob → objectURL（一次性，之后不重复下载）。
+            let load = match huiyu_gui_common::asset::global_provider().load(src_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!("WebVideo: 资源加载失败 '{}'：{}", src_path, e);
+                    return;
+                }
+            };
+            let mime = video_mime(src_path);
+            let parts = Array::new();
+            parts.push(&Uint8Array::from(load.as_slice()));
+            let opts = BlobPropertyBag::new();
+            opts.set_type(mime);
+            let blob = match Blob::new_with_buffer_source_sequence_and_options(&parts, &opts) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!("WebVideo: 构造 Blob 失败：{:?}", e);
+                    return;
+                }
+            };
+            let object_url = match Url::create_object_url_with_blob(&blob) {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::warn!("WebVideo: 创建 objectURL 失败：{:?}", e);
+                    return;
+                }
+            };
+            let Ok(el) = document.create_element("video") else { return };
+            let Ok(video) = el.dyn_into::<HtmlVideoElement>() else { return };
+            video.set_src(&object_url);
+            video.set_autoplay(autoplay);
+            video.set_loop(r#loop);
+            video.set_volume(volume.clamp(0.0, 1.0) as f64);
+            video.set_controls(false);
+            // playsinline：iOS/Safari 内联播放，不强制全屏（web-sys 无绑定，直接写属性）。
+            let _ = video.set_attribute("playsinline", "");
+            apply_video_bounds(&video, x, y, w, h);
+            if let Some(body) = document.body() {
+                let _ = body.append_child(&video);
+            }
+            // 显式 play()：部分浏览器对 set_autoplay 时序敏感，补一次触发（被拦截则忽略）。
+            if autoplay {
+                let _ = video.play();
+            }
+            map.insert(handle.to_string(), VideoEntry { el: video, object_url });
+        });
+    }
+
+    fn set_bounds(&self, handle: &str, _window_id: u64, x: f32, y: f32, w: f32, h: f32) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                apply_video_bounds(&entry.el, x, y, w, h);
+            }
+        });
+    }
+
+    fn set_visible(&self, handle: &str, _window_id: u64, visible: bool) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                let _ = entry.el.style().set_property("display", if visible { "block" } else { "none" });
+            }
+        });
+    }
+
+    fn play(&self, handle: &str, _window_id: u64) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                let _ = entry.el.play();
+            }
+        });
+    }
+
+    fn pause(&self, handle: &str, _window_id: u64) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                let _ = entry.el.pause();
+            }
+        });
+    }
+
+    fn stop(&self, handle: &str, _window_id: u64) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                let _ = entry.el.pause();
+                entry.el.set_current_time(0.0);
+            }
+        });
+    }
+
+    fn seek(&self, handle: &str, _window_id: u64, secs: f64) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                entry.el.set_current_time(secs);
+            }
+        });
+    }
+
+    fn set_volume(&self, handle: &str, _window_id: u64, volume: f32) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                entry.el.set_volume(volume.clamp(0.0, 1.0) as f64);
+            }
+        });
+    }
+
+    fn set_loop(&self, handle: &str, _window_id: u64, r#loop: bool) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow().get(handle) {
+                entry.el.set_loop(r#loop);
+            }
+        });
+    }
+
+    fn close(&self, handle: &str, _window_id: u64) {
+        VIDEOS.with(|cell| {
+            if let Some(entry) = cell.borrow_mut().remove(handle) {
+                // 摘除 DOM 并 revoke objectURL，释放内嵌字节引用，防泄漏。
+                entry.el.remove();
+                let _ = Url::revoke_object_url(&entry.object_url);
             }
         });
     }

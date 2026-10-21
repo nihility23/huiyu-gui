@@ -3941,6 +3941,7 @@ impl WidgetRegistry {
                             events.extend(scroll.take_pending_events());
                             // M7 #14：ScrollView 内嵌 Html 跟随拖拽滚动平移
                             Self::update_html_overlay_for_scroll(&*scroll);
+                            Self::update_video_overlay_for_scroll(&*scroll);
                         } else if scroll.is_thumb_dragging_x {
                             any_dragging = true;
                             scroll.handle_thumb_drag_x(x);
@@ -3954,6 +3955,7 @@ impl WidgetRegistry {
                             events.extend(scroll.take_pending_events());
                             // M7 #14：横向滚动后更新 Html 叠加层
                             Self::update_html_overlay_for_scroll(&*scroll);
+                            Self::update_video_overlay_for_scroll(&*scroll);
                         } else {
                             // 内部 Slider/Splitter 拖拽（内部组件由 ScrollView 持有，不在顶层 widgets 中）
                             let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -4180,6 +4182,7 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                         // M7 #14：慢速路径 thumb drag 后更新 Html 叠加层
                         Self::update_html_overlay_for_scroll(&*scroll);
+                        Self::update_video_overlay_for_scroll(&*scroll);
                     } else if scroll.is_thumb_dragging_x {
                         any_dragging = true;
                         scroll.handle_thumb_drag_x(x);
@@ -4194,6 +4197,7 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                         // M7 #14：横向滚动后更新 Html 叠加层（慢速路径）
                         Self::update_html_overlay_for_scroll(&*scroll);
+                        Self::update_video_overlay_for_scroll(&*scroll);
                     } else {
                         // 内部 Slider/Splitter 拖拽：转发给 ScrollView，实时重绘并冒泡 @input
                         let (inner_dragging, inputs) = scroll.handle_content_drag(x, y, render);
@@ -5790,6 +5794,7 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                         // M7 #14：ScrollView 内嵌 Html 跟随滚动平移（更新 webview 叠加层位置/可见性）
                         Self::update_html_overlay_for_scroll(&*scroll);
+                        Self::update_video_overlay_for_scroll(&*scroll);
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -7348,6 +7353,116 @@ impl WidgetRegistry {
         }
     }
 
+    /// 收集主注册表中**全部**已设 src 的 Video 组件的原生 `<video>` 叠加参数（仅 Web 使用）。
+    ///
+    /// 每项为 `(handle, src_path, x, y, w, h, autoplay, loop, volume)`：`x/y/w/h` 为窗口客户区
+    /// 逻辑像素（顶层 widget 的 layout 已解析为绝对坐标），交由平台侧换算物理像素。
+    /// 穿透 ScrollView 内层 Video，把内容坐标折算为屏幕坐标并裁剪可见性（同 Html）。
+    #[allow(clippy::type_complexity)]
+    pub fn collect_video_ops(&self) -> Vec<(String, String, f32, f32, f32, f32, bool, bool, f32, bool)> {
+        let mut out = Vec::new();
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(video) = w.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                    if let Some(src) = &video.src {
+                        let (x, y) = video.get_position();
+                        let (width, height) = video.get_size();
+                        out.push((
+                            video.handle.clone(),
+                            src.clone(),
+                            x, y, width, height,
+                            video.autoplay, video.loop_play, video.volume,
+                            true,
+                        ));
+                    }
+                }
+                // ScrollView 内层 Video：跟随滚动平移。
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    let offset = scroll.scroll_offset;
+                    let offset_x = scroll.scroll_offset_x;
+                    let vp_top = scroll.y;
+                    let vp_bottom = scroll.y + scroll.height;
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(video) = iw.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                                if let Some(src) = &video.src {
+                                    let screen_x = video.x - offset_x;
+                                    let screen_y = video.y - offset;
+                                    let in_viewport = screen_y + video.height > vp_top && screen_y < vp_bottom;
+                                    out.push((
+                                        video.handle.clone(),
+                                        src.clone(),
+                                        screen_x, screen_y, video.width, video.height,
+                                        video.autoplay, video.loop_play, video.volume,
+                                        in_viewport,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 按字符串句柄（= Video 组件的 DSL `id`）查找其在主注册表中的数字 widget id（穿透 ScrollView 内层）。
+    pub fn find_video_widget_id_by_handle(&self, handle: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(video) = w.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                    if video.handle == handle {
+                        return Some(*id);
+                    }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (tid, inner) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = inner.lock() {
+                            if let Some(video) = iw.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                                if video.handle == handle {
+                                    return Some(tid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 更新指定 ScrollView 内所有 Video 叠加层的屏幕位置与可见性（滚动跟随）。
+    ///
+    /// 在 `handle_mouse_wheel` / `handle_mouse_drag` 中 ScrollView 滚动偏移变化后调用。
+    /// 调用方须持有该 ScrollView widget 的锁（故参数为 `&ScrollView`）；平台函数为全局无锁调用。
+    /// 仅当 `video_available()` 且 window_id 可得时执行。
+    pub fn update_video_overlay_for_scroll(scroll: &crate::component::widget::scrollview::ScrollView) {
+        if !crate::platform::video_available() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_current_window_id() else {
+            return;
+        };
+        let offset = scroll.scroll_offset;
+        let offset_x = scroll.scroll_offset_x;
+        let vp_top = scroll.y;
+        let vp_bottom = scroll.y + scroll.height;
+        for (_, inner) in scroll.inner_widget_entries() {
+            if let Ok(iw) = inner.lock() {
+                if let Some(video) = iw.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                    if video.src.is_none() {
+                        continue;
+                    }
+                    let screen_x = video.x - offset_x;
+                    let screen_y = video.y - offset;
+                    let in_viewport = screen_y + video.height > vp_top && screen_y < vp_bottom;
+                    crate::platform::video_set_bounds(&video.handle, window_id, screen_x, screen_y, video.width, video.height);
+                    crate::platform::video_set_visible(&video.handle, window_id, in_viewport);
+                }
+            }
+        }
+    }
+
     /// 在 ScrollView 等组件的内部缓存 widget 中查找**全部** Canvas 并逐个执行绘制操作。
     /// 用于 update_region 片段创建的多个 Canvas——它们位于插槽 ScrollView 内部缓存，不进主注册表；
     /// 先收集后锁外回调（避免同时持有多把 widget 锁），绘制后标脏各自宿主 ScrollView。
@@ -8330,6 +8445,55 @@ impl WidgetRegistry {
         None
     }
 
+    /// 采集全部具名 SpeedDial 的运行期态 `(name, is_visible, x, y)`，供整树重建后回注。
+    /// 与滚动偏移同理：`is_visible` 的 DSL 默认为 false、拖动后的坐标也不在 DSL 里，
+    /// 重建后新实例一律复位，表现为悬浮按钮在窗口最大化/缩放等重建时偶发消失或跳回原位，
+    /// 须在 `clear()` 前抓出、建树后按 name 回注。
+    pub fn get_all_speed_dial_states(&self) -> Vec<(String, bool, f32, f32)> {
+        let mut out = Vec::new();
+        for (_id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
+                    // 仅记录具名实例：显隐门面按 name 寻址，无名实例无法回注归属
+                    if !sd.name.is_empty() {
+                        out.push((sd.name.clone(), sd.is_visible, sd.x, sd.y));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 按 name 恢复 SpeedDial 运行期态：回注显隐与拖拽后坐标，并据此重注册/注销常驻 Overlay。
+    /// 幂等：状态与新实例一致且坐标未变时不动 Overlay（build 期已按 DSL 默认正确注册）。
+    pub fn restore_speed_dial_states(&mut self, states: &[(String, bool, f32, f32)]) {
+        for (name, vis, x, y) in states {
+            let Some(id) = self.find_speed_dial_by_name(name) else { continue };
+            let Some(widget) = self.widgets.get(&id) else { continue };
+            let mut pos_changed = false;
+            let mut cur_vis = false;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(sd) = w.as_any_mut().downcast_mut::<crate::component::widget::speed_dial::SpeedDial>() {
+                    pos_changed = (sd.x - x).abs() > 0.5 || (sd.y - y).abs() > 0.5;
+                    if pos_changed {
+                        sd.x = *x;
+                        sd.y = *y;
+                    }
+                    cur_vis = sd.is_visible;
+                }
+            }
+            if *vis {
+                // 需重注册：状态跃变（build 期因 DSL 默认不可见未注册）或坐标变化（旧条目捕获了过期坐标）
+                if !cur_vis || pos_changed {
+                    self.show_speed_dial(id);
+                }
+            } else if cur_vis {
+                // DSL 声明可见但运行期已被隐藏：注销 build 期注册的 Overlay
+                self.hide_speed_dial(id);
+            }
+        }
+    }
+
     /// 查找第一个 FileDialog 类型的 widget id
     pub fn find_file_dialog_id(&self) -> Option<u64> {
         for (id, widget) in &self.widgets {
@@ -8852,6 +9016,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(href) = get_attr_string(component, "href") {
                 link.href = Some(href);
             }
+            if let Some(target) = get_attr_string(component, "target") {
+                link.target = Some(target);
+            }
             if let Some(icon) = get_attr_string(component, "icon") {
                 link.icon = Some(icon);
             }
@@ -9239,6 +9406,13 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             let mut video = crate::component::widget::video::Video::new(
                 layout.x, layout.y, layout.width, layout.height
             );
+            // handle（原生 <video> 叠加层句柄）：仅 Web 端读取；优先 .ui 声明的 id，
+            // 缺省以组件数字 id 兜底保证全局唯一（与 Html 同款）。
+            if let Some(id) = get_attr_string(component, "id") {
+                video.handle = id;
+            } else {
+                video.handle = format!("video_{}", component.id);
+            }
             // 先设控制属性，最后设 src 触发加载（加载时读取当前 autoplay/loop/volume/fps）
             if let Some(fit) = get_attr_string(component, "fit") {
                 video.set_attr("fit", &fit);

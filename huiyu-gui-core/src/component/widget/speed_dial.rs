@@ -1,8 +1,10 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::circle::Circle;
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -561,16 +563,46 @@ impl SpeedDial {
             let tattr_bg = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_bg.clone())));
             render.draw_shape(Shape::Circle(ShapeAttr(tcircle, tattr_bg)));
-            let glyph = if is_open { "×" } else { trigger_icon.as_str() };
-            let tfs = (tr * 0.9).min(24.0);
-            let gw = render.get_text_width(glyph, tfs);
-            let tgx = tcenter.0 - gw / 2.0;
-            let tgy = tcenter.1 - tfs / 2.0;
-            let ttext = Text::new(tgx as i32, tgy as i32, glyph.to_string())
-                .with_font(Font::new("Microsoft YaHei".to_string(), tfs));
-            let tattr_fg = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_fg.clone())));
-            render.draw_shape(Shape::Text(ShapeAttr(ttext, tattr_fg)));
+            // 触发器：底圆 + 图标。默认「+」与展开态「×」用矢量线条绘制（线宽均匀、真居中），
+            // 文本字形「+/×」在不同字号下基线偏移明显、笔画单薄，视觉上显得不居中不好看。
+            // 自定义 icon 字符串（emoji/符号）仍走文本字形路径。
+            if is_open || trigger_icon.is_empty() || trigger_icon == "+" {
+                // 展开态恒画矢量「×」（暗示收起），收起态默认图标画矢量「+」
+                let hl = tr * 0.45; // 笔画半长：总跨度约 0.9 倍半径，圆内留白均衡
+                let lw = (tr * 0.16).max(2.0);
+                let fg = &trigger_fg;
+                let mk = |x1: f32, y1: f32, x2: f32, y2: f32| {
+                    let l = Line {
+                        p1: Point::new(x1.round() as i32, y1.round() as i32),
+                        p2: Point::new(x2.round() as i32, y2.round() as i32),
+                        width: lw,
+                        color: fg.clone(),
+                    };
+                    let attr = DrawAttr::new().stroke_attr(
+                        StrokeAttr::new()
+                            .line_width(lw.round().max(1.0) as u32)
+                            .color_style(ColorStyle::Color(fg.clone())),
+                    );
+                    Shape::Line(ShapeAttr(l, attr))
+                };
+                if is_open {
+                    render.draw_shape(mk(tcenter.0 - hl, tcenter.1 - hl, tcenter.0 + hl, tcenter.1 + hl));
+                    render.draw_shape(mk(tcenter.0 + hl, tcenter.1 - hl, tcenter.0 - hl, tcenter.1 + hl));
+                } else {
+                    render.draw_shape(mk(tcenter.0 - hl, tcenter.1, tcenter.0 + hl, tcenter.1));
+                    render.draw_shape(mk(tcenter.0, tcenter.1 - hl, tcenter.0, tcenter.1 + hl));
+                }
+            } else {
+                let tfs = (tr * 0.9).min(24.0);
+                let gw = render.get_text_width(&trigger_icon, tfs);
+                let tgx = tcenter.0 - gw / 2.0;
+                let tgy = tcenter.1 - tfs / 2.0;
+                let ttext = Text::new(tgx as i32, tgy as i32, trigger_icon.clone())
+                    .with_font(Font::new("Microsoft YaHei".to_string(), tfs));
+                let tattr_fg = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_fg.clone())));
+                render.draw_shape(Shape::Text(ShapeAttr(ttext, tattr_fg)));
+            }
             // 背景面板（可选）
             if show_panel_bg {
                 if let Some((px, py, pw, ph)) = panel {

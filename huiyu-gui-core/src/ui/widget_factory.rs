@@ -1804,6 +1804,64 @@ impl WidgetFactory {
         }
     }
 
+    /// 遍历指定视图内全部已设 src 的 Video 组件，取其绑定窗口 id，逐个幂等 `video_upsert`
+    /// 创建/校正原生 `<video>` 叠加层的位置/尺寸，并按可见性同步显隐。
+    ///
+    /// 未注入视频后端（非 Web 平台）时 [`crate::platform::video_available`] 为 false，
+    /// 直接早退，桌面/Android 行为零回归、零额外开销。
+    ///
+    /// 调用契约与 [`sync_html_for_view`] 相同：**必须在释放 `VIEW_REGISTRY` 写锁之后调用**，
+    /// 锁序：VIEW(读,瞬时) → widget_registry → windows，均为取快照后即释放。建树/resize/
+    /// 局部刷新后各调一次，幂等。
+    pub fn sync_video_for_view(view_id: ViewId) {
+        if !crate::platform::video_available() {
+            return;
+        }
+        // 阶段1：短读锁快照该视图的 Video 叠加参数后立即释放 widget_registry 锁。
+        let ops = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry.collect_video_ops()
+        };
+        if ops.is_empty() {
+            return;
+        }
+        // 阶段2：解析该视图绑定的窗口 id（未绑窗则跳过）。
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else {
+            tracing::debug!("sync_video_for_view: view {} 尚未绑定窗口，跳过 Video 叠加", view_id);
+            return;
+        };
+        // 阶段3：锁外逐个幂等 upsert（内部据 handle 决定创建/更新），并校正显隐。
+        for (handle, src, x, y, w, h, autoplay, r#loop, volume, visible) in ops {
+            crate::platform::video_upsert(&handle, window_id, &src, x, y, w, h, autoplay, r#loop, volume);
+            crate::platform::video_set_visible(&handle, window_id, visible);
+        }
+    }
+
+    /// 关闭指定视图内全部 Video 叠加层（视图移除/窗口关闭时调用，防 objectURL/DOM 泄漏）。
+    /// 与 [`sync_video_for_view`] 同款锁序，须在视图仍存活时收集 handle。
+    pub fn close_video_for_view(view_id: ViewId) {
+        if !crate::platform::video_available() {
+            return;
+        }
+        let handles = {
+            let Some(widget_registry) = Self::get_widget_registry_sync(view_id) else { return };
+            let registry = widget_registry.lock().unwrap();
+            registry
+                .collect_video_ops()
+                .into_iter()
+                .map(|op| op.0)
+                .collect::<Vec<_>>()
+        };
+        if handles.is_empty() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else { return };
+        for handle in handles {
+            crate::platform::video_close(&handle, window_id);
+        }
+    }
+
     /// 主线程：把原生侧回投的 Html 事件（`@load`/`@message`/`@navigate`/`@titlechange`/`@evalresult`）
     /// 路由到对应视图/组件的 DSL `#[callback]`。
     ///
@@ -1868,6 +1926,9 @@ impl WidgetFactory {
             let cascader_data = widget_registry.get_all_cascader_data();
             // TreeSelect 树数据与已勾选叶子集合同样需在重建前抓出：重建后新实例无数据
             let tree_select_data = widget_registry.get_all_tree_select_data();
+            // SpeedDial 运行期显隐与拖拽后坐标同理需在重建前抓出：新实例复位为 DSL 默认
+            // （visible:false + 声明坐标），不回注则窗口最大化/缩放重建后悬浮按钮偶发消失
+            let speed_dial_states = widget_registry.get_all_speed_dial_states();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -2036,6 +2097,10 @@ impl WidgetFactory {
 
             widget_registry.restore_tree_states(&tree_states);
 
+            // SpeedDial 运行期态回注：按 name 恢复显隐与拖拽坐标，并据此重注册/注销常驻
+            // Overlay（build 期只按 DSL 默认注册），杜绝整树重建后 FAB 丢失/闪烁。
+            widget_registry.restore_speed_dial_states(&speed_dial_states);
+
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
             // 整树重建后所有控件实例均为全新对象（Label::prev_bg_w 等增量防残影状态被清零），
@@ -2050,6 +2115,7 @@ impl WidgetFactory {
         // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
         drop(view_registry);
         Self::sync_html_for_view(view_id);
+        Self::sync_video_for_view(view_id);
     }
 
     pub async fn reload_view(view_id: ViewId) -> bool {
@@ -2539,8 +2605,9 @@ impl WidgetFactory {
     }
 
     pub async fn unregister_view(view_id: ViewId) {
-        // 视图移除前先关掉其内全部 Html 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
+        // 视图移除前先关掉其内全部 Html/Video 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
         Self::close_html_for_view(view_id);
+        Self::close_video_for_view(view_id);
         let view_info = {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.unregister(view_id)
@@ -2569,6 +2636,7 @@ impl WidgetFactory {
     pub fn remove_orphan_view(view_id: ViewId) {
         // 孤儿视图通常未绑窗（close 内部取不到 window_id 自然 no-op），此处仅为防漏兜底。
         Self::close_html_for_view(view_id);
+        Self::close_video_for_view(view_id);
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.unregister(view_id);
     }
@@ -2779,6 +2847,7 @@ impl WidgetFactory {
         // 释放 VIEW_REGISTRY 写锁后同步 Html：局部刷新可能增删/移动插槽内的 Html 组件。
         drop(view_registry);
         Self::sync_html_for_view(view_id);
+        Self::sync_video_for_view(view_id);
         true
     }
 

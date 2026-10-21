@@ -19,7 +19,9 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use std::sync::Arc;
 
-use crate::component::widget::audio_host::{AudioHost, AudioPlayer};
+use crate::component::widget::audio_host::AudioPlayer;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::component::widget::audio_host::AudioHost;
 use crate::component::widget::image::ImageFit;
 use crate::component::widget::video_player::{VideoCmd, VideoEngine};
 use crate::component::widget::widget_trait::Widget;
@@ -34,16 +36,22 @@ pub struct Video {
     /// 播放引擎（首次加载源时惰性创建）
     engine: Option<VideoEngine>,
     /// 共享音频输出句柄（来自全局音频宿主；无设备时为 None，仅播画面）
+    /// 仅在原生引擎路径下读写；Web(wasm) 走原生 `<video>` 叠加，不触碰本字段。
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     player: Option<Arc<AudioPlayer>>,
 
+    /// 叠加层句柄（= .ui 的 id）：仅 Web 端使用，由 create 分支填充，平台侧据此
+    /// 幂等地创建/更新/销毁原生 `<video>` 叠加层。桌面/Android 下为空且不被读取。
+    pub handle: String,
+
     /// 源路径
-    src: Option<String>,
+    pub src: Option<String>,
     /// 是否自动播放
-    autoplay: bool,
+    pub autoplay: bool,
     /// 是否循环
-    loop_play: bool,
+    pub loop_play: bool,
     /// 音量 0.0~1.0
-    volume: f32,
+    pub volume: f32,
     /// 裸流帧率
     fps: f64,
     /// 适配模式
@@ -77,6 +85,7 @@ impl Video {
             x, y, width, height,
             engine: None,
             player: None,
+            handle: String::new(),
             src: None,
             autoplay: false,
             loop_play: false,
@@ -92,6 +101,8 @@ impl Video {
     }
 
     /// 确保引擎与音频句柄就绪（音频设备不可用时 player 保持 None，仍可静音播放）
+    /// 仅原生目标：wasm 无法 `std::thread::spawn`/`sleep`，引擎创建即 panic，故 Web 不编译本函数。
+    #[cfg(not(target_arch = "wasm32"))]
     fn ensure_engine(&mut self) {
         if self.engine.is_none() {
             self.engine = Some(VideoEngine::new());
@@ -101,29 +112,41 @@ impl Video {
         }
     }
 
-    /// 加载源文件字节到引擎（不改变当前存储的控制属性）
+    /// 加载源：
+    /// - 原生（桌面/Android）：读字节交给内建 [`VideoEngine`] 解码线程；
+    /// - Web(wasm32)：**不创建线程引擎**（wasm 无法 spawn/sleep，创建即 panic），
+    ///   仅记录 src；真实播放交由浏览器原生 `<video>` 叠加层，在建树/刷新后由
+    ///   [`crate::ui::widget_factory::WidgetFactory::sync_video_for_view`] 经
+    ///   [`crate::platform::video_upsert`] 惰性创建（此时才知 window_id）。
     fn load_src(&mut self, path: &str) {
         self.src = Some(path.to_string());
-        let bytes = match read_media_bytes(path) {
-            Some(b) => b,
-            None => {
-                tracing::warn!("Video: 无法读取源文件 '{}'", path);
-                // 仍创建引擎以便 render 显示错误占位
-                self.ensure_engine();
-                return;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = match read_media_bytes(path) {
+                Some(b) => b,
+                None => {
+                    tracing::warn!("Video: 无法读取源文件 '{}'", path);
+                    // 仍创建引擎以便 render 显示错误占位
+                    self.ensure_engine();
+                    return;
+                }
+            };
+            self.ensure_engine();
+            let data = Arc::new(bytes);
+            if let Some(engine) = &self.engine {
+                engine.send(VideoCmd::Load {
+                    data,
+                    r#loop: self.loop_play,
+                    volume: self.volume,
+                    auto_play: self.autoplay,
+                    fps: self.fps,
+                    player: self.player.clone(),
+                });
             }
-        };
-        self.ensure_engine();
-        let data = Arc::new(bytes);
-        if let Some(engine) = &self.engine {
-            engine.send(VideoCmd::Load {
-                data,
-                r#loop: self.loop_play,
-                volume: self.volume,
-                auto_play: self.autoplay,
-                fps: self.fps,
-                player: self.player.clone(),
-            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
         }
     }
 
@@ -329,6 +352,8 @@ fn parse_bool(v: &str) -> bool {
 }
 
 /// 读取媒体文件字节：依次尝试原路径、可执行文件目录、当前目录。
+/// 仅原生目标（Web 走内嵌资源 + 原生 `<video>` 叠加，不经此路径）。
+#[cfg(not(target_arch = "wasm32"))]
 fn read_media_bytes(path: &str) -> Option<Vec<u8>> {
     if let Ok(b) = std::fs::read(path) {
         return Some(b);
