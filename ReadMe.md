@@ -178,7 +178,7 @@ pub struct ZooModel {
 
 #[huiyu_gui_macros::view_impl]
 impl ZooModel {
-    // 视图创建后自动调用一次，用于初始化数据
+    // 视图创建后自动调用一次，用于初始化数据（时机语义与另外 4 个钩子见 [§3.7](#37-视图生命周期回调)）
     async fn on_create(&mut self) { /* 填充 options / data / ... */ }
 
     // UI 中 @click: "on_button_click" 对应的回调
@@ -192,7 +192,7 @@ impl ZooModel {
 ### 3.3 三个宏
 
 - `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。
-- `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`。
+- `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`（各自的触发时机与调用点见 [§3.7](#37-视图生命周期回调)）。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
 ### 3.4 GPU 呈现层（`gpu` feature）
@@ -354,6 +354,77 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 > `3d` feature 的 Scene3D 离屏合成不改变本节 2D 管线：它只发生在 wgpu 呈现层
 > `present()` 内（2D blit 之后同 pass 合成 3D 视口），详见
 > [scene3d.md](huiyu-gui/documents/scene3d.md)。
+
+### 3.7 视图生命周期回调
+
+视图模型一共**只有 5 个**生命周期钩子，名字固定、签名一律为 `async fn 钩子名(&mut self)`（无参数、
+无返回值）。它们由 `#[view_impl]` 宏按**方法名**识别并转发到 `View` trait 的同名默认实现
+（`huiyu-gui-core/src/ui/view.rs`）——即只有在自己的 `impl` 块里显式定义了才会被调，未定义则为空实现；
+写成 `on_init` / `on_load` / `on_show` 等名字**不会有任何效果**（宏的匹配名单就是下表这 5 个）。
+
+| 钩子 | 触发时机（源码调用点） | 次数 | 典型用途 |
+|------|----------------------|------|----------|
+| `on_create` | 视图模型建树并注册进 `VIEW_REGISTRY` **之后**：`register_view_with_box`、`navigate_to_view` 原地替换路径 | 每次视图实例化 1 次 | 初始化/填充模型字段（`Vec` 数据、绑定字段初值） |
+| `on_render` | 该视图**首帧渲染完成后**：`render_tree_for_view_async` 的 `first_render` 分支；各平台建窗与原地导航首帧路径调完即 `set_first_render_done` | 每视图 1 次（标志置位后不再触发） | 首帧后的一次性动作（打印、异步换入内容） |
+| `on_update` | 每次**真正发生了重绘**的帧之后：`render_dirty_window` 末尾的 `on_dirty_update`；resize 路径则在 `draw()` **之前** | 0~N 次/秒，空闲帧不触发 | 自绘组件（Canvas/Surface）按重绘契约补绘，见 [§2.3](#23-自绘组件重绘契约canvas--surface) |
+| `on_leave` | 视图被切走**前**（`navigate_to_view`）、窗口关闭前（`CloseRequested` / 程序化 `close_window`） | 每次切走或关窗 1 次 | 停动画、提交未保存输入、记录浏览状态 |
+| `on_destroy` | `unregister_view` 中，视图**已从 `VIEW_REGISTRY` 摘除之后** | 每次视图注销 1 次 | 释放资源、落盘 |
+
+同一次**原地导航**（非 `Window` 根）内的完整顺序：
+
+```text
+on_leave(旧视图) → 解析目标 .ui 并建新组件树 → 注册新视图 → on_create(新)
+  → sync_view_data / apply_attr_bindings / apply_layout_bindings（模型→组件 首推）
+  → unregister_view(旧) → on_destroy(旧)
+  → 首帧渲染 + present → on_render(新) → 后续每次重绘提交后 → on_update(新)
+```
+
+用法骨架：
+
+```rust
+#[huiyu_gui_macros::view_impl]
+impl ZooModel {
+    async fn on_create(&mut self)  { /* 只改模型字段：填数据 / 设初值，随后会被绑定重放采纳 */ }
+    async fn on_render(&mut self)  { /* 首帧后一次；往 Canvas 填图元需再 request_redraw() */ }
+    async fn on_update(&mut self)  { /* 每次实际重绘后；只做与该帧相关的轻操作 */ }
+    async fn on_leave(&mut self)   { /* 切走/关窗前 */ }
+    async fn on_destroy(&mut self) { /* 注销后，此时已按视图名查不到自己 */ }
+}
+```
+
+#### 六条易踩的时机语义
+
+1. **`on_create` 里只改模型字段，不要直接写 widget**。启动路径下 `on_create` 跑在 `load_ui` 建的
+   「孤儿组件树」上，而窗口真正渲染的是 `resumed` 中**另建**的一棵树（两者共享同一个模型 `Arc`，
+   孤儿树随后由 `remove_orphan_view` 丢弃且**不触发 `on_destroy`**）。因此 `on_create` 中对模型字段的
+   修改会被存活树重放绑定时读到，而 `set_widget_attr` / `with_*_by_name` 一类**按 widget 的直接写入会随孤儿树一起失效**。
+2. **`on_create` 早于一切数据/绑定同步**（`sync_view_data` → `apply_attr_bindings` → `apply_layout_bindings`），
+   所以它是填 `{{options}}` / `{{data}}` 这类绑定数据的正确位置；反过来，在 `on_create` 里**读** widget
+   当前属性值是读不到业务值的（只能读到 .ui 静态声明）。
+3. **`on_render` 在首帧 `present()` 之后才被回调**，所以在其中向 `Canvas` 新填的图元不会自动出现在已提交的
+   首帧上：需额外调 `Application::request_redraw()`，且因走全量路径必须先复位画布脏区（`clear_damage_rects`），
+   否则脏区之外空白。该重绘不会再回调 `on_render`，因此不会成环（与 `on_update` 同属「必须自行投递重绘」的
+   两条生命周期路径，对照表见 [§6.7](#67-回调后自动重绘-vs-生命周期收尾手动重绘)）。
+4. **`on_update` 不是定时器，也不是「每帧一次」**。`render_dirty_window` 在「无脏件 + 无浮层变化 + 不需全量 +
+   帧可复用」时提前返回，**不触发** `on_update`；而一次点击会先重绘、再跑事件回调、再重绘，于是 `on_update`
+   可在同一轮交互里**连续触发多次**。故不要把昂贵操作或无条件副作用（如 `show_*`/`hide_*`、整屏标脏）
+   放在 `on_update` 里——会自激成持续重绘循环；这类需求应用模型字段 + `{{字段}}` 声明式绑定表达。
+5. **`on_update` 里改模型字段不会自动刷新 UI**。绑定重放只发生在事件回调之后与 `update_region`/整树重建
+   路径上，而 `on_update` 处于渲染链**末端**，它写的字段要等下一次回调/刷新才会被采纳。需要即时生效请走
+   `update_region_from_view` 等显式刷新入口。
+6. **钩子与事件回调串行**：每个钩子调用前都会锁住该视图的模型（`view_ref.lock().await`），因此钩子里
+   长耗时/await 不返回会直接阻塞该视图的事件处理与渲染（表现为界面无响应）；真耗时的 I/O 应放后台
+   线程经 `UserEvent`/`UserInput` 回投。
+
+> 另两条行为边界：**热重载**（改 `.ui` 文件）只重建组件树（`reload_view` → `build_widgets_for_view_sync`），
+> **不重跑** `on_create`/`on_render`/`on_destroy`，模型字段保持不变；**关闭窗口**只触发 `on_leave`，
+> 并不注销视图，故 `on_destroy` 到应用退出（`exiting()`）时才对其余存活视图统一执行。
+>
+> 新开窗口导航（目标为 `Window` 根）走的是另一分支，**不会**对来源视图触发 `on_leave`/`on_destroy`，
+> 导航分派规则（`navigate_to_view` 按目标根标签分派 / `navigate_to_view_in_place` 强制原地）见
+> [application.md](huiyu-gui/documents/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
+> （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
+> 而来源视图同样不被 leave/销毁。
 
 ---
 
@@ -1271,7 +1342,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | 项 | 说明 |
 |------|------|
 | Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
-| release 体积档 | 工作区根已配好 `opt-level="z"` + `lto` + `codegen-units=1` + `panic="abort"` + `strip`，无需额外配置 |
+| release 编译档 | 工作区根已配好 `opt-level=3` + `lto="fat"` + `codegen-units=1` + `panic="unwind"` + `strip=false`（**速度优先、保留符号以便回溯/profiling**），无需额外配置；另有体积/编译速度权衡用的 `release-fast`（thin LTO + `codegen-units=16`，经 `--fast` 选用，见 §10.0.1） |
 | dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
 | UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；Web/Android 另将字体/图片经 `include_bytes!` 内嵌（`example/src/assets.rs`），**无文件系统也能跑** |
 | 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`（均需 EXIT=0） |
@@ -1340,9 +1411,10 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   JDK 17+，老值会让 gradle 在依赖解析阶段报晦涩的“变体与 Java 8 不兼容”），一个 ≥17 都没有时保留原值并在告警里
   列出探测结果；发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成
   `.so` strip（硬编码 `ndkVersion` 的定制壳如 example 会忽略该属性，行为不变）；
-- **编译提速档 `--fast`**：release 默认档为体积优先（`opt-level=z` + fat LTO），日常联调/真机验证可用
+- **编译提速档 `--fast`**：release 默认档为速度优先（`opt-level=3` + fat LTO + `codegen-units=1`），日常联调/真机验证可用
   `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
-  对桌面与 android 生效（web 走 wasm-pack 自身档位），正式发版仍用不带 `--fast` 的默认 release；
+  对桌面与 android 生效（web 走 wasm-pack 自身档位、不传该 profile，故 web 始终吃满 release 档的 fat LTO），
+  正式发版仍用不带 `--fast` 的默认 release；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
@@ -1477,8 +1549,29 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    字体/图片已编译进 `.wasm`（无需额外资源目录）；全站为纯静态资源，可直接丢任意 CDN / Nginx / GitHub Pages。
 4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
    `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定。
-5. `example/Cargo.toml` 已配 `wasm-pack.profile.release.wasm-opt = false`（自带旧版 wasm-opt
-   不识别现代 rustc 的 bulk-memory 输出），勿删该配置否则 release 构建失败。
+5. **wasm 优化的三处杠杆**（缺一处都会白干，配置已在仓内落位）：
+
+   | 杠杆 | 落点 | 现值 |
+   |------|------|------|
+   | Rust 编译（跨 crate 内联） | 仓根 `Cargo.toml` `[profile.release]`（wasm-pack 默认走 release 档，故直接生效；`--fast` 对 web 无效） | `opt-level=3` + `lto="fat"` + `codegen-units=1` |
+   | 指令集（SIMD） | 仓根 `.cargo/config.toml` `[target.wasm32-unknown-unknown] rustflags` | `-C target-feature=+simd128` |
+   | wasm 后段（体积+指令级） | `huiyu-gui-example/Cargo.toml` `[package.metadata.wasm-pack.profile.release] wasm-opt` | `["-O3", "--enable-simd", "--strip-debug"]` |
+
+   SIMD 只能配在 `.cargo/config.toml`：wasm-pack 无 rustc 参数入口（`--` 之后的参数透给 cargo，
+   `cargo build` 顶层不认 `-C`），而 `RUSTFLAGS` 环境变量按 cargo 文档会整体忽略配置里的
+   `rustflags`——临时设过 `RUSTFLAGS` 时需把 `-C target-feature=+simd128` 一并带上，否则静默失效。
+6. **浏览器兼容底线**：`+simd128` 使产物要求 Chrome 91+ / Firefox 89+ / Safari 16.4+（2021~2023 分界），
+   更老的 Safari 会在校验模块时失败；需兼容老 Safari 就删掉 `.cargo/config.toml` 那一节重编即可。
+   验证 SIMD 是否真进了产物（不只看声明位）：用 wasm-pack 自带的 `wasm-opt` 关掉该特性去解析产物，
+   真含向量指令会直接报校验错——
+   ```powershell
+   $wo = Get-ChildItem "$env:LOCALAPPDATA\.wasm-pack" -Recurse -Filter wasm-opt.exe | Select-Object -First 1 -ExpandProperty FullName
+   & $wo --strip-target-features -o $env:TEMP\nf.wasm target/web/huiyu-gui-example/assets/js/huiyu_gui_example_bg.wasm
+   & $wo --disable-simd -o $env:TEMP\p.wasm $env:TEMP\nf.wasm   # 报 “SIMD operations require SIMD” 即为真启用
+   ```
+7. `wasm-opt` 依赖 wasm-pack 自带的新版 binaryen（本机实测 0.13.1 / binaryen 117，默认已认 bulk-memory）。
+   旧版校验器不认 bulk-memory 时曾只能设 `wasm-opt = false`，现已无需回退；若 web 打包报 wasm-opt 校验
+   失败，先 `cargo install -f wasm-pack` 升级工具链，实在不行才把该项临时改回 `false`。
 
 ### 10.3 Android
 

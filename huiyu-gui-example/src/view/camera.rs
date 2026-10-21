@@ -9,7 +9,8 @@
 //!    把「比上次已上屏更新的帧」以 `Shape::Image` 提交到曲面双缓冲并只标脏该曲面，
 //!    随后框架自动走**增量重绘**（只重画曲面矩形，不整窗全量重渲，保证连续帧帧率）；
 //! 3. 「抓取一帧」→ `camera_read` 只读访问最新帧（尺寸/帧号，避免拷贝像素）；
-//! 4. 「关闭摄像头」/「返回首页」→ `camera_close` 停线程并释放设备。
+//! 4. 「关闭摄像头」→ `camera_close` 停线程并释放设备；「返回首页」按钮已取消，
+//!    设备回收改由生命周期钩子 `on_leave`（导航离开 / 关窗）兜住。
 //!
 //! 状态文本经 `{{status_label}}` 属性绑定动态更新（回调后框架自动 apply_attr_bindings）。
 //! 仅原生桌面平台（Windows/macOS/Linux）支持；其余平台 open 返回 false 并给出错误提示。
@@ -106,14 +107,12 @@ impl CameraView {
         }
     }
 
-    /// 返回首页：先释放摄像头设备，避免采集线程在离开页面后持续占用
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        diag("[DIAG camera] back_to_launcher callback FIRED");
-        debug!("[CameraView] back to launcher");
+    /// 视图离开（导航离开本页 / 关闭窗口）：释放摄像头设备，避免采集线程在页面下线后持续占用。
+    /// 本页已不再提供「返回首页」按钮，故设备回收改挂生命周期钩子而不是回调。
+    async fn on_leave(&mut self) {
+        diag("[DIAG camera] on_leave: closing camera");
+        debug!("[CameraView] view leaving, release camera");
         global_api::camera_close(CAM_ID);
-        diag("[DIAG camera] back: -> navigate ac/launcher (sent)");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 }
 

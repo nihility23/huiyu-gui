@@ -37,13 +37,6 @@ impl RichTextDemo {
         self.status_label = "尚未输入内容".to_string();
     }
 
-    /// 返回首页（当前窗口内原地替换，不新建窗口）
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[RichTextDemo] back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
-    }
-
     /// 工具栏「图片」按钮触发 `@image`：调起原生文件选择器，选中后经 WidgetFactory 回插到编辑器。
     /// `event.value` 携带编辑器 `name`（本例为 "editor"）。
     #[callback]
@@ -113,7 +106,7 @@ mod tests {
             .expect("view 'ac/richtext' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "richtext empty content");
-        // 根为 Window，可经 navigate_to_view_in_place 原地进入
+        // 根为 Window，经 navigate_to_view 新开窗口进入
         assert!(global_api::check_ui_is_window_root("ac/richtext"));
         // 编辑器与回调齐备
         assert!(ui.contains("RichEditor"), "missing RichEditor");

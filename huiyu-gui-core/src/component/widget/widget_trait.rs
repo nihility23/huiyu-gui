@@ -565,6 +565,7 @@ impl WidgetRegistry {
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         if let Some(widget_ptr) = self.widgets.get(&id) {
             let mut float_visible: Option<bool> = None;
+            let mut speed_dial_visible: Option<bool> = None;
             if let Ok(mut w) = widget_ptr.lock() {
                 // Label 绑定文本「发生变化」→ 强制一次全量渲染：
                 // Label 的增量自擦除依赖 prev_bg_w 与 get_text_width_font 测量宽度，二者在
@@ -595,11 +596,27 @@ impl WidgetRegistry {
                 if text_changed {
                     self.needs_full_render = true;
                 }
-                // FloatLayout `{{visible}}` 绑定：记录目标显隐，锁释放后再切换（避免二次加锁死锁）
-                if attr_name == "visible"
-                    && w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
-                {
-                    float_visible = Some(matches!(value.trim(), "true" | "1" | "on"));
+                // FloatLayout/SpeedDial `{{visible}}` 绑定：记录目标显隐，锁释放后再切换（避免二次加锁死锁）。
+                // 两者都只在**状态跃变**时才动作：本函数会在每次事件回调后被整体重放一遍，
+                // 而 show/hide 内部置 needs_full_render，无条件调用会让每帧都退化成整屏重合成。
+                // 两者的 set_attr 均不识别 visible，故锁内读到的 is_visible 就是切换前的真实态。
+                if attr_name == "visible" {
+                    let target = matches!(value.trim(), "true" | "1" | "on");
+                    if let Some(fl) =
+                        w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>()
+                    {
+                        if fl.is_visible != target {
+                            float_visible = Some(target);
+                        }
+                    } else if let Some(sd) =
+                        w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>()
+                    {
+                        // SpeedDial 的显隐本质是「常驻 Overlay 的注册/注销」，只有注册表能代发
+                        // （组件自身不持有 overlay 容器），故与 FloatLayout 同在此拦截。
+                        if sd.is_visible != target {
+                            speed_dial_visible = Some(target);
+                        }
+                    }
                 }
             }
             if let Some(vis) = float_visible {
@@ -607,6 +624,13 @@ impl WidgetRegistry {
                     self.show_float_layout(id);
                 } else {
                     self.hide_float_layout(id);
+                }
+            }
+            if let Some(vis) = speed_dial_visible {
+                if vis {
+                    self.show_speed_dial(id);
+                } else {
+                    self.hide_speed_dial(id);
                 }
             }
             return;
@@ -8365,7 +8389,9 @@ impl WidgetRegistry {
         None
     }
 
-    /// 显示 SpeedDial（注册常驻浮层 Overlay：FAB 本体即浮层，收起态仅触发器）
+    /// 显示 SpeedDial（注册常驻浮层 Overlay：FAB 本体即浮层，收起态仅触发器）。
+    /// 常规“随模型状态显隐”无需调用本函数：DSL 写 `visible: {{字段}}`，
+    /// 绑定重放会在状态跃变时自动调用（见 [`WidgetRegistry::set_widget_attr`]）。
     pub fn show_speed_dial(&mut self, id: u64) {
         let mut overlay_entry = None;
         if let Some(widget) = self.widgets.get(&id) {
@@ -8416,22 +8442,7 @@ impl WidgetRegistry {
         }
     }
 
-    /// 按 name 查询 SpeedDial 当前是否可见（供分类页 on_update 幂等重设显隐门控）。
-    /// 未找到同名组件时返回 `None`。
-    pub fn is_speed_dial_visible_by_name(&self, name: &str) -> Option<bool> {
-        for (_id, widget) in &self.widgets {
-            if let Ok(w) = widget.lock() {
-                if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
-                    if sd.name == name {
-                        return Some(sd.is_visible);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// 按 name 查找 SpeedDial 的 widget id（供分类页按名显隐门控）
+    /// 按 name 查找 SpeedDial 的 widget id（供按名显隐门面与重建后运行期态回注使用）
     pub fn find_speed_dial_by_name(&self, name: &str) -> Option<u64> {
         for (id, widget) in &self.widgets {
             if let Ok(w) = widget.lock() {
@@ -8446,7 +8457,7 @@ impl WidgetRegistry {
     }
 
     /// 采集全部具名 SpeedDial 的运行期态 `(name, is_visible, x, y)`，供整树重建后回注。
-    /// 与滚动偏移同理：`is_visible` 的 DSL 默认为 false、拖动后的坐标也不在 DSL 里，
+    /// 与滚动偏移同理：拖动后的坐标不在 DSL 里，`visible` 若为静态声明也不含运行期切换结果，
     /// 重建后新实例一律复位，表现为悬浮按钮在窗口最大化/缩放等重建时偶发消失或跳回原位，
     /// 须在 `clear()` 前抓出、建树后按 name 回注。
     pub fn get_all_speed_dial_states(&self) -> Vec<(String, bool, f32, f32)> {
@@ -11832,7 +11843,9 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
             if let Some(AttrValue::String(s)) = component.attributes.get("name") {
                 sd.name = s.clone();
             }
-            // 可见性（浮层常驻 Overlay 注册开关）：兼容 `visible: true`（Bool）与 `visible: "true"`（字符串），默认 false
+            // 可见性（浮层常驻 Overlay 注册开关）：兼容 `visible: true`（Bool）与 `visible: "true"`（字符串），默认 false。
+            // `visible: {{字段}}`（Interpolation）在本处落默认 false，真实显隐由绑定重放走
+            // [`WidgetRegistry::set_widget_attr`] 的 SpeedDial 分支代发（在那里注册/注销 Overlay）。
             match component.attributes.get("visible") {
                 Some(AttrValue::Bool(b)) => sd.is_visible = *b,
                 Some(AttrValue::String(s)) => sd.is_visible = s == "true" || s == "1",
@@ -12298,3 +12311,49 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
 // 让各 widget 的 `use crate::component::widget::widget_trait::parse_color` 直接复用同一函数，
 // 不再另写一份包装函数体。
 pub(crate) use crate::ui::builder::parse_color;
+
+/// 浮层 `visible` 绑定的状态跃变语义单测（见 [`WidgetRegistry::set_widget_attr`] 的 visible 分支）。
+#[cfg(test)]
+mod overlay_visible_binding_tests {
+    use super::*;
+    use crate::component::widget::speed_dial::SpeedDial;
+
+    /// 构造仅含一个 SpeedDial（id=7、默认隐藏）的注册表
+    fn registry_with_dial() -> WidgetRegistry {
+        let mut reg = WidgetRegistry::new();
+        let sd = SpeedDial::new(100.0, 100.0, 56.0);
+        reg.insert(7, Arc::new(Mutex::new(Box::new(sd) as Box<dyn Widget>)));
+        reg
+    }
+
+    /// 浮层 `visible: {{字段}}` 绑定重放：**只在状态跃变时**注册/注销常驻 Overlay。
+    /// 绑定重发生在每次事件回调后整体跑一遍，同值重放若仍触碰 Overlay 并置
+    /// needs_full_render，就会把每一帧退化成整屏重合成——这正是本用例守住的底线。
+    #[test]
+    fn visible_binding_acts_only_on_transition() {
+        let mut reg = registry_with_dial();
+
+        // 隐藏 → 目标仍隐藏：无 Overlay、无全量渲染请求
+        reg.set_widget_attr(7, "visible", "false");
+        assert!(!reg.has_overlay());
+        assert!(!reg.needs_full_render);
+
+        // 跃变为显示：注册 Overlay 并请求全量渲染
+        reg.set_widget_attr(7, "visible", "true");
+        assert!(reg.has_overlay());
+        assert!(reg.needs_full_render);
+
+        // 同值重复重放：Overlay 仍在，但不再触发任何变化标志
+        reg.overlay_changed = false;
+        reg.overlay_removed = false;
+        reg.needs_full_render = false;
+        reg.set_widget_attr(7, "visible", "true");
+        assert!(reg.has_overlay());
+        assert!(!reg.overlay_changed, "同值重放不应重新登记 Overlay");
+        assert!(!reg.needs_full_render, "同值重放不应请求全量渲染");
+
+        // 跃变为隐藏：注销 Overlay
+        reg.set_widget_attr(7, "visible", "false");
+        assert!(!reg.has_overlay());
+    }
+}

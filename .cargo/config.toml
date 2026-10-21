@@ -10,6 +10,20 @@
 [target.aarch64-linux-android]
 linker = "rust-lld"
 
+# wasm32：启用 SIMD128（渲染热路径的收益点——tiny-skia/cosmic-text 的像素与 shaping
+# 循环、以及 LLVM 自动向量化都能落到 v128 指令上；Web 档的 wasm-opt -O3 只在此之后
+# 才谈得上保持向量指令）。
+#
+# 为何写在这里而不是打包脚本里：wasm-pack 无自定义 rustc 参数入口（`--` 之后的参数是
+# 透给 cargo 的，cargo build 顶层不认 -C），而 RUSTFLAGS 环境变量按 cargo 文档会整体
+# 忽略配置里的 rustflags——所以本节的 target.<triple>.rustflags 是「对 wasm-pack、IDE、
+# 手敲 cargo 三条路径同时生效」的唯一位置。若临时 export 了 RUSTFLAGS，需把本项一并带上。
+#
+# 兼容性代价：产物要求浏览器支持 wasm SIMD（Chrome 91+/Firefox 89+/Safari 16.4+，2021~
+# 2023 分界），更老的 Safari 会在校验模块时失败。要回退只需删下两行（wasm 重新编译即可）。
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
+
 # 五平台统一打包入口（huiyu-gui-build 编排工具，用法见 ReadMe §10.0.1）。
 # 被打包 crate 默认取 workspace 根目录名（= huiyu-gui）；本仓库目标实为子目录 crate
 # huiyu-gui-example，故各快捷别名显式附带该位置参数。通用 `cargo hygui <platform>` 则按

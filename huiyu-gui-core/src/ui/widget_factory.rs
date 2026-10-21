@@ -593,18 +593,6 @@ impl WidgetFactory {
         }
     }
 
-    /// 按 SpeedDial 的 `name` 查询当前是否可见（供示例 `on_update` 幂等重设显隐）。
-    /// 命中同名组件返回其 `is_visible`；遍历所有视图注册表，任一命中即返回。
-    pub(crate) fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
-        for widget_registry in Self::snapshot_widget_registries() {
-            let reg = widget_registry.lock().unwrap();
-            if let Some(vis) = reg.is_speed_dial_visible_by_name(name) {
-                return Some(vis);
-            }
-        }
-        None
-    }
-
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {
@@ -1755,6 +1743,11 @@ impl WidgetFactory {
     /// 若调用方仍持写锁则自死锁。锁序：VIEW(读,瞬时) → widget_registry → windows，均为
     /// 取快照后即释放，无跨锁嵌套。与 canvas/媒体叠加层的位置同步钩子同构（建树/resize/
     /// 局部刷新后各调一次，幂等）。
+    ///
+    /// ⚠ 另一条硬约束：调用方**不得持有任一窗口的 `Mutex<Window>` 守卫**。阶段 2 的
+    /// [`crate::app::app::Application::get_window_id_by_view_id`] 会逐个 `lock()` 窗口 Mutex 以读取 `view_id`，
+    /// 而同线程对非重入 `std::sync::Mutex` 二次加锁是永久挂起（不是 `Err`），表现为
+    /// 「新窗口刚建出来、还没画出首帧，点任何位置整个进程都假死」。
     pub fn sync_html_for_view(view_id: ViewId) {
         if !crate::platform::webview_available() {
             return;
@@ -2651,13 +2644,14 @@ impl WidgetFactory {
         }
     }
 
-    /// 导航到指定视图。
+    /// 导航到指定视图（`new_window` 由调用方给出，与目标根类型取交集后定下路径）。
     ///
-    /// - `new_window == true` 且目标视图根为 `Window`：按窗口配置新建一个顶层窗口（多窗口导航）。
+    /// - `new_window == true` 且目标视图根为 `Window`：按窗口配置**新建一个顶层窗口**（多窗口导航）。
+    ///   `Application::navigate_to_view` 正是把 `new_window` 置为「根是否 `Window`」，因此对外语义即
+    ///   「跳转的界面是 `Window` 根 → 新开窗口」。
     /// - 其余情况（包括 `new_window == false` 指向 `Window` 根视图）：在**当前窗口内原地替换内容**。
     ///   `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
-    ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图可正确按其内部主体布局渲染，
-    ///   不会新增窗口——这正是「返回示例首页」等复用同一窗口的导航所需。
+    ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图也能正确按其内部主体布局渲染。
     pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)> {
         let is_window_root = Self::check_ui_is_window_root(ui_name);
         

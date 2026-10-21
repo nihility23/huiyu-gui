@@ -8,6 +8,8 @@
 //!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
 //! - [`WebWebview`]：Html 组件的 iframe 叠加层（wasm 单线程直接操作 DOM，无需事件循环代理）。
 //! - [`WebBrowser`]：Link 组件 href 跳转（按 target 语义同页导航或开新标签页）。
+//! - [`WebWindow`]：`Window` 根视图的承载策略（浏览器没有页内第二个顶层窗口，
+//!   改以一个**标签页**为一个窗口；配套 [`startup_view_from_url`] 读 URL 参数定启动页）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -16,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, VideoOps, WebviewOps};
+use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, VideoOps, WebviewOps, WindowOps};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::JsValue;
 use wasm_bindgen::JsCast;
@@ -183,13 +185,14 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     ))
 }
 
-/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
     huiyu_gui_core::platform::set_webview_ops(Arc::new(WebWebview));
     huiyu_gui_core::platform::set_video_ops(Arc::new(WebVideo));
     huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
+    huiyu_gui_core::platform::set_window_ops(Arc::new(WebWindow));
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +223,91 @@ impl BrowserOps for WebBrowser {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 顶层窗口（Window 根视图 → 新开浏览器标签页）
+// ---------------------------------------------------------------------------
+
+/// URL 上携带「本页面实例应渲染的视图名」的查询参数键。
+/// 写出侧见 [`WebWindow::open_view_window`]，读取侧见 [`startup_view_from_url`]。
+pub const VIEW_QUERY_KEY: &str = "view";
+
+/// 由当前页 URL 派生「渲染指定视图」的同页地址：剥掉既有 query/fragment 后挂上 `?view=`。
+///
+/// 用字符串裁剪而非 `web_sys::Url`：`Url::new` 在 `file://` 等无 base 的宿主上会报错，
+/// 而裁剪拼接对 http 静态服务器与本地双击 index.html 两种场景同样成立。
+///
+/// 不做百分号转义：视图名由 `#[view("...")]` 给定，本仓惯例是 ASCII 路径式命名
+/// （`ac/camera`、`exam/exam_home`），其中 `/ . _ -` 均为 query 值的合法字符，写入侧与
+/// 读取侧同源，转义反而需要两侧各接一个 js-sys 调用。若将来出现含 `% & = + #` 的视图名，
+/// 需同时改本函数与 [`startup_view_from_url`]。
+fn tab_url_for_view(ui_name: &str) -> Option<String> {
+    let href = web_sys::window()?.location().href().ok()?;
+    let base = href.split(|c| c == '?' || c == '#').next().unwrap_or(href.as_str());
+    Some(format!("{base}?{VIEW_QUERY_KEY}={ui_name}"))
+}
+
+/// `Window` 根视图的 Web 承载策略：浏览器里没有「同一页面里的第二个顶层窗口」——页内
+/// 再 append 一个 `<canvas>` 只会与铺满视口的原画布重叠，故把**一个标签页当作一个窗口**：
+/// 新开 `?view=<ui_name>` 的本页地址，新页实例启动时读该参数、首帧即渲染目标视图。
+///
+/// 与桌面原生窗口的语义差异（使用方需知道）：
+/// - 新标签页是一个**全新的应用实例**，不共享当前页面的模型状态（导航无法传参）；
+/// - 关窗即关标签页，由浏览器接管；每个标签页各自跑一份渲染/动画循环。
+pub struct WebWindow;
+
+impl WindowOps for WebWindow {
+    fn open_view_window(&self, ui_name: &str) -> bool {
+        let Some(window) = web_sys::window() else { return false };
+        let Some(url) = tab_url_for_view(ui_name) else {
+            tracing::warn!("无法由当前页 URL 派生新标签页地址，视图 '{ui_name}' 回退原生建窗路径");
+            return false;
+        };
+        // 弹窗需用户手势授权：点击回调经 JS 微任务续体执行，浏览器仍视作短时内的用户
+        // 激活（实测一般放行）；被拦时 `window.open` 返回 Ok(None)，与 [`WebBrowser`] 同策
+        // 降级为当前页跳转，不静默丢失用户点击。
+        let opened = window
+            .open_with_url_and_target(&url, "_blank")
+            .map(|w| w.is_some())
+            .unwrap_or(false);
+        if opened {
+            tracing::debug!("新开标签页承载 Window 根视图: {url}");
+            return true;
+        }
+        match window.location().set_href(&url) {
+            Ok(()) => {
+                tracing::warn!("window.open 被拦截，Window 根视图 '{ui_name}' 降级为当前页跳转");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("打开视图 '{ui_name}' 失败: {e:?}");
+                false
+            }
+        }
+    }
+}
+
+/// 读取 URL 上指定的启动视图名（`?view=`），供启动路径覆盖编译期 `start_view`。
+///
+/// 采信前校验「已注册且根为 `Window`」：原生启动路径对非 Window 根直接 panic
+/// （见 handler 的 `startup_wasm`），手改/过期的 URL 参数不能把应用带进这个坑，
+/// 所以校验不过（包括视图工厂尚未注册完）一律回退编译期入口并留 warn。
+pub fn startup_view_from_url() -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    let query = search.strip_prefix('?').unwrap_or(search.as_str());
+    let raw = query
+        .split('&')
+        .find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == VIEW_QUERY_KEY).map(|(_, v)| v))?;
+    if raw.is_empty() {
+        return None;
+    }
+    let view = raw.to_string();
+    if !huiyu_gui_core::common::global_api::check_ui_is_window_root(&view) {
+        tracing::warn!("URL ?view='{view}' 不是已注册的 Window 根视图，回退默认启动页");
+        return None;
+    }
+    Some(view)
 }
 
 // ---------------------------------------------------------------------------

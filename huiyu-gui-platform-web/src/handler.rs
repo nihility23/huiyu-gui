@@ -8,7 +8,10 @@
 //!    再 `send_event(UserEvent::StartupWindowsReady)` 回投，由 `user_event` 在持有
 //!    `ActiveEventLoop` 时逐个 [`create_window_wasm`]；
 //! 3. **建窗属性**：经 `WindowAttributesExtWebSys::with_append(true)` 把 canvas 追加到 DOM，
-//!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性。
+//!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性；
+//! 4. **一个标签页 = 一个顶层窗口**：无系统多窗口，因此 `Window` 根视图的导航由 core 侧改走
+//!    [`WindowOps`](huiyu_gui_core::platform::WindowOps) 能力槽另开标签页（见 `web_platform::WebWindow`），
+//!    新标签页启动时按 URL 的 `?view=` 覆盖编译期 start_view，首帧即渲染那个视图。
 //!
 //! orphan rule 说明：`ApplicationHandler`（winit foreign trait）无法再为 core 的 `Application`
 //! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `huiyu_gui_core::common::global_api::get_instance()`
@@ -163,6 +166,11 @@ impl WebApp {
 
         if !window_def.config.title.is_empty() {
             window_attrs = window_attrs.with_title(&window_def.config.title);
+            // 「一个标签页 = 一个窗口」下，标题是用户分辨各标签页的唯一线索；winit 的 web 后端
+            // 不保证把 attributes.title 写进 document.title，此处显式补写（同值幂等，无副作用）。
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                doc.set_title(&window_def.config.title);
+            }
         }
         // resizable / decorations / transparent 在 Web 后端均为 no-op（canvas 元素无窗口框架），
         // 故此处不再设置；inner_size 兜底所需的 logical_width/height 仍取自 config（仅用于首帧）。
@@ -272,6 +280,14 @@ impl ApplicationHandler<UserEvent> for WebApp {
         }
 
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // 「一个标签页 = 一个顶层窗口」：由 window.open 打开的标签页把目标视图带在 URL `?view=` 上，
+        // 据此覆盖编译期 start_view，使本标签页首帧即渲染该 Window 根视图（参数缺失/非法则为 None，
+        // 沿用宏里写死的启动页）。放在此处而非 `start()`：视图工厂经 ctor 注册，`start()` 同帧内
+        // 不能保证已就绪，而 resumed 已晚于模块实例化，校验用的 `check_ui_is_window_root` 才能命中。
+        if let Some(view) = crate::web_platform::startup_view_from_url() {
+            tracing::debug!("wasm: 按 URL 参数覆盖启动视图 -> {view}");
+            app.set_start_view(&view);
+        }
         let Some(ui_name) = app.start_view_name.take() else {
             warn!("start_view is required for wasm startup. Call app.set_start_view() before start().");
             return;

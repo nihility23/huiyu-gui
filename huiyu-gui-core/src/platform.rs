@@ -148,6 +148,24 @@ pub trait BrowserOps: Send + Sync {
     fn open(&self, url: &str, target: &str);
 }
 
+/// 顶层窗口打开策略抽象（`navigate_to_view` 命中 `Window` 根视图时的行为后端）。
+///
+/// 框架的默认语义是「目标界面根为 `Window` → 新建一个**系统顶层窗口**承载」，这依赖 OS
+/// 窗口能力。Web 页内并没有「同一页面里的第二个顶层窗口」：再 `append` 一个 `<canvas>`
+/// 只会与原来的满屏画布重叠（两者由 index.html 的 CSS 铺满视口），以【一个浏览器标签页
+/// 当作一个窗口】才是对应语义，故由 `huiyu-gui-platform-web` 注入本槽实现。
+///
+/// 与 [`BrowserOps`] 同款：方法**同步、发射后不管**。未注入（桌面/Android/iOS）时
+/// [`open_view_window`] 恒返回 `false`，即保持原有的平台内建建窗路径，零回归。
+pub trait WindowOps: Send + Sync {
+    /// 请求以「本平台的一个独立顶层窗口」承载 `ui_name`（Web = 另开一个标签页，让其首帧即渲染该视图）。
+    ///
+    /// 返回 `true` 表示已由本后端接管，调用方**不得**再投递内建建窗消息
+    /// （[`UiMessage::CreateWindowForView`](crate::event::UiMessage::CreateWindowForView)）；
+    /// 返回 `false` 表示无法处理（如无 DOM 环境、弹窗被拦且导航也失败），调用方按原生路径继续。
+    fn open_view_window(&self, ui_name: &str) -> bool;
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -155,12 +173,13 @@ struct Slots {
     webview: Option<Arc<dyn WebviewOps>>,
     video: Option<Arc<dyn VideoOps>>,
     browser: Option<Arc<dyn BrowserOps>>,
+    window: Option<Arc<dyn WindowOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -191,6 +210,28 @@ pub fn set_video_ops(ops: Arc<dyn VideoOps>) {
 pub fn set_browser_ops(ops: Arc<dyn BrowserOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.browser = Some(ops);
+}
+
+/// 注入顶层窗口打开策略（仅 Web backend 调用；桌面/Android/iOS 不注入，走各自内建建窗）。
+pub fn set_window_ops(ops: Arc<dyn WindowOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.window = Some(ops);
+}
+
+fn window_ops() -> Option<Arc<dyn WindowOps>> {
+    slots().lock().expect("platform slots lock poisoned").window.clone()
+}
+
+/// 尝试把 `ui_name`（已确定为 `Window` 根）交给平台后端的「独立顶层窗口」承载。
+///
+/// 返回是否已被接管：Web 注入后为真（已开新标签页），原生三端未注入恒为假，
+/// 调用方据此回退到原有的 `CreateWindowForView` 系统建窗路径。见
+/// [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view)。
+pub fn open_view_window(ui_name: &str) -> bool {
+    match window_ops() {
+        Some(ops) => ops.open_view_window(ui_name),
+        None => false,
+    }
 }
 
 fn browser_ops() -> Option<Arc<dyn BrowserOps>> {

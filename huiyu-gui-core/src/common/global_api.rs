@@ -140,6 +140,8 @@ pub fn toggle_float_layout_by_name(name: &str) {
 }
 
 /// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 [`WidgetFactory::show_speed_dial_by_name`]）。
+/// 声明式等价写法为 `visible: {{字段}}`（由框架在绑定重放中自动同步），本命令式入口供
+/// 无法用模型字段表达的临时触发场景使用。
 pub fn show_speed_dial_by_name(name: &str) {
     WidgetFactory::show_speed_dial_by_name(name)
 }
@@ -150,14 +152,9 @@ pub fn hide_speed_dial_by_name(name: &str) {
 }
 
 /// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 [`WidgetFactory::toggle_speed_dial_by_name`]）。
+/// 常规“按页/按状态显隐”请优先用 DSL 的 `visible: {{字段}}` 声明式绑定，避免逐帧命令式比对。
 pub fn toggle_speed_dial_by_name(name: &str) {
     WidgetFactory::toggle_speed_dial_by_name(name)
-}
-
-/// 按 SpeedDial 的 `name` 查询当前是否可见（转发 [`WidgetFactory::is_speed_dial_visible_by_name`]）。
-/// 未找到同名组件时返回 `None`，供示例按 `current_page` 幂等重设 FAB 显隐。
-pub fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
-    WidgetFactory::is_speed_dial_visible_by_name(name)
 }
 
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。

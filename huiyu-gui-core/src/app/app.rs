@@ -585,9 +585,26 @@ impl Application {
                 }
             }
             UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+                // 「Window 根 → 另开一个顶层窗口」这一步先交给平台后端：Web 没有系统多窗口，
+                // 其注入的 [`WindowOps`](crate::platform::WindowOps) 会改为**另开一个浏览器标签页**
+                // 承载该视图并返回 `true`，此时当前页面内容原地不动（新标签页是一个全新实例，
+                // 不共享本页内存态）。桌面/Android/iOS 未注入该槽 → 恒 `false`，继续走下面原有的
+                // `CreateWindowForView` 建窗路径（行为与改造前完全一致）。
+                if new_window && crate::platform::open_view_window(&ui_name) {
+                    tracing::debug!("navigate_to_view: '{ui_name}' 已由平台窗口后端接管（不建系统窗口）");
+                    return;
+                }
                 let actual_window_id = if window_id == 0 {
-                    let windows_read = windows.read().await;
-                    windows_read.keys().next().copied()
+                    // `window_id == 0` 语义是「由发起回调的当前窗口承接原地替换」。多窗口并存
+                    // （Window 根视图按规则各自开新窗）时，固定取 `keys().next()` 会把导航打到
+                    // 首个窗口而非用户正在交互的窗口，故优先「当前活跃窗口」（焦点优先）。
+                    match Self::get_current_window_id() {
+                        Some(id) => Some(id),
+                        None => {
+                            let windows_read = windows.read().await;
+                            windows_read.keys().next().copied()
+                        }
+                    }
                 } else {
                     Some(window_id)
                 };
@@ -1014,7 +1031,16 @@ impl Application {
         crate::common::global_api::set_default_window_icon(path);
     }
 
-    /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
+    /// 导航到指定名称的视图（**目标界面是 `Window` 根则新开一个顶层窗口**）。
+    ///
+    /// 走哪条路径由目标视图的根标签自动判定，调用方无需区分：
+    /// - 根为 `Window` → 按窗口配置新建一个顶层窗口承载该视图（多窗口导航）；
+    /// - 根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。
+    ///
+    /// 平台差异：「顶层窗口」的具体形态由各平台自己解释——桌面/Android/iOS 是真实系统窗口，
+    /// Web 是**一个新的浏览器标签页**（经 [`WindowOps`](crate::platform::WindowOps) 能力槽，
+    /// 新页把视图名带在 URL `?view=` 上、首帧即渲染它）。要强制复用当前页面/窗口，用
+    /// [`Application::navigate_to_view_in_place`]。
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
@@ -1028,7 +1054,9 @@ impl Application {
 
     /// 在当前窗口内原地导航到指定视图：即使目标视图根为 `Window` 也**不新建窗口**，
     /// 而是把当前窗口的内容替换为该视图（`Window` 作为透明容器仅渲染其内部主体）。
-    /// 适用于「返回首页」等需要复用同一窗口的场景。
+    ///
+    /// 这是对「`Window` 根 → 新开窗口」默认规则的**显式豁免**，仅在确需复用同一窗口时使用
+    /// （如无边框/系统窗口属性无关紧要的「返回首页」）；常规导航请用 [`Application::navigate_to_view`]。
     pub fn navigate_to_view_in_place(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::NavigateToView {
