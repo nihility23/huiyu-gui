@@ -87,7 +87,66 @@ async fn js_call1(this: &JsValue, method: &str, arg: &JsValue) -> Result<JsValue
     JsFuture::from(p).await
 }
 
-/// 往选项对象写 `{ types: [{ description, accept: [".ext",...] }] }`（无过滤器则不写）。
+/// 由文件后缀推断一个合法 MIME 类型。File System Access 规范里 `accept` 字典的**键必须是
+/// 合法 MIME 类型**（`type/subtype`），否则 `showOpenFilePicker` 在弹出前即抛
+/// `TypeError: Invalid type`。未知/自定义后缀统一归入 `application/octet-stream`（合法 MIME，
+/// 实际过滤仍由后缀数组生效，与桌面按后缀过滤语义一致）。
+fn ext_to_mime(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        // 图像
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" | "pjpeg" | "pjp" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/vnd.microsoft.icon",
+        "avif" => "image/avif",
+        "tiff" | "tif" => "image/tiff",
+        // 视频
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogg" | "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mkv" => "video/x-matroska",
+        // 音频
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        // 文档 / 数据
+        "pdf" => "application/pdf",
+        "txt" | "text" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "text/xml",
+        "html" | "htm" => "text/html",
+        "md" => "text/markdown",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "rar" => "application/vnd.rar",
+        "7z" => "application/x-7z-compressed",
+        // 其余（含业务自定义后缀）：合法 MIME 兜底，过滤交给后缀数组
+        _ => "application/octet-stream",
+    }
+}
+
+/// 往选项对象写 `{ types: [{ description, accept: { <mime>: [".ext",...] } }] }`（无过滤器则不写）。
+///
+/// 关键：File System Access 的 `accept` 是「MIME 类型 → 后缀数组」的**字典**（record），
+/// 而非数组。早期实现把 `accept` 建成 `[".png", ...]` 数组，会被 Chrome 判为非法 type，
+/// 在弹出对话框**之前**抛 `TypeError: Failed to execute 'showOpenFilePicker': Invalid type: 0`，
+/// 表现为「点了没反应、也没有原生面板回退」。此处按推断 MIME 把同组后缀归并成字典。
 fn apply_types(opts: &Object, filters: &[(String, Vec<String>)]) {
     if filters.is_empty() {
         return;
@@ -99,9 +158,18 @@ fn apply_types(opts: &Object, filters: &[(String, Vec<String>)]) {
         }
         let t = Object::new();
         let _ = Reflect::set(&t, &"description".into(), &JsValue::from_str(name));
-        let accept = Array::new();
+        // 按推断出的 MIME 归并后缀：同 MIME 的多个后缀合入同一数组，满足 accept 字典结构。
+        let mut by_mime: HashMap<&'static str, Vec<String>> = HashMap::new();
         for e in exts {
-            accept.push(&JsValue::from_str(&format!(".{}", e)));
+            by_mime.entry(ext_to_mime(e)).or_default().push(format!(".{}", e));
+        }
+        let accept = Object::new();
+        for (mime, arr) in by_mime {
+            let a = Array::new();
+            for s in &arr {
+                a.push(&JsValue::from_str(s));
+            }
+            let _ = Reflect::set(&accept, &JsValue::from_str(mime), &a);
         }
         let _ = Reflect::set(&t, &"accept".into(), &accept);
         types.push(&t);
@@ -141,7 +209,8 @@ impl FilePickerOps for WebPicker {
         let Some(window) = web_sys::window() else {
             return Box::pin(async { Vec::new() });
         };
-        if has_fs_access(&window, "showOpenFilePicker") {
+        let fsa = has_fs_access(&window, "showOpenFilePicker");
+        if fsa {
             // FSA 分支：**同步** call1 拿 Promise（激活态有效时面板即弹），future 仅 await 结果
             match begin_pick_open_fs(&window, owned, multiple) {
                 Some(fut) => fut,
@@ -334,7 +403,11 @@ fn begin_pick_open_fs(window: &Window, filters: Vec<(String, Vec<String>)>, mult
     let _ = Reflect::set(&opts, &"multiple".into(), &multiple.into());
     apply_types(&opts, &filters);
     // 关键：此处**同步**调用即弹面板（激活态有效时）；Promise 在手势栈内取出，await 移到返回的 future
-    let promise_val = func.call1(window.as_ref(), &opts).ok()?;
+    let promise_val = match func.call1(window.as_ref(), &opts) {
+        Ok(v) => v,
+        // 非手势/参数异常被拒：与异步版一致返回 None，由调用方回退为空表
+        Err(_) => return None,
+    };
     let promise = promise_val.dyn_into::<js_sys::Promise>().ok()?;
     Some(Box::pin(async move { pick_open_fs_finish(promise, multiple).await }))
 }
@@ -342,6 +415,7 @@ fn begin_pick_open_fs(window: &Window, filters: Vec<(String, Vec<String>)>, mult
 /// FSA 分支的收尾：await 已在手势栈内取回的 Promise → 逐个 `getFile()` → 读字节注册虚拟路径。
 async fn pick_open_fs_finish(promise: js_sys::Promise, multiple: bool) -> Vec<String> {
     let mut out = Vec::new();
+    // 用户取消（AbortError）/ 缺手势（NotAllowedError）等被拒情形：返回空表，与异步分支一致
     let Ok(handles_val) = JsFuture::from(promise).await else { return out };
     let Ok(handles) = handles_val.dyn_into::<Array>() else { return out };
     for i in 0..handles.length() {
@@ -446,10 +520,8 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
-    Some(huiyu_gui_common::asset::register_dynamic_asset(
-        &format!("picked://{}", name),
-        bytes,
-    ))
+    let key = huiyu_gui_common::asset::register_dynamic_asset(&format!("picked://{}", name), bytes);
+    Some(key)
 }
 
 /// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口/摄像头并注入 core 能力槽（`start()` 调用一次）。
