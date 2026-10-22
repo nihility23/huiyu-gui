@@ -6097,35 +6097,58 @@ impl WidgetRegistry {
     }
 
     /// 送达异步文件选择结果（`UiMessage::FilePicked` 回投）：
-    /// 按 token 匹配处于 `pick_token` 认领态的 Upload 组件（顶层 + ScrollView/TabControl 内部）。
-    /// 返回是否有组件认领成功（据此触发重绘）。
-    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+    /// 按 token 匹配处于 `pick_token` 认领态的 Upload 组件（顶层 + ScrollView/TabControl 内部）；
+    /// FileDialog 认领成功时额外派发事件（选中→`@confirm`(全部路径 CSV)+`@close`；取消→仅 `@close`）。
+    /// 返回 `(是否有组件认领成功, 待派发事件)`。
+    pub fn handle_file_picked(&mut self, token: u64, paths: Vec<String>) -> (bool, Vec<Event>) {
         let mut applied = false;
+        let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
-                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
                         self.dirty_widgets.insert(*id);
                         applied = true;
+                        // 选中回投派发 @change（value=全部选中路径 CSV），与 FileDialog @confirm 对齐。
+                        if !paths.is_empty() {
+                            events.push(Event::new(EventType::Change, *id).with_value(paths.join(",")));
+                        }
                     }
                 }
-                // TabControl: 转发文件选择结果到内容组件
+                // TabControl: 转发文件选择结果到内容组件（内容 Upload 认领时回带 @change）
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.handle_file_picked(token, path.clone()) {
+                    let evs = tab.handle_file_picked(token, paths.clone());
+                    if !evs.is_empty() {
                         self.dirty_widgets.insert(*id);
                         applied = true;
+                        events.extend(evs);
                     }
                 }
-                // ScrollView: 转发文件选择结果到内容组件（Upload 常嵌于 ScrollView）
+                // ScrollView: 转发文件选择结果到内容组件（Upload 常嵌于 ScrollView，认领时回带 @change）
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                    if scroll.handle_file_picked(token, path.clone()) {
+                    let evs = scroll.handle_file_picked(token, paths.clone());
+                    if !evs.is_empty() {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                        events.extend(evs);
+                    }
+                }
+                // FileDialog: Open 模式原生面板回投认领。选中派发 @confirm(全路径 CSV) + @close；
+                // 取消（paths 为空）仅派发 @close（与旧自绘浮层“点任意处取消”语义保持兼容）。
+                if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::file_dialog::FileDialog>() {
+                    if dlg.pick_token == Some(token) {
+                        dlg.pick_token = None;
+                        if !paths.is_empty() {
+                            events.push(Event::new(EventType::Confirm, *id).with_value(paths.join(",")));
+                        }
+                        events.push(Event::new(EventType::Close, *id));
                         self.dirty_widgets.insert(*id);
                         applied = true;
                     }
                 }
             }
         }
-        applied
+        (applied, events)
     }
 
     pub fn get_input_bindings(&self) -> Vec<(String, String)> {
@@ -8553,12 +8576,40 @@ impl WidgetRegistry {
         None
     }
 
-    /// 显示 FileDialog（注册 Overlay）
+    /// 显示 FileDialog：Open 模式直接调起**系统原生**文件选择面板（四端经
+    /// [`crate::platform::request_file_pick`] 异步回投，不再走应用内自绘浮层），结果由
+    /// [`Self::handle_file_picked`] 按 token 认领并派发 `@confirm`/`@close`；Save/Directory 模式
+    /// 暂未接原生（DSL 现仅用 open），仍保持注册 Overlay 自绘浮层、点击任意处关闭（`@close`）的行为。
     pub fn show_file_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;
         if let Some(widget) = self.widgets.get(&id) {
             if let Ok(mut w) = widget.lock() {
                 if let Some(dlg) = w.as_any_mut().downcast_mut::<crate::component::widget::file_dialog::FileDialog>() {
+                    use crate::component::widget::file_dialog::FileDialogMode;
+                    // Open 模式且存在可用后端：拉原生面板，记录 token 认领，不注册浮层。
+                    let is_open = matches!(dlg.mode, FileDialogMode::Open);
+                    if is_open && crate::platform::has_file_picker() {
+                        let token = crate::platform::next_pick_token();
+                        // DSL filters 形如 "*.txt"/".png"，折成去点扩展名表归入单一过滤组。
+                        let exts: Vec<String> = dlg
+                            .filters
+                            .iter()
+                            .map(|f| f.trim().trim_start_matches('*').trim_start_matches('.').to_string())
+                            .filter(|e| !e.is_empty())
+                            .collect();
+                        let title = dlg.title.clone();
+                        let ok = if exts.is_empty() {
+                            crate::platform::request_file_pick(token, &title, &[], false)
+                        } else {
+                            let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+                            crate::platform::request_file_pick(token, &title, &[("文件", &ext_refs)], false)
+                        };
+                        if ok {
+                            dlg.pick_token = Some(token);
+                            return;
+                        }
+                        // 拉起失败（无 sender 等）：回退自绘浮层，保持原有可关闭语义。
+                    }
                     dlg.show();
                     overlay_entry = Some(dlg.create_overlay_entry(id, self.window_width, self.window_height));
                     self.dirty_widgets.insert(id);

@@ -9,16 +9,18 @@ import android.provider.OpenableColumns;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
  * 壳 Activity（由 huiyu-gui-build 内嵌模板生成，缺失才补，改此副本即视为自定义）：
  * NativeActivity 子类，为 Rust 侧补两块 winit / 纯 Native 壳没有的能力：
  * <ul>
  *   <li>SAF 文件选择——winit 独占 ActivityCallbacks，{@code on_result} 到不了 Rust，
- *       故由本类发起 {@code ACTION_OPEN_DOCUMENT}，在 {@code onActivityResult}
- *       读字节后经 {@link #nDeliver} 回投（符号
+ *       故由本类发起 {@code ACTION_OPEN_DOCUMENT}（打开）/{@code ACTION_OPEN_DOCUMENT_TREE}
+ *       （目录）/{@code ACTION_CREATE_DOCUMENT}（保存），支持 MIME 过滤与多选，在
+ *       {@code onActivityResult} 读字节后经 {@link #nDeliver} 按模式回投（符号
  *       {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
- *       由 huiyu-gui-platform-android 导出）；</li>
+ *       由 huiyu-gui-platform-android 导出）；保存产出的可写 uri 经 {@link #writeDocument} 落字节；</li>
  *   <li>CAMERA 运行期授权弹窗——{@code Activity.requestPermissions} 只能在主线程调，
  *       而摄像头采集跑在 Rust 专用线程，故由 {@link #requestCameraPermission} 切线程投递；
  *       采集本身（Camera2 + AImageReader）走 NDK 纯 native，不经本类；</li>
@@ -27,9 +29,9 @@ import java.io.InputStream;
  * </ul>
  * ⚠ 包名与类名是**固定字面量** {@code com.huiyu.gui.example.HuiyuActivity}：JNI 符号名由它
  * 派生，而 platform-android 侧的导出符号已硬编码该名字，与 gradle 的 namespace/applicationId
- * （{{PKG}}）无关，故第三方工程勿改此路径与类名，否则 SAF 回投断链。
+ * （com.huiyu.gui.example）无关，故第三方工程勿改此路径与类名，否则 SAF 回投断链。
  * lib_name meta-data 机制不变：{@code super.onCreate} 仍按清单加载
- * {@code lib{{CRATE_UNDER}}.so} 并进入 {@code android_main}。
+ * {@code libhuiyu_gui_example.so} 并进入 {@code android_main}。
  */
 public class HuiyuActivity extends NativeActivity {
 
@@ -39,19 +41,78 @@ public class HuiyuActivity extends NativeActivity {
     /** requestPermissions 请求码（Camera 授权，结果不回投 Rust，见 {@link #requestCameraPermission}）。 */
     private static final int REQ_CAMERA = 0x4843;
 
+    /** 选择面板模式：打开（文件）。 */
+    private static final int MODE_OPEN = 0;
+    /** 选择面板模式：目录。 */
+    private static final int MODE_DIR = 1;
+    /** 选择面板模式：保存。 */
+    private static final int MODE_SAVE = 2;
+
+    /** 当前在途面板模式（同一时刻仅一个面板，onActivityResult 据此解析负载）。 */
+    private static int sMode = MODE_OPEN;
+
     /**
-     * 由 Rust 经 JNI 静态调用（可能来自非 UI 线程）：切到主线程拉起 SAF 打开面板。
+     * 由 Rust 经 JNI 静态调用（可能来自非 UI 线程）：切到主线程按 {@code mode} 拉起 SAF 面板。
+     *
+     * @param mimeCsv  逗号分隔的 MIME 类型串（空则不过滤，Java 侧拆分）；打开/保存模式使用
+     * @param multiple 打开模式是否允许多选
+     * @param mode     {@link #MODE_OPEN}/{@link #MODE_DIR}/{@link #MODE_SAVE}
+     * @param arg      保存模式的建议文件名（其余模式忽略）
      */
-    public static void openDocument(final Activity activity) {
+    public static void openDocument(final Activity activity, final String mimeCsv,
+                                    final boolean multiple, final int mode, final String arg) {
+        sMode = mode;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                activity.startActivityForResult(intent, REQ_PICK);
+                try {
+                    String[] mimeTypes = splitMimes(mimeCsv);
+                    Intent intent;
+                    if (mode == MODE_DIR) {
+                        intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    } else if (mode == MODE_SAVE) {
+                        intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType(firstOrNull(mimeTypes));
+                        if (arg != null && !arg.isEmpty()) {
+                            intent.putExtra(Intent.EXTRA_TITLE, arg);
+                        }
+                    } else {
+                        intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        if (mimeTypes.length > 0) {
+                            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+                        }
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+                    }
+                    activity.startActivityForResult(intent, REQ_PICK);
+                } catch (Throwable t) {
+                    // 无法拉起（非前台/无 Activity）：以取消回投，避免 Rust 侧 future 挂起
+                    nDeliver(3, null, null, null);
+                }
             }
         });
+    }
+
+    /** 逗号分隔 MIME 串拆数组（null/空 → 空数组）。 */
+    private static String[] splitMimes(String csv) {
+        if (csv == null || csv.isEmpty()) {
+            return new String[0];
+        }
+        java.util.ArrayList<String> v = new java.util.ArrayList<String>();
+        for (String p : csv.split(",")) {
+            String s = p.trim();
+            if (!s.isEmpty()) {
+                v.add(s);
+            }
+        }
+        return v.toArray(new String[0]);
+    }
+
+    /** 取 MIME 数组首项，空则回退 "*/*"（保存面板 setType 需单一类型）。 */
+    private static String firstOrNull(String[] mimes) {
+        return (mimes != null && mimes.length > 0) ? mimes[0] : "*/*";
     }
 
     /**
@@ -79,40 +140,109 @@ public class HuiyuActivity extends NativeActivity {
     }
 
     /**
-     * Rust 导出的 JNI 符号回投通道：name/data 任一为 null 表示取消/失败。
+     * Rust 导出的 JNI 符号回投通道：{@code kind} 0=打开(names/datas 对齐数组), 1=目录(extra=tree uri),
+     * 2=保存(extra=可写 uri), 3=取消。
      */
-    private static native void nDeliver(String name, byte[] data);
+    private static native void nDeliver(int kind, String[] names, byte[][] datas, String extra);
+
+    /**
+     * 由 Rust 经 JNI 静态调用：把 {@code data} 写入 {@code uri} 指向的文档（保存面板产出的可写 uri）。
+     * 成功返回 true；异常（无权限/IO）返回 false，由 Rust 侧回报。
+     */
+    public static boolean writeDocument(final Activity activity, final String uri, final byte[] data) {
+        try {
+            OutputStream os = activity.getContentResolver().openOutputStream(Uri.parse(uri), "wt");
+            try {
+                os.write(data);
+            } finally {
+                os.close();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQ_PICK) {
-            String name = null;
-            byte[] bytes = null;
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                Uri uri = data.getData();
-                try {
-                    InputStream in = getContentResolver().openInputStream(uri);
+            if (sMode == MODE_DIR) {
+                Uri tree = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+                if (tree != null) {
                     try {
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        byte[] chunk = new byte[8192];
-                        int n;
-                        while ((n = in.read(chunk)) > 0) {
-                            out.write(chunk, 0, n);
-                        }
-                        bytes = out.toByteArray();
-                    } finally {
-                        in.close();
+                        getContentResolver().takePersistableUriPermission(tree,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Throwable ignored) {
                     }
-                    name = displayName(uri);
+                }
+                nDeliver(tree != null ? 1 : 3, null, null, tree != null ? tree.toString() : null);
+                return;
+            }
+            if (sMode == MODE_SAVE) {
+                Uri save = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+                nDeliver(save != null ? 2 : 3, null, null, save != null ? save.toString() : null);
+                return;
+            }
+            // 打开模式：收集单/多 URIs，逐个读字节 + 取显示名
+            java.util.ArrayList<Uri> uris = collectUris(resultCode, data);
+            if (uris.isEmpty()) {
+                nDeliver(3, null, null, null);
+                return;
+            }
+            String[] names = new String[uris.size()];
+            byte[][] datas = new byte[uris.size()][];
+            for (int i = 0; i < uris.size(); i++) {
+                Uri uri = uris.get(i);
+                names[i] = displayName(uri);
+                try {
+                    datas[i] = readBytes(uri);
                 } catch (Throwable t) {
-                    name = null;
-                    bytes = null;
+                    datas[i] = new byte[0];
                 }
             }
-            nDeliver(name, bytes);
+            nDeliver(0, names, datas, null);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** 从结果 Intent 收集选中 URIs（兼容多选 ClipData 与单选 getData）。 */
+    private java.util.ArrayList<Uri> collectUris(int resultCode, Intent data) {
+        java.util.ArrayList<Uri> out = new java.util.ArrayList<Uri>();
+        if (resultCode != RESULT_OK || data == null) {
+            return out;
+        }
+        try {
+            android.content.ClipData cd = data.getClipData();
+            if (cd != null) {
+                for (int i = 0; i < cd.getItemCount(); i++) {
+                    Uri u = cd.getItemAt(i).getUri();
+                    if (u != null) {
+                        out.add(u);
+                    }
+                }
+            } else if (data.getData() != null) {
+                out.add(data.getData());
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 读 SAF 内容全部字节。 */
+    private byte[] readBytes(Uri uri) throws java.io.IOException {
+        InputStream in = getContentResolver().openInputStream(uri);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                out.write(chunk, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
     }
 
     /** 取 SAF 内容的显示名（供虚拟路径 picked://&lt;name&gt; 与缩略图命名）。 */

@@ -55,12 +55,36 @@ pub trait ClipboardOps: Send + Sync {
     }
 }
 
-/// 文件选择抽象（打开模式）。保存/目录模式仅桌面原生对话框支持，
-/// Web/Android 不实现（`open_native` 在这两端对非 Open 模式返回 `None`）。
+/// 文件选择抽象（打开 / 保存 / 目录三种模式，支持扩展名过滤与多选）。
+///
+/// 四端均经本槽走同一条通路：桌面由 [`rfd_backend`] 内建提供（无需注入），
+/// Web/Android/iOS 由各自 platform 成员注入实现。
+///
+/// `filters` 为 `(显示名, [扩展名...])`，扩展名**不带点**（如 `("图片", &["png","jpg"])`）。
+/// 三端均使其**真正生效**（Web 组 `types`/`accept`、Android 组 `EXTRA_MIME_TYPES`、
+/// iOS 组 UTType 数组）；面板本身不支持过滤的后端可退化为不过滤，但不得静默丢弃语义。
 pub trait FilePickerOps: Send + Sync {
-    /// 弹出选择面板，返回选中的**路径**：桌面为真实绝对路径；Web/Android 为
-    /// 已把文件字节注册进动态资源表后的虚拟路径（`picked://...`），用户取消返回 `None`。
-    fn pick_open(&self, title: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>>;
+    /// 弹出文件选择面板。`multiple` 为真时允许多选（后端不支持则退化为单选）。
+    /// 返回选中项的**路径**：桌面为真实绝对路径；Web/Android/iOS 为已把文件字节注册进
+    /// 动态资源表后的虚拟路径（`picked://...`）。用户取消返回空表。
+    fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>>;
+
+    /// 弹出**目录**选择面板，返回选中的目录路径；后端不支持或用户取消返回 `None`。
+    fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// 弹出**保存**面板，`default_name` 为建议文件名。返回可写目标路径（形状同
+    /// [`FilePickerOps::pick_open`]，Web 为注册了写句柄的 `save://...`），调用方随后经
+    /// [`FilePickerOps::write_file`] 落字节。后端不支持或取消返回 `None`。
+    fn pick_save(&self, _title: &str, _default_name: &str, _filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// 把字节写入 [`FilePickerOps::pick_save`] 返回的目标。不支持/失败返回 `false`。
+    fn write_file(&self, _target: &str, _bytes: Vec<u8>) -> BoxFuture<bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Html 组件要展示的内容：外链 URL 或内联 HTML 字符串。
@@ -515,7 +539,31 @@ fn clipboard_ops() -> Option<Arc<dyn ClipboardOps>> {
 }
 
 fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
-    slots().lock().expect("platform slots lock poisoned").picker.clone()
+    let injected = slots().lock().expect("platform slots lock poisoned").picker.clone();
+    if injected.is_some() {
+        return injected;
+    }
+    // 桌面未注入时回退内建 rfd 后端（与剪贴板回退 arboard 同款）。收进槽而非留在组件里，
+    // 是为了让 open_native / Upload / global_api 的调用点在四端走同一条通路。
+    #[cfg(all(
+        feature = "sys-filedialog",
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        static BUILTIN: OnceLock<Arc<dyn FilePickerOps>> = OnceLock::new();
+        Some(BUILTIN.get_or_init(|| Arc::new(rfd_backend::RfdPicker)).clone())
+    }
+    #[cfg(not(all(
+        feature = "sys-filedialog",
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    )))]
+    {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +602,76 @@ mod arboard_backend {
         let _ = with_clipboard(move |cb| {
             let _ = cb.set_text(text);
         });
+    }
+}
+
+/// 桌面内建 rfd 后端（仅启用 `sys-filedialog` 且非 wasm/android/ios 时编译）。
+///
+/// 用 [`rfd::AsyncFileDialog`]：它在独立线程内跑原生对话框的事件循环并以 oneshot 回传
+/// 结果，`.await` 期间挂起当前异步任务而不阻塞 tokio 工作线程、也不占 UI 线程，
+/// 故可安全地在视图回调（`async fn`）与组件点击分发内直接调用。
+#[cfg(all(
+    feature = "sys-filedialog",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+mod rfd_backend {
+    use super::{BoxFuture, FilePickerOps};
+
+    /// 组装对话框：标题 + 过滤器（扩展名不带点，与 trait 同约定）。
+    fn dialog(title: &str, filters: &[(&str, &[&str])]) -> rfd::AsyncFileDialog {
+        let mut d = rfd::AsyncFileDialog::new();
+        if !title.is_empty() {
+            d = d.set_title(title);
+        }
+        for (name, exts) in filters {
+            if !exts.is_empty() {
+                d = d.add_filter(*name, exts);
+            }
+        }
+        d
+    }
+
+    pub struct RfdPicker;
+
+    impl FilePickerOps for RfdPicker {
+        fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+            let d = dialog(title, filters);
+            Box::pin(async move {
+                if multiple {
+                    d.pick_files()
+                        .await
+                        .map(|hs| hs.iter().map(|h| h.path().display().to_string()).collect())
+                        .unwrap_or_default()
+                } else {
+                    d.pick_file()
+                        .await
+                        .map(|h| vec![h.path().display().to_string()])
+                        .unwrap_or_default()
+                }
+            })
+        }
+
+        fn pick_directory(&self, title: &str) -> BoxFuture<Option<String>> {
+            let d = dialog(title, &[]);
+            Box::pin(async move { d.pick_folder().await.map(|h| h.path().display().to_string()) })
+        }
+
+        fn pick_save(&self, title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+            let mut d = dialog(title, filters);
+            if !default_name.is_empty() {
+                d = d.set_file_name(default_name);
+            }
+            // rfd 的 save_file 返回的 FileHandle.path() 即真实路径，后续可直接 fs::write，
+            // 无需像 Web 那样把可写句柄另存表里。
+            Box::pin(async move { d.save_file().await.map(|h| h.path().display().to_string()) })
+        }
+
+        fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+            let target = target.to_string();
+            Box::pin(async move { std::fs::write(&target, &bytes).is_ok() })
+        }
     }
 }
 
@@ -644,21 +762,51 @@ pub fn next_pick_token() -> u64 {
     PICK_TOKEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 是否存在可用的文件选择后端（槽已注入）。
+/// 是否存在可用的文件选择后端（槽已注入或桌面内建 rfd 可用）。
 pub fn has_file_picker() -> bool {
     picker_ops().is_some()
 }
 
-/// 直接 await 的选择路径（视图回调等 async 上下文使用；桌面 rfd 分支在
-/// `file_dialog::open_native` 内保持 cfg 直调，不经此函数）。
+/// 单选「打开文件」：返回首个选中项的路径，取消/不支持返回 `None`。
 pub async fn pick_open(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    let mut paths = pick_open_multi(title, filters, false).await;
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths.remove(0))
+    }
+}
+
+/// 打开文件（`multiple` 可控）。返回选中的路径表（取消为空）。
+pub async fn pick_open_multi(title: &str, filters: &[(&str, &[&str])], multiple: bool) -> Vec<String> {
+    let Some(ops) = picker_ops() else { return Vec::new() };
+    ops.pick_open(title, filters, multiple).await
+}
+
+/// 选择目录。返回取消/不支持时为 `None`。
+pub async fn pick_directory(title: &str) -> Option<String> {
     let ops = picker_ops()?;
-    ops.pick_open(title, filters).await
+    ops.pick_directory(title).await
+}
+
+/// 选择保存目标（`default_name` 为建议文件名）。返回的路径需交给 [`write_file`] 落字节。
+pub async fn pick_save(title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    let ops = picker_ops()?;
+    ops.pick_save(title, default_name, filters).await
+}
+
+/// 把字节写到 [`pick_save`] 返回的目标。无后端/失败返回 `false`。
+pub async fn write_file(target: &str, bytes: Vec<u8>) -> bool {
+    let Some(ops) = picker_ops() else { return false };
+    ops.write_file(target, bytes).await
 }
 
 /// 发起异步文件选择：spawn picker future，结果经 [`UiMessage::FilePicked`]
 /// 按 `token` 回投主循环（由 registry 送达 `pick_token` 匹配的组件）。
-pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])]) -> bool {
+///
+/// 同步发起、异步回投：组件的 `handle_mouse_click` 是同步上下文，拿不到 await 机会。
+/// 四端同走本通路（桌面经内建 rfd 槽），不再有「同步模态 rfd」与「异步回投」的分叉。
+pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> bool {
     let Some(ops) = picker_ops() else { return false };
     let Some(sender) = Application::get_instance().ui_sender.clone() else { return false };
     let title = title.to_string();
@@ -680,8 +828,8 @@ pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])]) -
             .zip(ext_refs.iter())
             .map(|(n, e)| (n.as_str(), e.as_slice()))
             .collect();
-        let path = ops.pick_open(&title, &refs).await;
-        let _ = sender.send(UiMessage::FilePicked { token, path });
+        let paths = ops.pick_open(&title, &refs, multiple).await;
+        let _ = sender.send(UiMessage::FilePicked { token, paths });
     });
     true
 }

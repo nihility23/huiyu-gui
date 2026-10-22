@@ -283,6 +283,7 @@ VLayout {
         title: "选择文件"
         mode: "open"
         filters: "*.txt,*.png,*.jpg"
+        @confirm: "on_file_dialog_confirm"
         @close: "on_file_dialog_close"
     }
     MessageBox {

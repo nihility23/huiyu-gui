@@ -564,8 +564,8 @@ impl Application {
                     }
                 }
             }
-            UiMessage::FilePicked { token, path } => {
-                // 异步文件选择回投（Web/Android 端 Upload/FileDialog）：按 token 送达认领组件
+            UiMessage::FilePicked { token, paths } => {
+                // 异步文件选择回投（四端 Upload/FileDialog 组件）：按 token 送达认领组件
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
@@ -576,12 +576,19 @@ impl Application {
                     };
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let applied = {
+                            let (applied, picked_events) = {
                                 let mut registry = widget_registry.lock().unwrap();
-                                registry.handle_file_picked(token, path.clone())
+                                registry.handle_file_picked(token, paths.clone())
                             };
                             if applied {
                                 Self::render_dirty_window(windows, window_id).await;
+                            }
+                            // FileDialog 认领后派发 @confirm(全路径)/@close（Upload 认领不产事件，表为空）。
+                            if !picked_events.is_empty() {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for picked_event in picked_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, picked_event).await;
+                                }
                             }
                         }
                     }

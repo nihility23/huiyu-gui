@@ -566,3 +566,47 @@ pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
 pub fn camera_frame_seq(id: &str) -> Option<u64> {
     Camera::frame_seq(id)
 }
+
+// ==================== 文件选择（原生面板） ====================
+//
+// 四端统一经 crate::platform 的文件选择能力槽：桌面回退内建 rfd，Web/Android/iOS 由
+// 各自 platform 成员注入实现。应用侧无需再直依 core 内部的 file_dialog 路径。
+
+/// 当前平台是否具备可用的文件选择后端。
+/// 桌面（内建 rfd）与 Web/Android/iOS（已注入能力槽）均为真。
+pub fn pick_supported() -> bool {
+    crate::platform::has_file_picker()
+}
+
+/// 弹出原生面板选择**单个文件**，返回其路径；用户取消返回 `None`。
+///
+/// 路径形状分两类：桌面为真实绝对路径；Web/Android/iOS 为文件字节已注册进动态资源表的
+/// 虚拟路径（`picked://...`），可直接交给资源入口（`AssetProvider`、`Image` 的 src 等）读取。
+///
+/// `filters` 为 `(显示名, [扩展名...])`，扩展名**不带点**，如 `&[("图片", &["png","jpg"])]`；
+/// 传空表表示不过滤。
+pub async fn pick_file(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    crate::platform::pick_open(title, filters).await
+}
+
+/// 弹出原生面板选择**多个文件**，返回路径表（取消为空表）。
+/// 面板不支持多选时退化为单选，故返回表可能只有 0/1 项。
+pub async fn pick_files(title: &str, filters: &[(&str, &[&str])]) -> Vec<String> {
+    crate::platform::pick_open_multi(title, filters, true).await
+}
+
+/// 弹出原生面板选择一个**目录**，返回目录路径；平台不支持或取消返回 `None`。
+pub async fn pick_folder(title: &str) -> Option<String> {
+    crate::platform::pick_directory(title).await
+}
+
+/// 弹出原生**保存**面板选定写入目标，`default_name` 为建议文件名（可空）。
+/// 返回的路径需交给 [`write_file`] 落字节；取消返回 `None`。
+pub async fn pick_save_path(title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    crate::platform::pick_save(title, default_name, filters).await
+}
+
+/// 把字节写到 [`pick_save_path`] 返回的目标。失败返回 `false`。
+pub async fn write_file(target: &str, bytes: &[u8]) -> bool {
+    crate::platform::write_file(target, bytes.to_vec()).await
+}

@@ -1222,24 +1222,10 @@ impl AllComponents {
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
     #[callback]
     async fn show_file_dlg(&mut self) {
-        // 调起操作系统**原生**文件选择器（取代应用内自绘的假浮层），选中路径回填到界面显示
-        use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
-        let picked = open_native(
-            &FileDialogMode::Open,
-            "选择文件",
-            &[("文本/图片", &["txt", "png", "jpg"][..])][..],
-        )
-        .await;
-        match picked {
-            Some(path) => {
-                self.file_status = format!("已选择: {path}");
-                debug!("[AllComponents] native file picked: {path}");
-            }
-            None => {
-                self.file_status = "已取消选择".to_string();
-                debug!("[AllComponents] native file pick cancelled");
-            }
-        }
+        // 走 FileDialog 组件的 show() → 系统原生文件选择面板（四端经能力槽异步回投），
+        // 选中/取消结果由组件按 token 回投后派发 @confirm / @close 回调（见下方）。
+        self.file_status = "正在打开原生文件选择器…".to_string();
+        global_api::show_file_dialog_by_ui_name(&self.ui_name);
     }
     #[callback]
     async fn show_msg_box(&mut self) {
@@ -1255,9 +1241,21 @@ impl AllComponents {
     }
 
     // ===== 专用对话框事件回调（浮层关闭时按组件类型派发） =====
-    /// FileDialog 关闭浮层（点击任意处）→ 派发 @close
+    /// FileDialog 原生面板选中确认 → 派发 @confirm（value=全部选中路径 CSV）
     #[callback]
-    async fn on_file_dialog_close(&mut self) { debug!("[AllComponents] FileDialog @close -> 关闭/取消"); }
+    async fn on_file_dialog_confirm(&mut self, event: &Event) {
+        let paths = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        self.file_status = format!("已选择: {}", paths);
+        debug!("[AllComponents] FileDialog @confirm -> paths={}", paths);
+    }
+    /// FileDialog 面板关闭/取消 → 派发 @close
+    #[callback]
+    async fn on_file_dialog_close(&mut self) {
+        if self.file_status.starts_with("正在打开") {
+            self.file_status = "已取消选择".to_string();
+        }
+        debug!("[AllComponents] FileDialog @close -> 关闭/取消");
+    }
     /// MessageBox 确认关闭 → 派发 @confirm
     #[callback]
     async fn on_message_box_confirm(&mut self) { debug!("[AllComponents] MessageBox @confirm -> 确定关闭"); }
@@ -1267,6 +1265,21 @@ impl AllComponents {
     /// AnimalDialog 关闭浮层 → 派发 @close
     #[callback]
     async fn on_animal_dialog_close(&mut self) { debug!("[AllComponents] AnimalDialog @close -> 关闭"); }
+
+    /// Upload 选图完成 → 派发 @change（value=全部选中路径 CSV，四端原生面板统一回投）。
+    /// 桌面为真实绝对路径；Web/Android/iOS 为已注册字节的虚拟路径 `picked://...`。
+    #[callback]
+    async fn on_upload_change(&mut self, event: &Event) {
+        let paths = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let count = if paths.is_empty() { 0 } else { paths.split(',').count() };
+        debug!("[AllComponents] Upload @change -> {} 个路径: {}", count, paths);
+        global_api::notification(
+            "Upload 已选择",
+            &format!("{} 个文件：{}", count, paths),
+            huiyu_gui::core::component::widget::common::MessageType::Success,
+            3000,
+        );
+    }
 
     // ===== 表单 =====
     #[callback]

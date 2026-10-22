@@ -3,35 +3,94 @@
 //! `run()` 启动时注入到 [`huiyu_gui_core::platform`] 能力槽：
 //! - [`AndroidClipboard`]：`ClipboardManager`（getSystemService("clipboard")），
 //!   读写均为同步 JNI 调用，Android 端无需异步回投；
-//! - [`AndroidPicker`]：SAF（`ACTION_OPEN_DOCUMENT`）。winit 独占 ActivityCallbacks，
+//! - [`AndroidPicker`]：SAF（打开 `ACTION_OPEN_DOCUMENT` / 目录 `ACTION_OPEN_DOCUMENT_TREE` /
+//!   保存 `ACTION_CREATE_DOCUMENT`，支持 MIME 过滤与多选）。winit 独占 ActivityCallbacks，
 //!   `on_result` 回调到不了 Rust，故由壳工程自定义 Activity（`HuiyuActivity`）接管：
-//!   Rust 经 JNI 调其静态 `openDocument(Activity)`（内部 runOnUiThread 发
-//!   startActivityForResult），Activity 在 `onActivityResult` 用 ContentResolver
-//!   读字节后调 `static native nDeliver` 回投——本模块导出该 JNI 符号，
-//!   经全局 oneshot 通道唤醒 await 中的 `pick_open` future；
-//!   文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）；
+//!   Rust 经 JNI 调其静态 `openDocument(Activity, mimeCsv, multiple, mode, arg)`（内部 runOnUiThread
+//!   发 startActivityForResult），Activity 在 `onActivityResult` 按模式用 ContentResolver
+//!   读字节/取 uri 后调 `static native nDeliver` 回投——本模块导出该 JNI 符号，
+//!   经全局 oneshot 通道唤醒 await 中的 future；选中的文件字节注册进 common 动态资源表，
+//!   返回虚拟路径（`picked://名称`）；保存产出的可写 uri 存本地表，`write_file` 经 `writeDocument` 回写；
 //! - `android_camera::AndroidCamera`：NDK Camera2（`ACameraManager` +
 //!   `AImageReader`）真采集，在独立采集线程里跑，经 `Camera::publish` 交 core 上屏。
 //!
 //! ⚠ `nDeliver` 的 JNI 符号名与壳工程包名/类名严格对应：
 //! `com.huiyu.gui.example.HuiyuActivity` → `Java_com_huiyu_gui_example_HuiyuActivity_nDeliver`。
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
 // 以下两项仅 no-op 桩（未开 sys-webview）使用；真嵌路径的导入在 webview.rs 内。
 #[cfg(not(feature = "sys-webview"))]
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
-use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::JNIEnv;
 
-/// 回投通道负载：`nDeliver` 产出的 (显示名, 字节)；取消为 None。
-type PickPayload = Option<(String, Vec<u8>)>;
+/// SAF 面板回投结果（按模式区分负载；与 `nDeliver` 的 kind 一一对应）。
+enum PickResult {
+    /// 打开模式：(显示名, 字节) 列表（多选时多项；空表视为取消）。
+    Files(Vec<(String, Vec<u8>)>),
+    /// 目录模式：持久化 tree URI 的字符串标识。
+    Directory(String),
+    /// 保存模式：可写文档 URI（存 save_uris 表待 write_file 认领）。
+    SaveUri(String),
+    /// 取消/失败。
+    Cancelled,
+}
 
 /// 在途文件选择回投通道（同一时刻仅一个 SAF 面板；后发起者覆盖前者认领）。
-fn pick_slot() -> &'static Mutex<Option<tokio::sync::oneshot::Sender<PickPayload>>> {
-    static SLOT: OnceLock<Mutex<Option<tokio::sync::oneshot::Sender<PickPayload>>>> = OnceLock::new();
+fn pick_slot() -> &'static Mutex<Option<tokio::sync::oneshot::Sender<PickResult>>> {
+    static SLOT: OnceLock<Mutex<Option<tokio::sync::oneshot::Sender<PickResult>>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// `pick_save` 产出的可写文档 URI 表：`save://<token>` → content URI，供 `write_file` 取回。
+fn save_uris() -> &'static Mutex<HashMap<String, String>> {
+    static MAP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 把 core 传入的扩展名过滤器压成 SAF 需要的逗号分隔 MIME 串（未知扩展丢弃；全空即不过滤）。
+fn exts_to_mime_csv(filters: &[(&str, &[&str])]) -> String {
+    let mut mimes: Vec<&str> = Vec::new();
+    for (_, exts) in filters {
+        for ext in *exts {
+            if let Some(m) = ext_to_mime(ext) {
+                if !mimes.contains(&m) {
+                    mimes.push(m);
+                }
+            }
+        }
+    }
+    mimes.join(",")
+}
+
+/// 常见扩展名 → MIME（SAF `EXTRA_MIME_TYPES` 只认 MIME，不认扩展名）。未命中返回 `None`（=该项不过滤）。
+fn ext_to_mime(ext: &str) -> Option<&'static str> {
+    let e = ext.to_ascii_lowercase();
+    Some(match e.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/vnd.microsoft.icon",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "text/xml",
+        "html" | "htm" => "text/html",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        _ => return None,
+    })
 }
 
 /// 取 (JavaVM, 当前 Activity JObject)（ndk-context 在 NativeActivity 启动后恒可用）。
@@ -131,73 +190,201 @@ impl ClipboardOps for AndroidClipboard {
 
 /// 拉起 SAF 选择面板（同步 JNI，不返回非 Send 对象；失败以 Err 表达）。
 ///
-/// 先挂好回投 sender 再调用；面板结果（含取消）经壳 Activity 的 `nDeliver` 回投。
-fn launch_saf_panel() -> Result<(), ()> {
+/// `mode` 0=打开/1=目录/2=保存；`mime_csv` 逗号分隔 MIME（可空）；`multiple` 打开多选；
+/// `arg` 保存建议文件名。先挂好回投 sender 再调用；面板结果（含取消）经壳 Activity 的 `nDeliver` 回投。
+fn launch_saf_panel(mode: i32, mime_csv: &str, multiple: bool, arg: &str) -> Result<(), ()> {
     let (vm, activity) = android_context().ok_or(())?;
     let mut env = vm.attach_current_thread().map_err(|_| ())?;
+    let mime_j = env.new_string(mime_csv).map_err(|_| ())?;
+    let arg_j = env.new_string(arg).map_err(|_| ())?;
     // 壳 Activity 的静态桥方法：内部 runOnUiThread + startActivityForResult
     env.call_static_method(
         "com/huiyu/gui/example/HuiyuActivity",
         "openDocument",
-        "(Landroid/app/Activity;)V",
-        &[JValue::Object(&activity).into()],
+        "(Landroid/app/Activity;Ljava/lang/String;ZILjava/lang/String;)V",
+        &[
+            JValue::Object(&activity).into(),
+            JValue::Object(&mime_j).into(),
+            JValue::Bool(multiple as u8).into(),
+            JValue::Int(mode).into(),
+            JValue::Object(&arg_j).into(),
+        ],
     )
     .map(|_| ())
     .map_err(|_| ())
 }
 
-/// Android 文件选择（SAF，打开模式）。
+/// Android 文件选择（SAF，打开/目录/保存三模式）。
 pub struct AndroidPicker;
 
 impl FilePickerOps for AndroidPicker {
-    fn pick_open(&self, _title: &str, _filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+    fn pick_open(&self, _title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+        let mime_csv = exts_to_mime_csv(filters);
         // 先挂回投通道再拉起面板（onResult 可能在 await 恢复前到达）
-        let (tx, rx) = tokio::sync::oneshot::channel::<PickPayload>();
+        let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
         *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
-        if launch_saf_panel().is_err() {
+        if launch_saf_panel(0, &mime_csv, multiple, "").is_err() {
             // 拉起失败：无人回投，直接以取消结束（sender 留槽中自然废弃）
-            return Box::pin(async move { None });
+            return Box::pin(async move { Vec::new() });
         }
         // future 体内不再持有 JNIEnv/JObject（原生 BoxFuture 需 Send）
         Box::pin(async move {
-            let (name, bytes) = rx.await.ok().flatten()?;
-            if bytes.is_empty() {
-                return None;
+            let files = match rx.await.ok() {
+                Some(PickResult::Files(f)) => f,
+                _ => return Vec::new(),
+            };
+            let mut out = Vec::new();
+            for (name, bytes) in files {
+                if bytes.is_empty() {
+                    continue;
+                }
+                out.push(huiyu_gui_common::asset::register_dynamic_asset(
+                    &format!("picked://{}", name),
+                    bytes,
+                ));
             }
-            Some(huiyu_gui_common::asset::register_dynamic_asset(
-                &format!("picked://{}", name),
-                bytes,
-            ))
+            out
         })
+    }
+
+    fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
+        *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
+        if launch_saf_panel(1, "", false, "").is_err() {
+            return Box::pin(async move { None });
+        }
+        Box::pin(async move {
+            match rx.await.ok() {
+                Some(PickResult::Directory(p)) => Some(p),
+                _ => None,
+            }
+        })
+    }
+
+    fn pick_save(&self, _title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+        let mime_csv = exts_to_mime_csv(filters);
+        let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
+        *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
+        if launch_saf_panel(2, &mime_csv, false, default_name).is_err() {
+            return Box::pin(async move { None });
+        }
+        Box::pin(async move {
+            match rx.await.ok() {
+                Some(PickResult::SaveUri(uri)) => {
+                    // 用 core 的 token 计数器给可写 uri 一个唯一虚拟键，交给 write_file 认领。
+                    let key = format!("save://{}", huiyu_gui_core::platform::next_pick_token());
+                    save_uris()
+                        .lock()
+                        .expect("android save uris poisoned")
+                        .insert(key.clone(), uri);
+                    Some(key)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+        let target = target.to_string();
+        // 先取回 URI（锁当场释放），再在同步上下文做 JNI 写（不跨 await 持 JNI 引用）。
+        let uri = match save_uris()
+            .lock()
+            .expect("android save uris poisoned")
+            .get(&target)
+            .cloned()
+        {
+            Some(u) => u,
+            None => return Box::pin(async move { false }),
+        };
+        let ok = write_document_blocking(&uri, &bytes);
+        Box::pin(async move { ok })
     }
 }
 
-/// 壳 Activity `nDeliver` 的 JNI 导出：选图结果回投（取消/失败传 null）。
+/// 同步 JNI：调壳 Activity 的 `writeDocument(Activity, String uri, byte[] data)` 把字节写入文档。
+fn write_document_blocking(uri: &str, bytes: &[u8]) -> bool {
+    let Some((vm, activity)) = android_context() else { return false };
+    let Ok(mut env) = vm.attach_current_thread() else { return false };
+    let Ok(uri_j) = env.new_string(uri) else { return false };
+    let Ok(data_j) = env.byte_array_from_slice(bytes) else { return false };
+    env.call_static_method(
+        "com/huiyu/gui/example/HuiyuActivity",
+        "writeDocument",
+        "(Landroid/app/Activity;Ljava/lang/String;[B)Z",
+        &[
+            JValue::Object(&activity).into(),
+            JValue::Object(&uri_j).into(),
+            JValue::Object(&data_j).into(),
+        ],
+    )
+    .and_then(|v| v.z())
+    .unwrap_or(false)
+}
+
+/// 从一个可能为 null 的 JString 取 Rust String（null → None）。
+fn read_string(env: &mut JNIEnv<'_>, js: &JString<'_>) -> Option<String> {
+    if js.is_null() {
+        return None;
+    }
+    env.get_string(js).ok().map(|s| s.into())
+}
+
+/// 壳 Activity `nDeliver` 的 JNI 导出：按 `kind` 回投面板结果（见 Java 侧 nDeliver 注释）。
 ///
 /// # Safety
-/// JNI 约定：由 VM 在 Activity UI 线程调用，env/name/data 为 VM 提供的合法引用。
+/// JNI 约定：由 VM 在 Activity UI 线程调用，env/names/datas/extra 为 VM 提供的合法引用（可为 null）。
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
-    name: JString<'_>,
-    data: JByteArray<'_>,
+    kind: i32,
+    names: JObjectArray<'_>,
+    datas: JObjectArray<'_>,
+    extra: JString<'_>,
 ) {
-    let payload: PickPayload = if name.is_null() || data.is_null() {
-        None
-    } else {
-        let name: String = match env.get_string(&name) {
-            Ok(s) => s.into(),
-            Err(_) => return,
-        };
-        let bytes = match env.convert_byte_array(&data) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        Some((name, bytes))
+    let result: PickResult = match kind {
+        0 => {
+            let mut files = Vec::new();
+            if !names.is_null() && !datas.is_null() {
+                let len = env.get_array_length(&names).unwrap_or(0);
+                let dlen = env.get_array_length(&datas).unwrap_or(0);
+                let n = len.min(dlen);
+                for i in 0..n {
+                    let name_obj = match env.get_object_array_element(&names, i) {
+                        Ok(o) => o,
+                        Err(_) => continue,
+                    };
+                    let name_js: JString = name_obj.into();
+                    let name: String = match env.get_string(&name_js) {
+                        Ok(s) => s.into(),
+                        Err(_) => continue,
+                    };
+                    let bytes = match env.get_object_array_element(&datas, i) {
+                        Ok(o) => {
+                            let jb: JByteArray = o.into();
+                            env.convert_byte_array(&jb).unwrap_or_default()
+                        }
+                        Err(_) => Vec::new(),
+                    };
+                    files.push((name, bytes));
+                }
+            }
+            if files.is_empty() {
+                PickResult::Cancelled
+            } else {
+                PickResult::Files(files)
+            }
+        }
+        1 => read_string(&mut env, &extra)
+            .map(PickResult::Directory)
+            .unwrap_or(PickResult::Cancelled),
+        2 => read_string(&mut env, &extra)
+            .map(PickResult::SaveUri)
+            .unwrap_or(PickResult::Cancelled),
+        _ => PickResult::Cancelled,
     };
     if let Some(tx) = pick_slot().lock().expect("android pick slot poisoned").take() {
-        let _ = tx.send(payload);
+        let _ = tx.send(result);
     }
 }
 
