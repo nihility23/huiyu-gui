@@ -129,6 +129,31 @@ impl FilePickerOps for WebPicker {
         })
     }
 
+    /// **同步发起**：进入本函数即在当前（手势）同步栈内调用 `showOpenFilePicker()` / `input.click()`
+    /// 触发原生面板，返回的 future **只等结果**。供 [`request_file_pick`] 在用户手势激活态有效时调用，
+    /// 规避 Chromium transient user activation 约束（脱离手势的异步栈里发起会被 `SecurityError` 静默拒绝）。
+    fn begin_pick_open(&self, _title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+        // filters 借用不能跨 await：同步段即拷 owned 移入各分支
+        let owned: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| e.to_string()).collect()))
+            .collect();
+        let Some(window) = web_sys::window() else {
+            return Box::pin(async { Vec::new() });
+        };
+        if has_fs_access(&window, "showOpenFilePicker") {
+            // FSA 分支：**同步** call1 拿 Promise（激活态有效时面板即弹），future 仅 await 结果
+            match begin_pick_open_fs(&window, owned, multiple) {
+                Some(fut) => fut,
+                // call1 抛错（非手势被拒 / 参数异常）：与异步版一致返回空表，不静默回退
+                None => Box::pin(async { Vec::new() }),
+            }
+        } else {
+            // `<input>` 回退分支：**同步**建元素 + click()（激活态内即弹），future 仅 await change
+            begin_pick_open_input(&window, owned, multiple)
+        }
+    }
+
     fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
         Box::pin(async move {
             let window = web_sys::window()?;
@@ -297,6 +322,119 @@ async fn pick_open_input(window: &Window, filters: &[(String, Vec<String>)], mul
         }
     }
     out
+}
+
+/// FSA 分支的**同步发起**：在当前栈立即 `showOpenFilePicker.call1(..)` 拿到 Promise（须在用户手势
+/// 激活态有效时调用，否则浏览器抛 `SecurityError` 令 `call1` 返回 Err）；成功则返回仅 await 结果的
+/// future，失败返回 `None`（由调用方回退为空表）。逻辑与 [`pick_open_fs_access`] 同源，仅把触发前移。
+fn begin_pick_open_fs(window: &Window, filters: Vec<(String, Vec<String>)>, multiple: bool) -> Option<BoxFuture<Vec<String>>> {
+    let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).ok()?;
+    let func: &js_sys::Function = func_val.dyn_ref()?;
+    let opts = Object::new();
+    let _ = Reflect::set(&opts, &"multiple".into(), &multiple.into());
+    apply_types(&opts, &filters);
+    // 关键：此处**同步**调用即弹面板（激活态有效时）；Promise 在手势栈内取出，await 移到返回的 future
+    let promise_val = func.call1(window.as_ref(), &opts).ok()?;
+    let promise = promise_val.dyn_into::<js_sys::Promise>().ok()?;
+    Some(Box::pin(async move { pick_open_fs_finish(promise, multiple).await }))
+}
+
+/// FSA 分支的收尾：await 已在手势栈内取回的 Promise → 逐个 `getFile()` → 读字节注册虚拟路径。
+async fn pick_open_fs_finish(promise: js_sys::Promise, multiple: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(handles_val) = JsFuture::from(promise).await else { return out };
+    let Ok(handles) = handles_val.dyn_into::<Array>() else { return out };
+    for i in 0..handles.length() {
+        let handle = handles.get(i);
+        if let Ok(file_val) = js_call0(&handle, "getFile").await {
+            if let Ok(file) = file_val.dyn_into::<web_sys::File>() {
+                if let Some(key) = read_file_to_dynamic_asset(&file).await {
+                    out.push(key);
+                }
+            }
+        }
+        if !multiple {
+            break;
+        }
+    }
+    out
+}
+
+/// `<input>` 分支的**同步发起**：在当前栈建隐藏 input、设 accept、挂 change 监听、`append`、
+/// `click()`（须在用户手势激活态内，否则 `.click()` 被浏览器静默忽略）；返回仅 await oneshot
+/// `change` 结果并读字节的 future。逻辑与 [`pick_open_input`] 同源，仅把触发前移到同步段。
+fn begin_pick_open_input(window: &Window, filters: Vec<(String, Vec<String>)>, multiple: bool) -> BoxFuture<Vec<String>> {
+    let Some(doc) = window.document() else { return Box::pin(async { Vec::new() }) };
+    let Ok(el) = doc.create_element("input") else { return Box::pin(async { Vec::new() }) };
+    let Ok(input) = el.dyn_into::<HtmlInputElement>() else { return Box::pin(async { Vec::new() }) };
+    input.set_type("file");
+    if multiple {
+        input.set_multiple(true);
+    }
+    let accept = filters
+        .iter()
+        .flat_map(|(_, exts)| exts.iter())
+        .map(|e| format!(".{}", e))
+        .collect::<Vec<_>>()
+        .join(",");
+    if !accept.is_empty() {
+        input.set_accept(&accept);
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<web_sys::File>>();
+    let mut tx = Some(tx);
+    let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: Event| {
+        let Some(el) = ev.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+        let Some(files) = el.files() else { return };
+        let mut v = Vec::new();
+        for i in 0..files.length() {
+            if let Some(f) = files.get(i) {
+                v.push(f);
+            }
+        }
+        if !v.is_empty() {
+            if let Some(s) = tx.take() {
+                let _ = s.send(v);
+            }
+        }
+    }) as Box<dyn FnMut(Event)>);
+    if input
+        .add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())
+        .is_err()
+    {
+        return Box::pin(async { Vec::new() });
+    }
+    // 挂到 body 保证 Firefox 等对游离元素 click() 的兼容性（视觉隐藏即可）
+    input.set_hidden(true);
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    // 关键：`.click()` 在**同步段**（手势激活态有效时）即弹出文件选择
+    input.click();
+
+    // 返回仅等待结果的 future：await change → 读字节 → 清理监听器/元素
+    Box::pin(async move {
+        let mut out = Vec::new();
+        let files = match rx.await {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+                return out;
+            }
+        };
+        let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+        drop(closure);
+        let _ = input.remove();
+        for f in files {
+            if let Some(key) = read_file_to_dynamic_asset(&f).await {
+                out.push(key);
+            }
+            if !multiple {
+                break;
+            }
+        }
+        out
+    })
 }
 
 /// 读 File 字节并注册进动态资源表，返回虚拟路径键（`picked://<文件名>`）。

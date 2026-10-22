@@ -8589,6 +8589,10 @@ impl WidgetRegistry {
                     // Open 模式且存在可用后端：拉原生面板，记录 token 认领，不注册浮层。
                     let is_open = matches!(dlg.mode, FileDialogMode::Open);
                     if is_open && crate::platform::has_file_picker() {
+                        // 幂等守卫：已有在途请求（pick_token 未清）时跳过，避免重复发起原生面板。
+                        if dlg.pick_token.is_some() {
+                            return;
+                        }
                         let token = crate::platform::next_pick_token();
                         // DSL filters 形如 "*.txt"/".png"，折成去点扩展名表归入单一过滤组。
                         let exts: Vec<String> = dlg

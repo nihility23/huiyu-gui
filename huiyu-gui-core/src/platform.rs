@@ -69,6 +69,16 @@ pub trait FilePickerOps: Send + Sync {
     /// 动态资源表后的虚拟路径（`picked://...`）。用户取消返回空表。
     fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>>;
 
+    /// **同步发起**版 [`FilePickerOps::pick_open`]：在调用线程立即触发原生选择面板
+    /// （Web 端即同步调用 `showOpenFilePicker()`/`<input>.click()`），返回仅「等待结果」的 future。
+    ///
+    /// 用途：浏览器 transient user activation 约束要求面板的**发起动作**落在用户手势的同步调用栈内，
+    /// 故 [`request_file_pick`] 在**调用它的当前栈**先经本方法同步发起、再 spawn 仅 await 返回的 future。
+    /// 桌面 rfd 无手势约束，默认实现直接转发 [`pick_open`]（行为不变）；Web 端覆写把触发前移到同步段。
+    fn begin_pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+        self.pick_open(title, filters, multiple)
+    }
+
     /// 弹出**目录**选择面板，返回选中的目录路径；后端不支持或用户取消返回 `None`。
     fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
         Box::pin(async { None })
@@ -810,25 +820,33 @@ pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])], m
     let Some(ops) = picker_ops() else { return false };
     let Some(sender) = Application::get_instance().ui_sender.clone() else { return false };
     let title = title.to_string();
-    // 调用点的 filters 多为字面量借用，未必能 'static 跨 spawn；拷成 owned
-    // 移入任务，在任务内再重组为 &[(&str, &[&str])] 传给槽。
+    // 调用点的 filters 多为字面量借用，未必能 'static 跨 spawn；先在本栈拷成 owned
+    // 并重组为 &[(&str, &[&str])] 形状，供下面同步发起时传入。
     let names: Vec<String> = filters.iter().map(|(n, _)| n.to_string()).collect();
     let exts: Vec<Vec<String>> = filters
         .iter()
         .map(|(_, e)| e.iter().map(|s| s.to_string()).collect())
         .collect();
+    // 需 &[&str] 形状：先把 Vec<String> 降为 Vec<&str> 再取切片。
+    let ext_refs: Vec<Vec<&str>> = exts
+        .iter()
+        .map(|e| e.iter().map(|s| s.as_str()).collect())
+        .collect();
+    let refs: Vec<(&str, &[&str])> = names
+        .iter()
+        .zip(ext_refs.iter())
+        .map(|(n, e)| (n.as_str(), e.as_slice()))
+        .collect();
+    // **同步发起**：在调用它的当前栈（手势派发链）立即触发面板。Web 端 begin_pick_open 覆写后，
+    // `showOpenFilePicker()`/`input.click()` 在此刻（激活态有效时）就发起；返回的 future 已 owned
+    // 全部入参、只等结果，故下面的 spawn 仅 await 它并回投，不再引入脱离手势的触发跳。
+    let fut = ops.begin_pick_open(&title, &refs, multiple);
+    drop(refs);
+    drop(ext_refs);
+    drop(exts);
+    drop(names);
     tokio::spawn(async move {
-        // 需 &[&str] 形状：任务内先把 Vec<String> 降为 Vec<&str> 再取切片
-        let ext_refs: Vec<Vec<&str>> = exts
-            .iter()
-            .map(|e| e.iter().map(|s| s.as_str()).collect())
-            .collect();
-        let refs: Vec<(&str, &[&str])> = names
-            .iter()
-            .zip(ext_refs.iter())
-            .map(|(n, e)| (n.as_str(), e.as_slice()))
-            .collect();
-        let paths = ops.pick_open(&title, &refs, multiple).await;
+        let paths = fut.await;
         let _ = sender.send(UiMessage::FilePicked { token, paths });
     });
     true

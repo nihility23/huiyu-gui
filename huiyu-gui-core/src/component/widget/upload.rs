@@ -190,6 +190,11 @@ impl UploadComponent {
     /// `allowed_extensions`，兼容 `"*.png"`/`".png"` 写法，去点后归为单一过滤组）；为空则不过滤。
     /// `max-files` > 1 时开启**多选**，一次可选多张（首个作缩略图、其余登记进 `uploaded_files`）。
     fn open_image_picker(&mut self) {
+        // 幂等守卫：已有在途请求（pick_token 未清）时跳过。Web 手势内探针先发起一次后，
+        // channel 唤醒的异步派发会对同一次点击再次进入此处，据此去重避免弹两次原生面板。
+        if self.pick_token.is_some() {
+            return;
+        }
         // 先把 accept 里的后缀归一化（去 `*` 前缀与 `.`）为 owned 串，再降形为 &[&str] 传给槽。
         let exts: Vec<String> = self
             .allowed_extensions
