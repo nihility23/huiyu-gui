@@ -114,6 +114,8 @@ impl MouseArea {
 }
 
 impl Widget for MouseArea {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         // 默认完全透明：仅在声明了调试底色/边框时绘制，否则区域不可见、仅拦截鼠标。
         if let Some(bg_style) = self.background_color.clone() {

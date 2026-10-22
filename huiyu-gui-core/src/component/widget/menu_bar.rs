@@ -575,6 +575,8 @@ impl Clickable for MenuBar {
 }
 
 impl Widget for MenuBar {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         MenuBar::render(self, render);
     }

@@ -967,6 +967,8 @@ impl FloatLayout {
 }
 
 impl Widget for FloatLayout {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, _render: &mut dyn Render) {
         // FloatLayout 主体不渲染，全部通过 Overlay 层渲染
     }

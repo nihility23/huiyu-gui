@@ -11,10 +11,11 @@
 //! ```ui
 //! BehaviorAnimation {
 //!     source: "main_scroll"          // 驱动源控件 id
-//!     source-property: "scroll-y"    // 采集量：scroll-y / scroll-x / value / x / y
+//!     source-property: "scroll-y"    // 采集量：scroll-y / scroll-x / value / x / y / width / height / rotation
 //!     source-range: 0..200           // 映射输入区间（"a..b" 或 "a,b"）
 //!     target: "header"               // 被驱动控件 id
-//!     target-property: "height"      // 输出属性：x / y / width / height / opacity
+//!     target-property: "height"      // 输出属性：x/y/width/height/opacity，或**任意数值属性名**
+//!                                    //   （rotation/value/font-size/border-radius 等，经 Widget::set_attr 写回）
 //!     target-range: 48..120          // 映射输出区间
 //!     curve: "linear"                // 缓动修正（EasingCurve，默认 linear）
 //! }
@@ -36,6 +37,12 @@ pub enum SourceProperty {
     PositionX,
     /// 控件自身 y 位置
     PositionY,
+    /// 控件当前宽度（几何采集量）
+    Width,
+    /// 控件当前高度（几何采集量）
+    Height,
+    /// 控件旋转角度（度，采集量）
+    Rotation,
 }
 
 impl SourceProperty {
@@ -44,33 +51,52 @@ impl SourceProperty {
             "scroll-y" | "scrolly" | "scroll_offset" | "scroll-offset" => Some(SourceProperty::ScrollY),
             "scroll-x" | "scrollx" => Some(SourceProperty::ScrollX),
             "value" => Some(SourceProperty::Value),
-            "x" => Some(SourceProperty::PositionX),
-            "y" => Some(SourceProperty::PositionY),
+            "x" | "position-x" => Some(SourceProperty::PositionX),
+            "y" | "position-y" => Some(SourceProperty::PositionY),
+            "width" => Some(SourceProperty::Width),
+            "height" => Some(SourceProperty::Height),
+            "rotation" | "rotate" => Some(SourceProperty::Rotation),
             _ => None,
         }
     }
 }
 
 /// 目标输出属性（写入被驱动控件的某个属性）
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// 除内置的几何/透明度属性外，`Custom` 承载**任意数值属性名**（如 `rotation`、`value`、
+/// `font-size`、`border-radius` 等），写回时经 [`crate::component::widget::widget_trait::Widget::set_attr`]
+/// 按名分发到目标组件自身的属性层，使 BehaviorAnimation 可联动「所有区间范围值属性」。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetProperty {
     X,
     Y,
     Width,
     Height,
     Opacity,
+    /// 任意数值属性：按 DSL 属性名写回目标控件（Widget::set_attr / 模板属性回写）。
+    Custom(String),
 }
 
 impl TargetProperty {
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim().to_lowercase().as_str() {
+        let raw = s.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        match raw.to_lowercase().as_str() {
             "x" => Some(TargetProperty::X),
             "y" => Some(TargetProperty::Y),
             "width" => Some(TargetProperty::Width),
             "height" => Some(TargetProperty::Height),
-            "opacity" => Some(TargetProperty::Opacity),
-            _ => None,
+            "opacity" | "alpha" => Some(TargetProperty::Opacity),
+            // 其余一律视为任意数值属性名（保留原样大小写与 kebab-case，交由组件 set_attr 精确匹配）
+            _ => Some(TargetProperty::Custom(raw.to_string())),
         }
+    }
+
+    /// 是否为需保留「模板属性回写 + 重排」的几何属性（Width/Height）。
+    pub fn is_geometry_reflow(&self) -> bool {
+        matches!(self, TargetProperty::Width | TargetProperty::Height)
     }
 }
 
@@ -188,6 +214,9 @@ pub fn read_source_value(widget: &dyn Widget, prop: SourceProperty) -> f32 {
         }
         SourceProperty::PositionX => widget.get_position().0,
         SourceProperty::PositionY => widget.get_position().1,
+        SourceProperty::Width => widget.get_size().0,
+        SourceProperty::Height => widget.get_size().1,
+        SourceProperty::Rotation => widget.get_rotation(),
     }
 }
 
@@ -270,5 +299,34 @@ mod tests {
         ba.target_range = (120.0, 48.0);
         ba.curve = EasingCurve::Linear;
         assert!((ba.resolve(50.0) - 84.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn source_property_parses_geometry_and_rotation() {
+        // 源端扩充：几何与旋转采集量可被解析
+        assert_eq!(SourceProperty::from_str("width"), Some(SourceProperty::Width));
+        assert_eq!(SourceProperty::from_str("height"), Some(SourceProperty::Height));
+        assert_eq!(SourceProperty::from_str("rotation"), Some(SourceProperty::Rotation));
+        assert_eq!(SourceProperty::from_str("rotate"), Some(SourceProperty::Rotation));
+        // 未知源采集量仍拒绝（无通用 getter，无法读取任意字段）
+        assert_eq!(SourceProperty::from_str("border-radius"), None);
+    }
+
+    #[test]
+    fn target_property_falls_back_to_custom_name() {
+        // 目标端全泛化：内置几何/透明度精确命中，其余任意数值属性名归入 Custom
+        assert_eq!(TargetProperty::from_str("width"), Some(TargetProperty::Width));
+        assert_eq!(TargetProperty::from_str("opacity"), Some(TargetProperty::Opacity));
+        assert_eq!(TargetProperty::from_str("alpha"), Some(TargetProperty::Opacity));
+        assert_eq!(
+            TargetProperty::from_str("rotation"),
+            Some(TargetProperty::Custom("rotation".to_string()))
+        );
+        assert_eq!(
+            TargetProperty::from_str("font-size"),
+            Some(TargetProperty::Custom("font-size".to_string()))
+        );
+        // 空串不产生 Custom
+        assert_eq!(TargetProperty::from_str("  "), None);
     }
 }

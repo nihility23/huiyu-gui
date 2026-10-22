@@ -744,6 +744,8 @@ impl Clickable for SpeedDial {
 }
 
 impl Widget for SpeedDial {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, _render: &mut dyn Render) {
         // 浮层组件：主体不渲染，触发器与子菜单全部通过常驻 Overlay 的 render_fn 绘制。
     }

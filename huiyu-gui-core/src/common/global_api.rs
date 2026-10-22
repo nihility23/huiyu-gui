@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 // 摄像头设备列表的返回项：随门面一同导出，调用方不必再深入 `component::widget::camera` 路径取类型。
 pub use crate::component::widget::camera::CameraDevice;
+// 文件对话框模式：随 [`open_native`] 门面一同导出，调用方无需再深入 `component::widget::file_dialog` 取类型。
+pub use crate::component::widget::file_dialog::FileDialogMode;
 
 // ==================== 全局默认窗口图标 ====================
 
@@ -290,6 +292,35 @@ pub fn video_command(cmd: &str) -> usize {
 
 // ==================== 按 id / name 命中特定组件 ====================
 
+/// 通配版：按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调（转发
+/// [`WidgetFactory::with_widget_by_id`]）。`T` 为带字符串 `id` 的组件（其 `Widget::dsl_id()`
+/// 由 `create_widget` 从 `id:` 属性回填）——当前含 Tree/List/Tab/ScrollView/MenuBar/Canvas/
+/// Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D。取代逐组件的 `with_xxx_by_id`，
+/// 新增带 id 组件只需覆写 `Widget::set_dsl_id`、无需再加专名门面。命中后自动标脏宿主 widget
+/// 触发重绘，返回是否命中。
+/// ```ignore
+/// global_api::with_widget_by_id::<Mask>("dim_mask", |m| m.visible = false);
+/// ```
+pub fn with_widget_by_id<T, F>(id: &str, f: F) -> bool
+where
+    T: crate::component::widget::widget_trait::Widget + 'static,
+    F: FnMut(&mut T),
+{
+    WidgetFactory::with_widget_by_id::<T, F>(id, f)
+}
+
+/// 按 `(view_id, DSL id)` 通配命中视图内任意组件类型 `T`（转发
+/// [`WidgetFactory::with_widget_by_id_in_view`]）。只在指定视图注册表内查找，规避多视图
+/// Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义；常配合 [`get_current_view_id`]
+/// 精确定位当前视图内的组件。
+pub fn with_widget_by_id_in_view<T, F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    T: crate::component::widget::widget_trait::Widget + 'static,
+    F: FnMut(&mut T),
+{
+    WidgetFactory::with_widget_by_id_in_view::<T, F>(view_id, id, f)
+}
+
 /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（转发 [`WidgetFactory::with_tree_by_id`]）。
 pub fn with_tree_by_id<F>(id: &str, f: F) -> bool
 where
@@ -344,6 +375,27 @@ where
     F: FnMut(&mut List),
 {
     WidgetFactory::with_list_by_id_in_view(view_id, id, f)
+}
+
+/// 按 DSL 字符串 `id` 命中一个 ScrollView 并执行回调（转发 [`WidgetFactory::with_scrollview_by_id`]）。
+/// 供分屏对比里同步两条滚动条、程序化横向复位等命令式操作 —— 回调里可写 `scroll_offset_x`
+/// 或调 `restore_scroll_offset_x`（后者对 offset<=0 早退，需要回零时请直接改字段）。
+/// 依赖 widget_factory 在 ScrollView 创建时把 DSL `id` 属性写入 `ScrollView::id` 字段。
+pub fn with_scrollview_by_id<F>(id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::scrollview::ScrollView),
+{
+    WidgetFactory::with_scrollview_by_id(id, f)
+}
+
+/// 按 `(view_id, DSL id)` 精确定位一个 ScrollView（转发 [`WidgetFactory::with_scrollview_by_id_in_view`]）。
+/// 相较 [`with_scrollview_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
+/// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+pub fn with_scrollview_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where
+    F: FnMut(&mut crate::component::widget::scrollview::ScrollView),
+{
+    WidgetFactory::with_scrollview_by_id_in_view(view_id, id, f)
 }
 
 /// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（转发 [`WidgetFactory::with_menu_bar_by_id`]）。
@@ -609,4 +661,29 @@ pub async fn pick_save_path(title: &str, default_name: &str, filters: &[(&str, &
 /// 把字节写到 [`pick_save_path`] 返回的目标。失败返回 `false`。
 pub async fn write_file(target: &str, bytes: &[u8]) -> bool {
     crate::platform::write_file(target, bytes.to_vec()).await
+}
+
+/// 按 `mode`（[`FileDialogMode::Open`] / [`FileDialogMode::Directory`] / [`FileDialogMode::Save`]）
+/// 调起对应的原生面板，返回选中路径；取消返回 `None`。
+///
+/// [`crate::component::widget::file_dialog::open_native`] 的门面转发，使示例与视图回调无需再
+/// 深入 `component::widget::file_dialog` 路径。`filters` 为 `(显示名, [扩展名...])`（扩展名不带点），
+/// 仅 `Open`/`Save` 模式生效；`Directory` 模式忽略 `filters`。路径形状与 [`pick_file`] 一致
+/// （桌面为真实绝对路径，其余三端为 `picked://...` 虚拟路径）。
+pub async fn open_native(
+    mode: &FileDialogMode,
+    title: &str,
+    filters: &[(&str, &[&str])],
+) -> Option<String> {
+    crate::component::widget::file_dialog::open_native(mode, title, filters).await
+}
+
+/// [`open_native`] 的多选版（仅 `Open` 模式）：一次选中多个文件，返回路径表（取消为空表）。
+pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multiple: bool) -> Vec<String> {
+    crate::component::widget::file_dialog::open_native_multi(title, filters, multiple).await
+}
+
+/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
+pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
+    crate::component::widget::file_dialog::save_bytes(target, bytes).await
 }

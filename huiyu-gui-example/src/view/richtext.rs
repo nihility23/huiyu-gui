@@ -8,7 +8,7 @@
 //!
 //! 本 View 仅承担两件事，演示「组件自绘 UI + 事件冒泡到 View」的协作方式：
 //! 1. **图片内联**：点工具栏图片按钮 → RichEditor 派发 `@image` 事件（`event.value` 携带编辑器 `name`）
-//!    → 本 View 回调调用操作系统**原生**文件选择器 [`open_native`] 取回图片路径
+//!    → 本 View 回调调用操作系统**原生**文件选择器 [`global_api::open_native`] 取回图片路径
 //!    → 经 [`WidgetFactory::richtext_insert_image`] 按 `name` 回插到编辑器光标处（内部 `mark_dirty` 触发重绘）。
 //! 2. **字数统计**：编辑器失焦且内容变化时派发 `@change`（携带纯文本）；本 View 读取后刷新底部 `{{status_label}}`。
 //!    图片插入后同样手动读取 [`WidgetFactory::richtext_get_plain`] 统计一次。
@@ -18,7 +18,7 @@
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
-use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
+use huiyu_gui::core::common::global_api::FileDialogMode;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
 
@@ -49,7 +49,7 @@ impl RichTextDemo {
             .unwrap_or("editor")
             .to_string();
 
-        let picked = open_native(
+        let picked = global_api::open_native(
             &FileDialogMode::Open,
             "选择图片",
             &[("图片", &["png", "jpg", "jpeg", "bmp", "gif"][..])][..],

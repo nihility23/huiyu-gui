@@ -9,6 +9,7 @@
 #   ③ 滑块驱动：拖动 ba_slider（value）驱动 ba_panel 高度 40..200，curve ease-out
 #   ④ 跨 ScrollView 穿透：外层 BA 以 ba_slider 为源，驱动 ba_scroll 内部子件 ba_inner_bar 宽度（跨边界解析，无需滚动即可观察）
 #     （ba_inner_bar 置于列表顶部保持可见；拖动下方滑块即可看到它跨 ScrollView 边界变宽/变窄）
+#   ⑤ 任意数值属性（区间范围值泛化）：滑块 value 驱动卡片 border-radius（0→28），target-property 支持任意数值属性名
 VLayout {
     width: match_parent
     height: match_parent
@@ -113,5 +114,21 @@ VLayout {
         target-property: "width"
         target-range: "120..320"
         curve: "linear"
+    }
+
+    # ===== 演示 ③：任意数值属性联动（区间范围值属性泛化）=====
+    # target-property 不再局限于 x/y/width/height/opacity：任何带区间数值的属性名（本例 border-radius）
+    # 都会按名写回目标组件的属性层，实现「方形 → 圆形」的圆角渐变。
+    Label { text: "③ 任意属性联动：滑块 value → 卡片 border-radius（0→28，方角变圆角）" font-size: 14px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Slider { id: "ba_radius_slider" min: 0 max: 100 value: 0 step: 1 orientation: "horizontal" show-value: true width: 320px height: 40px }
+    Label { id: "ba_card" text: "圆角随滑块变化" font-size: 14px color: #ffffff background-color: #409EFF border-radius: 0 width: 200px height: 80px v-align: center }
+    BehaviorAnimation {
+        source: "ba_radius_slider"
+        source-property: "value"
+        source-range: "0..100"
+        target: "ba_card"
+        target-property: "border-radius"
+        target-range: "0..28"
+        curve: "ease-out"
     }
 }

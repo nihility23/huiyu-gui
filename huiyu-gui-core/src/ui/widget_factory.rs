@@ -876,6 +876,43 @@ impl WidgetFactory {
         Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
     }
 
+    /// 通配版：按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调（命中后自动标脏宿主 widget
+    /// 触发重绘）。泛型参数 `T` 为带字符串 `id` 的组件类型（其 `Widget::dsl_id()` 由
+    /// `create_widget` 从 `id:` 属性回填）。遍历所有视图注册表，命中一个即短路；需要精确
+    /// 定位指定视图时改用 [`Self::with_widget_by_id_in_view`]。取代逐组件手写的 `with_xxx_by_id`。
+    /// ```ignore
+    /// WidgetFactory::with_widget_by_id::<Mask>("dim_mask", |m| m.visible = false);
+    /// ```
+    pub(crate) fn with_widget_by_id<T, F>(id: &str, mut f: F) -> bool
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: FnMut(&mut T),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_widget_by_id::<T, _>(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `(view_id, DSL id)` 通配命中视图内任意组件类型 `T`：只在指定视图注册表内查找，
+    /// 规避多视图 Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误视图的歧义。
+    pub(crate) fn with_widget_by_id_in_view<T, F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: FnMut(&mut T),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_widget_by_id::<T, _>(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（如 expand_all / set_checked_synced），
     /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
     /// 供 View 在数据绑定同步完成后命令式初始化/刷新树状态。
@@ -964,6 +1001,37 @@ impl WidgetFactory {
         if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
             let mut reg = widget_registry.lock().unwrap();
             if reg.with_list_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 DSL 字符串 `id` 命中一个 ScrollView 并执行回调（程序化设置横/纵向滚动偏移等，
+    /// 如分屏对比里两条滚动条同步联动）。命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_scrollview_by_id<F>(id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scrollview::ScrollView),
+    {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_scrollview_by_id(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按 `(view_id, DSL id)` 精确定位一个 ScrollView：只在指定视图的注册表内查找，规避多视图
+    /// Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误（非焦点/陈旧）视图的歧义。
+    /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
+    pub(crate) fn with_scrollview_by_id_in_view<F>(view_id: ViewId, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scrollview::ScrollView),
+    {
+        if let Some(widget_registry) = Self::get_widget_registry_sync(view_id) {
+            let mut reg = widget_registry.lock().unwrap();
+            if reg.with_scrollview_by_id(id, &mut f) {
                 return true;
             }
         }
@@ -2951,6 +3019,12 @@ impl WidgetFactory {
                         if let Ok(mut w) = widget_ptr.lock() {
                             if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                                 scroll.self_id = layout.id;
+                                // 同步把 DSL 里 `ScrollView { id: "..." }` 的字符串 id 写入控件字段，
+                                // 供 WidgetRegistry::with_scrollview_by_id 按 DSL id 命中本容器
+                                // （分屏对比双 ScrollView 滚动同步等程序化操作）。未指定时留空串。
+                                if let Some(AttrValue::String(s)) = component.attributes.get("id") {
+                                    scroll.id = s.clone();
+                                }
                             }
                         }
                     }
