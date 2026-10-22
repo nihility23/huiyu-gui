@@ -1,6 +1,6 @@
 //! huiyu-gui-build —— 五平台统一打包入口（编排工具，零外部依赖，且自带 Android 打包文件）。
 //!
-//! 把各平台打包链路（cargo / wasm-pack / Android 交叉编译 + gradle）收拢成一条命令。
+//! 把各平台打包链路（cargo / wasm-pack / Android 交叉编译 + gradle / iOS 校验+出包脚本）收拢成一条命令。
 //! Android 的编排脚本与一份最小 Gradle 壳工程模板均以 `include_str!` 内嵌，Gradle Wrapper
 //! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入目标 `android/`；Web 宿主页
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
@@ -79,6 +79,10 @@ const GRADLE_WRAPPER: &[(&str, &[u8])] = &[
 /// 图片等小资源已在 .wasm 内；**字体随产物分发**（见 `stage_web_fonts`），由本页 init() 前预取。
 const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
 
+/// 内嵌的 Web 部署预压缩脚本（Node CommonJS，用自带 zlib 出 brotli+gzip 旁挂）。
+/// release 构建 web 后落临时文件交 `node` 执行；缺 node 只提示、不影响打包成功。
+const WEB_PRECOMPRESS: &str = include_str!("../assets/web-template/precompress.cjs");
+
 /// Web 需外置（不内嵌进 wasm）的字体扩展名（小写）。
 /// ⚠ 与 `rust-template/build.rs` 的 `is_font_ext` 同源判据：那边 Web 不内嵌的，这边就必须
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
@@ -91,6 +95,7 @@ enum Platform {
     Mac,
     Web,
     Android,
+    Ios,
     All,
     /// 不打包，只把工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）补齐。
     Init,
@@ -147,6 +152,9 @@ fn main() {
         Platform::Mac => vec![("macOS 桌面", build_mac as StepFn)],
         Platform::Web => vec![("web (wasm)", build_web as StepFn)],
         Platform::Android => vec![("android", build_android as StepFn)],
+        // ios：仅 Windows/Linux 侧做类型检查 + 生成 Mac 一键包（真出包在 Mac）。
+        // 故意不并入 all：iOS 需 `rustup target add aarch64-apple-ios`，未装会使 all 失败。
+        Platform::Ios => vec![("ios", build_ios as StepFn)],
         // init 已在上方处理；其余平台均走 steps 表。
         Platform::Init => Vec::new(),
         Platform::All => {
@@ -241,7 +249,49 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     if o.debug {
         cmd.arg("--dev");
     }
-    run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")
+    run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")?;
+    // release 产物：生成 brotli+gzip 旁挂供静态服务器直传（首屏下载量大幅降低）。debug 跳过（求快）。
+    if !o.debug {
+        precompress_web(&web_root);
+    }
+    Ok(())
+}
+
+/// 用内嵌的 Node 脚本给 web 产物目录生成 `.br`/`.gz` 旁挂文件（部署预压缩）。
+/// 尽力而为：缺 node、或脚本非零退出，都只打印提示、不改打包成功与否——旁挂只是部署优化，
+/// 产物本体（未压的 .wasm/.js/字体）始终可用，服务器开 on-the-fly gzip 也能跑。
+fn precompress_web(web_root: &Path) {
+    if env::var_os("HYGUI_NO_PRECOMPRESS").is_some_and(|v| !v.is_empty()) {
+        println!("   已按 HYGUI_NO_PRECOMPRESS 跳过部署预压缩");
+        return;
+    }
+    // 探测 node（与 wasm-pack 同理，缺失给指引而非透出一条难读的 spawn 错误）。
+    let ok = Command::new("node")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        println!("   跳过部署预压缩（未找到 node）；安装 Node.js 后重跑即可产出 .br/.gz 旁挂");
+        return;
+    }
+    let mut p = env::temp_dir();
+    p.push("hygui_precompress.cjs");
+    if fs::write(&p, WEB_PRECOMPRESS).is_err() {
+        println!("   跳过部署预压缩（内嵌脚本落临时文件失败）");
+        return;
+    }
+    println!("==> node 预压缩（brotli -q11 + gzip → .br/.gz 旁挂）");
+    match Command::new("node").arg(&p).arg(web_root).status() {
+        Ok(s) if s.success() => println!(
+            "   部署提示：请用支持静态预压缩的服务器直传旁挂（nginx gzip_static/brotli_static、\n\
+             \x20    Caddy `encode`、Netlify/Vercel 自动）；本地 http-server 需现压则加 --gzip。"
+        ),
+        Ok(s) => println!("   预压缩未完成（node 退出码 {:?}），不影响产物本体", s.code()),
+        Err(e) => println!("   预压缩启动失败: {e}（不影响产物本体）"),
+    }
 }
 
 fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
@@ -312,6 +362,33 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// iOS：调用仓内 `scripts/ios/build_ios_windows.ps1`（非 Mac 侧类型检查 + 生成 Mac 一键包）。
+/// 该脚本按自身位置推导仓根、并拷贝同目录的 `ios-shell/` 与 `package_ios_mac.sh`，故必须
+/// 就地执行仓内脚本（不能像 Android 那样把脚本落临时文件——临时位置会丢失同目录依赖）。
+/// 真出 `.app/.ipa` 仍需 Mac + Xcode（见脚本输出的下一步指引）。
+fn build_ios(root: &Path, o: &Opts) -> Result<(), String> {
+    let script = root.join("scripts").join("ios").join("build_ios_windows.ps1");
+    if !script.is_file() {
+        return Err(format!(
+            "未找到 iOS 打包脚本 {}（iOS 流水线依赖仓内 scripts/ios/，请在仓内运行）",
+            script.display()
+        ));
+    }
+    // Windows 用自带 powershell，其余需 pwsh（PowerShell 7+），与 Android 分支一致。
+    let ps = if env::consts::OS == "windows" { "powershell" } else { "pwsh" };
+    let mut cmd = Command::new(ps);
+    cmd.current_dir(root)
+        .args(["-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script);
+    cmd.arg("-Crate").arg(&o.pkg);
+    // 库名 = crate 名下划线形（脚本默认按 example；非默认 crate 需显式传）。
+    cmd.arg("-LibName").arg(o.pkg.replace('-', "_"));
+    if o.debug {
+        cmd.arg("-Dev");
+    }
+    run(&mut cmd, "build_ios_windows.ps1（iOS 类型检查 → 生成 target/ios-bundle）")
 }
 
 // ---------------------------------------------------------------- 基础设施 ----
@@ -398,6 +475,9 @@ fn report_artifacts(root: &Path, o: &Opts, name: &str) {
             .join("build")
             .join("outputs");
         collect(&out, &["apk", "aab"])
+    } else if name == "ios" {
+        // 非 Mac 侧产物是「Mac 一键包」目录（ios-shell + package_ios_mac.sh + 可选 .a）。
+        collect(&root.join("target").join("ios-bundle"), &["yml", "sh", "plist", "m", "h", "a", "entitlements"])
     } else {
         vec![]
     };
@@ -582,7 +662,20 @@ fn stage_web_fonts(root: &Path, web_root: &Path) -> Result<usize, String> {
                 fs::create_dir_all(d)
                     .map_err(|e| format!("创建资源目录 {} 失败: {e}", d.display()))?;
             }
-            fs::copy(&path, &dest).map_err(|e| format!("拷贝资源 {} 失败: {e}", path.display()))?;
+            // 字体大而稳定：目标已存在且大小相同、且不旧于源，则视为已就位，跳过重复拷贝
+            // （整份 CJK 字体近 19MB，每次构建无谓重拷既耗时又徒增磁盘写压）。键仍照常登记进清单。
+            let up_to_date = match (fs::metadata(&path), fs::metadata(&dest)) {
+                (Ok(s), Ok(d)) => d.len() == s.len()
+                    && match (d.modified(), s.modified()) {
+                        (Ok(dm), Ok(sm)) => dm >= sm,
+                        _ => false,
+                    },
+                _ => false,
+            };
+            if !up_to_date {
+                fs::copy(&path, &dest)
+                    .map_err(|e| format!("拷贝资源 {} 失败: {e}", path.display()))?;
+            }
             keys.push(key);
         }
     }
@@ -905,6 +998,10 @@ fn parse_args() -> Result<Opts, String> {
                 opts.platform = Platform::Android;
                 got_platform = true;
             }
+            "ios" => {
+                opts.platform = Platform::Ios;
+                got_platform = true;
+            }
             "all" => {
                 opts.platform = Platform::All;
                 got_platform = true;
@@ -955,10 +1052,11 @@ fn usage() {
     println!();
     println!("用法: cargo hygui <platform> [crate] [选项]   # 仓内走别名 / 仓外全局（cargo install 后由 cargo-hygui 子命令命中）");
     println!();
-    println!("平台:   init | windows | linux | mac | web | android | all");
+    println!("平台:   init | windows | linux | mac | web | android | ios | all");
     println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）");
+    println!("        ios       非 Mac 侧：cargo check 校验 + 生成 Mac 一键包（target/ios-bundle）；真出 .app/.ipa 需 Mac+Xcode");
     println!("crate:  被打包的 Cargo package 名（缺省取 workspace 根目录名）");
-    println!("选项:   --release   默认档（体积优先：opt-level=z + fat LTO）");
+    println!("选项:   --release   默认档（速度优先：opt-level=3 + fat LTO + codegen-units=1；wasm 再经 wasm-opt -O3）");
     println!("        --fast      提速档 release-fast（thin LTO，首编快 40-60%，体积 +10-20%；桌面/android）");
     println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
     println!("        --aab       仅 android：出 Play 上架格式 AAB");
@@ -971,12 +1069,14 @@ fn usage() {
     println!("  cargo hygui android --debug      # debug APK（自动签名可直接安装）");
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");
+    println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
     println!("  注: 工具托管的生成物（build.rs / app.manifest / android/ / keystore.properties）只补缺失不覆盖");
     println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/）");
     println!();
     println!("环境变量:");
     println!("  HYGUI_ROOT   显式指定被打包仓根；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
+    println!("  HYGUI_NO_PRECOMPRESS=1  跳过 web release 产物的 brotli/gzip 预压缩旁挂（缺 node 时也会自动跳过）");
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
     println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
     println!("  local.properties 缺失时 SDK 回退读 ANDROID_HOME / ANDROID_SDK_ROOT（NDK 版本经 -PndkVersion 传 gradle）");
