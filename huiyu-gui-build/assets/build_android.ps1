@@ -314,6 +314,12 @@ try {
     # (strips the Rust .so) WITHOUT hardcoding a version; manual gradle runs without the property
     # keep their existing behavior (hardcoded ndkVersion or no strip).
     $gradleArgs = @($task)
+    # Speed-up flags for repeated packaging (zero-regression, shell project is tiny):
+    #   --parallel        build the (few) Gradle modules concurrently
+    #   --build-cache     reuse up-to-date task outputs across runs (config-cache left OFF: AGP +
+    #                     dynamic -PndkVersion / file() keystore reads can churn it for no gain here)
+    # Daemon stays enabled (default) so consecutive invocations skip JVM startup.
+    $gradleArgs += @('--parallel', '--build-cache')
     if ($ndkVersion) { $gradleArgs += "-PndkVersion=$ndkVersion"; Write-Host "==> AGP ndkVersion <- $ndkVersion" }
     Write-Host "==> $gradle $($gradleArgs -join ' ')"
     & $gradle @gradleArgs

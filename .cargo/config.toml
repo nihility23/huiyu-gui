@@ -38,5 +38,6 @@ hygui-linux = "run -p huiyu-gui-build --bin cargo-hygui -- linux huiyu-gui-examp
 hygui-mac = "run -p huiyu-gui-build --bin cargo-hygui -- mac huiyu-gui-example"
 hygui-web = "run -p huiyu-gui-build --bin cargo-hygui -- web huiyu-gui-example"
 hygui-android = "run -p huiyu-gui-build --bin cargo-hygui -- android huiyu-gui-example"
+hygui-ios = "run -p huiyu-gui-build --bin cargo-hygui -- ios huiyu-gui-example"
 hygui-init = "run -p huiyu-gui-build --bin cargo-hygui -- init huiyu-gui-example"
 hygui-all = "run -p huiyu-gui-build --bin cargo-hygui -- all huiyu-gui-example"
