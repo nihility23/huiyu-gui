@@ -50,6 +50,10 @@ pub struct FileDialog {
     pub current_filter: Option<usize>,
     /// 对话框操作结果
     pub result: Option<FileDialogResult>,
+    /// 已发起**原生**文件选择、等待 [`UiMessage::FilePicked`](crate::event::UiMessage::FilePicked)
+    /// 按此 token 回投认领的标记（Open 模式经 [`crate::platform::request_file_pick`] 异步回投，
+    /// 与 Upload 同款通路）；None 表示无在途请求。
+    pub pick_token: Option<u64>,
 }
 
 /// 文件对话框结果枚举
@@ -65,49 +69,16 @@ pub enum FileDialogResult {
 ///
 /// 依 `mode` 打开「选择文件 / 选择目录 / 保存文件」三种原生面板，`filters`
 /// 为 `(显示名, [扩展名...])` 列表（扩展名不带点，如 `("图片", &["png","jpg"])`）。
-/// 返回用户选中的绝对路径；用户取消时返回 `None`。
+/// 返回用户选中的路径；用户取消时返回 `None`。
 ///
-/// 采用 `rfd::AsyncFileDialog`：它在独立线程内运行原生对话框的事件循环并以 oneshot
-/// 回传结果，`.await` 期间会挂起当前异步任务而不阻塞 tokio 工作线程，也不占用 UI 线程，
-/// 因此可安全地在视图回调（`async fn`）中直接调用。
+/// 四端**统一经** [`crate::platform`] 的文件选择能力槽，不再有 cfg 分叉：桌面未注入时
+/// 回退到内建的 `rfd::AsyncFileDialog`（它在独立线程内跑原生对话框的事件循环并以 oneshot
+/// 回传，`.await` 期间挂起当前异步任务而不阻塞 tokio 工作线程、也不占 UI 线程，故可安全地
+/// 在视图回调（`async fn`）中直接调用）；Web/Android/iOS 用各自 platform 成员注入的实现。
 ///
-/// 受 `sys-filedialog` feature 门控：桌面默认启用；关闭时降级为直接返回 `None`（等同于用户取消）。
-#[cfg(all(
-    feature = "sys-filedialog",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
-pub async fn open_native(
-    mode: &FileDialogMode,
-    title: &str,
-    filters: &[(&str, &[&str])],
-) -> Option<String> {
-    let mut dialog = rfd::AsyncFileDialog::new();
-    if !title.is_empty() {
-        dialog = dialog.set_title(title);
-    }
-    for (name, exts) in filters {
-        if !exts.is_empty() {
-            dialog = dialog.add_filter(*name, exts);
-        }
-    }
-    let handle = match mode {
-        FileDialogMode::Open => dialog.pick_file().await,
-        FileDialogMode::Directory => dialog.pick_folder().await,
-        FileDialogMode::Save => dialog.save_file().await,
-    };
-    handle.map(|h| h.path().display().to_string())
-}
-
-/// 未启用 `sys-filedialog`（或 Web/Android 目标）时的通路：转发到平台能力槽
-/// [`crate::platform::pick_open`]——Web/Android 启动时注入了各自的文件选择实现，
-/// 选中的文件字节已注册进动态资源表，返回虚拟路径（`picked://...`）。
-/// 槽未注入（能力不具备）或模式非 `Open`（Web/Android 无保存/选目录原生面板）时降级返回 `None`。
-#[cfg(not(all(
-    feature = "sys-filedialog",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-)))]
+/// 返回路径的形状：桌面为真实绝对路径；其余三端为文件字节已注册进动态资源表的虚拟
+/// 路径（`picked://...`），可直接交给 `AssetProvider` 读取。`Save` 模式返回的是可写目标，
+/// 需再经 [`crate::platform::write_file`] 落字节。
 pub async fn open_native(
     mode: &FileDialogMode,
     title: &str,
@@ -115,8 +86,20 @@ pub async fn open_native(
 ) -> Option<String> {
     match mode {
         FileDialogMode::Open => crate::platform::pick_open(title, filters).await,
-        FileDialogMode::Save | FileDialogMode::Directory => None,
+        FileDialogMode::Directory => crate::platform::pick_directory(title).await,
+        FileDialogMode::Save => crate::platform::pick_save(title, "", filters).await,
     }
+}
+
+/// [`open_native`] 的多选版：`Open` 模式下一次选中多个文件。
+/// 返回选中的路径表（用户取消为空表）。
+pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multiple: bool) -> Vec<String> {
+    crate::platform::pick_open_multi(title, filters, multiple).await
+}
+
+/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
+pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
+    crate::platform::write_file(target, bytes).await
 }
 
 
@@ -133,6 +116,7 @@ impl FileDialog {
             filters: Vec::new(),
             current_filter: None,
             result: None,
+            pick_token: None,
         }
     }
 

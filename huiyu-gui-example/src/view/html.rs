@@ -100,13 +100,6 @@ impl HtmlView {
         }
     }
 
-    /// 返回首页：导航离开本页时，框架经 `unregister_view → close_html_for_view` 销毁句柄，防泄漏。
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[HtmlView] back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
-    }
-
     // ===================== 导航历史（#6）：经 platform 命令驱动 =====================
 
     /// 「后退」：webview 历史回退一步（platform::html_go_back）。
@@ -240,7 +233,7 @@ mod tests {
             .expect("view 'ac/html' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "html empty content");
-        // 根为 Window，可经 navigate_to_view_in_place 原地进入
+        // 根为 Window，经 navigate_to_view 新开窗口进入
         assert!(global_api::check_ui_is_window_root("ac/html"));
         // Html 句柄与交互回调齐备
         assert!(ui.contains("demo_web"), "missing demo_web handle");

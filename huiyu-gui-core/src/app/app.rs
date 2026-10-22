@@ -439,7 +439,10 @@ impl Application {
                     crate::component::widget::camera::Camera::tick_paint_all();
                 // 本帧定时器活跃探测（回写 loading_timer_active，供 Web 空闲门控）：
                 // 摄像头有新帧 / 存在聚焦输入 / 存在动画组件任一即为活跃。
-                let mut timer_active = camera_painted;
+                // 额外并入「有摄像头实例仍在等就绪」：open 改异步受理后，授权弹窗期间既无帧
+                // 也无动画，不保活则 Web 侧定时器会先停发 tick，授权通过后没人驱动首帧上屏。
+                let mut timer_active = camera_painted
+                    || crate::component::widget::camera::Camera::has_active();
 
                 for window_id in window_keys {
                     let view_id = {
@@ -561,8 +564,8 @@ impl Application {
                     }
                 }
             }
-            UiMessage::FilePicked { token, path } => {
-                // 异步文件选择回投（Web/Android 端 Upload/FileDialog）：按 token 送达认领组件
+            UiMessage::FilePicked { token, paths } => {
+                // 异步文件选择回投（四端 Upload/FileDialog 组件）：按 token 送达认领组件
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
@@ -573,21 +576,45 @@ impl Application {
                     };
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let applied = {
+                            let (applied, picked_events) = {
                                 let mut registry = widget_registry.lock().unwrap();
-                                registry.handle_file_picked(token, path.clone())
+                                registry.handle_file_picked(token, paths.clone())
                             };
                             if applied {
                                 Self::render_dirty_window(windows, window_id).await;
+                            }
+                            // FileDialog 认领后派发 @confirm(全路径)/@close（Upload 认领不产事件，表为空）。
+                            if !picked_events.is_empty() {
+                                let view_registry = WidgetFactory::get_view_registry();
+                                for picked_event in picked_events {
+                                    view_registry.lock().await.trigger_event_with_callback(view_id, picked_event).await;
+                                }
                             }
                         }
                     }
                 }
             }
             UiMessage::NavigateToView { window_id, ui_name, new_window } => {
+                // 「Window 根 → 另开一个顶层窗口」这一步先交给平台后端：Web 没有系统多窗口，
+                // 其注入的 [`WindowOps`](crate::platform::WindowOps) 会改为**另开一个浏览器标签页**
+                // 承载该视图并返回 `true`，此时当前页面内容原地不动（新标签页是一个全新实例，
+                // 不共享本页内存态）。桌面/Android/iOS 未注入该槽 → 恒 `false`，继续走下面原有的
+                // `CreateWindowForView` 建窗路径（行为与改造前完全一致）。
+                if new_window && crate::platform::open_view_window(&ui_name) {
+                    tracing::debug!("navigate_to_view: '{ui_name}' 已由平台窗口后端接管（不建系统窗口）");
+                    return;
+                }
                 let actual_window_id = if window_id == 0 {
-                    let windows_read = windows.read().await;
-                    windows_read.keys().next().copied()
+                    // `window_id == 0` 语义是「由发起回调的当前窗口承接原地替换」。多窗口并存
+                    // （Window 根视图按规则各自开新窗）时，固定取 `keys().next()` 会把导航打到
+                    // 首个窗口而非用户正在交互的窗口，故优先「当前活跃窗口」（焦点优先）。
+                    match Self::get_current_window_id() {
+                        Some(id) => Some(id),
+                        None => {
+                            let windows_read = windows.read().await;
+                            windows_read.keys().next().copied()
+                        }
+                    }
                 } else {
                     Some(window_id)
                 };
@@ -1014,7 +1041,16 @@ impl Application {
         crate::common::global_api::set_default_window_icon(path);
     }
 
-    /// 导航到指定名称的视图（支持在当前窗口或新窗口中打开）
+    /// 导航到指定名称的视图（**目标界面是 `Window` 根则新开一个顶层窗口**）。
+    ///
+    /// 走哪条路径由目标视图的根标签自动判定，调用方无需区分：
+    /// - 根为 `Window` → 按窗口配置新建一个顶层窗口承载该视图（多窗口导航）；
+    /// - 根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。
+    ///
+    /// 平台差异：「顶层窗口」的具体形态由各平台自己解释——桌面/Android/iOS 是真实系统窗口，
+    /// Web 是**一个新的浏览器标签页**（经 [`WindowOps`](crate::platform::WindowOps) 能力槽，
+    /// 新页把视图名带在 URL `?view=` 上、首帧即渲染它）。要强制复用当前页面/窗口，用
+    /// [`Application::navigate_to_view_in_place`]。
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
@@ -1028,7 +1064,9 @@ impl Application {
 
     /// 在当前窗口内原地导航到指定视图：即使目标视图根为 `Window` 也**不新建窗口**，
     /// 而是把当前窗口的内容替换为该视图（`Window` 作为透明容器仅渲染其内部主体）。
-    /// 适用于「返回首页」等需要复用同一窗口的场景。
+    ///
+    /// 这是对「`Window` 根 → 新开窗口」默认规则的**显式豁免**，仅在确需复用同一窗口时使用
+    /// （如无边框/系统窗口属性无关紧要的「返回首页」）；常规导航请用 [`Application::navigate_to_view`]。
     pub fn navigate_to_view_in_place(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
             let _ = sender.send(UiMessage::NavigateToView {

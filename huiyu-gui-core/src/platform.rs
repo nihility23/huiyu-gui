@@ -19,6 +19,7 @@
 //! `WidgetRegistry` 按 token 送达发起组件（组件以 `paste_pending` / `pick_token` 认领）。
 
 use crate::app::app::Application;
+use crate::component::widget::camera::CameraDevice;
 use crate::event::UiMessage;
 use std::future::Future;
 use std::pin::Pin;
@@ -54,12 +55,46 @@ pub trait ClipboardOps: Send + Sync {
     }
 }
 
-/// 文件选择抽象（打开模式）。保存/目录模式仅桌面原生对话框支持，
-/// Web/Android 不实现（`open_native` 在这两端对非 Open 模式返回 `None`）。
+/// 文件选择抽象（打开 / 保存 / 目录三种模式，支持扩展名过滤与多选）。
+///
+/// 四端均经本槽走同一条通路：桌面由 [`rfd_backend`] 内建提供（无需注入），
+/// Web/Android/iOS 由各自 platform 成员注入实现。
+///
+/// `filters` 为 `(显示名, [扩展名...])`，扩展名**不带点**（如 `("图片", &["png","jpg"])`）。
+/// 三端均使其**真正生效**（Web 组 `types`/`accept`、Android 组 `EXTRA_MIME_TYPES`、
+/// iOS 组 UTType 数组）；面板本身不支持过滤的后端可退化为不过滤，但不得静默丢弃语义。
 pub trait FilePickerOps: Send + Sync {
-    /// 弹出选择面板，返回选中的**路径**：桌面为真实绝对路径；Web/Android 为
-    /// 已把文件字节注册进动态资源表后的虚拟路径（`picked://...`），用户取消返回 `None`。
-    fn pick_open(&self, title: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>>;
+    /// 弹出文件选择面板。`multiple` 为真时允许多选（后端不支持则退化为单选）。
+    /// 返回选中项的**路径**：桌面为真实绝对路径；Web/Android/iOS 为已把文件字节注册进
+    /// 动态资源表后的虚拟路径（`picked://...`）。用户取消返回空表。
+    fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>>;
+
+    /// **同步发起**版 [`FilePickerOps::pick_open`]：在调用线程立即触发原生选择面板
+    /// （Web 端即同步调用 `showOpenFilePicker()`/`<input>.click()`），返回仅「等待结果」的 future。
+    ///
+    /// 用途：浏览器 transient user activation 约束要求面板的**发起动作**落在用户手势的同步调用栈内，
+    /// 故 [`request_file_pick`] 在**调用它的当前栈**先经本方法同步发起、再 spawn 仅 await 返回的 future。
+    /// 桌面 rfd 无手势约束，默认实现直接转发 [`pick_open`]（行为不变）；Web 端覆写把触发前移到同步段。
+    fn begin_pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+        self.pick_open(title, filters, multiple)
+    }
+
+    /// 弹出**目录**选择面板，返回选中的目录路径；后端不支持或用户取消返回 `None`。
+    fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// 弹出**保存**面板，`default_name` 为建议文件名。返回可写目标路径（形状同
+    /// [`FilePickerOps::pick_open`]，Web 为注册了写句柄的 `save://...`），调用方随后经
+    /// [`FilePickerOps::write_file`] 落字节。后端不支持或取消返回 `None`。
+    fn pick_save(&self, _title: &str, _default_name: &str, _filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+        Box::pin(async { None })
+    }
+
+    /// 把字节写入 [`FilePickerOps::pick_save`] 返回的目标。不支持/失败返回 `false`。
+    fn write_file(&self, _target: &str, _bytes: Vec<u8>) -> BoxFuture<bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Html 组件要展示的内容：外链 URL 或内联 HTML 字符串。
@@ -148,6 +183,53 @@ pub trait BrowserOps: Send + Sync {
     fn open(&self, url: &str, target: &str);
 }
 
+/// 顶层窗口打开策略抽象（`navigate_to_view` 命中 `Window` 根视图时的行为后端）。
+///
+/// 框架的默认语义是「目标界面根为 `Window` → 新建一个**系统顶层窗口**承载」，这依赖 OS
+/// 窗口能力。Web 页内并没有「同一页面里的第二个顶层窗口」：再 `append` 一个 `<canvas>`
+/// 只会与原来的满屏画布重叠（两者由 index.html 的 CSS 铺满视口），以【一个浏览器标签页
+/// 当作一个窗口】才是对应语义，故由 `huiyu-gui-platform-web` 注入本槽实现。
+///
+/// 与 [`BrowserOps`] 同款：方法**同步、发射后不管**。未注入（桌面/Android/iOS）时
+/// [`open_view_window`] 恒返回 `false`，即保持原有的平台内建建窗路径，零回归。
+pub trait WindowOps: Send + Sync {
+    /// 请求以「本平台的一个独立顶层窗口」承载 `ui_name`（Web = 另开一个标签页，让其首帧即渲染该视图）。
+    ///
+    /// 返回 `true` 表示已由本后端接管，调用方**不得**再投递内建建窗消息
+    /// （[`UiMessage::CreateWindowForView`](crate::event::UiMessage::CreateWindowForView)）；
+    /// 返回 `false` 表示无法处理（如无 DOM 环境、弹窗被拦且导航也失败），调用方按原生路径继续。
+    fn open_view_window(&self, ui_name: &str) -> bool;
+}
+
+/// 摄像头采集能力抽象（`Camera` 门面在非桌面平台的后端）。
+///
+/// 桌面（Windows/macOS/Linux）由 core 内建的 nokhwa 采集线程承担，**不注入**本槽；其余三端各自注入：
+/// - **Web**：`navigator.mediaDevices.getUserMedia` 拿流，离屏 `<canvas>` 每帧 `drawImage`+`getImageData` 取 RGBA；
+/// - **Android**：NDK `ACameraManager` + `AImageReader`（YUV_420_888）在专用线程采集；
+/// - **iOS**：`AVCaptureSession` + `AVCaptureVideoDataOutput`（32BGRA）样本回调取帧。
+///
+/// ⚠ **打开是异步的**：`open` 只表示「请求已受理」——Web/iOS 还要弹系统授权框、Android 还要申请运行时
+/// 权限，都不可能在本次调用内完成。真正的终态由实现方在回调里回报
+/// [`Camera::report_opened`](crate::component::widget::camera::Camera::report_opened) /
+/// [`Camera::report_error`](crate::component::widget::camera::Camera::report_error)，帧经
+/// [`Camera::publish`](crate::component::widget::camera::Camera::publish) 写进 core 的共享注册表。
+/// 因此 UI 侧的预览上屏 / 截帧 / 帧号逻辑完全平台无关，不必感知后端是谁。
+pub trait CameraOps: Send + Sync {
+    /// 受理一次打开请求。返回 `false` 表示连请求都发不出去（平台 API 不可用、无权限入口、参数非法），
+    /// core 据此立即把该实例标记为失败；返回 `true` 表示已发起，终态稍后经 report_* 回报。
+    fn open(&self, id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool;
+
+    /// 停止采集并释放设备。**绝不得阻塞**调用线程——它通常是唯一的 UI 消息循环线程
+    /// （Web 是浏览器主线程），一阻塞整条事件循环就停摆（同 `Camera::close` 不 join 的理由）。
+    fn close(&self, id: &str);
+
+    /// 枚举系统上的摄像头设备。同样**不得长时阻塞**调用线程：原生端（Android/iOS）的设备清单
+    /// 只是一次轻量的系统查询，当场返回即可；Web 的 `enumerateDevices` 只能异步，故实现侧采取
+    /// 「返回上次缓存 + 后台发起一次刷新」，首次调用返回为空是正常的。
+    /// 无能力或枚举失败时返回空表。
+    fn list_devices(&self) -> Vec<CameraDevice>;
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -155,12 +237,14 @@ struct Slots {
     webview: Option<Arc<dyn WebviewOps>>,
     video: Option<Arc<dyn VideoOps>>,
     browser: Option<Arc<dyn BrowserOps>>,
+    window: Option<Arc<dyn WindowOps>>,
+    camera: Option<Arc<dyn CameraOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -191,6 +275,66 @@ pub fn set_video_ops(ops: Arc<dyn VideoOps>) {
 pub fn set_browser_ops(ops: Arc<dyn BrowserOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.browser = Some(ops);
+}
+
+/// 注入顶层窗口打开策略（仅 Web backend 调用；桌面/Android/iOS 不注入，走各自内建建窗）。
+pub fn set_window_ops(ops: Arc<dyn WindowOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.window = Some(ops);
+}
+
+fn window_ops() -> Option<Arc<dyn WindowOps>> {
+    slots().lock().expect("platform slots lock poisoned").window.clone()
+}
+
+/// 尝试把 `ui_name`（已确定为 `Window` 根）交给平台后端的「独立顶层窗口」承载。
+///
+/// 返回是否已被接管：Web 注入后为真（已开新标签页），原生三端未注入恒为假，
+/// 调用方据此回退到原有的 `CreateWindowForView` 系统建窗路径。见
+/// [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view)。
+pub fn open_view_window(ui_name: &str) -> bool {
+    match window_ops() {
+        Some(ops) => ops.open_view_window(ui_name),
+        None => false,
+    }
+}
+
+fn camera_ops() -> Option<Arc<dyn CameraOps>> {
+    slots().lock().expect("platform slots lock poisoned").camera.clone()
+}
+
+/// 注入摄像头采集实现（Web/Android/iOS backend 启动时调用；桌面走内建 nokhwa，不注入）。
+pub fn set_camera_ops(ops: Arc<dyn CameraOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.camera = Some(ops);
+}
+
+/// 是否存在可注入的摄像头后端（非桌面平台据此区分「有后端」与「真不支持」）。
+pub fn camera_ops_available() -> bool {
+    camera_ops().is_some()
+}
+
+/// 把一次打开请求转交平台后端；未注入时返回 `false`（调用方按「本平台不支持」处置）。
+pub fn open_camera_view(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
+    match camera_ops() {
+        Some(ops) => ops.open(id, index, width, height, fps),
+        None => false,
+    }
+}
+
+/// 把一次关闭请求转交平台后端；未注入时为安全 no-op。
+pub fn close_camera_view(id: &str) {
+    if let Some(ops) = camera_ops() {
+        ops.close(id);
+    }
+}
+
+/// 把一次设备列表枚举请求转交平台后端；未注入时返回空表。
+pub fn list_camera_devices() -> Vec<CameraDevice> {
+    match camera_ops() {
+        Some(ops) => ops.list_devices(),
+        None => Vec::new(),
+    }
 }
 
 fn browser_ops() -> Option<Arc<dyn BrowserOps>> {
@@ -405,7 +549,31 @@ fn clipboard_ops() -> Option<Arc<dyn ClipboardOps>> {
 }
 
 fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
-    slots().lock().expect("platform slots lock poisoned").picker.clone()
+    let injected = slots().lock().expect("platform slots lock poisoned").picker.clone();
+    if injected.is_some() {
+        return injected;
+    }
+    // 桌面未注入时回退内建 rfd 后端（与剪贴板回退 arboard 同款）。收进槽而非留在组件里，
+    // 是为了让 open_native / Upload / global_api 的调用点在四端走同一条通路。
+    #[cfg(all(
+        feature = "sys-filedialog",
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        static BUILTIN: OnceLock<Arc<dyn FilePickerOps>> = OnceLock::new();
+        Some(BUILTIN.get_or_init(|| Arc::new(rfd_backend::RfdPicker)).clone())
+    }
+    #[cfg(not(all(
+        feature = "sys-filedialog",
+        not(target_arch = "wasm32"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    )))]
+    {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +612,76 @@ mod arboard_backend {
         let _ = with_clipboard(move |cb| {
             let _ = cb.set_text(text);
         });
+    }
+}
+
+/// 桌面内建 rfd 后端（仅启用 `sys-filedialog` 且非 wasm/android/ios 时编译）。
+///
+/// 用 [`rfd::AsyncFileDialog`]：它在独立线程内跑原生对话框的事件循环并以 oneshot 回传
+/// 结果，`.await` 期间挂起当前异步任务而不阻塞 tokio 工作线程、也不占 UI 线程，
+/// 故可安全地在视图回调（`async fn`）与组件点击分发内直接调用。
+#[cfg(all(
+    feature = "sys-filedialog",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+mod rfd_backend {
+    use super::{BoxFuture, FilePickerOps};
+
+    /// 组装对话框：标题 + 过滤器（扩展名不带点，与 trait 同约定）。
+    fn dialog(title: &str, filters: &[(&str, &[&str])]) -> rfd::AsyncFileDialog {
+        let mut d = rfd::AsyncFileDialog::new();
+        if !title.is_empty() {
+            d = d.set_title(title);
+        }
+        for (name, exts) in filters {
+            if !exts.is_empty() {
+                d = d.add_filter(*name, exts);
+            }
+        }
+        d
+    }
+
+    pub struct RfdPicker;
+
+    impl FilePickerOps for RfdPicker {
+        fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+            let d = dialog(title, filters);
+            Box::pin(async move {
+                if multiple {
+                    d.pick_files()
+                        .await
+                        .map(|hs| hs.iter().map(|h| h.path().display().to_string()).collect())
+                        .unwrap_or_default()
+                } else {
+                    d.pick_file()
+                        .await
+                        .map(|h| vec![h.path().display().to_string()])
+                        .unwrap_or_default()
+                }
+            })
+        }
+
+        fn pick_directory(&self, title: &str) -> BoxFuture<Option<String>> {
+            let d = dialog(title, &[]);
+            Box::pin(async move { d.pick_folder().await.map(|h| h.path().display().to_string()) })
+        }
+
+        fn pick_save(&self, title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+            let mut d = dialog(title, filters);
+            if !default_name.is_empty() {
+                d = d.set_file_name(default_name);
+            }
+            // rfd 的 save_file 返回的 FileHandle.path() 即真实路径，后续可直接 fs::write，
+            // 无需像 Web 那样把可写句柄另存表里。
+            Box::pin(async move { d.save_file().await.map(|h| h.path().display().to_string()) })
+        }
+
+        fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+            let target = target.to_string();
+            Box::pin(async move { std::fs::write(&target, &bytes).is_ok() })
+        }
     }
 }
 
@@ -534,44 +772,82 @@ pub fn next_pick_token() -> u64 {
     PICK_TOKEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 是否存在可用的文件选择后端（槽已注入）。
+/// 是否存在可用的文件选择后端（槽已注入或桌面内建 rfd 可用）。
 pub fn has_file_picker() -> bool {
     picker_ops().is_some()
 }
 
-/// 直接 await 的选择路径（视图回调等 async 上下文使用；桌面 rfd 分支在
-/// `file_dialog::open_native` 内保持 cfg 直调，不经此函数）。
+/// 单选「打开文件」：返回首个选中项的路径，取消/不支持返回 `None`。
 pub async fn pick_open(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    let mut paths = pick_open_multi(title, filters, false).await;
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths.remove(0))
+    }
+}
+
+/// 打开文件（`multiple` 可控）。返回选中的路径表（取消为空）。
+pub async fn pick_open_multi(title: &str, filters: &[(&str, &[&str])], multiple: bool) -> Vec<String> {
+    let Some(ops) = picker_ops() else { return Vec::new() };
+    ops.pick_open(title, filters, multiple).await
+}
+
+/// 选择目录。返回取消/不支持时为 `None`。
+pub async fn pick_directory(title: &str) -> Option<String> {
     let ops = picker_ops()?;
-    ops.pick_open(title, filters).await
+    ops.pick_directory(title).await
+}
+
+/// 选择保存目标（`default_name` 为建议文件名）。返回的路径需交给 [`write_file`] 落字节。
+pub async fn pick_save(title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    let ops = picker_ops()?;
+    ops.pick_save(title, default_name, filters).await
+}
+
+/// 把字节写到 [`pick_save`] 返回的目标。无后端/失败返回 `false`。
+pub async fn write_file(target: &str, bytes: Vec<u8>) -> bool {
+    let Some(ops) = picker_ops() else { return false };
+    ops.write_file(target, bytes).await
 }
 
 /// 发起异步文件选择：spawn picker future，结果经 [`UiMessage::FilePicked`]
 /// 按 `token` 回投主循环（由 registry 送达 `pick_token` 匹配的组件）。
-pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])]) -> bool {
+///
+/// 同步发起、异步回投：组件的 `handle_mouse_click` 是同步上下文，拿不到 await 机会。
+/// 四端同走本通路（桌面经内建 rfd 槽），不再有「同步模态 rfd」与「异步回投」的分叉。
+pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> bool {
     let Some(ops) = picker_ops() else { return false };
     let Some(sender) = Application::get_instance().ui_sender.clone() else { return false };
     let title = title.to_string();
-    // 调用点的 filters 多为字面量借用，未必能 'static 跨 spawn；拷成 owned
-    // 移入任务，在任务内再重组为 &[(&str, &[&str])] 传给槽。
+    // 调用点的 filters 多为字面量借用，未必能 'static 跨 spawn；先在本栈拷成 owned
+    // 并重组为 &[(&str, &[&str])] 形状，供下面同步发起时传入。
     let names: Vec<String> = filters.iter().map(|(n, _)| n.to_string()).collect();
     let exts: Vec<Vec<String>> = filters
         .iter()
         .map(|(_, e)| e.iter().map(|s| s.to_string()).collect())
         .collect();
+    // 需 &[&str] 形状：先把 Vec<String> 降为 Vec<&str> 再取切片。
+    let ext_refs: Vec<Vec<&str>> = exts
+        .iter()
+        .map(|e| e.iter().map(|s| s.as_str()).collect())
+        .collect();
+    let refs: Vec<(&str, &[&str])> = names
+        .iter()
+        .zip(ext_refs.iter())
+        .map(|(n, e)| (n.as_str(), e.as_slice()))
+        .collect();
+    // **同步发起**：在调用它的当前栈（手势派发链）立即触发面板。Web 端 begin_pick_open 覆写后，
+    // `showOpenFilePicker()`/`input.click()` 在此刻（激活态有效时）就发起；返回的 future 已 owned
+    // 全部入参、只等结果，故下面的 spawn 仅 await 它并回投，不再引入脱离手势的触发跳。
+    let fut = ops.begin_pick_open(&title, &refs, multiple);
+    drop(refs);
+    drop(ext_refs);
+    drop(exts);
+    drop(names);
     tokio::spawn(async move {
-        // 需 &[&str] 形状：任务内先把 Vec<String> 降为 Vec<&str> 再取切片
-        let ext_refs: Vec<Vec<&str>> = exts
-            .iter()
-            .map(|e| e.iter().map(|s| s.as_str()).collect())
-            .collect();
-        let refs: Vec<(&str, &[&str])> = names
-            .iter()
-            .zip(ext_refs.iter())
-            .map(|(n, e)| (n.as_str(), e.as_slice()))
-            .collect();
-        let path = ops.pick_open(&title, &refs).await;
-        let _ = sender.send(UiMessage::FilePicked { token, path });
+        let paths = fut.await;
+        let _ = sender.send(UiMessage::FilePicked { token, paths });
     });
     true
 }

@@ -4,7 +4,7 @@
 #   由 WidgetFactory::apply_layout_bindings 实现（写回具体值 → 重跑 locate → 复用 resize 整树重建管线）。
 # - 普通属性绑定（background-color/color）：走 apply_attr_bindings → set_widget_attr → Label::set_bound_attr。
 # 内边距的可见化：外层绑定盒为蓝色实底容器，padding 使其内部白色块内缩，
-# padding 越大蓝环越厚——一眼可见。根为 Window，经 launcher 原地进入。模型见 view/layout_bind.rs。
+# padding 越大蓝环越厚——一眼可见。根为 Window，经 launcher 新开窗口进入。模型见 view/layout_bind.rs。
 Window {
     title: "Huiyu GUI - 布局属性绑定"
     width: 920px
@@ -19,7 +19,7 @@ Window {
         space: 0
         background-color: #f0f2f5
 
-        # ===== 顶部栏：返回 + 标题 =====
+        # ===== 顶部栏：标题 =====
         HLayout {
             width: match_parent
             height: 60px
@@ -28,7 +28,6 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "← 返回首页" width: 116px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
             Label { text: "布局属性绑定 · width / height / padding / 颜色 随模型实时生效" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }

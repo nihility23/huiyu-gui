@@ -40,10 +40,10 @@ pub struct UploadComponent {
     image_w: u32,
     /// 缩略图高度（像素）
     image_h: u32,
-    /// 已选图片的绝对路径（桌面）或已注册字节的虚拟路径 `picked://...`（Web/Android）
+    /// 已选图片的绝对路径（桌面）或已注册字节的虚拟路径 `picked://...`（Web/Android/iOS）
     image_path: Option<String>,
-    /// Web/Android 已发起异步文件选择、等待 [`UiMessage::FilePicked`] 按此 token
-    /// 回投认领的标记（同步模态的桌面 rfd 路径恒为 None）
+    /// 已发起文件选择、等待 [`UiMessage::FilePicked`](crate::event::UiMessage::FilePicked)
+    /// 按此 token 回投认领的标记（四端同走该异步回投通路）
     pub pick_token: Option<u64>,
 }
 
@@ -180,49 +180,61 @@ impl UploadComponent {
     }
 
     /// 调起图片选择器；选中图片则载入缩略图。
-    /// - 桌面（`sys-filedialog`）：`rfd::FileDialog` 同步模态，返回后即设缩略图（行为不变）。
-    /// - Web/Android：无同步模态能力，经 [`crate::platform::request_file_pick`] 发起
-    ///   异步选择并记录 token，结果由主循环回投到 [`UploadComponent::apply_file_picked`]。
+    ///
+    /// 四端同走 [`crate::platform::request_file_pick`]（桌面经内建 rfd 能力槽）：发起后记录
+    /// token，结果由主循环按 [`UiMessage::FilePicked`] 回投到 [`UploadComponent::apply_file_picked`]。
+    /// 组件的 `handle_mouse_click` 是同步上下文（且通常持着 Registry 锁），故一律走回投、
+    /// 不在这里等面板——改造前桌面走的是 `rfd::FileDialog` **同步模态**，会在锁内阻塞整条事件循环。
+    ///
+    /// 过滤后缀取自 DSL `accept`（经 [`set_allowed_extensions`](Self::set_allowed_extensions) 存入
+    /// `allowed_extensions`，兼容 `"*.png"`/`".png"` 写法，去点后归为单一过滤组）；为空则不过滤。
+    /// `max-files` > 1 时开启**多选**，一次可选多张（首个作缩略图、其余登记进 `uploaded_files`）。
     fn open_image_picker(&mut self) {
-        #[cfg(feature = "sys-filedialog")]
-        {
-            let picked = rfd::FileDialog::new()
-                .set_title("选择图片")
-                .add_filter("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
-                .pick_file();
-            if let Some(p) = picked {
-                self.set_image_from_path(&p.display().to_string());
-            }
+        // 幂等守卫：已有在途请求（pick_token 未清）时跳过。Web 手势内探针先发起一次后，
+        // channel 唤醒的异步派发会对同一次点击再次进入此处，据此去重避免弹两次原生面板。
+        if self.pick_token.is_some() {
+            return;
         }
-        #[cfg(not(feature = "sys-filedialog"))]
-        {
-            let filters: &[(&str, &[&str])] = &[("图片", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])];
-            let token = crate::platform::next_pick_token();
-            if crate::platform::request_file_pick(token, "选择图片", filters) {
-                self.pick_token = Some(token);
-                tracing::debug!("[Upload] 已发起异步图片选择 token={}", token);
-            } else {
-                // 槽未注入（如未启用平台 backend 的异端构建）：保持原降级提示。
-                self.error_message = Some("当前平台不支持本地图片选择".to_string());
-            }
+        // 先把 accept 里的后缀归一化（去 `*` 前缀与 `.`）为 owned 串，再降形为 &[&str] 传给槽。
+        let exts: Vec<String> = self
+            .allowed_extensions
+            .iter()
+            .map(|s| s.trim().trim_start_matches('*').trim_start_matches('.').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        let filters: &[(&str, &[&str])] =
+            if ext_refs.is_empty() { &[] } else { &[("图片", ext_refs.as_slice())] };
+        let multiple = self.max_files > 1;
+        let token = crate::platform::next_pick_token();
+        if crate::platform::request_file_pick(token, "选择图片", filters, multiple) {
+            self.pick_token = Some(token);
+            tracing::debug!("[Upload] 已发起图片选择 token={} 多选={}", token, multiple);
+        } else {
+            // 槽不可用（如未启用任何平台 backend 的异端构建）：保持降级提示。
+            self.error_message = Some("当前平台不支持本地图片选择".to_string());
         }
     }
 
     /// 应用异步文件选择回投结果（仅 token 匹配本组件的在途请求时生效）。
-    /// 选中则按路径（Web/Android 为已注册字节的虚拟路径）载入缩略图；
+    /// 选中则按路径（Web/Android/iOS 为已注册字节的虚拟路径）载入缩略图——多选时
+    /// 首个作缩略图、其余仅登记进 [`uploaded_files`](Self::uploaded_files)；
     /// 取消则清除在途标记保持原状。返回是否发生变化（需重绘）。
-    pub fn apply_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
+    pub fn apply_file_picked(&mut self, token: u64, paths: Vec<String>) -> bool {
         if self.pick_token != Some(token) {
             return false;
         }
         self.pick_token = None;
-        match path {
-            Some(p) => {
-                self.set_image_from_path(&p);
-                true
+        let Some(first) = paths.first().cloned() else {
+            return false;
+        };
+        self.set_image_from_path(&first);
+        for extra in paths.iter().skip(1) {
+            if self.uploaded_files.len() < self.max_files {
+                self.uploaded_files.push(extra.clone());
             }
-            None => false,
         }
+        true
     }
 }
 
@@ -333,4 +345,20 @@ impl Widget for UploadComponent {
 
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    /// 声明为可点击组件：注册表基座（顶层）点击路径以 `as_clickable().is_some()` 作为门禁，
+    /// 未覆写则顶层 Upload（不在 ScrollView/Tab 内）点击永远进不了 [`widget_trait`] 里
+    /// `UploadComponent` 的 downcast 分支、无法调起选择器。真正的点击逻辑仍走本组件已实现的
+    /// `operation::clickable::Clickable::handle_mouse_click`；此处仅需满足门禁，与 Slider 同款惯例。
+    fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
+        Some(self)
+    }
+}
+
+/// 仅为满足 `as_clickable` 门禁所需而实现的回调式 `Clickable`（与 Slider/Calendar 同惯例）：
+/// Upload 的点击是自包含交互（直接调起原生选择器），不使用 `@click` 回调，故两方法均为空实现。
+impl crate::component::widget::widget_trait::Clickable for UploadComponent {
+    fn on_click(&mut self) {}
+
+    fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }

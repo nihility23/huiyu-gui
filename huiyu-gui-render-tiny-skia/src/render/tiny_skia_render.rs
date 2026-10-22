@@ -52,10 +52,11 @@ pub struct TinySkiaRender {
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
-    /// 裁剪 Mask 缓存（连同其对应的 clip 矩形签名 [x,y,w,h] 的 bits）。
-    /// 避免每次带 clip 绘制都分配全屏 mask 内存；当同一帧内多个 shape 共用同一
-    /// clip 矩形时，可直接复用已填充好的 mask，跳过整幅 clear()+fill_path()。
-    clip_mask: Mutex<Option<(tiny_skia::Mask, [u32; 4])>>,
+    /// 裁剪 Mask 缓存（连同其 clip 矩形签名与被写脏的区域）。
+    /// 避免每次带 clip 绘制都分配/整幅清零全屏 mask：同帧内多个 shape 共用同一 clip 矩形
+    /// 时直接复用已填好的 mask；即使 clip 切换，也只清上一块被写脏的区域（见
+    /// [`ClipMaskCache::filled`]）。
+    clip_mask: Mutex<Option<ClipMaskCache>>,
     /// 文本宽度缓存：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Mutex<std::collections::HashMap<(String, u32, bool, bool, Option<String>), f32>>,
@@ -84,6 +85,10 @@ pub struct TinySkiaRender {
     /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
     /// WgpuSurface drain 侧同源）。非 3D / 未置位平台保持 0。
     window_id: u64,
+    /// 当前字体库中**实际存在**的倾斜样式集合（Normal/Italic/Oblique 的子集）。
+    /// 由 [`TinySkiaRender::new`] 装完字体后探测一次，供 [`TinySkiaRender::style_attrs`]
+    /// 判断能否按请求样式直接取字面。
+    slant_styles: Vec<Style>,
 }
 
 /// 缓存的单行文本光栅化结果。
@@ -109,6 +114,30 @@ struct GlyphJob {
     x: i32,
     /// 字形整数放置原点 Y（物理像素，已含 baseline 行偏移）
     y: i32,
+}
+
+/// [`TinySkiaRender::clip_mask`] 的缓存项。
+struct ClipMaskCache {
+    /// 全屏尺寸的裁剪遮罩（tiny-skia 要求遮罩与 pixmap 同尺寸，不能只开一块局部小遮罩）。
+    mask: tiny_skia::Mask,
+    /// 构建该遮罩所用的 clip 矩形签名（设备坐标 x/y/w/h 的 bits）；相同即整体复用。
+    key: [u32; 4],
+    /// 遮罩中当前**非零**的区域（设备像素，已含 AA 余量并 clamp 到画布）。
+    /// 遮罩只有 `fill_path(clip 矩形)` 这一处写入口，故非零区永远落在该矩形内：切换到
+    /// 新 clip 时只需清掉这一块再重填，不必再 `mask.clear()` 整幅 memset（典型 2MB/次，
+    /// 是页内多个不同视口（ScrollView + Table + Tab 等）交替裁剪时每帧固定耗时的主因）。
+    filled: (u32, u32, u32, u32),
+}
+
+/// 一帧的提交决策（由 [`TinySkiaRender::take_frame_damage`] 归一得出，与旧各呈现路径里的
+/// `full_damage` / `use_full` / `out.is_empty()` 三段判定等价）。
+enum FrameDamage {
+    /// 画面无变化且上一帧像素仍可复用：呈现层应跳过本帧提交。
+    Skip,
+    /// 整幅提交（首帧 / resize / 清屏 / 脏区面积超阈值）。
+    Full,
+    /// 仅提交这些已裁剪到画布范围的物理像素矩形。
+    Rects(Vec<DamageRect>),
 }
 
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
@@ -182,6 +211,32 @@ fn map_style(s: FontStyle) -> Style {
     }
 }
 
+/// 计算裁剪矩形在遮罩上会被 `fill_path` 触及的设备像素区域（向四周各外扩 2px 容纳 AA
+/// 覆盖，再 clamp 到遮罩范围）。与 [`clear_mask_region`] 配合，让 clip 切换时只需清理
+/// 上一块真正被写过的像素。
+fn mask_fill_region(r: tiny_skia::Rect, mw: u32, mh: u32) -> (u32, u32, u32, u32) {
+    let lo = |v: f32, lim: i64| (v.floor() as i64 - 2).max(0).min(lim) as u32;
+    let hi = |v: f32, lim: i64| (v.ceil() as i64 + 2).max(0).min(lim) as u32;
+    let (mw, mh) = (mw as i64, mh as i64);
+    let (x0, x1) = (lo(r.x(), mw), hi(r.right(), mw));
+    let (y0, y1) = (lo(r.y(), mh), hi(r.bottom(), mh));
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// 只把遮罩里 `[y, y+h) × [x, x+w)` 这段清回 0（逐行 memset），其余像素不动。
+/// 调用方保证区域已 clamp 到遮罩尺寸；面积为 0 时直接返回。
+fn clear_mask_region(mask: &mut tiny_skia::Mask, x: u32, y: u32, w: u32, h: u32) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mw = mask.width() as usize;
+    let data = mask.data_mut();
+    for row in (y as usize)..(y as usize + h as usize) {
+        let s = row * mw + x as usize;
+        data[s..s + w as usize].fill(0);
+    }
+}
+
 impl TinySkiaRender {
     /// 裁剪栈所有矩形的**交集**（逻辑坐标 x/y/w/h）；栈为空返回 None。
     /// 嵌套容器（ScrollView 内再嵌 List 等）各自 push 一层，生效裁剪是所有层的交集。
@@ -202,6 +257,78 @@ impl TinySkiaRender {
             acc = (x1, y1, w, h);
         }
         Some(acc)
+    }
+
+    /// 光栅化本帧登记的全部图元并清空图层。
+    ///
+    /// 四条呈现路径（`render_to_buffer` / `render_to_rgba` / `render_to_buffer_rgba` /
+    /// [`present_rgba`](Self::present_rgba)）共用的第一步，dispatch 顺序即 z 序，不得变动。
+    fn flush_layers(&mut self) {
+        {
+            if let Ok(layers) = self.layers.read() {
+                for layer in layers.iter() {
+                    for shape in layer.shapes.iter() {
+                        match shape {
+                            Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
+                            Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
+                            Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
+                            Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
+                            Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
+                            Shape::Line(line) => self.draw_line(&(line.0), &line.1),
+                            Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
+                            Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
+                            Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
+                            Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
+                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
+                            Shape::Image(img_data) => self.draw_image_shape(img_data),
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut layers) = self.layers.write() {
+            for layer in layers.iter_mut() {
+                layer.shapes.clear();
+            }
+        }
+    }
+
+    /// 归一本帧的提交决策：取出并清空脏区登记，套用与历史一致的策略——
+    /// 首帧/resize/清屏（`full_damage`）或脏区面积超画布 60% 或脏区为空但画面不可复用 →
+    /// 整幅提交；无脏区且上一帧像素仍可复用 → 本帧无需提交；否则逐矩形局部提交。
+    /// 矩形在此统一裁剪到画布范围（越界/空矩形丢弃），调用方拿到的坐标可直接用。
+    fn take_frame_damage(&mut self) -> FrameDamage {
+        let full = self.full_damage.swap(false, Ordering::Relaxed);
+        let rects: Vec<(i32, i32, i32, i32)> = {
+            let mut d = self.damage.lock().unwrap();
+            std::mem::take(&mut *d)
+        };
+        let pw = self.width as usize;
+        let ph = self.height as usize;
+
+        // 无任何变化（无脏区、非强制全量、上一帧画面仍可复用）：本帧无需拷贝与提交。否则
+        // 下面 use_full 会因 rects.is_empty() 成立而对未变化的画面做整幅拷贝 + 全屏上传，
+        // 白白耗时数毫秒（表现为界面空闲时 present 仍高）。
+        if rects.is_empty() && !full && self.frame_reusable {
+            return FrameDamage::Skip;
+        }
+        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        if full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10 {
+            return FrameDamage::Full;
+        }
+        let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+        for &(rx, ry, rw, rh) in &rects {
+            let rx = rx.max(0) as usize;
+            let ry = ry.max(0) as usize;
+            let rw = (rw.max(0) as usize).min(pw.saturating_sub(rx));
+            let rh = (rh.max(0) as usize).min(ph.saturating_sub(ry));
+            if rw == 0 || rh == 0 {
+                continue;
+            }
+            out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
+        }
+        // 全部脏区都落在画布外：保守回退整幅提交（与旧实现 `out.is_empty() → None` 一致）。
+        if out.is_empty() { FrameDamage::Full } else { FrameDamage::Rects(out) }
     }
 
     /// 创建新的 TinySkia 渲染器实例
@@ -226,6 +353,22 @@ impl TinySkiaRender {
             tracing::error!("Failed to load font for cosmic-text");
         }
 
+        // 登记库里实际存在的倾斜样式。cosmic-text 的 `get_font_matches` 用 `Attrs::matches`
+        // （`face.style == attrs.style`）对候选字面做**硬过滤**：请求一个库里没有的样式，候选表
+        // 就为空，`FontFallbackIter::next()` 返回 None，shaping 直接 `expect("no default font found")`
+        // panic。桌面有系统字体（含各家族 Italic）兜底所以从不触发；Web 只内嵌 msyh.ttc
+        // （Regular/Bold，均为 Normal），富文本工具栏那个斜体 "I" 图标第一帧就会踩中。
+        // 因此这里探测一次，后续按请求回退为合成斜体（见 [`TinySkiaRender::style_attrs`]）。
+        let mut slant_styles: Vec<Style> = Vec::with_capacity(3);
+        for face in font_system.db().faces() {
+            if !slant_styles.contains(&face.style) {
+                slant_styles.push(face.style);
+            }
+            if slant_styles.len() == 3 {
+                break; // Style 只有 Normal/Italic/Oblique 三个取值，凑齐即可停
+            }
+        }
+
         let swash_cache = SwashCache::new();
 
         Self {
@@ -247,6 +390,7 @@ impl TinySkiaRender {
             clear_rgba: [30, 30, 35, 255],
             present_rects: Mutex::new(None),
             window_id: 0,
+            slant_styles,
         }
     }
 
@@ -278,6 +422,22 @@ impl TinySkiaRender {
         )
     }
 
+    /// 把框架的字体样式映射为可安全用于 shaping 的 `(Style, CacheKeyFlags)`。
+    ///
+    /// 请求的倾斜样式在当前字体库中没有对应字面时，退回 `Style::Normal` 并打上
+    /// [`CacheKeyFlags::FAKE_ITALIC`]，改由光栅化阶段倾斜 14° 合成斜体——cosmic-text 的
+    /// `Buffer::draw` 与本文件的子像素路径都识别该标记。既避免候选字面被过滤为空导致
+    /// panic（成因见 [`TinySkiaRender::new`] 里的说明），又保留视觉上的斜体效果。
+    /// 合成斜体只变换轮廓、不改变 advance 宽度，故宽度测量取 `.0`（Normal）即与实际绘制一致。
+    fn style_attrs(&self, s: FontStyle) -> (Style, CacheKeyFlags) {
+        let want = map_style(s);
+        if want == Style::Normal || self.slant_styles.contains(&want) {
+            (want, CacheKeyFlags::empty())
+        } else {
+            (Style::Normal, CacheKeyFlags::FAKE_ITALIC)
+        }
+    }
+
     /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
     /// 带 (text, size, bold, italic, family) 缓存，避免重复 shaping。
     fn measure_text_width(&self, text: &str, font_size: f32, bold: bool, italic: bool, family: Option<&str>) -> f32 {
@@ -304,7 +464,8 @@ impl TinySkiaRender {
             attrs = attrs.weight(Weight::BOLD);
         }
         if italic {
-            attrs = attrs.style(Style::Italic);
+            // 经 style_attrs 而非直接写 Style::Italic：字体库无斜体字面时硬要 Italic 会 panic。
+            attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
         }
         if let Some(fam) = family {
             attrs = attrs.family(Family::Name(fam));
@@ -875,10 +1036,13 @@ impl TinySkiaRender {
         let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
         buffer.set_size(max_width, None);
 
+        // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
+        let (style, flags) = self.style_attrs(text.font.style);
         let attrs = Attrs::new()
             .family(Family::Name(&text.font.family))
             .weight(map_weight(text.font.weight))
-            .style(map_style(text.font.style));
+            .style(style)
+            .cache_key_flags(flags);
         buffer.set_text(&text.content, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
 
@@ -982,10 +1146,14 @@ impl TinySkiaRender {
             let mut buffer = buffer.borrow_with(&mut font_system);
             let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
             buffer.set_size(max_width, None);
+            // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体
+            // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
+            let (style, flags) = self.style_attrs(text.font.style);
             let attrs = Attrs::new()
                 .family(Family::Name(&text.font.family))
                 .weight(map_weight(text.font.weight))
-                .style(map_style(text.font.style));
+                .style(style)
+                .cache_key_flags(flags);
             buffer.set_text(&text.content, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(true);
 
@@ -1237,10 +1405,12 @@ impl TinySkiaRender {
             None => self.scale_transform(),
         };
         // 构建裁剪 Mask：若与上一次构建所用的 clip 矩形完全相同，则直接复用已填充好
-        // 的 mask，跳过整幅 clear()+fill_path()。同一父容器视口下多个子 shape 共享同一
+        // 的 mask，跳过 clear()+fill_path()。同一父容器视口下多个子 shape 共享同一
         // clip 极为常见（如 ScrollView 内的边框/滚动条/动画），原逻辑每个 shape 都清零
         // 一次全屏 mask，是"只重绘一小块动画、却仍耗时数毫秒"的主要来源。
-        let (clip, clip_key) = if let Some(rect) = &draw_attr.clip_mask {
+        // clip 不同时也不再整幅 `clear()`：只清上一轮 `fill_path` 真正写过的那块区域，
+        // 代价与裁剪窗口面积成正比而非与全屏面积成正比（见 [`ClipMaskCache::filled`]）。
+        let (clip, clip_cache) = if let Some(rect) = &draw_attr.clip_mask {
             let sf = self.scale_factor;
             let cw = rect.get_width() * sf;
             let ch = rect.get_height() * sf;
@@ -1262,25 +1432,36 @@ impl TinySkiaRender {
                 cw.to_bits(),
                 ch.to_bits(),
             ];
+            let region = mask_fill_region(tiny_rect, self.width, self.height);
+            let clip_path = PathBuilder::from_rect(tiny_rect);
             let mut cache = self.clip_mask.lock().unwrap();
-            let reuse = matches!(&*cache, Some((_, k)) if *k == key);
-            let mut mask = match cache.take() {
-                Some((m, _)) => m,
-                None => tiny_skia::Mask::new(self.width, self.height).unwrap(),
+            let entry = match cache.take() {
+                // 命中：遮罩已按本 clip 填好，零成本复用。
+                Some(c) if c.key == key => c,
+                // 切换 clip：清掉旧区域（区域尺寸与旧 clip 成正比）后重填新区域。
+                Some(mut c) => {
+                    let (ox, oy, ow, oh) = c.filled;
+                    clear_mask_region(&mut c.mask, ox, oy, ow, oh);
+                    c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                    c.key = key;
+                    c.filled = region;
+                    c
+                }
+                // 首次（或 resize 后丢空）：`Mask::new` 已是零填充，无需 clear。
+                None => ClipMaskCache {
+                    mask: {
+                        let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                        m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                        m
+                    },
+                    key,
+                    filled: region,
+                },
             };
-            if !reuse {
-                mask.clear();
-                let clip_path = PathBuilder::from_rect(tiny_rect);
-                mask.fill_path(
-                    &clip_path,
-                    tiny_skia::FillRule::Winding,
-                    true,
-                    Transform::identity(),
-                );
-            }
-            (Some(mask), key)
+            let (mask, key, filled) = (entry.mask, entry.key, entry.filled);
+            (Some(mask), Some((key, filled)))
         } else {
-            (None, [0u32; 4])
+            (None, None)
         };
         
         // 登记脏区：路径包围盒（含描边宽度，与 clip 求交）。所有矢量图形都经此方法，
@@ -1319,9 +1500,9 @@ impl TinySkiaRender {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
         }
 
-        // 归还 mask 到缓存（连同其 clip 矩形签名），供后续同 clip 的 shape 直接复用
-        if let Some(mask) = clip {
-            *self.clip_mask.lock().unwrap() = Some((mask, clip_key));
+        // 归还 mask 到缓存（连同其 clip 矩形签名与已写脏区域），供后续直接复用
+        if let (Some(mask), Some((key, filled))) = (clip, clip_cache) {
+            *self.clip_mask.lock().unwrap() = Some(ClipMaskCache { mask, key, filled });
         }
     }
 
@@ -2097,91 +2278,34 @@ impl Render for TinySkiaRender {
         Some((self.width, self.height))
     }
 
-    /// Web 呈现路径（见 `Render::render_to_buffer_rgba`）：与 `render_to_buffer` 同构的
-    /// 「光栅化 + 脏区记账」，唯一区别是缓冲写入 RGBA8 字节——pixmap 本身就是预乘
-    /// RGBA，脏区按行 memcpy 即可，省去 RGBA→0RGB 逐像素重排与调用侧 0RGB→RGBA 再重排
-    /// 两道转换（canvas `ImageData` 直接吃该字节流）。不透明清底下 pixmap alpha 恒为
-    /// 255，预乘=直通，无需额外处理；历史上 web 路径也从未依赖过打洞透明。
-    fn render_to_buffer_rgba(&mut self, buffer: &mut [u8]) {
-        {
-            if let Ok(layers) = self.layers.read() {
-                for layer in layers.iter() {
-                    for shape in layer.shapes.iter() {
-                        match shape {
-                            Shape::Rectangle(rectangle) => self.draw_rectangle(&(rectangle.0), &rectangle.1),
-                            Shape::Polygon(polygon) => self.draw_polygon(&(polygon.0), &polygon.1),
-                            Shape::Polyline(polyline) => self.draw_polyline(&(polyline.0), &polyline.1),
-                            Shape::Triangle(triangle) => self.draw_triangle(&(triangle.0), &triangle.1),
-                            Shape::Circle(circle) => self.draw_circle(&(circle.0), &circle.1),
-                            Shape::Line(line) => self.draw_line(&(line.0), &line.1),
-                            Shape::Arc(arc) => self.draw_arc(&(arc.0), &arc.1),
-                            Shape::Ellipse(ellipse) => self.draw_ellipse(&(ellipse.0), &ellipse.1),
-                            Shape::EllipseA(ellipse_a) => self.draw_ellipse_a(&(ellipse_a.0), &ellipse_a.1),
-                            Shape::Sector(sector) => self.draw_sector(&(sector.0), &sector.1),
-                            Shape::Text(text) => self.draw_text_shape(&(text.0), &text.1),
-                            Shape::Image(img_data) => self.draw_image_shape(img_data),
-                        }
-                    }
+    /// Web(`<canvas>`) 呈现路径（见 `Render::present_rgba`）：光栅化本帧后把 **pixmap 本体**
+    /// 直接交给 `sink`，呈现层因此无需再维护一份全幅 RGBA 后备（旧的
+    /// `render_to_buffer_rgba` 路径每帧多一次整幅 memcpy，并常驻一块 `width*height*4` 缓冲）。
+    ///
+    /// pixmap 本身就是预乘 RGBA8（stride = width*4），不透明清底下 alpha 恒为 255，与 canvas
+    /// `ImageData` 期望的字节形式完全一致，无需任何重排；脏区判定与其余呈现路径同一策略。
+    fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
+        self.flush_layers();
+        match self.take_frame_damage() {
+            // 本帧无变化：交出空像素切片 + `Some(空)`，呈现层据此跳过提交。
+            FrameDamage::Skip => sink(&[], self.width, self.height, Some(Vec::new())),
+            FrameDamage::Full => match self.pixmap.read() {
+                Ok(pix) => sink(pix.data(), self.width, self.height, None),
+                Err(_) => {
+                    tracing::error!("present_rgba: 读取 pixmap 失败");
+                    sink(&[], self.width, self.height, Some(Vec::new()));
                 }
-            }
-        }
-
-        if let Ok(mut layers) = self.layers.write() {
-            for layer in layers.iter_mut() {
-                layer.shapes.clear();
-            }
-        }
-
-        // 脏区判定与 render_to_buffer 完全同策略（首帧/resize 整幅；无变化 Some(空) 跳过；
-        // 超 60% 回退全量），仅拷入目标缓冲的字节形式不同。
-        let full = self.full_damage.swap(false, Ordering::Relaxed);
-        let rects: Vec<(i32, i32, i32, i32)> = {
-            let mut d = self.damage.lock().unwrap();
-            std::mem::take(&mut *d)
-        };
-        let pw = self.width as usize;
-        let ph = self.height as usize;
-        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
-        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
-
-        if rects.is_empty() && !full && self.frame_reusable {
-            *self.present_rects.lock().unwrap() = Some(Vec::new());
-            return;
-        }
-
-        if let Ok(pix) = self.pixmap.read() {
-            let pixmap_data = pix.data();
-            if use_full {
-                let len = buffer.len().min(pixmap_data.len());
-                buffer[..len].copy_from_slice(&pixmap_data[..len]);
-                *self.present_rects.lock().unwrap() = None;
-            } else {
-                let buf_px = buffer.len() / 4;
-                let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
-                for &(rx, ry, rw, rh) in &rects {
-                    let rx = rx.max(0) as usize;
-                    let ry = ry.max(0) as usize;
-                    let rw = (rw.max(0) as usize).min(pw.saturating_sub(rx));
-                    let rh = (rh.max(0) as usize).min(ph.saturating_sub(ry));
-                    if rw == 0 || rh == 0 {
-                        continue;
-                    }
-                    // 越界保护：确保 [base, base+rw) 落在缓冲与 pixmap 内（与 u32 版同一判据）
-                    if (ry + rh - 1) * pw + rw > buf_px || ((ry + rh - 1) * pw + rw) * 4 > pixmap_data.len() {
-                        continue;
-                    }
-                    for row in ry..ry + rh {
-                        let span = (row * pw + rx) * 4..(row * pw + rx + rw) * 4;
-                        buffer[span.clone()].copy_from_slice(&pixmap_data[span]);
-                    }
-                    out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
+            },
+            FrameDamage::Rects(rects) => match self.pixmap.read() {
+                Ok(pix) => sink(pix.data(), self.width, self.height, Some(rects)),
+                Err(_) => {
+                    tracing::error!("present_rgba: 读取 pixmap 失败");
+                    sink(&[], self.width, self.height, Some(Vec::new()));
                 }
-                *self.present_rects.lock().unwrap() = if out.is_empty() { None } else { Some(out) };
-            }
-        } else {
-            tracing::error!("render_to_buffer_rgba: 读取 pixmap 失败");
+            },
         }
-
+        // 呈现完成后 pixmap 就是"上一帧画面"，保持原样不清空、不交换：
+        // 下一帧增量渲染只需在其上覆盖重绘发生变化的组件，滚动也直接原地平移像素。
         self.frame_reusable = true;
     }
 
@@ -2424,5 +2548,56 @@ mod gradient_tests {
         let b = Rect::from_xywh(0.0, 0.0, 100.0, 50.0).unwrap();
         let g = Gradient::linear((0.0, 1.0), &[]);
         assert!(TinySkiaRender::gradient_shader(&g, b).is_none());
+    }
+}
+
+/// 斜体字面缺失时的 shaping 兜底回归：复刻 Web 端的字体环境（只内嵌 msyh.ttc、无 Italic 字面），
+/// 验证 [`TinySkiaRender::style_attrs`] 折算出的「Normal 字面 + FAKE_ITALIC」配方能正常排版，
+/// 不再触发 cosmic-text 的 `no default font found` panic。
+#[cfg(test)]
+mod text_style_tests {
+    use super::*;
+
+    #[test]
+    fn italic_request_survives_font_db_without_italic_face() {
+        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/fonts/msyh.ttc"))
+            .expect("仓库内嵌的字体文件应可读");
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_data(data);
+        let mut font_system = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
+
+        // 前提：这份字体不含任何斜体字面——正是 Web/移动端与桌面（有系统字体）的差异所在
+        assert!(
+            !font_system.db().faces().any(|f| f.style == Style::Italic),
+            "msyh.ttc 若已带 Italic 字面，需重新评估本用例的前提"
+        );
+
+        // 复刻 style_attrs 在无斜体字面时给出的配方（等价于 self.style_attrs(FontStyle::Italic)）
+        let metrics = Metrics::new(14.0, 17.0);
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut font_system);
+        buffer.set_size(None, None);
+        let attrs = Attrs::new()
+            .family(Family::Name("Microsoft YaHei"))
+            .weight(Weight::NORMAL)
+            .style(Style::Normal)
+            .cache_key_flags(CacheKeyFlags::FAKE_ITALIC);
+        buffer.set_text("斜体 Italic", &attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(true);
+
+        let mut width = 0.0f32;
+        let mut flags = None;
+        for run in buffer.layout_runs() {
+            width = width.max(run.line_w);
+            if let Some(glyph) = run.glyphs.first() {
+                flags = Some(glyph.physical((0., 0.), 1.0).cache_key.flags);
+            }
+        }
+        assert!(width > 0.0, "无斜体字面时应用 Normal 字面排出宽度，而不是 panic");
+        assert_eq!(
+            flags.map(|f| f.contains(CacheKeyFlags::FAKE_ITALIC)),
+            Some(true),
+            "FAKE_ITALIC 需随字形进入缓存键，光栅化阶段才会做 14° 斜切合成斜体"
+        );
     }
 }

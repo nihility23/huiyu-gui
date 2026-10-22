@@ -341,6 +341,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // 设置窗口图标是桌面概念（标题栏/任务栏）；iOS 无对应载体，兜底忽略（与 android 一致）。
+            UserEvent::SetWindowIcon(_, _) => {}
             // Html 组件 webview 指令：本回调运行于主线程（UIKit 强制），可安全创建/操作 `!Send` 的 `wry::WebView`。
             // feature 关闭时不持有 webviews 表，兜底丢弃（core 便捷函数此时已 no-op，正常不会有此事件）。
             UserEvent::HtmlOp(cmd) => {

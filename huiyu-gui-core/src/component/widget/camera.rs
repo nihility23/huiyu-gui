@@ -1,16 +1,28 @@
-//! 摄像头采集组件（非 DSL 组件，纯静态门面）
+//! 摄像头采集门面（非 DSL 组件，纯静态 API）
 //!
-//! 基于 `nokhwa`（纯 Rust 跨平台 webcam 库，仅原生桌面平台启用）在独立采集线程中
-//! 持续抓取摄像头帧，转 RGBA 后写入 [`CameraShared`] 共享状态（`frame_seq` 自增），
-//! UI 侧据此判定新帧——与 [`video_player`](super::video_player) 的共享帧模式同构。
+//! 采集后端按平台分叉，但**帧的消费侧完全平台无关**：
+//! - **桌面**（Windows=MSMF / macOS=AVFoundation / Linux=V4L2）：core 内建 `nokhwa` 采集线程；
+//! - **Web**：`huiyu-gui-platform-web` 注入 [`CameraOps`](crate::platform::CameraOps)，`getUserMedia`
+//!   拿流后由离屏 `<canvas>` 逐帧取 RGBA；
+//! - **Android**：`huiyu-gui-platform-android` 注入实现，NDK `ACameraManager` + `AImageReader` 采集；
+//! - **iOS**：`huiyu-gui-platform-ios` 注入实现，`AVCaptureSession` + `AVCaptureVideoDataOutput` 取帧。
+//!
+//! 后端把 RGBA 帧写入 [`CameraShared`]（`frame_seq` 自增），UI 侧据此判定新帧——与
+//! [`video_player`](super::video_player) 的共享帧模式同构。
 //!
 //! 实时预览不做独立 widget：通过 [`Camera::bind_surface`] 把逻辑 id 绑定到一个
 //! DSL `Surface` 组件上，由 `LoadingTick`（33ms）驱动 [`Camera::tick_paint_all`]
 //! 将最新帧以 `Shape::Image` 提交到曲面双缓冲（增量分发、只重画曲面矩形），
 //! 实现摄像头画面实时上屏。
 //!
-//! 平台门控：Web/Android/iOS 无 nokhwa 依赖，[`Camera::open`] 走 stub 直接失败
-//! 并记录错误信息；其余查询/驱动方法安全无害。
+//! ⚠ **打开是异步的**（三端一致）：[`Camera::open`] 只代表「请求已受理」——Web/iOS 要弹系统
+//! 授权框、Android 要申请运行时权限、桌面要重开设备，都不可能在本次调用内出结果；终态由采集侧
+//! 经 [`Camera::report_opened`] / [`Camera::report_error`] 回报并弹全局通知，调用方需精确状态时轮询
+//! [`Camera::is_open`] / [`Camera::error`]。这样才不至于把唯一的 UI 消息循环线程堵在等待里
+//! （Web 上更是根本无法阻塞浏览器主线程）。
+//!
+//! 三端都没有摄像头能力时（未注入后端）[`Camera::open`] 返回 `false` 并记录错误，其余查询/驱动
+//! 方法安全无害。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +34,11 @@ use once_cell::sync::Lazy;
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::shape::Shape;
 
+use crate::app::app::Application;
+// 仅桌面采集线程用它算实测帧率（非桌面 open 改走 CameraOps，本模块内无计时点）。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use crate::common::time_compat::Instant;
+use crate::component::widget::common::MessageType;
 use crate::component::widget::surface::Surface;
 use crate::ui::widget_factory::WidgetFactory;
 
@@ -34,6 +50,21 @@ pub struct CameraFrame {
     pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+}
+
+/// 一颗可打开的摄像头设备描述（[`Camera::list_devices`] 的返回项）。
+///
+/// 由平台侧的枚举接口填充：`index` 是**能原样传给 [`Camera::open`] 的序号**（各端都按自己
+/// 的枚举顺序编号），`name` 给人看，`unique_id` 给需要跨启动比对同一颗镜头的调用方看。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraDevice {
+    /// 设备序号，对应 [`Camera::open`] 的 `index` 参数（0 起）
+    pub index: usize,
+    /// 人类可读名称。平台不给友好名时用「摄像头 N」兜底，避免出现空白条目
+    pub name: String,
+    /// 平台稳定标识（Windows 符号链接 / macOS·iOS uniqueID / Android camera id / Web deviceId）。
+    /// 平台不提供、或 Web 授权前只拿到临时值时可能为空串
+    pub unique_id: String,
 }
 
 /// 与 UI 线程共享的摄像头状态
@@ -90,16 +121,18 @@ fn unpack_target(v: u64) -> (u32, u32) {
 static CAMERAS: Lazy<Mutex<HashMap<String, CameraInstance>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// 原生桌面平台（Windows=MSMF / macOS=AVFoundation / Linux=V4L2）
+/// 是否具备 core 内建的桌面摄像头采集后端（nokhwa）。
+/// 其余平台不编译 nokhwa，改由 [`CameraOps`](crate::platform::CameraOps) 能力槽注入。
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-const NATIVE_CAMERA: bool = true;
+const BUILTIN_CAMERA: bool = true;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-const NATIVE_CAMERA: bool = false;
+const BUILTIN_CAMERA: bool = false;
 
 /// 摄像头门面（非 DSL 组件）：全部静态方法，按逻辑 id 操作全局注册表。
 ///
 /// 典型用法（例：view/camera.rs）：
 /// ```ignore
+/// let cams = Camera::list_devices();              // 枚举可用摄像头（拿到可选的 index）
 /// Camera::open("cam", 0, 1280, 720, 30);          // 打开 0 号摄像头
 /// Camera::bind_surface("cam", "cam_surface");     // 绑定预览曲面
 /// Camera::capture("cam");                         // 抓取当前帧（RGBA）
@@ -108,14 +141,24 @@ const NATIVE_CAMERA: bool = false;
 pub struct Camera;
 
 impl Camera {
-    /// 打开摄像头并开始持续采集。
+    /// 打开摄像头并开始持续采集（**异步受理**：返回 true 只代表请求已发出，不代表已就绪）。
     ///
     /// - `id`：逻辑 id（全局唯一，重复 open 会先关闭旧实例）；
-    /// - `index`：设备序号（0 起，对应系统枚举顺序）；
+    /// - `index`：设备序号（可用 [`Camera::list_devices`] 先枚举再选；桌面按系统枚举顺序从 0 起；
+    ///   iOS 用作前置/后置切换；Web 按 `enumerate_devices` 的 videoinput 顺序选设备，0 走浏览器默认设备）；
     /// - `width/height`：期望分辨率（取该分辨率下可用最高帧率格式）；
     /// - `fps`：期望帧率；>0 时在流打开后尝试 `set_frame_rate` 微调（失败忽略）。
     ///
-    /// 返回是否成功打开（内部同步等待采集线程就绪，上限约 3 秒）。
+    /// 终态（就绪/授权被拒/设备被占）稍后由采集侧经 [`Camera::report_opened`] /
+    /// [`Camera::report_error`] 回报，并弹一条全局通知让用户知道结果；需要精确状态的调用方
+    /// 轮询 [`Camera::is_open`] / [`Camera::error`] 即可。
+    ///
+    /// 返回 `false` 仅表示「本次平台没有可用后端或请求根本发不出去」——此时错误已记入
+    /// [`Camera::error`]，不会有任何后续回报。
+    ///
+    /// ⚠ 本函数**不再同步等采集线程就绪**（旧实现 sleep 轮询上限 3s）：UI 消息循环是单线程
+    /// 顺序消费，回调里任何长等待都会冻结整条循环——点击/悬停排队无人处理，而主线程仍在重绘
+    /// 旧帧，表现为「点了没反应」；Web 端更是不可能阻塞浏览器主线程。同 [`Camera::close`] 不 join。
     pub fn open(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
         // 重复打开：先关闭旧实例（停线程 + 释放设备）
         if CAMERAS.lock().unwrap().contains_key(id) {
@@ -126,7 +169,27 @@ impl Camera {
         let stop = Arc::new(AtomicBool::new(false));
         let target = Arc::new(AtomicU64::new(0));
 
-        if NATIVE_CAMERA {
+        // 先登记实例再发起采集：后端的回报可能在其内部线程/回调里立刻发生，
+        // 若注册表还是空的，report/publish 会因命中不了 id 而丢状态。
+        {
+            let mut reg = CAMERAS.lock().unwrap();
+            reg.insert(
+                id.to_string(),
+                CameraInstance {
+                    shared: Arc::clone(&shared),
+                    stop: Arc::clone(&stop),
+                    handle: None,
+                    surface_id: None,
+                    painted_seq: 0,
+                    target: Arc::clone(&target),
+                },
+            );
+        }
+
+        // 桌面走内建 nokhwa 采集线程（句柄回填到实例上，close 时交后台回收）；
+        // 其余平台转交注入的 CameraOps 后端，未注入则确实不支持。
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let started = {
             let handle = Self::spawn_worker(
                 id.to_string(),
                 Arc::clone(&shared),
@@ -137,58 +200,34 @@ impl Camera {
                 fps,
                 Arc::clone(&target),
             );
-            let mut reg = CAMERAS.lock().unwrap();
-            reg.insert(
-                id.to_string(),
-                CameraInstance {
-                    shared: Arc::clone(&shared),
-                    stop,
-                    handle: Some(handle),
-                    surface_id: None,
-                    painted_seq: 0,
-                    target,
-                },
-            );
-        } else {
-            // 非原生桌面平台：不引入 nokhwa，直接失败并记录原因
-            shared.lock().unwrap().error =
-                Some("当前平台不支持摄像头采集（仅 Windows/macOS/Linux）".to_string());
-            let mut reg = CAMERAS.lock().unwrap();
-            reg.insert(
-                id.to_string(),
-                CameraInstance {
-                    shared: Arc::clone(&shared),
-                    stop,
-                    handle: None,
-                    surface_id: None,
-                    painted_seq: 0,
-                    target,
-                },
-            );
-            return false;
+            if let Some(inst) = CAMERAS.lock().unwrap().get_mut(id) {
+                inst.handle = Some(handle);
+            }
+            true
+        };
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let started = crate::platform::open_camera_view(id, index, width, height, fps);
+
+        if started {
+            return true;
         }
 
-        // 同步等待采集线程完成 open_stream（或报错），避免回调侧「先成功后失败」的假象
-        let deadline = Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            {
-                let s = shared.lock().unwrap();
-                if s.open || s.error.is_some() {
-                    return s.open;
-                }
-            }
-            if Instant::now() >= deadline {
-                let mut s = shared.lock().unwrap();
-                s.error = Some("摄像头打开超时".to_string());
-                drop(s);
-                Self::close(id);
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // 没有后端/请求发不出去：记错误后回收实例，保持「open 返回 false 即无后续回调」的契约。
+        // 措辞分两种：已注入后端却被拒（Web 非安全上下文拿不到 mediaDevices）不是「平台不支持」，
+        // 归因错了用户会以为设备有问题，故按是否注入给出可操作的那一条。
+        let msg = if crate::platform::camera_ops_available() {
+            "摄像头后端拒绝受理：平台未提供摄像头接口（Web 需 HTTPS 或 localhost 安全上下文）"
+                .to_string()
+        } else {
+            "当前平台不支持摄像头采集（未注入 CameraOps 后端，且非 Windows/macOS/Linux）"
+                .to_string()
+        };
+        shared.lock().unwrap().error = Some(msg);
+        CAMERAS.lock().unwrap().remove(id);
+        false
     }
 
-    /// 关闭摄像头：通知采集线程退出并**立即返回**，不阻塞调用线程。
+    /// 关闭摄像头：通知采集侧退出并**立即返回**，不阻塞调用线程。
     /// 返回是否实际关闭了一个实例。
     ///
     /// ⚠ 采集线程的回收（`handle.join()`）改交由**独立回收线程**执行，绝不能在调用
@@ -199,6 +238,9 @@ impl Camera {
     /// 自行退出并释放设备，再把 JoinHandle 交给后台线程回收，调用方即时返回。
     pub fn close(id: &str) -> bool {
         let inst = CAMERAS.lock().unwrap().remove(id);
+        // 无论注册表里是否有实例，都把关闭动作转交平台后端：后端可能持有尚未回报的资源
+        // （如 Web 已拿到的 MediaStream），而重复 close 必须安全 no-op。
+        crate::platform::close_camera_view(id);
         if let Some(inst) = inst {
             inst.stop.store(true, Ordering::SeqCst);
             if let Some(handle) = inst.handle {
@@ -232,15 +274,15 @@ impl Camera {
     }
 
     /// 把帧上屏目标绑定到指定 Surface（DSL 组件的字符串 id）。
-    /// 返回是否成功设置（实例存在且摄像头处于打开状态）。
+    ///
+    /// **不要求摄像头已就绪**：`open` 改异步受理后，调用方紧接着就要绑定（此刻设备往往还在
+    /// 授权/开流中），这里只登记关系，真正消费由 [`Camera::tick_paint_all`] 在有帧时完成。
+    /// 返回是否存在该实例（`false` 表示 id 尚未 open 或已 close）。
     pub fn bind_surface(id: &str, surface_id: &str) -> bool {
         let mut reg = CAMERAS.lock().unwrap();
         if let Some(inst) = reg.get_mut(id) {
-            let open = inst.shared.lock().unwrap().open;
-            if open {
-                inst.surface_id = Some(surface_id.to_string());
-                return true;
-            }
+            inst.surface_id = Some(surface_id.to_string());
+            return true;
         }
         false
     }
@@ -265,6 +307,147 @@ impl Camera {
     pub fn frame_seq(id: &str) -> Option<u64> {
         let reg = CAMERAS.lock().unwrap();
         reg.get(id).map(|i| i.shared.lock().unwrap().frame_seq)
+    }
+
+    /// 当前平台是否有可用的摄像头采集后端（桌面内建 nokhwa，或已注入 [`CameraOps`](crate::platform::CameraOps)）。
+    /// 供示例/业务页提前给出「本平台不支持」文案，而不是等 open 失败。
+    pub fn supported() -> bool {
+        BUILTIN_CAMERA || crate::platform::camera_ops_available()
+    }
+
+    /// 枚举系统上可用的摄像头设备（供用户挑选 [`Camera::open`] 要用的 `index`）。
+    ///
+    /// 四端的时延与完整度不同，这不是实现偷懒，而是各平台枚举接口本身的形态决定的：
+    /// - **桌面**：当场向系统查询（Windows MSMF / macOS AVFoundation / Linux V4L2），数十毫秒级，
+    ///   名称与标识齐全。本函数会同步等它返回——枚举只问设备清单、不碰设备也不开流，
+    ///   与 [`Camera::open`] 不同，不会把 UI 循环堵在设备握手或系统授权上；
+    /// - **Android**：NDK `ACameraIdList`，无需 CAMERA 运行时权限（权限只约束开流）即可拿到设备 id，
+    ///   但 NDK 不提供友好名称，`name` 形如「摄像头 1（系统 id 1）」；
+    /// - **iOS**：`AVCaptureDevice.devicesWithMediaType`，同样无需授权，`name` 括注「前置/后置」；
+    /// - **Web**：浏览器的 `enumerateDevices` 只能异步（同步等就是冻住浏览器主线程），且**授权前
+    ///   label 为空、deviceId 可能只是临时值**，故本函数立即返回后端缓存、同时让后端在后台刷新
+    ///   一次：首次调用多半是空表或只有占位名，成功开过一次摄像头之后再调用才是完整信息。
+    ///
+    /// 无摄像头后端（或枚举失败）时返回空表，不报错。
+    pub fn list_devices() -> Vec<CameraDevice> {
+        // 与 open 同款分叉：桌面用内建后端，其余平台转交注入的 CameraOps。
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let list = Self::query_builtin_devices();
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let list = crate::platform::list_camera_devices();
+        list
+    }
+
+    // -------------------------------------------------------------------------
+    // 采集侧回报入口（平台后端 / 桌面采集线程专用）
+    //
+    // 设计要旨：帧与状态都只往 core 的共享注册表里写，消费侧（tick_paint_all / capture /
+    // frame_seq）完全不知道后端是谁。平台实现只需遵守「受理→report→持续 publish→close」。
+    // -------------------------------------------------------------------------
+
+    /// 采集侧回报「流已就绪」：置 open、清错误；首次跃变时弹一条成功通知。
+    ///
+    /// 幂等：重复回报不会重复弹窗（Web 授权后首帧、Android 重试成功等路径都可能多次进入）。
+    pub fn report_opened(id: &str) {
+        let changed = {
+            let reg = CAMERAS.lock().unwrap();
+            match reg.get(id) {
+                Some(inst) => {
+                    let mut s = inst.shared.lock().unwrap();
+                    let changed = !s.open;
+                    s.open = true;
+                    s.error = None;
+                    changed
+                }
+                // 已被 close（或从未 open）：回报迟到，直接丢弃
+                None => false,
+            }
+        };
+        if changed {
+            tracing::debug!("[Camera] '{id}' 已就绪，帧流开始上屏");
+            Application::notification(
+                "摄像头",
+                &format!("摄像头 '{id}' 已就绪，画面开始上屏"),
+                MessageType::Success,
+                2000,
+            );
+        }
+    }
+
+    /// 采集侧回报失败（授权被拒 / 设备被占 / 平台 API 不可用）：复位 open、记录错误并弹错误通知。
+    ///
+    /// 仅供**终态**失败使用（调用后不会再有帧）；中途偶发取帧失败且仍在重试的，请直接写
+    /// 共享状态而不走本函数，以免把 open 误清掉。
+    pub fn report_error(id: &str, msg: impl AsRef<str>) {
+        let msg = msg.as_ref();
+        let changed = {
+            let reg = CAMERAS.lock().unwrap();
+            match reg.get(id) {
+                Some(inst) => {
+                    let mut s = inst.shared.lock().unwrap();
+                    let changed = s.open || s.error.as_deref() != Some(msg);
+                    s.open = false;
+                    s.error = Some(msg.to_string());
+                    changed
+                }
+                None => false,
+            }
+        };
+        if changed {
+            tracing::warn!("[Camera] '{id}' 打开失败: {msg}");
+            Application::notification(
+                "摄像头",
+                &format!("摄像头 '{id}' 不可用：{msg}"),
+                MessageType::Error,
+                3000,
+            );
+        }
+    }
+
+    /// 采集侧投递一帧（RGBA8888 非预乘，alpha 恒 255）。
+    ///
+    /// 仅在实例处于 open 时入库并自增帧号——授权前的探测帧、close 后的残留回调都不应污染预览。
+    /// 平台后端专用；桌面 nokhwa worker 直写共享状态（免每帧抢注册表锁），语义与本函数相同。
+    pub fn publish(id: &str, rgba: Vec<u8>, width: u32, height: u32) {
+        let reg = CAMERAS.lock().unwrap();
+        if let Some(inst) = reg.get(id) {
+            let mut s = inst.shared.lock().unwrap();
+            if s.open {
+                s.frame_seq += 1;
+                s.frame = Some(CameraFrame {
+                    rgba: Arc::new(rgba),
+                    width,
+                    height,
+                });
+            }
+        }
+    }
+
+    /// 预览目标尺寸 `(宽, 高)`：由 [`Camera::tick_paint_all`] 按绑定曲面的 contain 适配尺寸写入，
+    /// 采集侧可据此把帧**预降采样**（只缩不放），使渲染侧退化为≈1:1 拷贝。
+    ///
+    /// 返回 `(0, 0)` 表示尚未确定（还未绑曲面/未跑过 tick）。桌面在采集线程里消费；Web 直接
+    /// 把它当离屏 canvas 尺寸（`drawImage` 天然缩放，零额外代价）；Android/iOS 用它选最接近的
+    /// 输出分辨率。返回值的意义是「建议」：后端可以忽略，只是预览帧率会低。
+    pub fn preview_target(id: &str) -> (u32, u32) {
+        let reg = CAMERAS.lock().unwrap();
+        match reg.get(id) {
+            Some(inst) => unpack_target(inst.target.load(Ordering::Relaxed)),
+            None => (0, 0),
+        }
+    }
+
+    /// 是否存在「活跃」的摄像头实例（已受理等待就绪，或正在出帧）。
+    ///
+    /// 供 `LoadingTick` 保持定时器活跃：Web 侧空闲即停发 tick，而权限弹窗期间的等待既无帧
+    /// 也无动画，若不为 pending 保活，授权通过后没人驱动首帧上屏（画面永远出不来）。出错后
+    /// （`error` 已置且未 open）不算活跃，避免通知风暴之外再多一轮空转。
+    pub fn has_active() -> bool {
+        let reg = CAMERAS.lock().unwrap();
+        reg.values().any(|inst| {
+            let s = inst.shared.lock().unwrap();
+            s.open || s.error.is_none()
+        })
     }
 
     /// 帧上屏驱动：由 `LoadingTick`（33ms）周期调用。
@@ -341,6 +524,50 @@ impl Camera {
         !painted.is_empty()
     }
 
+    /// 桌面内建枚举（nokhwa）：一次系统级设备查询，不打开任何设备。
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn query_builtin_devices() -> Vec<CameraDevice> {
+        use nokhwa::utils::ApiBackend;
+
+        // `ApiBackend::Auto` 由 nokhwa 按编译进来的原生后端分派（本仓开的是 `input-native`，
+        // 即 Windows=MSMF / macOS=AVFoundation / Linux=V4L2），调用方不必关心平台差异。
+        let infos = match nokhwa::query(ApiBackend::Auto) {
+            Ok(infos) => infos,
+            Err(e) => {
+                // 枚举失败多半是该平台后端本身起不来（缺库/环境异常），不等同「没有摄像头」：
+                // 记一条 warn 供排查，对外仍只给空表，与其余各端口径一致。
+                tracing::warn!("[Camera] 枚举摄像头失败: {e}");
+                return Vec::new();
+            }
+        };
+        infos
+            .iter()
+            .enumerate()
+            .map(|(pos, info)| {
+                // 序号优先取平台给的数字索引：`Camera::open` 内部正是按 `CameraIndex::Index(index)`
+                // 打开的，两者必须同一口径；拿不到（索引是字符串路径）才退回列表位次。
+                let index = info.index().as_index().unwrap_or(pos as u32) as usize;
+                let name = info.human_name();
+                let unique_id = info.misc();
+                CameraDevice {
+                    index,
+                    name: if name.is_empty() {
+                        format!("摄像头 {index}")
+                    } else {
+                        name
+                    },
+                    // misc 是平台侧的补充标识（Windows 的符号链接、macOS 的 device id）；
+                    // 为空时退化成 nokhwa 的索引字符串，至少保证 unique_id 有区分度。
+                    unique_id: if unique_id.is_empty() {
+                        info.index().as_string()
+                    } else {
+                        unique_id
+                    },
+                }
+            })
+            .collect()
+    }
+
     /// 原生桌面采集线程：打开流 -> 循环取帧 -> 按源像素格式转 RGBA -> 预降采样 -> 写共享状态。
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn spawn_worker(
@@ -355,23 +582,8 @@ impl Camera {
     ) -> JoinHandle<()> {
         std::thread::Builder::new()
             .name(format!("huiyu-camera-{id}"))
-            .spawn(move || camera_worker(shared, stop, index, width, height, fps, target))
+            .spawn(move || camera_worker(id, shared, stop, index, width, height, fps, target))
             .expect("spawn camera worker thread")
-    }
-
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    fn spawn_worker(
-        _id: String,
-        _shared: Arc<Mutex<CameraShared>>,
-        _stop: Arc<AtomicBool>,
-        _index: usize,
-        _width: u32,
-        _height: u32,
-        _fps: u32,
-        _target: Arc<AtomicU64>,
-    ) -> JoinHandle<()> {
-        // 非原生平台不会走到这里（open 已提前 stub 返回）
-        unreachable!()
     }
 }
 
@@ -406,6 +618,7 @@ fn paint_frame_to_surface(surface: &mut Surface, rgba: &Arc<Vec<u8>>, fw: u32, f
 /// 原生摄像头采集主循环（nokhwa）。线程私有，不跨线程持有 Camera 对象。
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn camera_worker(
+    id: String,
     shared: Arc<Mutex<CameraShared>>,
     stop: Arc<AtomicBool>,
     index: usize,
@@ -418,17 +631,15 @@ fn camera_worker(
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType, Resolution};
     use nokhwa::Camera as NokhwaCamera;
 
-    let fail = |msg: String| {
-        let mut s = shared.lock().unwrap();
-        s.open = false;
-        s.error = Some(msg);
-    };
+    // 失败回报统一走 Camera::report_error：它把状态写回注册表并弹一条通知——open 已改
+    // 为异步受理，调用方拿不到本处的错误串，只能靠这条通路告知用户。
+    let fail = |msg: String| Camera::report_error(&id, msg);
 
     // 请求 RGBA 解码格式 + 该分辨率下最高帧率（MJPEG/YUYV 源帧在下方手工转 RGBA）。
     // 设备打开/开流有限次重试：`close` 改为异步回收后，紧随其后的重新 `open` 可能撞上
     // 旧采集线程尚未 `stop_stream`/释放设备的短暂窗口（尤其 Windows MSMF 设备独占），
-    // 单次尝试会误报“打开失败”。每次退避 ~120ms、累计 ~1s；UI 侧 `open` 的同步等待
-    // 上限为 3s，足以覆盖本重试窗口。stop 置位则立即放弃（关闭正在进行的打开）。
+    // 单次尝试会误报“打开失败”。每次退避 ~120ms、累计 ~1s；本重试完全跑在采集线程里，
+    // UI 线程早已返回（open 不再同步等待），所以不会拖住点击响应。stop 置位则立即放弃。
     let mut retries: u32 = 0;
     let mut cam = loop {
         let requested = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::HighestResolution(
@@ -454,11 +665,7 @@ fn camera_worker(
             }
         }
     };
-    {
-        let mut s = shared.lock().unwrap();
-        s.open = true;
-        s.error = None;
-    }
+    Camera::report_opened(&id);
 
     let mut consec_err: u32 = 0;
     // 性能取证：每 30 帧采样一次采集侧实际帧率/帧尺寸/源格式（RUST_LOG=debug）。

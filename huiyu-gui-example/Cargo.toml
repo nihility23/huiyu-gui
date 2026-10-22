@@ -81,13 +81,23 @@ huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false
 [package.metadata.hygui]
 android-package = "com.huiyu.gui.example"
 
-# wasm-pack 的 wasm-opt（Binaryen）后段对最终 .wasm 做二次优化（内联/死码消除/指令级），
-# 是 wasm 运行速度 + 体积的最大单项收益，故 release 走 -O3。
-# --strip-debug 额外去除 DWARF 调试段与函数名段（新版 binaryen 的 --strip-debug 已含 names）：
-# 纯体积收益（首屏下载更快），代价是浏览器崩溃栈只剩函数索引不可读，调试期可临时去掉。
+# wasm 产物的速度/体积有三处杠杆，缺一处都会白干：
+# ① Rust 侧（无需在此配置）：wasm-pack 默认走 release 档，已吃满仓根 [profile.release] 的
+#    opt-level=3 + lto="fat" + codegen-units=1；`--fast`（release-fast：thin LTO + cgu=16）对 web 无效
+#    （build 层不向 wasm-pack 传 profile），日常想省编译时间用 `--debug`。
+# ② 指令集：`-C target-feature=+simd128` 配在仓根 .cargo/config.toml 的 [target.wasm32-unknown-unknown]。
+#    wasm-pack 没有 rustc 参数入口（`--` 之后的参数透给 cargo，顶层不认 -C），故只能落在那里。
+#    已实测产物内含 v128.load/v128.store（非仅声明位）。
+# ③ 本节的 wasm-opt（Binaryen）后段：对最终 .wasm 做二次优化（内联/死码消除/指令级），
+#    是 wasm 运行速度 + 体积的最大单项收益，故走 -O3。
+#    --enable-simd 显式声明：以免 wasm-pack 自带的 binaryen 版本默认未开 SIMD 时，
+#    ②产出的向量指令直接在校验期报错（本机实测 0.13.1 / binaryen 117 下该选项合法）。
+#    --strip-debug 额外去除 DWARF 调试段与函数名段（新版 binaryen 的 --strip-debug 已含 names）：
+#    纯体积收益（首屏下载更快），代价是浏览器崩溃栈只剩函数索引不可读，调试期可临时去掉。
 # 前提：需新版 wasm-pack 自带的新版 binaryen（旧版校验器不认 rustc/LLVM 的 bulk-memory 等后段会
-# 报错）；若 web 打包报 wasm-opt 校验失败，先执行 `cargo install -f wasm-pack` 升级工具链。
+# 报错，那种情况下才需退回 wasm-opt = false）；若 web 打包报 wasm-opt 校验失败，先执行 `cargo install -f wasm-pack` 升级工具链。
+# 浏览器兼容：+simd128 使产物要求 Chrome 91+ / Firefox 89+ / Safari 16.4+，更老的 Safari 会在校验模块时失败。
 # 另：部署层开启 gzip/brotli（wasm 通常可压到 25–40%）是比上选项更大的首屏收益；
 # 本地验证用 `npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1 --gzip`。
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3", "--strip-debug"]
+wasm-opt = ["-O3", "--enable-simd", "--strip-debug"]

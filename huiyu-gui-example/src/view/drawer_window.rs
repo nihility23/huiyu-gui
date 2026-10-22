@@ -41,13 +41,6 @@ impl DrawerWindow {
         global_api::hide_drawer_by_ui_name("ac/drawer_window");
     }
 
-    /// 返回首页（回到启动中心 ac/launcher，当前窗口内原地替换，不新建窗口）。
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[DrawerWindow] Button[返回首页] @click -> back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
-    }
-
     /// Drawer @click：任何关闭途径都会额外派发 Click 事件，value 携带 "close"。
     #[callback]
     async fn on_drawer_action(&mut self, event: &Event) {

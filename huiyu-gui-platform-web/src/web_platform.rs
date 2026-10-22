@@ -3,11 +3,16 @@
 //! `start()` 启动时注入到 [`huiyu_gui_core::platform`] 能力槽：
 //! - [`WebClipboard`]：`navigator.clipboard`（async API，读经 `paste_async`
 //!   回投；`write_text` 内部 spawn fire-and-forget）；
-//! - [`WebPicker`]：优先 File System Access API（`showOpenFilePicker`），
-//!   不支持时回退隐藏 `<input type="file">` + change 监听；
+//! - [`WebPicker`]：打开/目录/保存三模式。优先 File System Access API
+//!   （`showOpenFilePicker`/`showDirectoryPicker`/`showSaveFilePicker`，保存句柄存 thread-local
+//!   供 `write_file` 回写），不支持时回退隐藏 `<input type="file">` + change 监听（无保存/目录）；
 //!   选中的文件字节注册进 common 动态资源表，返回虚拟路径（`picked://名称`）。
 //! - [`WebWebview`]：Html 组件的 iframe 叠加层（wasm 单线程直接操作 DOM，无需事件循环代理）。
 //! - [`WebBrowser`]：Link 组件 href 跳转（按 target 语义同页导航或开新标签页）。
+//! - [`WebWindow`]：`Window` 根视图的承载策略（浏览器没有页内第二个顶层窗口，
+//!   改以一个**标签页**为一个窗口；配套 [`startup_view_from_url`] 读 URL 参数定启动页）。
+//! - [`WebCamera`](super::web_camera::WebCamera)：摄像头采集（getUserMedia 取流 +
+//!   离屏 canvas 逐帧取 RGBA，实现在同目录 `web_camera.rs`）。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -16,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, VideoOps, WebviewOps};
+use huiyu_gui_core::platform::{BoxFuture, BrowserOps, ClipboardOps, FilePickerOps, HtmlContent, VideoOps, WebviewOps, WindowOps};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::JsValue;
 use wasm_bindgen::JsCast;
@@ -62,74 +67,271 @@ impl ClipboardOps for WebClipboard {
     }
 }
 
-/// Web 文件选择（打开模式）。
+/// `pick_save` 拿到的 `FileSystemFileHandle` 暂存表：`save://<token>` → handle，供 `write_file` 取回。
+/// wasm 单线程世界，`JsValue`（`!Send`）按线程持有即可，无跨线程访问。
+thread_local! {
+    static SAVE_HANDLES: RefCell<HashMap<String, JsValue>> = RefCell::new(HashMap::new());
+}
+
+/// 调 `this[method]()` 并 await 其 Promise（File System Access 的句柄方法多为异步）。
+async fn js_call0(this: &JsValue, method: &str) -> Result<JsValue, JsValue> {
+    let f = Reflect::get(this, &JsValue::from_str(method))?.dyn_into::<js_sys::Function>()?;
+    let p = f.call0(this)?.dyn_into::<js_sys::Promise>()?;
+    JsFuture::from(p).await
+}
+
+/// 调 `this[method](arg)` 并 await 其 Promise。
+async fn js_call1(this: &JsValue, method: &str, arg: &JsValue) -> Result<JsValue, JsValue> {
+    let f = Reflect::get(this, &JsValue::from_str(method))?.dyn_into::<js_sys::Function>()?;
+    let p = f.call1(this, arg)?.dyn_into::<js_sys::Promise>()?;
+    JsFuture::from(p).await
+}
+
+/// 由文件后缀推断一个合法 MIME 类型。File System Access 规范里 `accept` 字典的**键必须是
+/// 合法 MIME 类型**（`type/subtype`），否则 `showOpenFilePicker` 在弹出前即抛
+/// `TypeError: Invalid type`。未知/自定义后缀统一归入 `application/octet-stream`（合法 MIME，
+/// 实际过滤仍由后缀数组生效，与桌面按后缀过滤语义一致）。
+fn ext_to_mime(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        // 图像
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" | "pjpeg" | "pjp" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/vnd.microsoft.icon",
+        "avif" => "image/avif",
+        "tiff" | "tif" => "image/tiff",
+        // 视频
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogg" | "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mkv" => "video/x-matroska",
+        // 音频
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        // 文档 / 数据
+        "pdf" => "application/pdf",
+        "txt" | "text" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "text/xml",
+        "html" | "htm" => "text/html",
+        "md" => "text/markdown",
+        "css" => "text/css",
+        "js" => "text/javascript",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "rar" => "application/vnd.rar",
+        "7z" => "application/x-7z-compressed",
+        // 其余（含业务自定义后缀）：合法 MIME 兜底，过滤交给后缀数组
+        _ => "application/octet-stream",
+    }
+}
+
+/// 往选项对象写 `{ types: [{ description, accept: { <mime>: [".ext",...] } }] }`（无过滤器则不写）。
+///
+/// 关键：File System Access 的 `accept` 是「MIME 类型 → 后缀数组」的**字典**（record），
+/// 而非数组。早期实现把 `accept` 建成 `[".png", ...]` 数组，会被 Chrome 判为非法 type，
+/// 在弹出对话框**之前**抛 `TypeError: Failed to execute 'showOpenFilePicker': Invalid type: 0`，
+/// 表现为「点了没反应、也没有原生面板回退」。此处按推断 MIME 把同组后缀归并成字典。
+fn apply_types(opts: &Object, filters: &[(String, Vec<String>)]) {
+    if filters.is_empty() {
+        return;
+    }
+    let types = Array::new();
+    for (name, exts) in filters {
+        if exts.is_empty() {
+            continue;
+        }
+        let t = Object::new();
+        let _ = Reflect::set(&t, &"description".into(), &JsValue::from_str(name));
+        // 按推断出的 MIME 归并后缀：同 MIME 的多个后缀合入同一数组，满足 accept 字典结构。
+        let mut by_mime: HashMap<&'static str, Vec<String>> = HashMap::new();
+        for e in exts {
+            by_mime.entry(ext_to_mime(e)).or_default().push(format!(".{}", e));
+        }
+        let accept = Object::new();
+        for (mime, arr) in by_mime {
+            let a = Array::new();
+            for s in &arr {
+                a.push(&JsValue::from_str(s));
+            }
+            let _ = Reflect::set(&accept, &JsValue::from_str(mime), &a);
+        }
+        let _ = Reflect::set(&t, &"accept".into(), &accept);
+        types.push(&t);
+    }
+    let _ = Reflect::set(opts, &"types".into(), &types);
+}
+
+/// Web 文件选择（打开 / 目录 / 保存三模式，优先 File System Access API，回退 `<input>`）。
 pub struct WebPicker;
 
 impl FilePickerOps for WebPicker {
-    fn pick_open(&self, _title: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+    fn pick_open(&self, _title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
         // filters 借用不能跨 await：拷 owned 移入 future
         let owned: Vec<(String, Vec<String>)> = filters
             .iter()
             .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| e.to_string()).collect()))
             .collect();
         Box::pin(async move {
-            let window = web_sys::window()?;
-            if has_fs_access(&window) {
-                pick_with_fs_access(&window, &owned).await
+            let Some(window) = web_sys::window() else { return Vec::new() };
+            if has_fs_access(&window, "showOpenFilePicker") {
+                pick_open_fs_access(&window, &owned, multiple).await
             } else {
-                pick_with_input(&window, &owned).await
+                pick_open_input(&window, &owned, multiple).await
             }
         })
     }
+
+    /// **同步发起**：进入本函数即在当前（手势）同步栈内调用 `showOpenFilePicker()` / `input.click()`
+    /// 触发原生面板，返回的 future **只等结果**。供 [`request_file_pick`] 在用户手势激活态有效时调用，
+    /// 规避 Chromium transient user activation 约束（脱离手势的异步栈里发起会被 `SecurityError` 静默拒绝）。
+    fn begin_pick_open(&self, _title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
+        // filters 借用不能跨 await：同步段即拷 owned 移入各分支
+        let owned: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| e.to_string()).collect()))
+            .collect();
+        let Some(window) = web_sys::window() else {
+            return Box::pin(async { Vec::new() });
+        };
+        let fsa = has_fs_access(&window, "showOpenFilePicker");
+        if fsa {
+            // FSA 分支：**同步** call1 拿 Promise（激活态有效时面板即弹），future 仅 await 结果
+            match begin_pick_open_fs(&window, owned, multiple) {
+                Some(fut) => fut,
+                // call1 抛错（非手势被拒 / 参数异常）：与异步版一致返回空表，不静默回退
+                None => Box::pin(async { Vec::new() }),
+            }
+        } else {
+            // `<input>` 回退分支：**同步**建元素 + click()（激活态内即弹），future 仅 await change
+            begin_pick_open_input(&window, owned, multiple)
+        }
+    }
+
+    fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
+        Box::pin(async move {
+            let window = web_sys::window()?;
+            if !has_fs_access(&window, "showDirectoryPicker") {
+                // `<input>` 无法选目录（`webkitdirectory` 非标准且语义不同）：无 FS Access 即不支持。
+                tracing::warn!("web: 当前浏览器不支持目录选择（无 File System Access API）");
+                return None;
+            }
+            let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showDirectoryPicker")).ok()?;
+            let func: &js_sys::Function = func_val.dyn_ref()?;
+            let promise_val = func.call0(window.as_ref()).ok()?;
+            let handle = JsFuture::from(promise_val.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
+            let name = Reflect::get(&handle, &"name".into()).ok()?.as_string().unwrap_or_default();
+            // 目录无「字节」可注册，返回伪路径仅作标识（Web 侧无法据此枚举内容）。
+            Some(format!("picked://{}", name))
+        })
+    }
+
+    fn pick_save(&self, _title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
+        let owned: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| e.to_string()).collect()))
+            .collect();
+        let default_name = default_name.to_string();
+        Box::pin(async move {
+            let window = web_sys::window()?;
+            if !has_fs_access(&window, "showSaveFilePicker") {
+                tracing::warn!("web: 当前浏览器不支持保存对话框（无 File System Access API）");
+                return None;
+            }
+            let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showSaveFilePicker")).ok()?;
+            let func: &js_sys::Function = func_val.dyn_ref()?;
+            let opts = Object::new();
+            if !default_name.is_empty() {
+                let _ = Reflect::set(&opts, &"suggestedName".into(), &JsValue::from_str(&default_name));
+            }
+            apply_types(&opts, &owned);
+            let promise_val = func.call1(window.as_ref(), &opts).ok()?;
+            let handle = JsFuture::from(promise_val.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
+            // 用 core 的 token 计数器给保存句柄一个唯一虚拟键，交给 write_file 认领。
+            let key = format!("save://{}", huiyu_gui_core::platform::next_pick_token());
+            SAVE_HANDLES.with(|m| m.borrow_mut().insert(key.clone(), handle));
+            Some(key)
+        })
+    }
+
+    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+        let target = target.to_string();
+        Box::pin(async move { do_write_file(target, bytes).await.is_some() })
+    }
 }
 
-/// 是否支持 File System Access API（Chrome/Edge 支持；Firefox/Safari 回退 input）。
-fn has_fs_access(window: &Window) -> bool {
-    Reflect::has(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).unwrap_or(false)
+/// 向 `save://` 句柄回写字节（`createWritable → write → close`）；任一环节失败返回 `None`。
+/// 拆成独立 async fn 是为了能在其内部用 `?`（`write_file` 本体返回 `bool`，不能直接 `?`）。
+async fn do_write_file(target: String, bytes: Vec<u8>) -> Option<()> {
+    let handle = SAVE_HANDLES.with(|m| m.borrow().get(&target).cloned())?;
+    let parts = Array::new();
+    parts.push(&Uint8Array::from(bytes.as_slice()));
+    let opts = BlobPropertyBag::new();
+    let blob = Blob::new_with_buffer_source_sequence_and_options(&parts, &opts).ok()?;
+    let writable = js_call0(&handle, "createWritable").await.ok()?;
+    js_call1(&writable, "write", &blob).await.ok()?;
+    js_call0(&writable, "close").await.ok()?;
+    Some(())
+}
+
+/// 是否支持指定 File System Access API（Chrome/Edge 支持；Firefox/Safari 回退 input）。
+fn has_fs_access(window: &Window, api: &str) -> bool {
+    Reflect::has(window.as_ref(), &JsValue::from_str(api)).unwrap_or(false)
 }
 
 /// File System Access 路径：showOpenFilePicker → [FileHandle] → getFile() → File。
-async fn pick_with_fs_access(window: &Window, filters: &[(String, Vec<String>)]) -> Option<String> {
-    let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).ok()?;
-    let func: &js_sys::Function = func_val.dyn_ref()?;
-    // 选项对象：{ multiple: false, types: [{ description, accept: [".png",...] }] }
+/// `multiple` 为真时逐个读取所有句柄；用户取消抛 AbortError → 返回空表。
+async fn pick_open_fs_access(window: &Window, filters: &[(String, Vec<String>)], multiple: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(func_val) = Reflect::get(window.as_ref(), &JsValue::from_str("showOpenFilePicker")) else { return out };
+    let Some(func) = func_val.dyn_ref::<js_sys::Function>() else { return out };
     let opts = Object::new();
-    let _ = Reflect::set(&opts, &"multiple".into(), &false.into());
-    if !filters.is_empty() {
-        let types = Array::new();
-        for (name, exts) in filters {
-            if exts.is_empty() {
-                continue;
+    let _ = Reflect::set(&opts, &"multiple".into(), &multiple.into());
+    apply_types(&opts, filters);
+    let Ok(promise_val) = func.call1(window.as_ref(), &opts) else { return out };
+    let Ok(handles_val) = JsFuture::from(promise_val.dyn_into::<js_sys::Promise>().unwrap()).await else { return out };
+    let Ok(handles) = handles_val.dyn_into::<Array>() else { return out };
+    for i in 0..handles.length() {
+        let handle = handles.get(i);
+        if let Ok(file_val) = js_call0(&handle, "getFile").await {
+            if let Ok(file) = file_val.dyn_into::<web_sys::File>() {
+                if let Some(key) = read_file_to_dynamic_asset(&file).await {
+                    out.push(key);
+                }
             }
-            let t = Object::new();
-            let _ = Reflect::set(&t, &"description".into(), &JsValue::from_str(name));
-            let accept = Array::new();
-            for e in exts {
-                accept.push(&JsValue::from_str(&format!(".{}", e)));
-            }
-            let _ = Reflect::set(&t, &"accept".into(), &accept);
-            types.push(&t);
         }
-        let _ = Reflect::set(&opts, &"types".into(), &types);
+        if !multiple {
+            break;
+        }
     }
-    let promise_val = func.call1(window.as_ref(), &opts).ok()?;
-    // 用户取消抛 AbortError → Err → None
-    let handles_val = JsFuture::from(promise_val.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
-    let handles: &Array = handles_val.dyn_ref()?;
-    let handle = handles.get(0);
-    let get_file_val = Reflect::get(&handle, &"getFile".into()).ok()?;
-    let get_file: &js_sys::Function = get_file_val.dyn_ref()?;
-    let file_promise = get_file.call0(&handle).ok()?;
-    let file_val = JsFuture::from(file_promise.dyn_into::<js_sys::Promise>().ok()?).await.ok()?;
-    let file: &web_sys::File = file_val.dyn_ref()?;
-    read_file_to_dynamic_asset(file).await
+    out
 }
 
-/// `<input type="file">` 回退：动态创建隐藏 input，change 事件经 oneshot 回传 File。
-async fn pick_with_input(window: &Window, filters: &[(String, Vec<String>)]) -> Option<String> {
-    let doc = window.document()?;
-    let input: HtmlInputElement = doc.create_element("input").ok()?.dyn_into().ok()?;
+/// `<input type="file">` 回退：动态创建隐藏 input，change 事件经 oneshot 回传选中的 File 表。
+async fn pick_open_input(window: &Window, filters: &[(String, Vec<String>)], multiple: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(doc) = window.document() else { return out };
+    let Ok(el) = doc.create_element("input") else { return out };
+    let Ok(input) = el.dyn_into::<HtmlInputElement>() else { return out };
     input.set_type("file");
+    if multiple {
+        input.set_multiple(true);
+    }
     let accept = filters
         .iter()
         .flat_map(|(_, exts)| exts.iter())
@@ -140,20 +342,29 @@ async fn pick_with_input(window: &Window, filters: &[(String, Vec<String>)]) -> 
         input.set_accept(&accept);
     }
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<web_sys::File>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<web_sys::File>>();
     let mut tx = Some(tx);
     let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: Event| {
         let Some(el) = ev.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
         let Some(files) = el.files() else { return };
-        if let Some(file) = files.get(0) {
+        let mut v = Vec::new();
+        for i in 0..files.length() {
+            if let Some(f) = files.get(i) {
+                v.push(f);
+            }
+        }
+        if !v.is_empty() {
             if let Some(s) = tx.take() {
-                let _ = s.send(file);
+                let _ = s.send(v);
             }
         }
     }) as Box<dyn FnMut(Event)>);
-    input
+    if input
         .add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())
-        .ok()?;
+        .is_err()
+    {
+        return out;
+    }
     // 挂到 body 保证 Firefox 等对游离元素 click() 的兼容性（视觉隐藏即可）
     input.set_hidden(true);
     if let Some(body) = doc.body() {
@@ -161,11 +372,143 @@ async fn pick_with_input(window: &Window, filters: &[(String, Vec<String>)]) -> 
     }
     input.click();
 
-    let file = rx.await.ok()?;
+    let files = match rx.await {
+        Ok(f) => f,
+        Err(_) => {
+            let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+            return out;
+        }
+    };
     let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
     drop(closure);
     let _ = input.remove();
-    read_file_to_dynamic_asset(&file).await
+    for f in files {
+        if let Some(key) = read_file_to_dynamic_asset(&f).await {
+            out.push(key);
+        }
+        if !multiple {
+            break;
+        }
+    }
+    out
+}
+
+/// FSA 分支的**同步发起**：在当前栈立即 `showOpenFilePicker.call1(..)` 拿到 Promise（须在用户手势
+/// 激活态有效时调用，否则浏览器抛 `SecurityError` 令 `call1` 返回 Err）；成功则返回仅 await 结果的
+/// future，失败返回 `None`（由调用方回退为空表）。逻辑与 [`pick_open_fs_access`] 同源，仅把触发前移。
+fn begin_pick_open_fs(window: &Window, filters: Vec<(String, Vec<String>)>, multiple: bool) -> Option<BoxFuture<Vec<String>>> {
+    let func_val = Reflect::get(window.as_ref(), &JsValue::from_str("showOpenFilePicker")).ok()?;
+    let func: &js_sys::Function = func_val.dyn_ref()?;
+    let opts = Object::new();
+    let _ = Reflect::set(&opts, &"multiple".into(), &multiple.into());
+    apply_types(&opts, &filters);
+    // 关键：此处**同步**调用即弹面板（激活态有效时）；Promise 在手势栈内取出，await 移到返回的 future
+    let promise_val = match func.call1(window.as_ref(), &opts) {
+        Ok(v) => v,
+        // 非手势/参数异常被拒：与异步版一致返回 None，由调用方回退为空表
+        Err(_) => return None,
+    };
+    let promise = promise_val.dyn_into::<js_sys::Promise>().ok()?;
+    Some(Box::pin(async move { pick_open_fs_finish(promise, multiple).await }))
+}
+
+/// FSA 分支的收尾：await 已在手势栈内取回的 Promise → 逐个 `getFile()` → 读字节注册虚拟路径。
+async fn pick_open_fs_finish(promise: js_sys::Promise, multiple: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    // 用户取消（AbortError）/ 缺手势（NotAllowedError）等被拒情形：返回空表，与异步分支一致
+    let Ok(handles_val) = JsFuture::from(promise).await else { return out };
+    let Ok(handles) = handles_val.dyn_into::<Array>() else { return out };
+    for i in 0..handles.length() {
+        let handle = handles.get(i);
+        if let Ok(file_val) = js_call0(&handle, "getFile").await {
+            if let Ok(file) = file_val.dyn_into::<web_sys::File>() {
+                if let Some(key) = read_file_to_dynamic_asset(&file).await {
+                    out.push(key);
+                }
+            }
+        }
+        if !multiple {
+            break;
+        }
+    }
+    out
+}
+
+/// `<input>` 分支的**同步发起**：在当前栈建隐藏 input、设 accept、挂 change 监听、`append`、
+/// `click()`（须在用户手势激活态内，否则 `.click()` 被浏览器静默忽略）；返回仅 await oneshot
+/// `change` 结果并读字节的 future。逻辑与 [`pick_open_input`] 同源，仅把触发前移到同步段。
+fn begin_pick_open_input(window: &Window, filters: Vec<(String, Vec<String>)>, multiple: bool) -> BoxFuture<Vec<String>> {
+    let Some(doc) = window.document() else { return Box::pin(async { Vec::new() }) };
+    let Ok(el) = doc.create_element("input") else { return Box::pin(async { Vec::new() }) };
+    let Ok(input) = el.dyn_into::<HtmlInputElement>() else { return Box::pin(async { Vec::new() }) };
+    input.set_type("file");
+    if multiple {
+        input.set_multiple(true);
+    }
+    let accept = filters
+        .iter()
+        .flat_map(|(_, exts)| exts.iter())
+        .map(|e| format!(".{}", e))
+        .collect::<Vec<_>>()
+        .join(",");
+    if !accept.is_empty() {
+        input.set_accept(&accept);
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<web_sys::File>>();
+    let mut tx = Some(tx);
+    let closure = wasm_bindgen::closure::Closure::wrap(Box::new(move |ev: Event| {
+        let Some(el) = ev.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) else { return };
+        let Some(files) = el.files() else { return };
+        let mut v = Vec::new();
+        for i in 0..files.length() {
+            if let Some(f) = files.get(i) {
+                v.push(f);
+            }
+        }
+        if !v.is_empty() {
+            if let Some(s) = tx.take() {
+                let _ = s.send(v);
+            }
+        }
+    }) as Box<dyn FnMut(Event)>);
+    if input
+        .add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())
+        .is_err()
+    {
+        return Box::pin(async { Vec::new() });
+    }
+    // 挂到 body 保证 Firefox 等对游离元素 click() 的兼容性（视觉隐藏即可）
+    input.set_hidden(true);
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    // 关键：`.click()` 在**同步段**（手势激活态有效时）即弹出文件选择
+    input.click();
+
+    // 返回仅等待结果的 future：await change → 读字节 → 清理监听器/元素
+    Box::pin(async move {
+        let mut out = Vec::new();
+        let files = match rx.await {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+                return out;
+            }
+        };
+        let _ = input.remove_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+        drop(closure);
+        let _ = input.remove();
+        for f in files {
+            if let Some(key) = read_file_to_dynamic_asset(&f).await {
+                out.push(key);
+            }
+            if !multiple {
+                break;
+            }
+        }
+        out
+    })
 }
 
 /// 读 File 字节并注册进动态资源表，返回虚拟路径键（`picked://<文件名>`）。
@@ -177,19 +520,19 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
-    Some(huiyu_gui_common::asset::register_dynamic_asset(
-        &format!("picked://{}", name),
-        bytes,
-    ))
+    let key = huiyu_gui_common::asset::register_dynamic_asset(&format!("picked://{}", name), bytes);
+    Some(key)
 }
 
-/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口/摄像头并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
     huiyu_gui_core::platform::set_webview_ops(Arc::new(WebWebview));
     huiyu_gui_core::platform::set_video_ops(Arc::new(WebVideo));
     huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
+    huiyu_gui_core::platform::set_window_ops(Arc::new(WebWindow));
+    huiyu_gui_core::platform::set_camera_ops(Arc::new(super::web_camera::WebCamera));
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +563,91 @@ impl BrowserOps for WebBrowser {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 顶层窗口（Window 根视图 → 新开浏览器标签页）
+// ---------------------------------------------------------------------------
+
+/// URL 上携带「本页面实例应渲染的视图名」的查询参数键。
+/// 写出侧见 [`WebWindow::open_view_window`]，读取侧见 [`startup_view_from_url`]。
+pub const VIEW_QUERY_KEY: &str = "view";
+
+/// 由当前页 URL 派生「渲染指定视图」的同页地址：剥掉既有 query/fragment 后挂上 `?view=`。
+///
+/// 用字符串裁剪而非 `web_sys::Url`：`Url::new` 在 `file://` 等无 base 的宿主上会报错，
+/// 而裁剪拼接对 http 静态服务器与本地双击 index.html 两种场景同样成立。
+///
+/// 不做百分号转义：视图名由 `#[view("...")]` 给定，本仓惯例是 ASCII 路径式命名
+/// （`ac/camera`、`exam/exam_home`），其中 `/ . _ -` 均为 query 值的合法字符，写入侧与
+/// 读取侧同源，转义反而需要两侧各接一个 js-sys 调用。若将来出现含 `% & = + #` 的视图名，
+/// 需同时改本函数与 [`startup_view_from_url`]。
+fn tab_url_for_view(ui_name: &str) -> Option<String> {
+    let href = web_sys::window()?.location().href().ok()?;
+    let base = href.split(|c| c == '?' || c == '#').next().unwrap_or(href.as_str());
+    Some(format!("{base}?{VIEW_QUERY_KEY}={ui_name}"))
+}
+
+/// `Window` 根视图的 Web 承载策略：浏览器里没有「同一页面里的第二个顶层窗口」——页内
+/// 再 append 一个 `<canvas>` 只会与铺满视口的原画布重叠，故把**一个标签页当作一个窗口**：
+/// 新开 `?view=<ui_name>` 的本页地址，新页实例启动时读该参数、首帧即渲染目标视图。
+///
+/// 与桌面原生窗口的语义差异（使用方需知道）：
+/// - 新标签页是一个**全新的应用实例**，不共享当前页面的模型状态（导航无法传参）；
+/// - 关窗即关标签页，由浏览器接管；每个标签页各自跑一份渲染/动画循环。
+pub struct WebWindow;
+
+impl WindowOps for WebWindow {
+    fn open_view_window(&self, ui_name: &str) -> bool {
+        let Some(window) = web_sys::window() else { return false };
+        let Some(url) = tab_url_for_view(ui_name) else {
+            tracing::warn!("无法由当前页 URL 派生新标签页地址，视图 '{ui_name}' 回退原生建窗路径");
+            return false;
+        };
+        // 弹窗需用户手势授权：点击回调经 JS 微任务续体执行，浏览器仍视作短时内的用户
+        // 激活（实测一般放行）；被拦时 `window.open` 返回 Ok(None)，与 [`WebBrowser`] 同策
+        // 降级为当前页跳转，不静默丢失用户点击。
+        let opened = window
+            .open_with_url_and_target(&url, "_blank")
+            .map(|w| w.is_some())
+            .unwrap_or(false);
+        if opened {
+            tracing::debug!("新开标签页承载 Window 根视图: {url}");
+            return true;
+        }
+        match window.location().set_href(&url) {
+            Ok(()) => {
+                tracing::warn!("window.open 被拦截，Window 根视图 '{ui_name}' 降级为当前页跳转");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("打开视图 '{ui_name}' 失败: {e:?}");
+                false
+            }
+        }
+    }
+}
+
+/// 读取 URL 上指定的启动视图名（`?view=`），供启动路径覆盖编译期 `start_view`。
+///
+/// 采信前校验「已注册且根为 `Window`」：原生启动路径对非 Window 根直接 panic
+/// （见 handler 的 `startup_wasm`），手改/过期的 URL 参数不能把应用带进这个坑，
+/// 所以校验不过（包括视图工厂尚未注册完）一律回退编译期入口并留 warn。
+pub fn startup_view_from_url() -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    let query = search.strip_prefix('?').unwrap_or(search.as_str());
+    let raw = query
+        .split('&')
+        .find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == VIEW_QUERY_KEY).map(|(_, v)| v))?;
+    if raw.is_empty() {
+        return None;
+    }
+    let view = raw.to_string();
+    if !huiyu_gui_core::common::global_api::check_ui_is_window_root(&view) {
+        tracing::warn!("URL ?view='{view}' 不是已注册的 Window 根视图，回退默认启动页");
+        return None;
+    }
+    Some(view)
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 ## 概述
 
-悬浮窗（FloatLayout）是浮于所有内容之上的**非模态悬浮面板**：经 Overlay 层渲染，点面板外**不关闭**，显隐只由命令式 API（按 `name` 命中）或 DSL 初始 `visible` 属性驱动。面板内可承载**真实可交互子组件**（Input / Button / CheckBox 等），子件由 FloatLayout 内部布局并持有（不进主 `WidgetRegistry`），点击 / 字符 / 按键事件从主注册表下钻转发进面板，子件的 `@click/@change/@input` 经冒泡派发，`{{}}` 双向绑定实时回写模型。
+悬浮窗（FloatLayout）是浮于所有内容之上的**非模态悬浮面板**：经 Overlay 层渲染，点面板外**不关闭**；显隐可用 DSL 的 `visible: {{字段}}` 声明式绑定模型字段（框架在绑定重放中按状态跃变自动注册/注销 Overlay），也可用按 `name` 的命令式 API 触发。面板内可承载**真实可交互子组件**（Input / Button / CheckBox 等），子件由 FloatLayout 内部布局并持有（不进主 `WidgetRegistry`），点击 / 字符 / 按键事件从主注册表下钻转发进面板，子件的 `@click/@change/@input` 经冒泡派发，`{{}}` 双向绑定实时回写模型。
 
 与 [Dialog](dialog.md) 的差异：无模态遮罩、无内置按钮、无标题栏；拖拽改由**面板空白处**发起（Dialog 用标题栏）；额外支持**右下角缩放手柄、拖近窗口边缘自动吸边、右上角收起为圆形悬浮球**（点球复展）。
 
@@ -61,7 +61,7 @@ async fn on_float_submit(&mut self) {
 |------|------|------|--------|--------|
 | name | 组件名，供按名 show / hide / toggle | string | — | 空 |
 | id | DSL 字符串标识 | string | — | 空 |
-| visible | 初始是否显示（兼容 `true` / `"true"` 两种写法） | boolean | true / false | false |
+| visible | 是否显示（兼容 `true` / `"true"` 两种写法），支持 `{{字段}}` 绑定驱动显隐 | boolean | true / false | false |
 | x / y | 面板初始坐标（浮层不参与父容器排布） | number (px) | — | — |
 | width / height | 面板尺寸 | number (px) | — | — |
 | position | 九宫格定位，覆盖 x / y 自动计算（浮层通用，见 ReadMe §4.1） | string | center / top-left / … / bottom-right | — |
@@ -89,6 +89,8 @@ async fn on_float_submit(&mut self) {
 | `show_float_layout_by_name(name)` | 按 `name` 显示悬浮窗（注册 Overlay） |
 | `hide_float_layout_by_name(name)` | 按 `name` 隐藏（注销 Overlay，清除焦点与拖拽态） |
 | `toggle_float_layout_by_name(name)` | 按 `name` 切换显隐 |
+
+常规「随页面/随状态显隐」请优先写 `visible: {{字段}}`（由框架代管 Overlay 注册/注销）；按名命令式 API 面向无法用模型字段表达的临时触发场景。
 
 ## 支持的内容子组件
 

@@ -340,6 +340,10 @@ pub struct AllComponents {
     pub menu_toolbar_status: String,
     /// SpeedDial 子项最近一次 @click 触发状态（`{{speed_dial_status}}` 绑定）
     pub speed_dial_status: String,
+    /// SpeedDial 三个 FAB 是否展示（`visible: {{speed_dial_shown}}` 声明式绑定）：
+    /// 仅选中「悬浮按钮 SpeedDial」分类页时为 true。显隐由框架在绑定重放中自动同步，
+    /// 无需在 on_update 里每帧比对、也无需按名命令式调用 show/hide。
+    pub speed_dial_shown: bool,
     /// MenuBar 动态编辑演示计数（点「新建」次数）：作为代码注入子菜单项的编号
     pub menu_dyn_count: i32,
     /// ContextMenu 动态编辑演示计数（右键弹出次数）：作为代码注入菜单项的编号
@@ -594,6 +598,7 @@ impl AllComponents {
         self.float_visible_status = "悬浮窗：隐藏".to_string();
         self.menu_toolbar_status = "未触发".to_string();
         self.speed_dial_status = "未触发".to_string();
+        self.speed_dial_shown = false;
         self.menu_dyn_count = 0;
         self.ctx_dyn_count = 0;
         self.ctx_status = "尚未触发右键（在「标签 Label」页右键蓝色标签体验 @contextmenu）".to_string();
@@ -646,18 +651,8 @@ impl AllComponents {
             global_api::get_instance().request_redraw();
         }
 
-        // SpeedDial 显隐兜底（框架层已跨重建持久化运行期态，此处仅作幂等保险）：
-        // 比对「目标可见态（current_page 是否 SpeedDial 页）」与「实际可见态」，仅在状态跃变
-        // 时才 show/hide。非跃变帧为纯只读判定、无副作用，避免每次 update 都触发整屏重合成。
-        let is_sd_page = PAGES.get(self.current_page).map(|p| *p == "ac/speed_dial").unwrap_or(false);
-        for name in ["sd_linear", "sd_grid", "sd_pill"] {
-            let currently_visible = global_api::is_speed_dial_visible_by_name(name).unwrap_or(false);
-            if is_sd_page && !currently_visible {
-                global_api::show_speed_dial_by_name(name);
-            } else if !is_sd_page && currently_visible {
-                global_api::hide_speed_dial_by_name(name);
-            }
-        }
+        // SpeedDial 显隐不在此处理：已由 `visible: {{speed_dial_shown}}` 声明式绑定接管，
+        // 切页时 apply_category 只改该字段，框架在绑定重放中按状态跃变自动注册/注销 Overlay。
     }
 
     /// 左侧分类点选：经 update_region 局部重建右侧 content_slot 子树（单层 ScrollView，
@@ -677,7 +672,8 @@ impl AllComponents {
         }
     }
 
-    /// 切换分类的共享实现：置画布/曲面脏标记 → update_region 重建 content_slot → 命令式同步左侧 List 高亮。
+    /// 切换分类的共享实现：置模型字段（画布/曲面脏标记、SpeedDial 显隐）→ update_region 重建 content_slot
+    /// → 命令式同步左侧 List 高亮。浮层显隐不在这里直接调用，而是交给 `visible` 绑定同步。
     fn apply_category(&mut self, index: usize) {
         // 去重：List 的 @click 每次点击都触发（不同于 Tab/Radio 只在索引变化时发事件），
         // 重复点当前已展示的分类时，无需再 update_region 整树重建 content_slot（快速连点
@@ -695,21 +691,15 @@ impl AllComponents {
             if index == SURFACE_PAGE_INDEX {
                 self.surface_dirty = true;
             }
+            // SpeedDial 为 shell 根浮层（不随 content_slot 重建），其显隐由 `visible: {{speed_dial_shown}}`
+            // 声明式绑定驱动：只改字段，随后的绑定重放会按状态跃变自动注册/注销三个 FAB 的常驻 Overlay
+            // （UpdateRegion 消息在本回调返回后才处理，届时读到的是新值）。
+            self.speed_dial_shown = PAGES.get(index).map(|p| *p == "ac/speed_dial").unwrap_or(false);
             global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
             // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
             global_api::with_list_by_id("ac_category_list", |list| {
                 list.set_selected_index(index);
             });
-            // SpeedDial 为 shell 根浮层（不随 content_slot 重建），仅在选中「悬浮按钮 SpeedDial」
-            // 分类页时显示三个 FAB，切走即隐藏。默认 visible:false，首屏隐藏。
-            let is_sd_page = PAGES.get(index).map(|p| *p == "ac/speed_dial").unwrap_or(false);
-            for name in ["sd_linear", "sd_grid", "sd_pill"] {
-                if is_sd_page {
-                    global_api::show_speed_dial_by_name(name);
-                } else {
-                    global_api::hide_speed_dial_by_name(name);
-                }
-            }
         }
     }
 
@@ -725,7 +715,7 @@ impl AllComponents {
         }
     }
 
-    /// 返回首页（回到启动时的首页 ac/launcher，当前窗口内原地替换，不新建窗口）
+    /// 返回首页（回到启动时的首页 ac/launcher）：复用当前窗口原地替换，不新建窗口
     #[callback]
     pub async fn goto_examples_home(&mut self) {
         debug!("[AllComponents] Button[返回首页] @click -> goto_examples_home");
@@ -1232,24 +1222,10 @@ impl AllComponents {
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
     #[callback]
     async fn show_file_dlg(&mut self) {
-        // 调起操作系统**原生**文件选择器（取代应用内自绘的假浮层），选中路径回填到界面显示
-        use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
-        let picked = open_native(
-            &FileDialogMode::Open,
-            "选择文件",
-            &[("文本/图片", &["txt", "png", "jpg"][..])][..],
-        )
-        .await;
-        match picked {
-            Some(path) => {
-                self.file_status = format!("已选择: {path}");
-                debug!("[AllComponents] native file picked: {path}");
-            }
-            None => {
-                self.file_status = "已取消选择".to_string();
-                debug!("[AllComponents] native file pick cancelled");
-            }
-        }
+        // 走 FileDialog 组件的 show() → 系统原生文件选择面板（四端经能力槽异步回投），
+        // 选中/取消结果由组件按 token 回投后派发 @confirm / @close 回调（见下方）。
+        self.file_status = "正在打开原生文件选择器…".to_string();
+        global_api::show_file_dialog_by_ui_name(&self.ui_name);
     }
     #[callback]
     async fn show_msg_box(&mut self) {
@@ -1265,9 +1241,21 @@ impl AllComponents {
     }
 
     // ===== 专用对话框事件回调（浮层关闭时按组件类型派发） =====
-    /// FileDialog 关闭浮层（点击任意处）→ 派发 @close
+    /// FileDialog 原生面板选中确认 → 派发 @confirm（value=全部选中路径 CSV）
     #[callback]
-    async fn on_file_dialog_close(&mut self) { debug!("[AllComponents] FileDialog @close -> 关闭/取消"); }
+    async fn on_file_dialog_confirm(&mut self, event: &Event) {
+        let paths = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        self.file_status = format!("已选择: {}", paths);
+        debug!("[AllComponents] FileDialog @confirm -> paths={}", paths);
+    }
+    /// FileDialog 面板关闭/取消 → 派发 @close
+    #[callback]
+    async fn on_file_dialog_close(&mut self) {
+        if self.file_status.starts_with("正在打开") {
+            self.file_status = "已取消选择".to_string();
+        }
+        debug!("[AllComponents] FileDialog @close -> 关闭/取消");
+    }
     /// MessageBox 确认关闭 → 派发 @confirm
     #[callback]
     async fn on_message_box_confirm(&mut self) { debug!("[AllComponents] MessageBox @confirm -> 确定关闭"); }
@@ -1277,6 +1265,21 @@ impl AllComponents {
     /// AnimalDialog 关闭浮层 → 派发 @close
     #[callback]
     async fn on_animal_dialog_close(&mut self) { debug!("[AllComponents] AnimalDialog @close -> 关闭"); }
+
+    /// Upload 选图完成 → 派发 @change（value=全部选中路径 CSV，四端原生面板统一回投）。
+    /// 桌面为真实绝对路径；Web/Android/iOS 为已注册字节的虚拟路径 `picked://...`。
+    #[callback]
+    async fn on_upload_change(&mut self, event: &Event) {
+        let paths = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let count = if paths.is_empty() { 0 } else { paths.split(',').count() };
+        debug!("[AllComponents] Upload @change -> {} 个路径: {}", count, paths);
+        global_api::notification(
+            "Upload 已选择",
+            &format!("{} 个文件：{}", count, paths),
+            huiyu_gui::core::component::widget::common::MessageType::Success,
+            3000,
+        );
+    }
 
     // ===== 表单 =====
     #[callback]

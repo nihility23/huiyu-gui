@@ -121,13 +121,6 @@ impl EvenOddMask {
         self.repaint();
     }
 
-    /// 返回首页（当前窗口内原地替换，不新建窗口）
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[EvenOddMask] back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
-    }
-
     /// 画布 @mousedown：记录拖拽锚点、初始化零面积选区，开启一次框选（全量重绘确立干净基准帧）。
     /// 框架把「按下点相对画布原点」的局部坐标以 "x,y" 经 event.value 传入，交互语义完全在此实现。
     #[callback]
@@ -378,7 +371,7 @@ mod tests {
             .expect("view 'ac/evenodd_mask' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "evenodd_mask empty content");
-        // 根为 Window，可经 navigate_to_view_in_place 原地进入
+        // 根为 Window，经 navigate_to_view 新开窗口进入
         assert!(global_api::check_ui_is_window_root("ac/evenodd_mask"));
         // 画布与回调齐备
         assert!(ui.contains("mask_canvas"), "missing mask_canvas");

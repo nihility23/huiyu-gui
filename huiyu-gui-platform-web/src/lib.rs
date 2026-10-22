@@ -28,12 +28,20 @@ mod executor;
 #[cfg(target_arch = "wasm32")]
 mod handler;
 #[cfg(target_arch = "wasm32")]
+mod web_asset;
+#[cfg(target_arch = "wasm32")]
+mod web_camera;
+#[cfg(target_arch = "wasm32")]
 mod web_platform;
 #[cfg(target_arch = "wasm32")]
 mod web_surface;
 
 #[cfg(target_arch = "wasm32")]
 pub use run_pub::*;
+
+/// 宿主页预取资源接线（`app_main!` 的 wasm 入口在内嵌资源表之后调用）。
+#[cfg(target_arch = "wasm32")]
+pub use web_asset::install_prefetched_assets;
 
 #[cfg(target_arch = "wasm32")]
 mod run_pub {

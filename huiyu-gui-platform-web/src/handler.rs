@@ -8,7 +8,10 @@
 //!    再 `send_event(UserEvent::StartupWindowsReady)` 回投，由 `user_event` 在持有
 //!    `ActiveEventLoop` 时逐个 [`create_window_wasm`]；
 //! 3. **建窗属性**：经 `WindowAttributesExtWebSys::with_append(true)` 把 canvas 追加到 DOM，
-//!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性。
+//!    且不支持 position/maximized/fullscreen/always_on_top/enabled_buttons 等桌面专属属性；
+//! 4. **一个标签页 = 一个顶层窗口**：无系统多窗口，因此 `Window` 根视图的导航由 core 侧改走
+//!    [`WindowOps`](huiyu_gui_core::platform::WindowOps) 能力槽另开标签页（见 `web_platform::WebWindow`），
+//!    新标签页启动时按 URL 的 `?view=` 覆盖编译期 start_view，首帧即渲染那个视图。
 //!
 //! orphan rule 说明：`ApplicationHandler`（winit foreign trait）无法再为 core 的 `Application`
 //! （foreign type）实现，故以本地壳 [`WebApp`] 实现，应用状态经 `huiyu_gui_core::common::global_api::get_instance()`
@@ -49,6 +52,36 @@ thread_local! {
 
 /// 防重入：`resumed` 在 wasm 上可能被多次触发，仅首次启动异步注册。
 static WEB_RESUMED: AtomicBool = AtomicBool::new(false);
+
+/// 是否已按下但尚未收到抬起。Web 上「按下即开新标签页」的交互（`Window` 根视图导航经
+/// [`WindowOps`] 走 `window.open`）会让抬起事件落到**新**标签页，本页此后再收不到
+/// `pointerup`，`Button::is_pressed` 之类的按下态便永久停在按下背景色上。
+/// 故在页面被切走/失焦时据本标志补发一次抬起（见 [`release_stuck_press`]）。
+static WEB_POINTER_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// 页面失焦/被切走时补发一次鼠标抬起，复位卡在按下态的组件。
+///
+/// 触发时机：winit 的 web 后端在 `document` 上监听 `visibilitychange` 并映射为
+/// `WindowEvent::Occluded(!可见)`（见 `platform_impl/web/event_loop/runner.rs`），故新开
+/// 标签页抢走前台时本页一定能收到 `Occluded(true)`；`Focused(false)`（canvas 的 `blur`）
+/// 作为补充信号，覆盖「浏览器窗口失焦但页面仍可见」的同类丢抬起场景。
+///
+/// 仅在有按下未抬起时补发：抬起处理会遍历全部组件并做一次绑定同步 + 重绘，无按下时
+/// 属纯浪费；补发坐标取最后一次已知的鼠标位置——抬起态复位与坐标无关（注册表的
+/// `handle_mouse_release` 对 `is_pressed`/拖拽态是无条件全量清理），无需精确。
+///
+/// [`WindowOps`]: huiyu_gui_core::platform::WindowOps
+fn release_stuck_press(wid: u64) {
+    if !WEB_POINTER_DOWN.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let app = huiyu_gui_core::common::global_api::get_instance();
+    let pos = app.last_mouse_pos.clone().unwrap_or_else(|| Pos::new(0.0, 0.0));
+    if let Some(sender) = &app.ui_sender {
+        // 键位不被下游读取（`MouseReleaseEvent` 分支只用坐标），取 Left 即可。
+        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, Mouse::Left, pos)));
+    }
+}
 
 /// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
@@ -163,6 +196,11 @@ impl WebApp {
 
         if !window_def.config.title.is_empty() {
             window_attrs = window_attrs.with_title(&window_def.config.title);
+            // 「一个标签页 = 一个窗口」下，标题是用户分辨各标签页的唯一线索；winit 的 web 后端
+            // 不保证把 attributes.title 写进 document.title，此处显式补写（同值幂等，无副作用）。
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                doc.set_title(&window_def.config.title);
+            }
         }
         // resizable / decorations / transparent 在 Web 后端均为 no-op（canvas 元素无窗口框架），
         // 故此处不再设置；inner_size 兜底所需的 logical_width/height 仍取自 config（仅用于首帧）。
@@ -272,6 +310,14 @@ impl ApplicationHandler<UserEvent> for WebApp {
         }
 
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // 「一个标签页 = 一个顶层窗口」：由 window.open 打开的标签页把目标视图带在 URL `?view=` 上，
+        // 据此覆盖编译期 start_view，使本标签页首帧即渲染该 Window 根视图（参数缺失/非法则为 None，
+        // 沿用宏里写死的启动页）。放在此处而非 `start()`：视图工厂经 ctor 注册，`start()` 同帧内
+        // 不能保证已就绪，而 resumed 已晚于模块实例化，校验用的 `check_ui_is_window_root` 才能命中。
+        if let Some(view) = crate::web_platform::startup_view_from_url() {
+            tracing::debug!("wasm: 按 URL 参数覆盖启动视图 -> {view}");
+            app.set_start_view(&view);
+        }
         let Some(ui_name) = app.start_view_name.take() else {
             warn!("start_view is required for wasm startup. Call app.set_start_view() before start().");
             return;
@@ -365,8 +411,13 @@ impl ApplicationHandler<UserEvent> for WebApp {
             }
             // 浏览器无 OS 层屏幕面丢失（遮挡/焦点/光标进出/移动都不丢弃 canvas 后备面），
             // 原生侧为修复最小化恢复黑屏而设的强制全量重绘在 Web 上无意义，故留空。
-            WindowEvent::Occluded(_)
-            | WindowEvent::Focused(_)
+            // 例外是「页面切走/失焦」：此刻抬起会落在别的标签页上，本页再也等不到
+            // pointerup，需补发一次抬起把按钮等组件从按下态放回去。
+            WindowEvent::Occluded(true) | WindowEvent::Focused(false) => {
+                release_stuck_press(wid);
+            }
+            WindowEvent::Occluded(false)
+            | WindowEvent::Focused(true)
             | WindowEvent::CursorEntered { .. }
             | WindowEvent::Moved(_) => {}
             WindowEvent::Resized(physical_size) => {
@@ -441,6 +492,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
                 if let Some(sender) = &app.ui_sender {
                     match state {
                         ElementState::Pressed => {
+                            WEB_POINTER_DOWN.store(true, Ordering::Relaxed);
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
                             // 双击判定（对齐 OS 语义）：仅【左键】、两次按下间隔 <300ms、且两次按下
@@ -465,6 +517,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
                             }
                         }
                         ElementState::Released => {
+                            WEB_POINTER_DOWN.store(false, Ordering::Relaxed);
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
                         }
                     }
@@ -487,6 +540,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
                     let mouse = Mouse::Left;
                     match touch.phase {
                         TouchPhase::Started => {
+                            WEB_POINTER_DOWN.store(true, Ordering::Relaxed);
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos.clone())));
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseClickEvent(wid, mouse, pos.clone())));
@@ -507,6 +561,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos)));
                         }
                         TouchPhase::Ended | TouchPhase::Cancelled => {
+                            WEB_POINTER_DOWN.store(false, Ordering::Relaxed);
                             let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseReleaseEvent(wid, mouse, pos)));
                         }
                     }

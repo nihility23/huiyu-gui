@@ -202,13 +202,6 @@ impl MouseAreaDemo {
             }
         }
     }
-
-    /// 返回首页（当前窗口内原地替换，不新建窗口）。
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[MouseAreaDemo] back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
-    }
 }
 
 /// 非回调逻辑：绘制、尺寸探测与画布查找。

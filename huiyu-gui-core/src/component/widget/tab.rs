@@ -1566,19 +1566,45 @@ impl TabControl {
         false
     }
 
-    /// 转发文件选择结果到内容组件中 `pick_token` 匹配的 Upload 组件
-    pub fn handle_file_picked(&mut self, token: u64, path: Option<String>) -> bool {
-        let interactive = self.find_interactive_widgets();
-        for widget_ptr in &interactive {
-            if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
-                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, path.clone()) {
-                        return true;
+    /// 转发文件选择结果到内容组件中 `pick_token` 匹配的 Upload 组件；认领成功且
+    /// 选中非空时以该 Upload 的模板 id 回带一个 `@change`（value=全路径 CSV）供顶层派发。
+    pub fn handle_file_picked(&mut self, token: u64, paths: Vec<String>) -> Vec<crate::event::event::Event> {
+        use crate::component::widget::upload::UploadComponent;
+        use crate::event::event::{Event, EventType};
+        let mut pages = self.pages.borrow_mut();
+        if self.selected_index >= pages.len() {
+            return Vec::new();
+        }
+        let page = &mut pages[self.selected_index];
+        // 容器模板缓存件（带 template_id）
+        for c in page.cached_widgets.iter_mut() {
+            if let Ok(mut w) = c.widget.lock() {
+                if let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>() {
+                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
+                        if paths.is_empty() {
+                            return Vec::new();
+                        }
+                        return vec![Event::new(EventType::Change, c.template_id).with_value(paths.join(","))];
                     }
                 }
             }
         }
-        false
+        // 非容器模板内容件（按索引对应 content_widget_ids）
+        for (i, id) in page.content_widget_ids.iter().enumerate() {
+            if let Some(wp) = page.content_widgets.get(i) {
+                if let Ok(mut w) = wp.lock() {
+                    if let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>() {
+                        if upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
+                            if paths.is_empty() {
+                                return Vec::new();
+                            }
+                            return vec![Event::new(EventType::Change, *id).with_value(paths.join(","))];
+                        }
+                    }
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// 检查内容组件中是否有聚焦的输入控件

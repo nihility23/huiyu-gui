@@ -34,7 +34,6 @@ Window {
                 height: match_parent
                 space: 0
                 v-align: center
-                Button { text: "← 返回首页" width: wrap_content height: 34px margin-right: 16px font-size: 14px color: #ffffff background-color: #6b6bb0 border-width: 0 border-radius: 6px :hover { background-color: #7a7ac0 } @click: "back_to_launcher" }
                 Label { text: "内科 ▾" font-size: 14px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
                 Label { text: "    🔔" font-size: 16px color: #ffffff background-color: #5a5a9e width: wrap_content height: match_parent v-align: center }
             }

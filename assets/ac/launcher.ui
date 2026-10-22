@@ -1,7 +1,7 @@
 # 启动中心（Launcher）
 # 应用起始页：以卡片形式汇集各大示例应用的入口，点击卡片按钮进入各自的 home 页。
 # 根为 Window，main.rs 通过 set_start_view("ac/launcher") 作为启动界面。
-# 卡片按钮回调经 navigate_to_view_in_place 复用当前窗口，避免对 Window 根目标另开新弹窗。
+# 卡片按钮回调统一走 navigate_to_view，按目标视图根类型分派：Window 根 → 新开顶层窗口，非 Window 根 → 当前窗口内原地替换。
 
 # 演示【DSL 侧扩展自定义主题】：在 .ui 里直接声明一个名为 "ocean" 的主题，
 # extends 指定以已注册的 "dark_gray" 为基准模板，仅需覆盖想改的字段（其余沿用基准）。

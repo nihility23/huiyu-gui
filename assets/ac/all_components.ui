@@ -208,11 +208,12 @@ VLayout {
     }
 
     # ===== 悬浮按钮 SpeedDial（浮层组件，声明在 shell 根：不占布局、浮于内容之上）=====
-    # 仅在选中「悬浮按钮 SpeedDial」分类页时经 show_speed_dial_by_name 按名显示，切走即隐藏。
-    # 九宫格 position 落位避免三钮重叠；direction 决定子菜单展开方向。默认 visible:false（首屏隐藏）。
+    # 显隐为组件自身能力：`visible: {{speed_dial_shown}}` 声明式绑定模型字段即可，
+    # 切页时只需改该字段，框架会在绑定重放中按状态跃变自动注册/注销常驻 Overlay（无需按名命令式 show/hide）。
+    # 九宫格 position 落位避免三钮重叠；direction 决定子菜单展开方向。默认隐藏（首屏 speed_dial_shown=false）。
     SpeedDial {
         name: "sd_linear"
-        visible: false
+        visible: {{speed_dial_shown}}
         position: "bottom-right"
         width: 56px
         height: 56px
@@ -231,7 +232,7 @@ VLayout {
     }
     SpeedDial {
         name: "sd_pill"
-        visible: false
+        visible: {{speed_dial_shown}}
         position: "top-right"
         width: 56px
         height: 56px
@@ -253,7 +254,7 @@ VLayout {
     }
     SpeedDial {
         name: "sd_grid"
-        visible: false
+        visible: {{speed_dial_shown}}
         position: "bottom-left"
         width: 56px
         height: 56px
@@ -282,6 +283,7 @@ VLayout {
         title: "选择文件"
         mode: "open"
         filters: "*.txt,*.png,*.jpg"
+        @confirm: "on_file_dialog_confirm"
         @close: "on_file_dialog_close"
     }
     MessageBox {

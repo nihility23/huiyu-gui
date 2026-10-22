@@ -19,7 +19,6 @@
 //! 颜色字段既作颜色绑定源又作展示文本。相邻 `weight:1` 弹性区随绑定盒变宽被压缩，体现“重排兄弟”。
 
 use tracing::debug;
-use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 布局属性绑定演示视图模型
@@ -52,13 +51,6 @@ impl LayoutBindDemo {
         self.box_pad = "24px".to_string();
         self.box_bg = BG_PALETTE[0].to_string();
         self.box_fg = FG_PALETTE[0].to_string();
-    }
-
-    /// 返回首页（当前窗口内原地替换，不新建窗口）
-    #[callback]
-    async fn back_to_launcher(&mut self) {
-        debug!("[LayoutBindDemo] back to launcher");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
     }
 
     // ===== 布局类绑定：宽 / 高 / 内边距 =====

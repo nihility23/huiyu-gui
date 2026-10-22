@@ -1,7 +1,7 @@
 # Html 组件网页嵌入示例（Html + 系统 WebView 叠加）
 # 从启动中心卡片进入：Html 组件在 DSL 里占据一块矩形，真实网页由各平台 backend
 # （桌面/iOS 用 wry、Web 用 iframe）把原生 webview/iframe 叠加到该矩形的物理像素区域。
-# 根为 Window，经 launcher 的 navigate_to_view_in_place 在当前窗口内原地进入。
+# 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
 # 交互逻辑见 view/html.rs（HtmlView）——按钮经 platform::html_evaluate / html_set_visible
 # 按句柄 "demo_web" 驱动叠加层（改背景/改标题/隐藏/显示）。
 #
@@ -21,7 +21,7 @@ Window {
         space: 0
         background-color: #f0f2f5
 
-        # ===== 顶部栏：返回 + 标题 + 状态 =====
+        # ===== 顶部栏：标题 =====
         HLayout {
             width: match_parent
             height: 64px
@@ -30,7 +30,6 @@ Window {
             padding-right: 24px
             v-align: center
             background-color: #ffffff
-            Button { text: "← 返回首页" width: 116px height: 36px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "back_to_launcher" }
             Label { text: "Html · 网页嵌入（webview 叠加到本矩形）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }

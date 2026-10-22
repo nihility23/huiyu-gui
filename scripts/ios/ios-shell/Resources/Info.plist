@@ -35,5 +35,9 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <!-- 需要访问相册/文档时按需补充；文件选择走 UIDocumentPicker 不需特殊权限。 -->
+    <!-- Camera 组件（AVFoundation 采集）必填：缺该项时 requestAccessForMediaType 直接返回 Denied，
+         且进程会被系统判为违规使用摄像头。文案会出现在系统授权弹窗里，需说明用途。 -->
+    <key>NSCameraUsageDescription</key>
+    <string>应用需要使用摄像头进行实时画面采集与预览。</string>
 </dict>
 </plist>

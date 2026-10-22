@@ -1091,25 +1091,39 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         windows.insert(window_id, win.clone());
                     });
                     
+                    // ⚠ 锁序（治「Window 根新开窗口后整进程假死」）：下面三段必须分开持锁，
+                    // 不得像旧代码那样一个 win_guard 罩住全程。
+                    // 原因：本窗口此时已 insert 进 app.windows 且 view_id 已绑定，而
+                    // build_widgets_for_view_sync 末尾会调 sync_html_for_view，后者经
+                    // Application::get_window_id_by_view_id 回头逐个 `lock()` 窗口 Mutex；若在此
+                    // 持着本窗口的 win_guard 去建树，同线程对非重入 std Mutex 二次加锁即自死锁——
+                    // 主线程停在 winit 回调里不再泵消息，Windows 判定窗口「未响应」，表现为新窗口
+                    // 一出现（甚至尚未画出首帧）点任何地方都卡死。与启动路径（resumed）保持一致：
+                    // 逻辑尺寸先在锁外取自 winit，锁只用于 surface/render/present，建树期间不持锁。
+                    let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
+                    let logical_width = logical_size.width;
+                    let logical_height = logical_size.height;
+                    tracing::debug!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
+
                     {
                         let mut win_guard = win.lock().unwrap();
                         win_guard.resize_surface();
-                        if let Some(vid) = win_guard.view_id {
-                            let logical_size = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
-                            let logical_width = logical_size.width;
-                            let logical_height = logical_size.height;
-                            tracing::debug!("Dynamic window: logical size: {}x{}, scale_factor: {}", logical_width, logical_height, scale_factor);
-                            WidgetFactory::set_view_window_size_and_dpi(vid, logical_width as u32, logical_height as u32, scale_factor);
-                            let components = global_api::get_view_components(vid);
-                            if let Some(components) = components {
-                                tracing::debug!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
-                                let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                                    &components, logical_width as u32, logical_height as u32
-                                );
-                                WidgetFactory::build_widgets_for_view_sync(vid, &components, &new_layouts);
-                            }
-                            WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), vid);
-                        }
+                    }
+
+                    WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
+                    let components = global_api::get_view_components(view_id);
+                    if let Some(components) = components {
+                        tracing::debug!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
+                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                            &components, logical_width as u32, logical_height as u32
+                        );
+                        // 此处不持任何窗口锁：内部 sync_html_for_view 需要回锁窗口才能解析 window_id。
+                        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+                    }
+
+                    {
+                        let mut win_guard = win.lock().unwrap();
+                        WidgetFactory::render_tree_for_view_sync(win_guard.render.as_mut(), view_id);
                         win_guard.present();
                     }
                     

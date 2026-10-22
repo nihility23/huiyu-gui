@@ -490,9 +490,9 @@ pub enum UiMessage {
     /// 异步粘贴读取结果回投（Web 剪贴板读取只能经 Promise，发起方为 textarea 的
     /// Ctrl+V；主循环收到后送达处于 `paste_pending` 状态的文本组件）。
     PasteResult(Option<String>),
-    /// 异步文件选择结果回投（`token` 对应发起组件记录的 `pick_token`，`path` 为
-    /// 选中路径或已注册字节的虚拟路径；取消为 `None`）。
-    FilePicked { token: u64, path: Option<String> },
+    /// 异步文件选择结果回投（`token` 对应发起组件记录的 `pick_token`，`paths` 为选中的
+    /// 路径表——桌面为真实绝对路径，Web/Android/iOS 为已注册字节的虚拟路径；取消为空表）。
+    FilePicked { token: u64, paths: Vec<String> },
 }
 
 /// 窗口句柄结构体

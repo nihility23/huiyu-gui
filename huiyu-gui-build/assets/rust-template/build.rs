@@ -5,11 +5,14 @@
 //!    manifest 声明 Per-Monitor V2 DPI 感知，由 OS 加载器在进程启动前生效，是高分屏（尤其
 //!    多屏不同缩放）下避免系统位图拉伸导致文字发虚的最可靠手段。其他平台 / 非 MSVC 不处理。
 //! 2. **编译期资源内嵌（仅 Web/Android）**：浏览器与 Android native-activity 无可靠工作目录
-//!    文件系统，字体/图片须在编译期以 `include_bytes!` 内嵌。本脚本扫描 `<crate>/../assets`
+//!    文件系统，图片须在编译期以 `include_bytes!` 内嵌。本脚本扫描 `<crate>/../assets`
 //!    （与 `#[view]` 宏同一目录约定），把命中的二进制资源生成到 `$OUT_DIR/hygui_assets.rs`
 //!    （定义 `__hygui_install_embedded_assets`），并置 `cfg(hygui_embedded_assets)` 供
 //!    `app_main!` 自动 include 接线。桌面走运行期 `FsAssetProvider`，不生成、不置 cfg。
 //!    `.ui` 已由 `#[view]` 宏单独烤入，此处按扩展名白名单排除（同时排除视频等大文件）。
+//!    **字体除外（仅 Web）**：一份 msyh.ttc 近 19MB，内嵌后 wasm 达 26.7MB，首屏下载成了
+//!    最大瓶颈；改由打包工具随产物分发、宿主页启动前 fetch（见 huiyu-gui-build 的
+//!    `stage_web_fonts` 与 web 宿主页模板）。Android 无同源静态服务器可用，仍内嵌。
 //!
 //! 本文件与 `app.manifest` 属「工具托管生成物」：如需定制，直接改 crate 目录里的副本即可——
 //! 工具只补不覆盖，代价是该副本不再跟随模板升级。事实源见 `huiyu-gui-build/assets/rust-template/`。
@@ -27,8 +30,15 @@ fn is_embeddable(ext: &str) -> bool {
     )
 }
 
+/// 字体类扩展名（小写）。Web 不内嵌（改运行期 fetch，理由见文件头注）；
+/// 该判据与 huiyu-gui-build 的 `stage_web_fonts` 同源——这边不内嵌的，那边就必须分发。
+fn is_font_ext(ext: &str) -> bool {
+    matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
+}
+
 /// 递归收集 `dir` 下命中白名单的文件，产出 (内嵌键 "assets/<相对路径>", 绝对路径)。
-fn collect(assets_root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+/// `embed_fonts` = false 时跳过字体（仅 Web：字体随产物分发，由宿主页预取）。
+fn collect(assets_root: &Path, dir: &Path, embed_fonts: bool, out: &mut Vec<(String, String)>) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -36,9 +46,10 @@ fn collect(assets_root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect(assets_root, &path, out);
+            collect(assets_root, &path, embed_fonts, out);
         } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-            if is_embeddable(&ext.to_ascii_lowercase()) {
+            let ext = ext.to_ascii_lowercase();
+            if is_embeddable(&ext) && !(is_font_ext(&ext) && !embed_fonts) {
                 if let Ok(rel) = path.strip_prefix(assets_root) {
                     let rel = rel.to_string_lossy().replace('\\', "/");
                     let key = format!("assets/{rel}");
@@ -51,7 +62,7 @@ fn collect(assets_root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 }
 
 /// Web/Android：扫描 assets/ 生成 `$OUT_DIR/hygui_assets.rs` 资源表并置 cfg。
-fn emit_embedded_assets() {
+fn emit_embedded_assets(embed_fonts: bool) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let assets_root = match manifest_dir.parent() {
         Some(p) => p.join("assets"),
@@ -64,7 +75,7 @@ fn emit_embedded_assets() {
     }
 
     let mut files = Vec::new();
-    collect(&assets_root, &assets_root, &mut files);
+    collect(&assets_root, &assets_root, embed_fonts, &mut files);
     files.sort(); // 稳定输出，避免无谓的抖动重编
 
     let mut src = String::new();
@@ -110,8 +121,10 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
     }
 
-    // 2) Web/Android：编译期内嵌 assets/ 二进制资源。
-    if target_arch == "wasm32" || target_os == "android" {
-        emit_embedded_assets();
+    // 2) Web/Android：编译期内嵌 assets/ 二进制资源（字体仅 Android 内嵌，Web 走分发）。
+    if target_arch == "wasm32" {
+        emit_embedded_assets(false);
+    } else if target_os == "android" {
+        emit_embedded_assets(true);
     }
 }

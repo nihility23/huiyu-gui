@@ -23,14 +23,20 @@
     可部署布局（服务根 = target/web/<crate>/，wasm-pack --out-dir target/web/<crate>/assets/js）：
       target/web/<crate>/index.html                        本文件
       target/web/<crate>/assets/js/{{CRATE_UNDER}}.js + {{CRATE_UNDER}}_bg.wasm   wasm-pack glue + 二进制
-    字体/图片由 include_bytes! 编译进 .wasm，运行时无需外部资源文件。
+      target/web/<crate>/assets/hygui-assets.json          待预取资源清单（相对 URL 数组）
+      target/web/<crate>/assets/fonts/…                   清单列出的字体文件
+
+    图片等小资源仍由 include_bytes! 编译进 .wasm；**字体不再内嵌**（一份 msyh.ttc 近 19MB，
+    内嵌后 wasm 达 26.7MB，首屏下载成了最大瓶颈），改由本页在 init() 前 fetch + 浏览器 HTTP 缓存，
+    wasm 侧经 huiyu-gui-platform-web 的 PrefetchAssetProvider 取字节。因此必须整目录分发产物，
+    且不能用缺清单/字体的旧部署目录——那会在这里硬报错并拒绝启动（而非让 wasm 内 panic）。
 
     构建与运行：
       1. cargo hygui web             （或 wasm-pack build <crate> --target web --out-dir target/web/<crate>/assets/js）
       2. npx --yes http-server target/web/<crate> -p 8080 -c-1   （任意静态服务器，根 = target/web/<crate>/）
       3. 浏览器访问 http://localhost:8080/
     页面本身无需手写 canvas：winit 以 with_append(true) 自动创建并挂载；
-    #[wasm_bindgen(start)] 在 init() 实例化模块时自动执行 Web 入口（内嵌资源 + spawn_app）。
+    #[wasm_bindgen(start)] 在 init() 实例化模块时自动执行 Web 入口（装配资源 + spawn_app）。
 -->
 <script type="module">
     // 诊断：把 Rust panic 原文（wasm-bindgen 经 console.error 输出）与未捕获异常写进 DOM；
@@ -46,12 +52,56 @@
     console.error = (...args) => { report('console.error: ' + args.map(String).join(' ')); origError(...args); };
     window.addEventListener('error', (e) => report('window.onerror: ' + (e.message || String(e.error))));
 
+    // ---- 未内嵌资源（字体）预取 ----------------------------------------------------
+    // 契约：window.hyguiGetAsset(path) 同步返回该资源的 Uint8Array，未预取到则返回 null；
+    // Rust 侧 PrefetchAssetProvider 经 Reflect 查该函数（不存在时优雅退化为只用内嵌表）。
+    // 必须同步：wasm 的 start 入口在模块实例化时同步执行，首个渲染器构造即要字体字节，
+    // 异步取不到会直接 panic（cosmic-text: no default font found）。
+    window.__hyguiAssets = {};
+    window.hyguiGetAsset = (p) => window.__hyguiAssets[p] || null;
+
+    async function prefetchAssets() {
+        // 清单每次构建重写，用 no-cache 复核，避免陈旧清单指向已删的字体；
+        // 字体本身体积大且内容稳定，走默认缓存策略（浏览器命中即免下载）。
+        const resp = await fetch('./assets/hygui-assets.json', { cache: 'no-cache' });
+        if (!resp.ok) {
+            throw new Error('读取资源清单 assets/hygui-assets.json 失败 HTTP ' + resp.status);
+        }
+        const list = await resp.json();
+        await Promise.all(list.map(async (p) => {
+            const r = await fetch('./' + p);
+            if (!r.ok) {
+                throw new Error('预取资源 ./' + p + ' 失败 HTTP ' + r.status);
+            }
+            window.__hyguiAssets[p] = new Uint8Array(await r.arrayBuffer());
+        }));
+        return list.length;
+    }
+
+    // 与下方 import 引发的 wasm 下载并行发起（模块脚本的 import 会被提前调度），
+    // 故预取不叠加首屏时长；只在 init() 前 await，保证入口同步取数时字节已就位。
+    const t0 = performance.now();
+    let assetFail = null;
+    const assetsReady = prefetchAssets().catch((err) => {
+        assetFail = (err && err.message) ? err.message : String(err);
+    });
+
     import init from './assets/js/{{CRATE_UNDER}}.js';
-    try {
-        await init();
-        console.log('huiyu-gui wasm 初始化完成');
-    } catch (err) {
-        report('huiyu-gui wasm 初始化失败: ' + String(err) + '\n' + (err && err.stack || ''));
+    await assetsReady;
+    if (assetFail) {
+        // 硬失败：字体缺失下 wasm 会在 shaping 处 panic，报错点更远更难读，这里拦下来。
+        report('资源预取失败: ' + assetFail
+            + '\n字体已不再内嵌进 .wasm，需由本页预取——请用 `cargo hygui web` 打包，'
+            + '并把 target/web/{{CRATE}}/ 整个目录作为静态服务根分发。');
+    } else {
+        console.log('huiyu-gui 资源预取完成: ' + Object.keys(window.__hyguiAssets).length
+            + ' 项 / ' + Math.round(performance.now() - t0) + 'ms');
+        try {
+            await init();
+            console.log('huiyu-gui wasm 初始化完成');
+        } catch (err) {
+            report('huiyu-gui wasm 初始化失败: ' + String(err) + '\n' + (err && err.stack || ''));
+        }
     }
 </script>
 </body>

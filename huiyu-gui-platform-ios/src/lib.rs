@@ -7,6 +7,7 @@
 //! - `metal_surface`：core [`PresentSurface`](huiyu_gui_core::window::window::PresentSurface)
 //!   的 Metal 实现（softbuffer 无 iOS 后端）；
 //! - `ios_platform`：UIPasteboard 剪贴板 / UIDocumentPicker 文件选择；
+//! - `ios_camera`：Camera 组件采集后端（AVFoundation 会话 + 推帧回调）；
 //! - `logging`：tracing → os_log/NSLog 桥。
 //!
 //! ⚠ 与 `huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` 的 handler.rs/executor.rs
@@ -24,6 +25,8 @@ mod handler;
 mod metal_surface;
 #[cfg(target_os = "ios")]
 mod ios_platform;
+#[cfg(target_os = "ios")]
+mod ios_camera;
 #[cfg(target_os = "ios")]
 mod logging;
 #[cfg(all(target_os = "ios", feature = "sys-webview"))]

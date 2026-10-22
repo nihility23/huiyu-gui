@@ -189,6 +189,37 @@ pub trait Render: Send + Sync {
         }
     }
 
+    /// Web(`<canvas>`) 呈现路径的**零拷贝**版本：光栅化本帧后，在渲染器仍持有其内部像素
+    /// 缓冲的前提下把像素直接交给 `sink`，让呈现层无需再自备一份全幅中转后备
+    /// （[`render_to_buffer_rgba`](Self::render_to_buffer_rgba) 那条路径每帧要多一次整幅
+    /// memcpy，并常驻一份 `width*height*4` 的缓冲）。
+    ///
+    /// `sink(pixels, width, height, damage)`：
+    /// - `pixels`：预乘 RGBA8，stride = `width * 4`，长度 = `width * height * 4`，
+    ///   **仅在 `sink` 调用期间有效**（内部缓冲可能被下一帧改写，调用方不得跨帧持有）；
+    /// - `damage`：与 [`take_present_damage`](Self::take_present_damage) 同源的脏区记账——
+    ///   `Some(空)`=本帧无变化（应跳过提交）、`Some(rects)`=局部提交、`None`=全量提交。
+    ///
+    /// 默认实现退化为「借一块临时 RGBA 缓冲调 `render_to_buffer_rgba` 再回调」：语义等价、
+    /// 只是没有省下那次拷贝；内部持有 RGBA 像素图的渲染器（tiny-skia）应覆写它。
+    fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
+        let (lw, lh) = self.get_logical_size();
+        let sf = self.get_scale_factor().max(f32::MIN_POSITIVE);
+        let width = (lw * sf).round().max(0.0) as u32;
+        let height = (lh * sf).round().max(0.0) as u32;
+        if width == 0 || height == 0 {
+            // 尺寸未就绪：仍需走完光栅化/脏区记账，避免图元堆积到下一帧。
+            let mut none = Vec::new();
+            self.render_to_buffer_rgba(&mut none);
+            sink(&none, 0, 0, self.take_present_damage());
+            return;
+        }
+        let mut buf = vec![0u8; width as usize * height as usize * 4];
+        self.render_to_buffer_rgba(&mut buf);
+        let damage = self.take_present_damage();
+        sink(&buf, width, height, damage);
+    }
+
     /// 设置裁剪区域，后续绘制只在该矩形范围内可见
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32);
 

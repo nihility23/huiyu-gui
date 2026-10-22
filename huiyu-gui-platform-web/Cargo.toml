@@ -70,4 +70,10 @@ web-sys = { version = "0.3", features = [
     "HtmlCanvasElement",
     "CanvasRenderingContext2d",
     "ImageData",
+    # WebCamera（web_camera.rs）：getUserMedia 取流 + 离屏 canvas 逐帧读回 RGBA。
+    # 约束字典走裸 Object+Reflect 组装，故无需 MediaTrackConstraints 一组 feature。
+    "MediaDevices",
+    "MediaStream",
+    "MediaStreamTrack",
+    "MediaStreamConstraints",
 ] }

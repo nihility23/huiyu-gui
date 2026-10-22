@@ -28,6 +28,9 @@ use huiyu_gui_ui::tree::tokenizer::Component;
 use once_cell::sync::Lazy;
 use std::sync::{Arc, Mutex};
 
+// 摄像头设备列表的返回项：随门面一同导出，调用方不必再深入 `component::widget::camera` 路径取类型。
+pub use crate::component::widget::camera::CameraDevice;
+
 // ==================== 全局默认窗口图标 ====================
 
 /// 进程级默认窗口图标资源路径（标题栏 / Windows 任务栏图标）。
@@ -140,6 +143,8 @@ pub fn toggle_float_layout_by_name(name: &str) {
 }
 
 /// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 [`WidgetFactory::show_speed_dial_by_name`]）。
+/// 声明式等价写法为 `visible: {{字段}}`（由框架在绑定重放中自动同步），本命令式入口供
+/// 无法用模型字段表达的临时触发场景使用。
 pub fn show_speed_dial_by_name(name: &str) {
     WidgetFactory::show_speed_dial_by_name(name)
 }
@@ -150,14 +155,9 @@ pub fn hide_speed_dial_by_name(name: &str) {
 }
 
 /// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 [`WidgetFactory::toggle_speed_dial_by_name`]）。
+/// 常规“按页/按状态显隐”请优先用 DSL 的 `visible: {{字段}}` 声明式绑定，避免逐帧命令式比对。
 pub fn toggle_speed_dial_by_name(name: &str) {
     WidgetFactory::toggle_speed_dial_by_name(name)
-}
-
-/// 按 SpeedDial 的 `name` 查询当前是否可见（转发 [`WidgetFactory::is_speed_dial_visible_by_name`]）。
-/// 未找到同名组件时返回 `None`，供示例按 `current_page` 幂等重设 FAB 显隐。
-pub fn is_speed_dial_visible_by_name(name: &str) -> Option<bool> {
-    WidgetFactory::is_speed_dial_visible_by_name(name)
 }
 
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
@@ -504,9 +504,30 @@ pub fn request_redraw_dirty_for_view(view_id: ViewId) {
 // ==================== Camera 摄像头 ====================
 
 /// 打开摄像头并启动持续采集（转发 [`Camera::open`]）。
-/// 返回是否成功打开；仅原生桌面平台支持，其余平台返回 false。
+///
+/// **异步受理语义**：返回 `true` 只代表「请求已发出」（桌面已起采集线程 / Web 与移动端已发起
+/// 授权与开流），**不代表已就绪**——真正的就绪/失败稍后由采集侧回报，框架会弹一条全局通知，
+/// 预览帧到达后自动上屏。返回 `false` 才表示彻底不可用（本平台无摄像头后端）。
+/// 需要精确状态时轮询 [`camera_is_open`] / [`camera_error`]。
 pub fn camera_open(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
     Camera::open(id, index, width, height, fps)
+}
+
+/// 当前平台是否具备可用的摄像头采集后端（转发 [`Camera::supported`]）。
+/// 桌面内建 nokhwa 恒为真；Web/Android/iOS 取决于对应 backend 是否已注入能力槽。
+pub fn camera_supported() -> bool {
+    Camera::supported()
+}
+
+/// 枚举系统上可用的摄像头设备（转发 [`Camera::list_devices`]）。
+///
+/// 返回项的 `index` 可直接传给 [`camera_open`] 选中指定的镜头（多摄笔记本、手机前后置等）。
+/// 各端时延与完整度不同：桌面/Android/iOS 当场枚举并全量返回（只读设备清单，不碰设备也不开流，
+/// 不会弹系统授权框）；Web 因 `enumerateDevices` 只能异步，本函数立即返回后端缓存并在后台刷新，
+/// **首次调用很可能为空表**，成功开过一次摄像头后再调才是带名称的完整信息。
+/// 无后端或枚举失败时返回空表。
+pub fn camera_list_devices() -> Vec<CameraDevice> {
+    Camera::list_devices()
 }
 
 /// 关闭摄像头并释放设备（转发 [`Camera::close`]）。返回是否实际关闭了一个实例。
@@ -525,6 +546,8 @@ pub fn camera_error(id: &str) -> Option<String> {
 }
 
 /// 把摄像头帧上屏目标绑定到指定 Surface（转发 [`Camera::bind_surface`]）。
+///
+/// 无需等摄像头就绪：open 刚受理时就可以（也应该）先绑定，帧一到就能上屏。
 pub fn camera_bind_surface(id: &str, surface_id: &str) -> bool {
     Camera::bind_surface(id, surface_id)
 }
@@ -542,4 +565,48 @@ pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
 /// 摄像头当前帧序号（转发 [`Camera::frame_seq`]，0 表示尚无帧）。
 pub fn camera_frame_seq(id: &str) -> Option<u64> {
     Camera::frame_seq(id)
+}
+
+// ==================== 文件选择（原生面板） ====================
+//
+// 四端统一经 crate::platform 的文件选择能力槽：桌面回退内建 rfd，Web/Android/iOS 由
+// 各自 platform 成员注入实现。应用侧无需再直依 core 内部的 file_dialog 路径。
+
+/// 当前平台是否具备可用的文件选择后端。
+/// 桌面（内建 rfd）与 Web/Android/iOS（已注入能力槽）均为真。
+pub fn pick_supported() -> bool {
+    crate::platform::has_file_picker()
+}
+
+/// 弹出原生面板选择**单个文件**，返回其路径；用户取消返回 `None`。
+///
+/// 路径形状分两类：桌面为真实绝对路径；Web/Android/iOS 为文件字节已注册进动态资源表的
+/// 虚拟路径（`picked://...`），可直接交给资源入口（`AssetProvider`、`Image` 的 src 等）读取。
+///
+/// `filters` 为 `(显示名, [扩展名...])`，扩展名**不带点**，如 `&[("图片", &["png","jpg"])]`；
+/// 传空表表示不过滤。
+pub async fn pick_file(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    crate::platform::pick_open(title, filters).await
+}
+
+/// 弹出原生面板选择**多个文件**，返回路径表（取消为空表）。
+/// 面板不支持多选时退化为单选，故返回表可能只有 0/1 项。
+pub async fn pick_files(title: &str, filters: &[(&str, &[&str])]) -> Vec<String> {
+    crate::platform::pick_open_multi(title, filters, true).await
+}
+
+/// 弹出原生面板选择一个**目录**，返回目录路径；平台不支持或取消返回 `None`。
+pub async fn pick_folder(title: &str) -> Option<String> {
+    crate::platform::pick_directory(title).await
+}
+
+/// 弹出原生**保存**面板选定写入目标，`default_name` 为建议文件名（可空）。
+/// 返回的路径需交给 [`write_file`] 落字节；取消返回 `None`。
+pub async fn pick_save_path(title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> Option<String> {
+    crate::platform::pick_save(title, default_name, filters).await
+}
+
+/// 把字节写到 [`pick_save_path`] 返回的目标。失败返回 `false`。
+pub async fn write_file(target: &str, bytes: &[u8]) -> bool {
+    crate::platform::write_file(target, bytes.to_vec()).await
 }

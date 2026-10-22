@@ -11,18 +11,23 @@
 //! - `ac/launcher` → 网页嵌入     `ac/html`                （Window 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
 //!
-//! 为保持单窗口一致体验，各入口统一使用 `navigate_to_view_in_place`：
-//! 即使目标是 Window 根，也复用当前启动窗口原地替换，而非另开新弹窗。
+//! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
+//! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
+//! → 在当前启动窗口内原地替换内容。
+//!
+//! 方向上不一样：组件总览 `ac/all_components` 的「返回首页」（ac/launcher 根为 `Window`）属于**在当前窗口内返回**，
+//! 走 `navigate_to_view_in_place`，不因为目标是 `Window` 根而再弹一个启动中心窗口；
+//! 其余 `Window` 根示例页不再放返回按钮（它们本身就是独立窗口，关掉即回到启动中心）。
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::theme::set_theme_by_name;
 use huiyu_gui::huiyu_gui_macros::view;
 
-/// 在当前窗口内原地进入目标 home 页（对 Window 根也不新建窗口）
+/// 进入目标 home 页：目标根为 `Window` 则新开窗口，否则在当前窗口内原地替换。
 fn enter(ui_name: &str) {
     debug!("launcher enter: {}", ui_name);
-    global_api::get_instance().navigate_to_view_in_place(ui_name);
+    global_api::get_instance().navigate_to_view(ui_name);
 }
 
 /// 切换全局主题并对当前窗口执行一次全量重绘（重绘时各组件按新主题的默认色重建）。
@@ -50,14 +55,15 @@ impl Launcher {
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
 
-    /// 无边框窗口演示：必须走 navigate_to_view（Window 根→另开新窗）——
+    /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。
     #[callback] pub async fn goto_borderless_window(&mut self) {
         debug!("launcher open new window: ac/borderless_window");
         global_api::get_instance().navigate_to_view("ac/borderless_window");
     }
 
-    /// 侧滑抽屉演示：原地导航即可（Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力）。
+    /// 侧滑抽屉演示：Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力；
+    /// 本页根为 Window，按统一规则经 `navigate_to_view` 新开窗口展示。
     #[callback] pub async fn goto_drawer_window(&mut self) { enter("ac/drawer_window"); }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
