@@ -387,7 +387,7 @@ impl Window {
         let end_time = start_time.elapsed();
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
     }
-    
+
     /// 把渲染器铺底底色同步为当前主题的窗口背景色（见 `Render::set_clear_color`）。
     ///
     /// 未绘制像素（无背景容器（如根 VLayout）的透明 padding 环、wrap_content 根

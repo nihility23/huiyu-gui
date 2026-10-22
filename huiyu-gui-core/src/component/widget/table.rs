@@ -1755,15 +1755,20 @@ impl Table {
 
         // 编辑态：合并锚点同样可编辑，铺满合并区绘制编辑框（白底 + 顶边主色 + 文本/光标）
         if self.editing_row == Some(r) && self.editing_col == Some(c) {
+            // 编辑框宽度自适应：按实测文本宽度撑开（至少占满合并区），长文本 / 中文及其光标
+            // 不溢出压盖相邻列；测量与绘制同源（measure_width 走主题字体族）。
+            let font_size = 13.0;
+            let edit_text_w = self.measure_width(&*render, &self.editing_text, font_size);
+            let edit_w = w.max(edit_text_w + 12.0);
+
             let edit_bg = Color::rgb(255, 255, 255);
-            let bg_rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+            let bg_rect = Rectangle::new(x as i32, y as i32, edit_w as i32, h as i32);
             let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(edit_bg)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
-            let border_rect = Rectangle::new(x as i32, y as i32, w as i32, 2);
+            let border_rect = Rectangle::new(x as i32, y as i32, edit_w as i32, 2);
             let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_attr)));
 
-            let font_size = 13.0;
             let text_x = x + 6.0;
             let text_y = y + (h - font_size) / 2.0;
             let text_color = Color::rgb(0, 0, 0);
@@ -1772,7 +1777,7 @@ impl Table {
             let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
 
-            let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+            let cursor_x = text_x + edit_text_w;
             let cursor = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (h - 8.0) as i32);
             let cursor_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(cursor, cursor_attr)));
@@ -2616,20 +2621,26 @@ impl Table {
         let is_editing = self.editing_row == Some(row_idx) && self.editing_col == Some(col_idx);
 
         if is_editing {
+            // 编辑框宽度自适应：按实测文本宽度撑开编辑框（至少占满本列），使长文本 / 中文
+            // 及其光标始终落在白底框内，不再溢出压盖相邻列内容。测量与绘制同源
+            // （measure_width 走主题字体族），避免旧 len()*字号*0.6 估算对 CJK 多字节失真。
+            let font_size = 13.0;
+            let edit_text_w = self.measure_width(&*render, &self.editing_text, font_size);
+            let edit_w = col.width.max(edit_text_w + 12.0);
+
             // 渲染编辑框
             let edit_bg = Color::rgb(255, 255, 255);
-            let edit_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, self.row_height as i32);
+            let edit_rect = Rectangle::new(x_offset as i32, y as i32, edit_w as i32, self.row_height as i32);
             let edit_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(edit_bg)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(edit_rect, edit_draw_attr)));
 
             // 编辑框边框
             let border_color = theme.primary_color;
-            let border_rect = Rectangle::new(x_offset as i32, y as i32, col.width as i32, 2);
+            let border_rect = Rectangle::new(x_offset as i32, y as i32, edit_w as i32, 2);
             let border_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
 
             // 编辑文本 + 光标
-            let font_size = 13.0;
             let text_x = x_offset + 6.0;
             let text_y = y + (self.row_height - font_size) / 2.0;
             let text_color = Color::rgb(0, 0, 0);
@@ -2638,8 +2649,8 @@ impl Table {
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
-            // 自由文本编辑：绘制光标
-            let cursor_x = text_x + self.editing_text.len() as f32 * font_size * 0.6;
+            // 自由文本编辑：光标紧贴文本末尾（与绘制同源测量）
+            let cursor_x = text_x + edit_text_w;
             let cursor_rect = Rectangle::new(cursor_x as i32, (y + 4.0) as i32, 1, (self.row_height - 8.0) as i32);
             let cursor_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(cursor_rect, cursor_draw_attr)));
