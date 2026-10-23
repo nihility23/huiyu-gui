@@ -1,4 +1,4 @@
-//! wgpu RenderPipeline 构建（feature "gpu" 门控）。
+//! wgpu RenderPipeline 构建（feature "3d" 门控）。
 //!
 //! 包含完整 PBR WGSL shader（Cook-Torrance BRDF 简化版）与管线创建逻辑。
 

@@ -6,6 +6,7 @@ members = [
     "huiyu-gui-graphics",
     "huiyu-gui-macros",
     "huiyu-gui-render-tiny-skia",
+    "huiyu-gui-render-wgpu",
     "huiyu-gui-ui",
     "huiyu-gui-common",
     "huiyu-gui",
@@ -67,6 +68,7 @@ huiyu-gui-core = { path = "huiyu-gui-core" , version = "0.1.0"}
 huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
 huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
 huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
+huiyu-gui-render-wgpu = { path = "huiyu-gui-render-wgpu" , version = "0.1.0"}
 huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
 huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0.1.0" }
 huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.1.0" }
@@ -80,6 +82,8 @@ winit = { version = "0.30.13", features = ["android-native-activity"] }
 tiny-skia = "0.12.0"
 bytemuck = { version = "1.22.0", features = ["derive"] }
 kurbo = "0.11.1"
+# 2D 路径三角剖分（GPU 光栅后端 huiyu-gui-render-wgpu 用；kurbo 仅存几何不产三角形）。
+lyon = "1.0"
 softbuffer = "0.4.8"
 chrono = "0.4.41"
 image = "0.25"
@@ -120,9 +124,9 @@ rust_h264 = "0.4"
 nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
-# GPU 呈现层（可选 feature "gpu"）：接管桌面窗口的 swapchain 提交，
-# 替代 softbuffer 的 GDI 整幅拷贝（softbuffer 实测 present p50≈100ms，预期降到个位 ms）。
-# 仅桌面目标编译（core 内 target-gated），默认关闭、零回归。
+# GPU 直出后端（可选 feature "render-wgpu"，用户侧经门面 feature "wgpu"）：WgpuRender GPU 光栅
+# + GpuPresent 直出 swapchain，替代 tiny-skia CPU 光栅软路径（桌面 opt-in、Web 默认）。
+# `wgpu`/`pollster` 声明为全 target 可选（桌面原生后端 / wasm WebGPU），默认关闭、零回归。
 wgpu = "30"
 # 同步驱动 request_adapter/request_device 的 async future（wgpu 原生后端首次 poll 即完成）。
 pollster = "0.4"
@@ -145,7 +149,7 @@ windows = { version = "0.62", features = [
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"
-# 3D 数学库（Scene3D 组件用，feature "gpu" 门控）：SIMD 加速 vec4/mat4/quat。
+# 3D 数学库（Scene3D 组件用，feature "3d" 门控）：SIMD 加速 vec4/mat4/quat。
 glam = "0.29"
 # glTF 2.0 解析（Scene3D·A2 模型加载，feature "3d" 门控）：纯 Rust，仅开 import
 # （解析 + 内嵌缓冲/base64 解码）+ utils（Primitive::reader 顶点数据读取 API），

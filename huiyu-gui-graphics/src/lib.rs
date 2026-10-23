@@ -19,6 +19,6 @@ pub mod size;
 pub mod transform;
 pub mod render;
 
-pub use render::Render;
+pub use render::{Render, PresentSurface};
 pub use layer::Layer;
 pub use canvas_trait::{CanvasTrait, CanvasState, CanvasImplTrait, Path, PathBuilder};

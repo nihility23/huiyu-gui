@@ -310,3 +310,17 @@ pub trait Render: Send + Sync {
         None
     }
 }
+
+/// 呈现表面抽象：把「渲染帧 → 屏幕」的提交从具体后端实现中解耦。
+///
+/// 与 [`Render`]（光栅层）正交的**呈现层**接口：桌面 / Android / Web 软渲由 core 提供
+/// `SoftbufferSurface`（softbuffer 直接写窗口后备缓冲），GPU 直出由 render-wgpu 提供
+/// `GpuPresent`（帧纹理 copy / swapchain 合成），iOS 由 platform-ios 提供 Metal 实现。
+/// 各后端 crate 由此可实现自有呈现面而无需依赖 core（本 trait 与 `Render` 同层）。
+pub trait PresentSurface: Send {
+    /// 调整呈现表面到新的物理尺寸（`width`/`height` 均为 > 0 的物理像素）。
+    fn resize(&mut self, width: u32, height: u32);
+    /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
+    /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
+    fn present(&mut self, render: &mut dyn Render);
+}

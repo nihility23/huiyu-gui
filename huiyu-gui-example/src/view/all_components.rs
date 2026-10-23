@@ -1805,7 +1805,7 @@ pub struct AcTreeSelect;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTreeSelect {}
 
-/// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features gpu，否则显示占位提示）
+/// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features 3d，否则显示占位提示）
 #[view("ac/scene3d.ui")]
 pub struct AcScene3D;
 #[huiyu_gui::huiyu_gui_macros::view_impl]

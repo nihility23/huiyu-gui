@@ -1,4 +1,4 @@
-//! 纹理工厂（feature "gpu" 门控）。
+//! 纹理工厂（feature "3d" 门控）。
 //!
 //! 提供 TextureHandle 封装与创建辅助：纯色纹理、棋盘格（验证 UV）、RGBA 字节导入。
 

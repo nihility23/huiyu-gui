@@ -26,10 +26,6 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
-// 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
-use huiyu_gui_graphics::render::Render;
-use huiyu_gui_render_tiny_skia::TinySkiaRender;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +37,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window as WinitWindow, WindowId};
 use winit::platform::web::WindowExtWebSys;
+// 软渲回退（feature `soft`，或未开 `wgpu`）才用 WebCanvasSurface 逐脏矩形 present_rgba 上传；
+// 仅开 GPU 直出（`wgpu` 且无 `soft`）时走 render-wgpu GpuPresent（WebGPU 直出），本导入随之 cfg 掉。
+#[cfg(any(not(feature = "wgpu"), feature = "soft"))]
 use crate::web_surface::WebCanvasSurface;
 
 thread_local! {
@@ -208,9 +207,10 @@ impl WebApp {
         let win = event_loop.create_window(window_attrs).expect("wasm: create_window failed");
         let arc_win = Arc::new(win);
         arc_win.set_ime_allowed(true);
-        // web 专属呈现表面：直接拿 winit 的 canvas 元素，逐脏矩形上传（见 web_surface 模块注释）。
+        // canvas：软渲（feature `soft`，优先级高于 `wgpu`）交 WebCanvasSurface 逐脏矩形上传；
+        // GPU 直出（仅 `wgpu`）交 render-wgpu 的 WebGPU 呈现面。surface/render 的创建按 feature
+        // 分两路（见下方 cfg 块）；门面 `web`+`tiny-skia` 双开时 soft 胜出（软渲回退）。
         let canvas = arc_win.canvas().expect("wasm: 窗口未附带 canvas 元素");
-        let surface = WebCanvasSurface::new(canvas);
 
         let window_attr = WindowAttr::from_window_config(&window_def.config);
         let scale_factor = arc_win.scale_factor() as f32;
@@ -227,26 +227,7 @@ impl WebApp {
             physical_height = (logical_height as f32 * scale_factor).round().max(1.0) as u32;
         }
 
-        let win = Window {
-            winit_window: arc_win.clone(),
-            surface: Box::new(surface),
-            window_attr,
-            scale_factor,
-            render_scale,
-            last_physical_size: (physical_width, physical_height),
-            render: {
-                let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
-                r.set_scale_factor(scale_factor);
-                r
-            },
-            view_id: Some(view_id),
-            needs_full_redraw: true,
-            needs_full_present: false,
-            pending_resize: None,
-        };
-
         let window_id: u64 = arc_win.id().into();
-        let win = Arc::new(std::sync::Mutex::new(win));
 
         // 逻辑尺寸兜底：同样防 inner_size().to_logical() 得 0（首帧布局未完成）。
         let logical = arc_win.inner_size().to_logical::<f32>(arc_win.scale_factor());
@@ -256,48 +237,141 @@ impl WebApp {
             lw = logical_width as f32;
             lh = logical_height as f32;
         }
-
-        WidgetFactory::set_view_window_size_and_dpi(view_id, lw as u32, lh as u32, scale_factor);
-        if let Some(components) = global_api::get_view_components(view_id) {
-            let locate_result =
-                huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw as u32, lh as u32);
-            WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
-        }
-
-        // 同步首帧绘制（CPU 侧，无阻塞），随后异步插入窗口表 + 触发渲染。
-        {
-            let mut win_guard = win.lock().unwrap();
-            win_guard.draw();
-        }
+        let (lw, lh) = (lw as u32, lh as u32);
 
         let app = huiyu_gui_core::common::global_api::get_instance();
         let windows = app.windows.clone();
         let ui_sender = app.ui_sender.clone();
-        let arc_win2 = arc_win.clone();
         let visible = window_def.config.visible;
 
-        self.executor.spawn(async move {
-            {
-                let mut ws = windows.write().await;
-                ws.insert(window_id, win.clone());
-            }
-            if visible {
-                arc_win2.set_visible(true);
+        // soft 优先：双开（门面 web+tiny-skia 转发 wgpu+soft）时走下方软渲分支，GPU 路径整体 cfg 掉。
+        #[cfg(all(feature = "wgpu", not(feature = "soft")))]
+        {
+            // GPU 直出（M8）：device/adapter 获取是**异步**（浏览器单线程不可 block_on），故把
+            // 「建渲染器+呈现面 → 装 Window → 建 widget → 首帧 draw → 插窗口表 → on_render」整段
+            // 放进 executor.spawn 的异步任务里 await，与本成员的非阻塞事件循环时序适配。
+            let target = wgpu::SurfaceTarget::Canvas(canvas);
+            let arc_win2 = arc_win.clone();
+            self.executor.spawn(async move {
+                let (mut render, surface) =
+                    huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts_wasm(
+                        target, physical_width, physical_height,
+                    )
+                    .await;
+                // 建窗同源置真实 id + DPI（与桌面建窗站点一致；window_id 供 3D 采集/合成分桶）。
+                render.set_scale_factor(scale_factor);
+                render.set_window_id(window_id);
+                let win = Window {
+                    winit_window: arc_win2.clone(),
+                    surface,
+                    render,
+                    window_attr,
+                    scale_factor,
+                    render_scale,
+                    last_physical_size: (physical_width, physical_height),
+                    view_id: Some(view_id),
+                    needs_full_redraw: true,
+                    needs_full_present: false,
+                    pending_resize: None,
+                };
+                let win = Arc::new(std::sync::Mutex::new(win));
+
+                WidgetFactory::set_view_window_size_and_dpi(view_id, lw, lh, scale_factor);
+                if let Some(components) = global_api::get_view_components(view_id) {
+                    let locate_result =
+                        huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw, lh);
+                    WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
+                }
+                // 首帧整幅绘制（含 present 到 WebGPU swapchain），随后异步插窗口表 + 触发后续渲染。
                 {
                     let mut win_guard = win.lock().unwrap();
-                    win_guard.needs_full_redraw = true;
+                    win_guard.draw();
                 }
-                arc_win2.request_redraw();
+
+                {
+                    let mut ws = windows.write().await;
+                    ws.insert(window_id, win.clone());
+                }
+                if visible {
+                    arc_win2.set_visible(true);
+                    {
+                        let mut win_guard = win.lock().unwrap();
+                        win_guard.needs_full_redraw = true;
+                    }
+                    arc_win2.request_redraw();
+                }
+                if let Some(sender) = &ui_sender {
+                    let _ = sender.send(UiMessage::RenderRequest(window_id));
+                }
+                if let Some(vr) = global_api::get_view_ref(view_id) {
+                    let mut v = vr.lock().await;
+                    v.on_render().await;
+                }
+                global_api::set_first_render_done(view_id);
+            });
+        }
+
+        #[cfg(any(not(feature = "wgpu"), feature = "soft"))]
+        {
+            // 软渲回退（feature `soft`，或未开 `wgpu`）：WebCanvasSurface + create_render（tiny-skia），
+            // 维持既有同步建窗流程。
+            let surface = WebCanvasSurface::new(canvas);
+            let win = Window {
+                winit_window: arc_win.clone(),
+                surface: Box::new(surface),
+                window_attr,
+                scale_factor,
+                render_scale,
+                last_physical_size: (physical_width, physical_height),
+                render: {
+                    let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
+                    r.set_scale_factor(scale_factor);
+                    r
+                },
+                view_id: Some(view_id),
+                needs_full_redraw: true,
+                needs_full_present: false,
+                pending_resize: None,
+            };
+            let win = Arc::new(std::sync::Mutex::new(win));
+
+            WidgetFactory::set_view_window_size_and_dpi(view_id, lw, lh, scale_factor);
+            if let Some(components) = global_api::get_view_components(view_id) {
+                let locate_result =
+                    huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, lw, lh);
+                WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
             }
-            if let Some(sender) = &ui_sender {
-                let _ = sender.send(UiMessage::RenderRequest(window_id));
+
+            // 同步首帧绘制（CPU 侧，无阻塞），随后异步插入窗口表 + 触发渲染。
+            {
+                let mut win_guard = win.lock().unwrap();
+                win_guard.draw();
             }
-            if let Some(vr) = global_api::get_view_ref(view_id) {
-                let mut v = vr.lock().await;
-                v.on_render().await;
-            }
-            global_api::set_first_render_done(view_id);
-        });
+
+            let arc_win2 = arc_win.clone();
+            self.executor.spawn(async move {
+                {
+                    let mut ws = windows.write().await;
+                    ws.insert(window_id, win.clone());
+                }
+                if visible {
+                    arc_win2.set_visible(true);
+                    {
+                        let mut win_guard = win.lock().unwrap();
+                        win_guard.needs_full_redraw = true;
+                    }
+                    arc_win2.request_redraw();
+                }
+                if let Some(sender) = &ui_sender {
+                    let _ = sender.send(UiMessage::RenderRequest(window_id));
+                }
+                if let Some(vr) = global_api::get_view_ref(view_id) {
+                    let mut v = vr.lock().await;
+                    v.on_render().await;
+                }
+                global_api::set_first_render_done(view_id);
+            });
+        }
     }
 }
 

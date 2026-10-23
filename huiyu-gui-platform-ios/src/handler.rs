@@ -20,10 +20,9 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
-// 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
+// 建窗时 render 经 core `create_render` 工厂返回 `Box<dyn Render>` 后直接调用 `set_scale_factor`
+// （trait 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。故显式导入。
 use huiyu_gui_graphics::render::Render;
-use huiyu_gui_render_tiny_skia::TinySkiaRender;
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -249,7 +248,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                 render_scale: 1.0,
                 last_physical_size: (physical_width, physical_height),
                 render: {
-                    let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                    let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
                     r.set_scale_factor(scale_factor);
                     r
                 },
@@ -858,7 +857,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         render_scale: 1.0,
                         last_physical_size: (physical_width, physical_height),
                         render: {
-                            let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
+                            let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
                             r.set_scale_factor(scale_factor);
                             r
                         },

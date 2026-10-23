@@ -25,8 +25,11 @@ tiny-skia = { workspace = true, optional = true }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
+huiyu-gui-render-wgpu = { workspace = true, optional = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
+# 注：`wgpu`/`pollster` 已随呈现层（GpuPresent）与建窗工厂外迁至 render-wgpu，core 去 wgpu 化：
+# 开 `render-wgpu` 时 core 仅通过 render-wgpu 的公开 API（泛型 rwh 窗口/ SurfaceTarget 参数）装配。
 tokio = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
@@ -46,14 +49,9 @@ rfd = { workspace = true, optional = true }
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 nokhwa = { workspace = true }
-# GPU 呈现层（feature "gpu" 开启时参与编译）：WgpuSurface 实现 PresentSurface，
-# 接管窗口 swapchain 提交；非桌面目标不存在此 dep，feature 开启也为空操作。
-wgpu = { workspace = true, optional = true }
-pollster = { workspace = true, optional = true }
-# 3D 渲染数学库（Scene3D/render3d，feature "3d" 门控）。
+# 注：`wgpu`/`pollster` 已上移至 `[dependencies]` 全 target 可选（M8 Web 接入需 wasm 亦解析 `dep:wgpu`）。
+# 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
-# glTF 2.0 模型解析（Scene3D·A2，随 3d feature 开启）。
-gltf = { workspace = true, optional = true }
 
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
@@ -71,6 +69,10 @@ web-time = "1.1"
 default = ["tiny-skia", "sys-filedialog", "sys-clipboard", "sys-audio", "hot-reload"]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
+# wgpu GPU 光栅化后端（feature 门控，PC 默认关）：create_window_parts 据此转发 render-wgpu 的
+# 建窗工厂（WgpuRender + GpuPresent 共享 GpuContext）。与 tiny-skia 完全隔离：
+# 不 implied tiny-skia；光栅/出帧均在 GPU，依赖图内无 CPU 光栅。core 自身不再依赖 wgpu/pollster。
+render-wgpu = ["dep:huiyu-gui-render-wgpu"]
 # 原生文件对话框（rfd）
 sys-filedialog = ["dep:rfd"]
 # 系统剪贴板（arboard）
@@ -83,11 +85,8 @@ hot-reload = ["dep:notify"]
 # wry——真实 webview 实现由平台 backend（desktop/iOS 用 wry、web 用 iframe）注入。
 # 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
 sys-webview = []
-# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；
-# 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）。
-# 纯 2D GPU 呈现，不含 3D 能力；3D 相关能力见下方 `3d` feature。
-gpu = ["dep:wgpu", "dep:pollster"]
-# 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
-# 开启后**自动开启 gpu**（3D 需要 wgpu 呈现链）；不开启时无 Scene3D 组件，
-# DSL 中 Scene3D 标签按未知控件跳过。验证用：`--features 3d` 或 `--features gpu`+`3d`。
-3d = ["gpu", "dep:glam", "dep:gltf"]
+# 3D 渲染能力（Scene3D 组件 + GpuPresent 3D 合成）：render3d PBR 子系统与视口收集器已
+# 外迁至 render-wgpu（本 feature 透传开启 `huiyu-gui-render-wgpu/3d` 并 re-export 为
+# `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
+# 验证用：`--features 3d`（自动开启 render-wgpu）。glam 供 Scene3D 组件轨道相机/实体变换。
+3d = ["render-wgpu", "huiyu-gui-render-wgpu/3d", "dep:glam"]

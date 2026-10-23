@@ -33,7 +33,10 @@ mod web_asset;
 mod web_camera;
 #[cfg(target_arch = "wasm32")]
 mod web_platform;
-#[cfg(target_arch = "wasm32")]
+// WebCanvasSurface（canvas2D + present_rgba 逐脏矩形上传）仅供软渲回退（feature `soft`，或未开 `wgpu`）；
+// 仅开 GPU 直出（`wgpu` 且无 `soft`，走 render-wgpu GpuPresent/WebGPU）时本模块随之 cfg 掉以免 dead_code。
+// 门控条件与 handler 软渲分支严格一致（soft 优先）。
+#[cfg(all(target_arch = "wasm32", any(not(feature = "wgpu"), feature = "soft")))]
 mod web_surface;
 
 #[cfg(target_arch = "wasm32")]

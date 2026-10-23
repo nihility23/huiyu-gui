@@ -15,14 +15,15 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-# 最外层只按平台开闭：core 默认全开的能力包改由下方平台 feature 转接，
-# tiny-skia 软渲核是所有平台的公共底座（含 Web/移动端），常开。
+# 最外层只按平台开闭：渲染后端选择由下方平台 feature 转接（不再 bake tiny-skia 为底座）：
+# 桌面/Android/iOS 走 `tiny-skia`（CPU 软渲）、Web 走 `render-wgpu`（GPU 直出）——互斥。
+# 每个平台 feature 必须择一渲染器，否则 core `create_window_parts` 无渲染器可用。
 # （需 default-features=false，不能走 workspace 继承——继承时禁止覆盖 default-features。）
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = [] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-macros = { workspace = true }
-huiyu-gui-render-tiny-skia = { workspace = true }
+huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
 huiyu-gui-ui = { workspace = true }
 
 # 三平台 backend 成员（事件循环接缝）作为 optional 依赖，由下方平台 feature 择一开启。
@@ -30,7 +31,10 @@ huiyu-gui-ui = { workspace = true }
 # target 短路（android/web 在非匹配目标下为空壳），故 host 构建互不干扰。
 huiyu-gui-platform-desktop = { workspace = true, optional = true }
 huiyu-gui-platform-android = { workspace = true, optional = true }
-huiyu-gui-platform-web = { workspace = true, optional = true }
+# platform-web 关默认（其 default=["wgpu"]）：渲染路径由下方 `web`/`web_soft` 显式转发
+# platform-web 自身的 wgpu/soft feature 择一决定。需 default-features=false 故走显式 path
+#（workspace 继承禁止覆盖 default-features，与上方 core 声明同法）。
+huiyu-gui-platform-web = { path = "../huiyu-gui-platform-web", version = "0.1.0", optional = true, default-features = false }
 huiyu-gui-platform-ios = { workspace = true, optional = true }
 
 # 入口伴生外部 crate（应用侧不再直依，由下方平台 feature 择一开启并经门面重导出）：
@@ -47,6 +51,7 @@ android-activity = { workspace = true, optional = true }
 # Web/Android/iOS 用户用 default-features = false + 对应平台 feature（无 sys-*）。
 default = ["windows", "linux", "mac"]
 windows = [
+    "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
@@ -54,6 +59,7 @@ windows = [
     "dep:huiyu-gui-platform-desktop",
 ]
 linux = [
+    "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
@@ -61,6 +67,7 @@ linux = [
     "dep:huiyu-gui-platform-desktop",
 ]
 mac = [
+    "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
@@ -68,17 +75,29 @@ mac = [
     "dep:huiyu-gui-platform-desktop",
 ]
 # 受限平台：无系统对话框/剪贴板/音频后端与文件监听，仅保留软渲底座 + 对应 backend 成员。
-web = ["dep:huiyu-gui-platform-web", "dep:wasm-bindgen"]
-android = ["dep:huiyu-gui-platform-android", "dep:android-activity"]
-ios = ["dep:huiyu-gui-platform-ios"]
+# web 默认走 wgpu GPU 直出（异步 device + WebGPU canvas）；显式转发 platform-web/wgpu
+#（依赖已关默认，不再经其 default 隐式开启）。
+# 软渲回退：叠加 `tiny-skia` 即可（其经 `?/soft` 转接 platform-web 的 soft 优先级路径，
+# handler 走 WebCanvasSurface 逐脏矩形 canvas 上传）；代价是 web feature 连带开启的
+# render-wgpu 仍在依赖图内（产物由链接期 dead-strip 收敛）。
+web = ["dep:huiyu-gui-platform-web", "dep:wasm-bindgen", "huiyu-gui-core/render-wgpu", "huiyu-gui-platform-web/wgpu"]
+android = ["tiny-skia", "dep:huiyu-gui-platform-android", "dep:android-activity"]
+ios = ["tiny-skia", "dep:huiyu-gui-platform-ios"]
+# 渲染器选择（桌面与 `wgpu` 互斥）：装配 CPU 软渲（core tiny-skia feature + 重导出的 render-tiny-skia crate）。
+# 由桌面/Android/iOS 平台 feature 默认引入；另经 `?/soft` 转发 platform-web（仅当其已被 `web` 启用）：
+# web+tiny-skia 双开即切 Web 软渲回退（platform-web 内 soft 优先于 wgpu，core create_render 同序 tiny-skia 优先）。
+tiny-skia = ["huiyu-gui-core/tiny-skia", "dep:huiyu-gui-render-tiny-skia", "huiyu-gui-platform-web?/soft"]
+# wgpu GPU 直出全家桶（用户侧开关，经 core 的 render-wgpu feature 转接开启 render-wgpu crate）：
+# 与 tiny-skia 互斥隔离，开时渲染走 WgpuRender、present 走 GpuPresent（二者均属 render-wgpu crate，
+# 呈现层外迁后 core 已不含 wgpu 依赖，仅留薄壳工厂转发）。桌面默认仍 tiny-skia（零回归）、
+# `wgpu` 仅显式 opt-in；Web 默认已切 `wgpu`（见上方 `web` feature）。
+wgpu = ["huiyu-gui-core/render-wgpu"]
 # 受限平台按需能力透传（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
 # audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。
 audio = ["huiyu-gui-core/sys-audio"]
-# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标；运行时失败自动回退 softbuffer）。
-# 纯 2D GPU 呈现，不含 3D 能力；3D 相关能力见下方 `3d` feature。
-gpu = ["huiyu-gui-core/gpu"]
-# 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
-# 开启后**自动开启 gpu**；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
+# 3D 渲染能力（Scene3D 组件留 core + render3d PBR 子系统/视口收集器/3D 合成均属 render-wgpu crate）：
+# 开启后**自动开启 render-wgpu**（3D 合成在 GpuPresent 内采样 WgpuRender 帧纹理完成）；
+# 不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
 3d = ["huiyu-gui-core/3d"]
 # Html 组件系统 WebView（默认关闭）：桌面/iOS 经 wry 真嵌，Android 经 JNI 直嵌 android.webkit.WebView
 # （Java 桥 HuiyuWebview，需壳工程模板同步），Web 用 iframe；关闭时各端兜底占位。

@@ -196,57 +196,64 @@ impl ZooModel {
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`（各自的触发时机与调用点见 [§3.7](#37-视图生命周期回调)）。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
-### 3.4 GPU 呈现层（`gpu` feature）
+### 3.4 GPU 直出后端（`wgpu` / `3d` feature）
 
-默认窗口呈现走 softbuffer（CPU 软 blit）。开启桌面专属的 `gpu` feature 后，呈现层替换为
-wgpu swapchain（光栅仍由 tiny-skia 在 CPU 完成，只换“最后一帧上屏”）；GPU 初始化失败
-自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响（各端呈现路径全览见 [§3.5](#35-分端渲染路径总览呈现层)）。
+光栅与呈现是两个正交层（`Render` / `PresentSurface` trait，均定义于 `huiyu-gui-graphics`）。
+GPU 直出的**全套实现**（`WgpuRender` GPU 光栅 + `GpuPresent` swapchain 呈现 + `render3d` 3D
+子系统 + `window_parts` 建窗工厂）收敛在 `huiyu-gui-render-wgpu` crate，feature 门控：
+
+- **桌面默认 tiny-skia CPU 软渲 + softbuffer 呈现（零回归）**；`--features wgpu` 切 GPU 直出；
+- **Web 默认 wgpu 直出**（WebGPU）；可显式 `--no-default-features --features soft` 回退
+  CPU 软渲 + `WebCanvasSurface`；
+- `3d` 在 GPU 直出之上加 Scene3D PBR 合成，当前仅桌面（`glam`/`gltf` 为桌面专属依赖）。
 
 ```powershell
-cargo run -p huiyu-gui-example --features gpu
+# 桌面 GPU 直出 + 3D 合成
+cargo run -p huiyu-gui-example --features 3d
 ```
 
 自己移植的应用，在应用 crate 的 `Cargo.toml` 加一段转发即可：
 
 ```toml
 [features]
-gpu = ["huiyu-gui/gpu"]
+wgpu = ["huiyu-gui/wgpu"]
+3d = ["huiyu-gui/3d"]
 ```
 
-验证：日志（需 `RUST_LOG` 含 `huiyu_gui_core::window=debug`）出现
-`present surface: WgpuSurface (feature gpu)` 即生效；上屏耗时从 ~100ms 降到 ~5ms（
-分段计时见 `[PERF-wgpu]` DEBUG 日志）。注意它**不加速 tiny-skia 光栅本身**，
-每帧大图重采样（摄像头/视频）导致的帧率瓶颈需另行优化。
+装配入口：桌面建窗走 core `create_window_parts()`（薄壳，开 `render-wgpu` 时转发
+render-wgpu 的 `window_parts::create_gpu_window_parts`，泛型 rwh 窗口、不依赖 winit）；
+Web 建窗由 `platform-web` 在异步任务里 await
+`window_parts::create_gpu_window_parts_wasm`（canvas 构 `SurfaceTarget::Canvas` 传入）。
 
-### 3.5 分端渲染路径总览（呈现层）
+### 3.5 分端渲染路径总览（光栅 + 呈现层）
 
-所有平台的**光栅化完全相同**——tiny-skia 在 CPU 上把组件树画成一帧像素；平台差异只在
-「**最后一帧怎么上屏**」。呈现层由 core 的 `PresentSurface` trait 抽象
-（`Window.surface: Box<dyn PresentSurface>`）：**桌面/Android** 经 `create_present_surface()`
-工厂按 feature/目标择一实现；**Web/iOS** 因为需要平台专属句柄（`<canvas>` 元素 /
-`CAMetalLayer`），由各自 platform 成员在建窗时直接注入，**不走工厂**：
+光栅有两档后端（tiny-skia CPU / wgpu GPU，feature 互斥）；呈现层由 `PresentSurface` trait
+抽象（`Window.surface: Box<dyn PresentSurface>`）。**桌面/Android** 经 `create_window_parts()`
+工厂装配；**Web/iOS** 需要平台专属句柄（`<canvas>` / `CAMetalLayer`），由各自 platform
+成员在建窗时直接注入：
 
 ```mermaid
 flowchart TD
     EVT["事件 / 动画 / 回调触发重绘"] --> RDW["render_dirty_window() 或 draw()<br/>脏区增量 或 全量整树重建"]
-    RDW --> TINY["tiny-skia CPU 光栅化<br/>（所有端一致，无 GPU 渲染管线）"]
-    TINY --> PIX["Window pixmap：一帧像素（内部预乘 RGBA8，stride = width*4）"]
-    PIX --> SEL{"呈现表面选择<br/>桌面/Android：create_present_surface()<br/>Web/iOS：platform 成员建窗时直接注入"}
-    SEL -->|"桌面 win/mac/linux<br/>gpu feature 关（默认）"| SB1["SoftbufferSurface<br/>GDI / CoreGraphics / X11 CPU 拷贝<br/>present p50 ≈ 100ms"]
-    SEL -->|"桌面<br/>gpu feature 开"| WGPU["WgpuSurface<br/>wgpu swapchain 纹理拷贝提交 ≈ 5ms"]
-    WGPU -.->|"GPU 初始化失败<br/>运行时自动回退"| SB1
-    SEL -->|"Android"| SB2["SoftbufferSurface<br/>ANativeWindow 队列 buffer 提交"]
-    SEL -->|"Web wasm32"| WCV["WebCanvasSurface（platform-web 实现）<br/>present_rgba 零拷贝取 pixmap 本体<br/>常驻 ImageData + 逐脏矩形 putImageData"]
-    SEL -->|"iOS"| METAL["MetalSurface（platform-ios 实现）<br/>CAMetalLayer：memcpy 进 drawable 纹理后 present<br/>（softbuffer 0.4.8 无 iOS 后端）"]
+    RDW --> RSEL{"光栅后端选择<br/>feature render-wgpu（门面 wgpu）"}
+    RSEL -->|"关（桌面/Android/iOS 默认，Web soft）"| TINY["tiny-skia CPU 光栅化<br/>持久 pixmap（预乘 RGBA8）"]
+    RSEL -->|"开（Web 默认开，桌面 opt-in）"| WGPR["WgpuRender GPU 光栅化<br/>离屏 → 持久 framebuffer 帧纹理"]
+    TINY --> SEL{"呈现表面选择（PresentSurface）"}
+    SEL -->|"桌面 win/mac/linux 默认"| SB1["SoftbufferSurface（core）<br/>GDI / CoreGraphics / X11 CPU 拷贝"]
+    SEL -->|"Android"| SB2["SoftbufferSurface（core）<br/>ANativeWindow 队列 buffer 提交"]
+    SEL -->|"iOS"| METAL["MetalSurface（platform-ios）<br/>CAMetalLayer drawable memcpy 后 present"]
+    SEL -->|"Web soft"| WCV["WebCanvasSurface（platform-web）<br/>present_rgba 零拷贝 + 逐脏矩形 putImageData"]
+    WGPR --> GPS["GpuPresent（render-wgpu）<br/>帧纹理 copy/blit 到 swapchain<br/>3d：同 pass 合成 Scene3D 离屏视口"]
 ```
 
-| 端 | 呈现表面 | 上屏方式 | 备注 |
-|------|----------|----------|------|
-| 桌面（默认） | `SoftbufferSurface` | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
-| 桌面（`--features gpu`） | `WgpuSurface` | wgpu swapchain 纹理拷贝提交 | 仅换「上屏」一步；运行时失败回退 softbuffer |
-| Android | `SoftbufferSurface` | `ANativeWindow` 队列 buffer 提交 | 无 GPU 呈现路径 |
-| Web (wasm32) | `WebCanvasSurface`（platform-web） | 常驻全屏 `ImageData` 原位写入 + 逐脏矩形 `putImageData`，浏览器合成器负责合成 | 经 `present_rgba` 零拷贝取帧，无全幅中转缓冲；无 GPU 呈现路径 |
-| iOS | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 纹理 memcpy 后 present | softbuffer 无 iOS 后端，故自研实现 |
+| 端 | 光栅 | 呈现表面 | 上屏方式 | 备注 |
+|------|------|----------|----------|------|
+| 桌面（默认） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
+| 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
+| Android | tiny-skia CPU | `SoftbufferSurface`（core） | `ANativeWindow` 队列 buffer | 无 GPU 路径 |
+| Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
+| Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
+| iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化拿不到脏区收益 |
 
 **Web 高分屏封顶开关**：core `Window` 另有 `render_scale`（与 `scale_factor` 分离）——渲染缓冲尺寸
 = 物理尺寸 × `render_scale`，输入坐标换算仍用真 `scale_factor`。桌面/Android/iOS 恒为 `1.0`；Web 由
@@ -254,19 +261,15 @@ flowchart TD
 现为 `f32::MAX` = **不降采样**（降采样会让高分屏文字发虚，而卡顿主因已由逐脏矩形上传解决）；
 日后要再省 CPU，把它调低（如 `1.5`）即可。
 
-> **为什么 `gpu` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），限制在
-> 本项目的接线范围：`WgpuSurface` 的 cfg 门控为
-> `all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux"))`
-> （`huiyu-gui-core/src/window/window.rs`），且该 feature 只解决桌面 softbuffer 的
-> GDI 整幅拷贝痛点。Android/Web 各有独立呈现路径（ANativeWindow / canvas）且无等价瓶颈，
-> 若要接 WebGPU 属独立的移植任务；iOS 的呈现本就是自研 `MetalSurface`，与 `gpu` feature 无关。
+> **为什么 `3d` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），GPU 直出路径
+> 桌面与 Web 均已接通；`3d`（Scene3D 组件 + render3d）受 `glam`/`gltf` 的桌面 target 声明
+> 限制，wasm 下开启会因依赖无法解析而编译失败——属尚未接线的独立移植任务。
 >
-> 源码锚点：`PresentSurface` / `SoftbufferSurface` / `create_present_surface` 见
-> `huiyu-gui-core/src/window/window.rs`；`WgpuSurface` 见
-> `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
-> `huiyu-gui-platform-ios/src/metal_surface.rs`；`WebCanvasSurface` 见
-> `huiyu-gui-platform-web/src/web_surface.rs`。两个不走工厂的表面，注入点都在各自
-> `handler.rs` 的建窗函数内。
+> 源码锚点：`Render` / `PresentSurface` trait 见 `huiyu-gui-graphics/src/render.rs`；
+> `SoftbufferSurface` / `create_present_surface` / `create_window_parts`（薄壳）见
+> `huiyu-gui-core/src/window/window.rs`；`WgpuRender` / `GpuPresent` / `window_parts` / `render3d`
+> 全部在 `huiyu-gui-render-wgpu/src/`；`MetalSurface` 见 `huiyu-gui-platform-ios/src/metal_surface.rs`；
+> `WebCanvasSurface` 见 `huiyu-gui-platform-web/src/web_surface.rs`。
 
 ### 3.6 2D 图层模型与渲染管线
 

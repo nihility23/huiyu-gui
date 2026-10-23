@@ -11,25 +11,10 @@ use huiyu_gui_ui::tree::locate::WindowConfig;
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
 
-/// 呈现表面抽象：把「CPU pixmap → 屏幕」的提交从 core 的软缓冲实现中解耦。
-///
-/// 桌面 / Android / Web 沿用 [`SoftbufferSurface`]（softbuffer 直接写窗口后备缓冲）；
-/// iOS 无 softbuffer 后端，由 platform-ios 提供基于 Metal `CAMetalLayer` 的实现，
-/// 每帧把渲染好的 `&[u32]` 上传到 drawable 纹理再 present。core 的 [`Window`] 只依赖
-/// 本 trait，呈现层与平台解耦。
-pub trait PresentSurface: Send {
-    /// 调整呈现表面到新的物理尺寸（`width`/`height` 均为 > 0 的物理像素）。
-    fn resize(&mut self, width: u32, height: u32);
-    /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
-    /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
-    fn present(&mut self, render: &mut dyn Render);
-    /// 返回 3D GPU 渲染上下文（仅 `3d` feature + WgpuSurface 实现可用）。
-    /// 默认返回 None，表示无 3D 能力（含仅开 gpu 的纯 2D GPU 呈现）。
-    #[cfg(feature = "3d")]
-    fn gpu_context(&self) -> Option<&std::sync::Arc<crate::render3d::GpuContext>> {
-        None
-    }
-}
+/// 呈现表面抽象已上移至 graphics（与 `Render` 同层，供各后端 crate 自行实现，见
+/// `huiyu_gui_graphics::PresentSurface`）；此处重导出保持
+/// `crate::window::window::PresentSurface` 旧路径可用。
+pub use huiyu_gui_graphics::PresentSurface;
 
 /// softbuffer 呈现表面（桌面 / Android / Web）。iOS 目标下不编译（无 softbuffer 后端）。
 #[cfg(not(target_os = "ios"))]
@@ -100,34 +85,93 @@ impl PresentSurface for SoftbufferSurface {
 
 /// 创建窗口的呈现表面（各平台建窗处的唯一入口）。
 ///
-/// feature `gpu`（仅桌面目标）：优先尝试 WgpuSurface（wgpu swapchain 提交，避开
-/// softbuffer 的 GDI 整幅拷贝）；设备/surface 创建失败（无 GPU、驱动异常、远程会话）
-/// 运行时回退 [`SoftbufferSurface`]，行为与未开启 feature 完全一致。
-/// iOS 不走此入口（由 platform-ios 提供 Metal 实现）；android/web/无 feature 桌面恒为
-/// SoftbufferSurface。
+/// 无 feature `render-wgpu` 时（桌面默认 tiny-skia / Android / Web 软渲）恒为
+/// [`SoftbufferSurface`]（softbuffer 直接写窗口后备缓冲）；iOS 不走此入口（由
+/// platform-ios 提供 Metal 实现）。
+///
+/// feature `render-wgpu`（GPU 光栅 + GPU 直出，桌面）：呈现面与渲染器**必须共享同一
+/// [`GpuContext`](huiyu_gui_render_wgpu::GpuContext)**（跨 device 纹理 copy 非法），故不在此
+/// 单独构造——改由 [`create_window_parts`] 在该 feature 下协同装配二者。此入口在该组合下被
+/// 桌面站点绕开，若误调即 `panic` 提示（其它平台不会开 `render-wgpu`，永不至此）。
 pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Box<dyn PresentSurface> {
     #[cfg(target_os = "ios")]
     {
         let _ = (window, width, height);
         panic!("ios 的呈现表面由 platform-ios 提供，不走 core 工厂");
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(all(feature = "render-wgpu", not(target_os = "ios"), any(windows, target_os = "macos", target_os = "linux")))]
     {
-        // feature "gpu" 关闭时宽高不参与创建（softbuffer 自行感知尺寸），避免未用警告。
+        let _ = (window, width, height);
+        panic!("render-wgpu 的呈现面须与渲染器共享 GpuContext，请用 create_window_parts");
+    }
+    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(all(feature = "render-wgpu", any(windows, target_os = "macos", target_os = "linux"))))]
+    {
+        // softbuffer 自行感知尺寸，宽高不参与创建。
         let _ = (width, height);
-        #[cfg(all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux")))]
-        {
-            match crate::window::wgpu_surface::WgpuSurface::new(window.clone(), width, height) {
-                Ok(surface) => {
-                    tracing::debug!("present surface: WgpuSurface (feature gpu)");
-                    return Box::new(surface);
-                }
-                Err(e) => tracing::warn!("WgpuSurface 初始化失败（{e}），回退 softbuffer"),
-            }
-        }
         Box::new(
             SoftbufferSurface::new(window).expect("SoftbufferSurface 创建失败"),
         )
+    }
+}
+
+/// 创建窗口的渲染器（各平台建窗 / resize 重建处的唯一入口）。
+///
+/// 与 [`create_present_surface`]（呈现层）正交的**光栅层**选择点：由 feature `render-wgpu`
+/// （用户侧经门面 feature `wgpu` 开启）决定装配哪个 `Render` 实现：
+/// - **默认关** → [`TinySkiaRender`](huiyu_gui_render_tiny_skia)（CPU 软渲，行为不变）；
+/// - **开启** → GPU 光栅后端 [`WgpuRender`](huiyu_gui_render_wgpu::WgpuRender)。
+///
+/// 同 [`create_present_surface`]：单开 `render-wgpu` 时渲染器需与呈现面共享 `GpuContext`，
+/// 不在此单独构造（改由 [`create_window_parts`]），误调即 `panic` 提示。
+///
+/// **`tiny-skia` 优先**：双开（Web 经门面 `web`+`tiny-skia` 组合，core 连带 render-wgpu+软渲
+/// 能力）时仍构 TinySkiaRender——Web 软渲回退分支（platform-web handler `soft` 路径）调本
+/// 函数取光栅器，GPU 呈现代码已在其 cfg 块外不参与。
+pub fn create_render(width: u32, height: u32) -> Box<dyn Render> {
+    #[cfg(all(feature = "render-wgpu", not(feature = "tiny-skia")))]
+    {
+        let _ = (width, height);
+        panic!("render-wgpu 的渲染器须与呈现面共享 GpuContext，请用 create_window_parts");
+    }
+    #[cfg(feature = "tiny-skia")]
+    {
+        Box::new(huiyu_gui_render_tiny_skia::TinySkiaRender::new(width, height))
+    }
+    #[cfg(not(any(feature = "tiny-skia", feature = "render-wgpu")))]
+    {
+        let _ = (width, height);
+        panic!("无渲染器可用：需开启 feature `tiny-skia` 或 `render-wgpu`（择一）");
+    }
+}
+
+/// 桌面建窗的统一装配入口：一次返回 `(render, surface)`。
+///
+/// 存在的意义是把「光栅器 + 呈现面」的装配决策收敛到单一入口，使桌面 handler 无需
+/// feature-gate 也能在两种后端间切换：
+/// - 默认（非 `render-wgpu`）：`create_render`（tiny-skia）+ `create_present_surface`（softbuffer）；
+/// - 开 `render-wgpu`：转发 render-wgpu 的
+///   [`create_gpu_window_parts`](huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts)
+///   （GPU 光栅 + GPU 直出，渲染器与呈现面共享 `GpuContext`）。建窗装配逻辑已随呈现层
+///   外迁 render-wgpu；本函数是薄壳、不触 wgpu 类型（`Arc<WinitWindow>` 经 rwh blanket 满足
+///   其泛型窗口句柄界）。
+///
+/// 调用点拿到 render 后仍自行 `set_scale_factor` / `set_window_id`（dyn Trait 自带方法）。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn create_window_parts(
+    window: WindowItem,
+    width: u32,
+    height: u32,
+) -> (Box<dyn Render>, Box<dyn PresentSurface>) {
+    #[cfg(feature = "render-wgpu")]
+    {
+        huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts(window, width, height)
+    }
+    #[cfg(not(feature = "render-wgpu"))]
+    {
+        let render = create_render(width, height);
+        let surface = create_present_surface(window, width, height);
+        (render, surface)
     }
 }
 

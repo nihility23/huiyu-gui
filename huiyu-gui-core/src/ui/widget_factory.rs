@@ -2386,7 +2386,9 @@ impl WidgetFactory {
             widget_registry.reset_all_canvas_damage();
             // 全树帧标记：present 据此区分「Scene3D 不在页面上（清视口缓存）」与
             // 「增量帧未重渲 Scene3D（沿用缓存合成）」，避免 hover 闪烁（见 mark 函数注释）。
-            crate::component::widget::scene3d::mark_full_tree_render(render.window_id());
+            // 收集器已随 render3d 外迁 render-wgpu；非 3d 构建无消费者，标记跳过。
+            #[cfg(feature = "3d")]
+            crate::render3d::collector::mark_full_tree_render(render.window_id());
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
     }
@@ -2405,7 +2407,8 @@ impl WidgetFactory {
             view_info.components = components.to_vec();
             
             let widget_registry = view_info.widget_registry.lock().unwrap();
-            crate::component::widget::scene3d::mark_full_tree_render(render.window_id());
+            #[cfg(feature = "3d")]
+            crate::render3d::collector::mark_full_tree_render(render.window_id());
             Self::render_widgets_recursive(render, components, layout_results, &widget_registry);
         }
     }
