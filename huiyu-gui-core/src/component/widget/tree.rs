@@ -2259,6 +2259,8 @@ impl Tree {
 // ======================== 6. Widget trait 实现 ========================
 
 impl Widget for Tree {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.roots.is_empty();
         let has_template = self.item_layout_template.is_some();

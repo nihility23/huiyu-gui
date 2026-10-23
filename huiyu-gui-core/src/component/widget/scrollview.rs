@@ -145,6 +145,12 @@ pub struct ScrollView {
     /// 使回调能按 ScrollView 自身的 id 命中。未注册（如纯内部模板件）时为 0，不派发。
     pub self_id: u64,
 
+    /// DSL 中声明的字符串 id（`ScrollView { id: "sv_left" ... }`），由 widget_factory 在
+    /// 创建路径从 `component.attributes.get("id")` 读出并写入。供
+    /// `WidgetRegistry::with_scrollview_by_id` 按 DSL id 定位本容器、程序化写横向偏移
+    /// （分屏对比双 ScrollView 滚动同步等场景）。未指定时为空串，命中匹配跳过。
+    pub id: String,
+
     /// 拖拽候选（Splitter/Slider）缓存。拖拽处理需要每次鼠标移动都找出"正在拖拽的
     /// 组件"，而候选通常只有 0~2 个；缓存后无需遍历全部交互组件逐个 downcast。
     drag_candidates: RefCell<Option<Vec<WidgetPtr>>>,
@@ -273,6 +279,7 @@ impl ScrollView {
             is_focused: false,
             viewport_width: 0.0,
             self_id: 0,
+            id: String::new(),
             drag_candidates: RefCell::new(None),
             dirty_children: RefCell::new(Vec::new()),
             last_render_offset: Cell::new(0.0),
@@ -598,7 +605,7 @@ impl ScrollView {
             let hit = if let Ok(g) = wp.lock() {
                 if let Some(inner) = g.as_any().downcast_ref::<ScrollView>() {
                     inner.ensure_content_widgets();
-                    inner.apply_target_by_binding(name, tp, val)
+                    inner.apply_target_by_binding(name, tp.clone(), val)
                 } else {
                     false
                 }
@@ -628,24 +635,29 @@ impl ScrollView {
         new_val: f32,
     ) {
         use crate::component::widget::behavior_animation::TargetProperty as TP;
-        let reflow_key = match tp {
-            TP::Height => Some("height"),
-            TP::Width => Some("width"),
+        // Height/Width 与任意数值属性（Custom）均走「模板属性回写 + 布局失效重排」：
+        // set_template_size_attr 按属性名把数值写回内容模板对应组件的 attribute，重建时工厂读取新值，
+        // 从而让 rotation / font-size / border-radius / value 等区间范围值属性同样被联动。
+        let reflow_key: Option<String> = match tp {
+            TP::Height => Some("height".to_string()),
+            TP::Width => Some("width".to_string()),
+            TP::Custom(ref name) => Some(name.clone()),
             _ => None,
         };
-        let did_reflow = match reflow_key {
+        let did_reflow = match reflow_key.as_deref() {
             Some(key) => self.set_template_size_attr(cid, key, new_val),
             None => false,
         };
         if did_reflow {
             self.cached_layout.replace(None);
         } else {
+            // 未命中模板（无内容模板可回写）或纯渲染属性：退回覆盖矩形，仅改自身渲染矩形。
             let rect = match tp {
                 TP::X => (new_val, by, bw, bh),
                 TP::Y => (bx, new_val, bw, bh),
                 TP::Width => (bx, by, new_val, bh),
                 TP::Height => (bx, by, bw, new_val),
-                TP::Opacity => (bx, by, bw, bh),
+                TP::Opacity | TP::Custom(_) => (bx, by, bw, bh),
             };
             self.anim_rects.borrow_mut().insert(cid, rect);
         }
@@ -4197,7 +4209,7 @@ impl ScrollView {
                     let src_name = ba.source.clone();
                     let tgt_name = ba.target.clone();
                     let sp = ba.source_property;
-                    let tp = ba.target_property;
+                    let tp = ba.target_property.clone();
                     if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
                         // 读取源控件当前采集量（本容器命中或穿透内层；源锁独立于当前 ba 的 w，不冲突）
                         let src_val_opt: Option<f32> = self.read_source_by_binding(&src_name, sp);
@@ -4934,6 +4946,8 @@ impl ScrollView {
 // ======================== Widget trait 实现 ========================
 
 impl Widget for ScrollView {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 

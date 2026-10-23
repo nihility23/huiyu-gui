@@ -245,6 +245,14 @@ pub trait Widget: Send {
     /// 新增可交互组件只需覆写本方法，无需在容器侧维护组件类型白名单/黑名单。
     fn is_interactive(&self) -> bool { false }
 
+    /// DSL 字符串 `id`（`id: "xxx"`）访问器：供 `with_widget_by_id` 通配命中任意组件。
+    /// 默认 `""`：未持有 DSL id 的组件（Label/Image/Button 等）保留默认即可，不会误命中；
+    /// 有 `pub id: String` 字段的组件在 `impl Widget` 里覆写这两个方法，即自动接入泛型门面。
+    fn dsl_id(&self) -> &str { "" }
+    /// DSL 字符串 `id` 写入器：`create_widget` 拿到 `Some(WidgetPtr)` 后统一回填，
+    /// 无需在每个 tag 分支手写 `widget.id = id`。默认 no-op，与 `dsl_id` 成对覆写。
+    fn set_dsl_id(&mut self, _id: &str) {}
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1156,6 +1164,9 @@ impl WidgetRegistry {
         // (target_ui_name, entity_name, property, value, anim_id, just_finished, on_finished)
         let mut prop_changes: Vec<(String, Option<String>, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
 
+        // BehaviorAnimation 任意数值属性目标（Custom）：(target_ui_name, 属性名, 值)，延迟经 Widget::set_attr 应用
+        let mut ba_custom_changes: Vec<(String, String, f32)> = Vec::new();
+
         // 只遍历动画组件，避免遍历所有 widgets
         let anim_ids: Vec<u64> = self.anim_widget_ids.iter().copied().collect();
         for id in anim_ids {
@@ -1278,7 +1289,7 @@ impl WidgetRegistry {
                         let src_name = ba.source.clone();
                         let tgt_name = ba.target.clone();
                         let sp = ba.source_property;
-                        let tp = ba.target_property;
+                        let tp = ba.target_property.clone();
                         if let (Some(src_name), Some(tgt_name)) = (src_name, tgt_name) {
                             // 采集驱动控件当前值（源控件锁独立于当前 ba 的 w，不冲突）
                             let src_val_opt: Option<f32> = self.get_widget_id_by_binding(&src_name)
@@ -1288,14 +1299,23 @@ impl WidgetRegistry {
                                 let new_val = ba.resolve(src_val);
                                 if ba.needs_apply(new_val) {
                                     ba.last_target_value = new_val;
-                                    let prop = match tp {
-                                        crate::component::widget::behavior_animation::TargetProperty::X => crate::component::widget::property_animation::AnimatableProperty::X,
-                                        crate::component::widget::behavior_animation::TargetProperty::Y => crate::component::widget::property_animation::AnimatableProperty::Y,
-                                        crate::component::widget::behavior_animation::TargetProperty::Width => crate::component::widget::property_animation::AnimatableProperty::Width,
-                                        crate::component::widget::behavior_animation::TargetProperty::Height => crate::component::widget::property_animation::AnimatableProperty::Height,
-                                        crate::component::widget::behavior_animation::TargetProperty::Opacity => crate::component::widget::property_animation::AnimatableProperty::Opacity,
-                                    };
-                                    prop_changes.push((tgt_name, None, prop, new_val, id, false, None));
+                                    // 几何/透明度目标沿用 AnimatableProperty 通路；任意数值属性走 set_attr 通路
+                                    match tp {
+                                        crate::component::widget::behavior_animation::TargetProperty::Custom(name) => {
+                                            ba_custom_changes.push((tgt_name, name, new_val));
+                                        }
+                                        other => {
+                                            let prop = match other {
+                                                crate::component::widget::behavior_animation::TargetProperty::X => crate::component::widget::property_animation::AnimatableProperty::X,
+                                                crate::component::widget::behavior_animation::TargetProperty::Y => crate::component::widget::property_animation::AnimatableProperty::Y,
+                                                crate::component::widget::behavior_animation::TargetProperty::Width => crate::component::widget::property_animation::AnimatableProperty::Width,
+                                                crate::component::widget::behavior_animation::TargetProperty::Height => crate::component::widget::property_animation::AnimatableProperty::Height,
+                                                crate::component::widget::behavior_animation::TargetProperty::Opacity => crate::component::widget::property_animation::AnimatableProperty::Opacity,
+                                                crate::component::widget::behavior_animation::TargetProperty::Custom(_) => unreachable!(),
+                                            };
+                                            prop_changes.push((tgt_name, None, prop, new_val, id, false, None));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1433,6 +1453,20 @@ impl WidgetRegistry {
                     *anim_id,
                 ).with_value(*value as f64);
                 events.push(event);
+            }
+        }
+
+        // BehaviorAnimation 任意数值属性目标（Custom）应用：按 binding 名命中目标控件，
+        // 经 Widget::set_attr 按属性名写回（组件的 BindableWidget 生成实现负责解析回填字段），
+        // 命中即标脏触发局部重绘。几何/透明度目标已在上面 prop_changes 通路处理，此处不重复。
+        for (target_name, attr_name, value) in &ba_custom_changes {
+            if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
+                if let Some(target_widget) = self.widgets.get(&target_id) {
+                    if let Ok(mut tw) = target_widget.lock() {
+                        tw.set_attr(attr_name, &format!("{}", value));
+                        self.dirty_widgets.insert(target_id);
+                    }
+                }
             }
         }
 
@@ -7873,6 +7907,79 @@ impl WidgetRegistry {
         None
     }
 
+    /// 通配版按 DSL 字符串 `id` 命中任意组件并执行回调：泛型参数 `T` 即目标组件类型
+    /// （须 `Widget + 'static`），命中后标脏宿主 widget 触发重绘。返回是否命中。
+    ///
+    /// 与手写的 `with_tree_by_id`/`with_list_by_id` 等同一惯例：先查主注册表，未命中再
+    /// 穿透插槽 ScrollView 内部缓存（`inner_widget_entries`）。匹配依据为 `Widget::dsl_id()`
+    /// （由 `create_widget` 统一从 `id:` 属性回填），故仅带字符串 id 的组件可被命中；
+    /// 空 id 直接返回 false，避免误命中未设置 id 的组件（其 `dsl_id()` 亦为空串）。
+    pub fn with_widget_by_id<T, F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        T: Widget + 'static,
+        F: FnMut(&mut T),
+    {
+        if id.is_empty() {
+            return false;
+        }
+        // 1. 主注册表路径：先收集命中的 (widget_id, 指针)，锁外回调，避免同时持有多把 widget 锁
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(t) = w.as_any().downcast_ref::<T>() {
+                    if t.dsl_id() == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
+                    f(t);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 内部缓存路径（update_region 片段中的组件位于插槽 ScrollView 内部）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<T>()
+                                .map(|t| t.dsl_id() == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
+                    f(t);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调，随后标脏宿主 widget 触发重绘。
     /// 供 View 命令式初始化/刷新树状态（expand_all、set_checked_synced 等）。
     /// 先查主注册表，未命中再穿透插槽 ScrollView 内部缓存。返回是否命中。
@@ -8059,6 +8166,72 @@ impl WidgetRegistry {
             if let Ok(mut w) = ptr.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     f(list);
+                }
+            }
+            self.mark_dirty(scroll_id);
+            return true;
+        }
+        false
+    }
+
+    /// 按 DSL 字符串 `id` 命中一个 ScrollView 并执行回调（程序化设置横/纵向滚动偏移等，
+    /// 如分屏对比里两条滚动条同步联动）。命中后标脏宿主 widget 触发重绘。
+    /// 先查主注册表，未命中再穿透插槽 ScrollView 内部缓存（与 Tree/List/Tab 同一惯例）。
+    /// 依赖 widget_factory 在 ScrollView 创建时把 DSL `id` 属性写入 `ScrollView::id` 字段。
+    pub fn with_scrollview_by_id<F>(&mut self, id: &str, mut f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::scrollview::ScrollView),
+    {
+        // 1. 主注册表
+        let mut hit: Option<(u64, WidgetPtr)> = None;
+        for (wid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(sv) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if sv.id == id {
+                        hit = Some((*wid, widget_ptr.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((wid, ptr)) = hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(sv) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    f(sv);
+                }
+            }
+            self.mark_dirty(wid);
+            return true;
+        }
+        // 2. 内部缓存路径（片段注入的 ScrollView 可能位于另一宿主 ScrollView 内部）
+        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (_, inner) in scroll.inner_widget_entries() {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                                .map(|sv| sv.id == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            inner_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if inner_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((scroll_id, ptr)) = inner_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(sv) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    f(sv);
                 }
             }
             self.mark_dirty(scroll_id);
@@ -8977,7 +9150,22 @@ impl Default for WidgetRegistry {
     }
 }
 
+/// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
+/// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Tree/List/Tab/ScrollView/MenuBar/Canvas/
+/// Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带 `id: String` 字段的组件），
+/// 使其可被 `global_api::with_widget_by_id` 按字符串 id 通配命中。无 `id` 字段的组件默认
+/// no-op，行为不变。这样新增带 id 组件只需覆写 `set_dsl_id`，无需再改各 tag 分支。
 pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> Option<WidgetPtr> {
+    let widget = create_widget_inner(component, layout, dpi);
+    if let (Some(ptr), Some(id)) = (&widget, get_attr_string(component, "id")) {
+        if let Ok(mut w) = ptr.lock() {
+            w.set_dsl_id(&id);
+        }
+    }
+    widget
+}
+
+fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -> Option<WidgetPtr> {
     let tag = component.tag.as_str();
     tracing::debug!("Creating widget: {} with layout x={}, y={}, w={}, h={}", 
                     tag, layout.x, layout.y, layout.width, layout.height);
@@ -12410,5 +12598,41 @@ mod overlay_visible_binding_tests {
         // 跃变为隐藏：注销 Overlay
         reg.set_widget_attr(7, "visible", "false");
         assert!(!reg.has_overlay());
+    }
+}
+
+/// 通配版 `with_widget_by_id` 单测：任意覆写了 `Widget::set_dsl_id` 的组件都能按 DSL
+/// `id:` 字符串被泛型门面命中并标脏，空 id / 类型不符则不命中。
+#[cfg(test)]
+mod with_widget_by_id_tests {
+    use super::*;
+    use crate::component::widget::speed_dial::SpeedDial;
+
+    #[test]
+    fn generic_hit_by_dsl_id() {
+        let mut reg = WidgetRegistry::new();
+        // 模拟 create_widget 统一回填 DSL `id:` 属性
+        let mut boxed: Box<dyn Widget> = Box::new(SpeedDial::new(100.0, 100.0, 56.0));
+        boxed.set_dsl_id("fab_main");
+        reg.insert(7, Arc::new(Mutex::new(boxed)));
+
+        let mut seen = None;
+        let hit = reg.with_widget_by_id::<SpeedDial, _>("fab_main", |d| {
+            seen = Some(d.dsl_id().to_string());
+        });
+        assert!(hit, "按 dsl_id 应命中");
+        assert_eq!(seen.as_deref(), Some("fab_main"));
+        assert!(reg.dirty_widgets.contains(&7), "命中后应标脏宿主 widget");
+    }
+
+    #[test]
+    fn generic_miss_on_empty_id_or_wrong_id() {
+        let mut reg = WidgetRegistry::new();
+        let boxed: Box<dyn Widget> = Box::new(SpeedDial::new(0.0, 0.0, 40.0));
+        reg.insert(9, Arc::new(Mutex::new(boxed)));
+        // 空 id 直接不命中（避免误命中未设 id 的组件）
+        assert!(!reg.with_widget_by_id::<SpeedDial, _>("", |_| {}));
+        // 组件 dsl_id 为空，任何非空 id 均不命中
+        assert!(!reg.with_widget_by_id::<SpeedDial, _>("nope", |_| {}));
     }
 }

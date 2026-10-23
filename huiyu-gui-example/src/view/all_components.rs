@@ -1310,8 +1310,8 @@ impl AllComponents {
     /// 内部缓存命中 update_region 片段创建的 Video）。
     #[callback]
     async fn video_pick_play(&mut self) {
-        use huiyu_gui::core::component::widget::file_dialog::{FileDialogMode, open_native};
-        let picked = open_native(
+        use huiyu_gui::core::common::global_api::FileDialogMode;
+        let picked = global_api::open_native(
             &FileDialogMode::Open,
             "选择视频文件",
             &[("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..])][..],

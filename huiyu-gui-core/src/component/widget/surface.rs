@@ -322,6 +322,8 @@ impl Surface {
 }
 
 impl Widget for Surface {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         // 曲面已销毁：不输出任何内容（连背景/边框也不画，符合 surfaceDestroyed 语义）
         if self.state == SurfaceState::Destroyed {

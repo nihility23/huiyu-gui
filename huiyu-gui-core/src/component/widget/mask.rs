@@ -117,6 +117,8 @@ impl Mask {
 }
 
 impl Widget for Mask {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         if !self.visible || self.width <= 0.0 || self.height <= 0.0 {
             return;

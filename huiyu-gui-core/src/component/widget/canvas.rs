@@ -636,6 +636,8 @@ fn circle_contour(cx: f32, cy: f32, radius: f32, segments: usize) -> Vec<Point> 
 }
 
 impl Widget for Canvas {
+    fn dsl_id(&self) -> &str { &self.id }
+    fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, render: &mut dyn Render) {
         // 有效裁剪区：默认整画布；登记脏子矩形时收窄到变化子区（部分重绘），
         // 使背景/边框/图元都只在该子区内落笔，其余像素沿用上一帧。
