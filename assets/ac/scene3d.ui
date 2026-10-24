@@ -76,6 +76,14 @@ VLayout {
     }
     Label { text: "悬浮球与方块在斜向方向光下把影投到地面平面（点光无影）；shadow 默认 false，关闭时完全跳过 shadow pass 零开销零回归。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
 
+    Label { text: "可选 MSAA（G2）：msaa: 4 · 4x 多重采样 + resolve，边缘抗锯齿" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    HLayout {
+        space: 12px
+        Scene3D { mesh: "torus" width: 220px height: 180px color: #409EFF roughness: 0.3 camera-distance: 4.6 rotation-axis: "1,0.4,0" msaa: 1 }
+        Scene3D { mesh: "torus" width: 220px height: 180px color: #409EFF roughness: 0.3 camera-distance: 4.6 rotation-axis: "1,0.4,0" msaa: 4 }
+    }
+    Label { text: "左 1x / 右 4x：圆环与高光边缘更平滑；msaa 默认 1（既有页面逐位零回归），设备/格式不支持 4x 时自动降级 1x。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+
     Label { text: "贴图与材质：albedo 贴图 × uv-tiling 平铺 / unlit 无光照 / 半透明背景" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     HLayout {
         space: 12px

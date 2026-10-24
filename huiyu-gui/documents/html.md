@@ -96,7 +96,7 @@ platform::html_set_visible(handle, window_id, false);
 
 ### 事件（`@事件名: "回调方法"`）
 
-webview 原生侧可把若干页面事件**回投**到宿主 DSL 回调（`#[callback] async fn(&mut self, 参数: String)`，参数即事件载荷，取自 `event.item_data`）。仅需桌面 / iOS（`sys-webview`）后端；Web / Android 未接线，不会触发：
+webview 原生侧可把若干页面事件**回投**到宿主 DSL 回调（`#[callback] async fn(&mut self, 参数: String)`，参数即事件载荷，取自 `event.item_data`）。仅需原生端（桌面 / iOS / Android，`sys-webview`）后端；Web 未接线，不会触发：
 
 | 事件 | 触发时机 | 回调参数（String） |
 |------|------|------|
@@ -110,7 +110,7 @@ webview 原生侧可把若干页面事件**回投**到宿主 DSL 回调（`#[cal
 ```qml
 Html {
     id: "demo_web"
-    url: "https://www.baidu.com"
+    url: "https://example.com"      # Web 端为 iframe，禁嵌站点（如百度）会被 CSP 拒绝，见「Web 端禁嵌限制」
     new-window: "same"
     @load: "on_web_load"          # fn on_web_load(&mut self, state: String)
     @message: "on_web_message"    # fn on_web_message(&mut self, msg: String)
@@ -200,12 +200,24 @@ platform::html_set_visible("demo_web", wid, false);
 | 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（桌面/iOS/Android） |
 | 网页 → 宿主 | 页面鼠标键盘交互 | 由网页自吞，不回调框架 |
 
+## Web 端禁嵌限制（CSP / X-Frame-Options）
+
+Web(wasm) 端的 Html 组件落成一层 `<iframe>`，因此**目标站点的反嵌入策略对它生效**：
+
+- 站点响应头带 `X-Frame-Options: DENY` / `SAMEORIGIN`，或 `Content-Security-Policy: frame-ancestors …` 白名单（例如 `https://www.baidu.com` 只允许 `'self'` 与 `https://chat.baidu.com` 等自有站点）时，浏览器**直接拒绝渲染**，Console 报 `Framing 'https://www.baidu.com/' violates the following Content Security Policy directive: "frame-ancestors …"`。这是**目标站点侧的安全策略，框架无法绕过**：请改用允许被嵌入的地址（如 `https://example.com`），或自建服务端代理改写响应头。
+- 桌面 / iOS（wry child webview）与 Android（`android.webkit.WebView`）是**原生 WebView，不是 iframe**，不受该策略约束——同一份 `.ui` 在原生端能显示被 Web 端拒绝的站点。
+- 拒载在 Web 端**无法可靠察觉**（跨域 iframe 在错误页上同样触发 `load`，且内容不可读），故没有「加载失败」事件或占位提示；Html 区域空白时请先看 Console 是否有上述报错。
+
+sandbox 随内容形态切换（[`web_platform.rs`](../../huiyu-gui-platform-web/src/web_platform.rs) 的 `desired_sandbox`）：`url` 内容为 `allow-scripts allow-same-origin allow-forms allow-popups`（第三方站点需要自己的 cookie / storage）；`html`（`srcdoc`）内容**不含 `allow-same-origin`**——srcdoc 文档的 origin 继承宿主页，若同时开放脚本与同源，内嵌脚本可读写宿主 DOM / cookie 并移除自身 sandbox（等价于无沙箱，Chrome 会告警），故按最小权限收紧。
+
+> ℹ️ `url` 内容下 Chrome Console 仍会打印 `An iframe which has both allow-scripts and allow-same-origin … can escape its sandboxing`——这是保留第三方站点 cookie / storage 能力的必然代价，且跨域页面并不具备该逃逸路径，属预期行为；`html`（srcdoc）内容已不含此组合，不会再提示。
+
 ## 各平台支持矩阵
 
 | 平台 | 后端 | 是否真嵌 | 说明 |
 |------|------|:------:|------|
 | 桌面（Windows / macOS / Linux-X11） | wry child webview | ✅ | `sys-webview` 开启后生效；逻辑像素经窗口 `scale_factor` 换算物理像素定位 |
-| Web（wasm32） | 绝对定位 `<iframe>` | ✅ | 无需 feature；`url`→`src`、`html`→`srcdoc`；画布全屏 `fixed`，故逻辑坐标即视口 CSS 坐标 |
+| Web（wasm32） | 绝对定位 `<iframe>` | ✅ | 无需 feature；`url`→`src`、`html`→`srcdoc`；画布全屏 `fixed`，故逻辑坐标即视口 CSS 坐标。⚠ 受目标站点 `X-Frame-Options` / CSP `frame-ancestors` 禁嵌限制（见上一节） |
 | iOS | wry（WKWebView） | ⚠ | 与桌面同构实现；`sys-webview` 开启后生效。iOS 上 wry 的原生子窗口 / 边界能力弱于桌面，真机若不支持则记录 warn 并退化为占位色块 |
 | Android | JNI 直嵌 `android.webkit.WebView` | ✅ | `sys-webview` 开启后生效，Java 桥 `HuiyuWebview`（壳模板 + example 已同步）把 WebView 挂到 NativeActivity 窗口的 content 父容器（`android.R.id.content`），SurfaceView 挖洞保证叠加在自绘画布之上；逻辑像素经窗口 `scale_factor` 换算物理像素，作为 FrameLayout 的尺寸/边距。需清单声明 `INTERNET` |
 

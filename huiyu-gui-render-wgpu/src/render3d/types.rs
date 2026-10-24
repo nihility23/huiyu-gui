@@ -259,6 +259,9 @@ pub struct Viewport3DEntry {
     /// `below` 组 quad 先于 2D blit 合成（配合收集侧在 base 打透明洞使 3D 穿透），
     /// `above`（默认）组后于 2D blit 合成（既有行为，零回归）。
     pub z_below: bool,
+    /// M8·G2：请求的 MSAA 采样数（1=关闭，4=4x）。渲染层按设备能力自动降级；
+    /// 离屏目标与 PBR 管线均需按实际采样数匹配（示例数不一致会被 wgpu 校验拒绝）。
+    pub msaa: u32,
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。

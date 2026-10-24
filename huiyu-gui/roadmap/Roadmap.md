@@ -10,7 +10,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 > **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M13 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩编译/真机验收；iOS 真机是平台硬缺口）
-> → **M8 Scene3D 收尾**（仅剩 G2/G4 两项即可关闭里程碑，收尾在即）
+> → **M8 Scene3D 收尾**（G2/G4 代码已交付，仅剩实机验收即可关闭里程碑）
 > → **M12 Web 呈现层遗留成本**（非阻塞内存/传输开销，其中 W3 诊断近零成本可先行）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
 
@@ -39,18 +39,30 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ## M8 · Scene3D 3D 渲染能力完善（P2，进行中）
 
-> 触发来源：用户诉求（2026-10）。第一/二档交付与实机补修记录已归档 →
-> [RoadmapFinished · M8 已交付部分](RoadmapFinished.md#m8--scene3d-已交付部分第一二档--实机补修里程碑仍在进行)。
+> 触发来源：用户诉求（2026-10）。第一至十一档交付与实机补修记录已归档 →
+> [RoadmapFinished · M8 已交付部分](RoadmapFinished.md#m8--scene3d-已交付部分第一至十一档--实机补修里程碑仍在进行)。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
 > `documents/scene3d.md`「渲染管线内部」节，改动前必读。
 
 **未完成**
 
-- [ ] G2 可选 MSAA（`msaa: 1|4`；基础设施已在 OffscreenTargets，GL 后端 resolve 兼容性需真机矩阵）
-- [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
+- [~] G2 可选 MSAA：**代码已交付**（`msaa: 1|4`、4x 管线/resolve/能力降级/quad 池 key 含采样数，
+      细节见归档第十一档）。剩余 = GL 后端真机矩阵——`msaa: 4` 的 resolve 表现；异常时用
+      `HYGUI_DISABLE_MSAA=1` 验证降级路径后登记后端差异。
+      验收 = `msaa: 4` 视口边缘抗锯齿可见（与 1x 并排可辨）、默认 1 逐位零回归、三配置 check 全绿
+- [~] G4 分数缩放：**折算已单源化并 headless 验收**（`physical_size`/`visible_scissor`，含既有越界
+      bug 修正，细节见归档第十一档）。剩余 = 实机回归——Windows 125%/150% 与 Android/iOS 高分屏下
+      3D 视口与周边 2D 像素对齐、无错位/无越界裁剪
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ ~~F4~~（已交付 → RoadmapFinished M8 第七档）→ ~~E1~~（已交付 → RoadmapFinished M8 第八档）→ ~~F2~~（已交付 → RoadmapFinished M8 第九档）→ ~~F5~~（已交付 → RoadmapFinished M8 第十档）→ 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ ~~F4~~（已交付 → RoadmapFinished M8 第七档）→ ~~E1~~（已交付 → RoadmapFinished M8 第八档）→ ~~F2~~（已交付 → RoadmapFinished M8 第九档）→ ~~F5~~（已交付 → RoadmapFinished M8 第十档）→ ~~G2 + G4~~（已交付 → RoadmapFinished M8 第十一档）→ 其余按需。
+
+**交付进展（2026-10-24）**：G2、G4 代码/单测/示例/文档已全部交付并归档（见上方归档链接第十一档）；
+`huiyu-gui-render-wgpu --features 3d` 59/59、`huiyu-gui-core --features 3d` 104/104、三配置 check
+（example `--features 3d`、默认、`--features wgpu`）全绿。
+**尚待用户侧**（取证后即可关闭 M8 并归档）：① G4 实机回归——Windows 125%/150% 系统缩放
+（及 Android/iOS 高分屏）下 3D 视口对齐与裁剪；② G2 GL 后端真机矩阵——`msaa: 4` 的 resolve 表现，
+异常时用 `HYGUI_DISABLE_MSAA=1` 验证降级路径。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。

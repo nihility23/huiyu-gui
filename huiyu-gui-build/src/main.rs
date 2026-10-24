@@ -846,19 +846,53 @@ fn write_web_host(web_root: &Path, pkg: &str) -> Result<(), String> {
 /// 把 Web 端播放器库（hls.js / mpegts.js）与适配层写出到 `<web_root>/assets/js/vendor/`。
 /// 宿主页 index.html 以普通 script 同步加载这三个文件，保证 wasm 初始化时
 /// `window.__hyguiVideo` 已就绪；Rust 侧仅通过该对象分派，不感知库 API。
+///
+/// 脚本末尾的 `sourceMappingURL` 注释在写盘时剥离（见 [`strip_source_map`]）：上游 dist 与
+/// `.map` 配套发布，但本项目把 vendor 用 include_bytes 内嵌进本工具，MB 级的 map 只服务
+/// 「开着 DevTools 调试这两个库」，不值得内嵌；不剥离则浏览器会去拉缺失的 map，在开发
+/// 服务器日志里刷 404。
 fn write_web_vendor(web_root: &Path) -> Result<(), String> {
     let dir = web_root.join("assets").join("js").join("vendor");
     fs::create_dir_all(&dir).map_err(|e| format!("创建播放器库目录 {} 失败: {e}", dir.display()))?;
     for (name, bytes) in WEB_VENDOR_FILES {
+        // 只处理脚本；许可/说明文本原样落盘。
+        let body = if name.ends_with(".js") { strip_source_map(bytes) } else { *bytes };
         let path = dir.join(name);
         // 内容由 include_bytes 钉定：大小一致视为已就位，跳过重写（大文件产物每次构建不必重拷）。
-        if fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64) {
+        if fs::metadata(&path).is_ok_and(|m| m.len() == body.len() as u64) {
             continue;
         }
-        fs::write(&path, bytes)
+        fs::write(&path, body)
             .map_err(|e| format!("写入播放器库 {} 失败: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// 去掉脚本末尾的 `//# sourceMappingURL=…` 注释行（取舍见 [`write_web_vendor`]）。
+///
+/// 只处理「独立成行且之后到文件末尾只剩空白」的情况——压缩代码的单行体里也可能出现
+/// 同样文本（字符串常量/正则），不满足条件即原样返回，避免把有效代码截掉。
+fn strip_source_map(bytes: &[u8]) -> &[u8] {
+    const MARK: &[u8] = b"//# sourceMappingURL=";
+    let Some(pos) = bytes.windows(MARK.len()).rposition(|w| w == MARK) else {
+        return bytes;
+    };
+    // 注释必须位于行首（文件开头 / LF / CRLF 之后），并连同其行首的换行一起截掉。
+    let line_start = if pos == 0 {
+        0
+    } else if pos >= 2 && &bytes[pos - 2..pos] == b"\r\n" {
+        pos - 2
+    } else if matches!(bytes[pos - 1], b'\n' | b'\r') {
+        pos - 1
+    } else {
+        return bytes;
+    };
+    // 注释行之后必须只剩空白：否则说明匹配到的是代码里的同名字符串，不能截断。
+    let line_end = bytes[pos..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| pos + i);
+    if !bytes[line_end..].iter().all(|b| b.is_ascii_whitespace()) {
+        return bytes;
+    }
+    &bytes[..line_start]
 }
 
 /// 把 Web 不内嵌的字体按原相对路径拷进产物目录，并写资源清单 `assets/hygui-assets.json`。
@@ -1407,6 +1441,47 @@ mod tests {
         assert_eq!(fs::read_to_string(&bare_manifest).unwrap(), "<manifest/>");
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn source_map_comment_is_stripped_from_vendor_scripts() {
+        // 独立的末行注释：连同行首换行一起截掉（LF / CRLF 均适用）
+        assert_eq!(strip_source_map(b"var a=1;\n//# sourceMappingURL=a.js.map\n"), &b"var a=1;"[..]);
+        assert_eq!(
+            strip_source_map(b"var a=1;\r\n//# sourceMappingURL=a.js.map\r\n"),
+            &b"var a=1;"[..]
+        );
+        // 文件只有注释行
+        assert_eq!(strip_source_map(b"//# sourceMappingURL=a.js.map"), &b""[..]);
+        // 同文本出现在代码行内 / 注释后还有代码：不能截断
+        let inline = b"var s='//# sourceMappingURL=x.map';console.log(s);";
+        assert_eq!(strip_source_map(inline), inline);
+        let followed = b"//# sourceMappingURL=a.map\nconsole.log(1);";
+        assert_eq!(strip_source_map(followed), followed);
+        // 没有该注释：原样返回
+        let plain = b"var a=1;";
+        assert_eq!(strip_source_map(plain), plain);
+    }
+
+    #[test]
+    fn bundled_vendor_scripts_have_source_map_comment_stripped() {
+        // 内嵌的第三方播放器库必须真的命中剥离逻辑（否则 DevTools 仍会拉缺失的 .map）；
+        // 自研适配层 hyvideo.js 不含该注释，应原样保留。
+        for (name, bytes) in WEB_VENDOR_FILES {
+            if !name.ends_with(".js") {
+                continue;
+            }
+            let body = strip_source_map(bytes);
+            if matches!(*name, "hls.light.min.js" | "mpegts.js") {
+                assert!(body.len() < bytes.len(), "{name} 应含可剥离的 sourceMappingURL 注释");
+                assert!(
+                    !body.windows(13).any(|w| w == b"sourceMapping"),
+                    "{name} 剥离后不应再含 sourceMappingURL"
+                );
+            } else {
+                assert_eq!(body, *bytes, "{name} 不含该注释时应原样保留");
+            }
+        }
     }
 
     #[test]

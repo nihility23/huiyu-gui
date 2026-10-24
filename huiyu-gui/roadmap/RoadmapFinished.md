@@ -43,7 +43,7 @@
 
 ---
 
-## M8 · Scene3D 已交付部分（第一/二档 + 实机补修）——里程碑仍在进行
+## M8 · Scene3D 已交付部分（第一至十一档 + 实机补修）——里程碑仍在进行
 
 > 完整进行中条目见 [Roadmap.md · M8](Roadmap.md#m8--scene3d-3d-渲染能力完善p2进行中)。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
@@ -216,6 +216,46 @@ below/under/back/bottom 解析、`collect_viewport` 将 z_below 带入全局收�
 再 take(10)→false、take(20)→true、take(999)→false）；f2_zorder 测试适配新签名（collect_viewport 携窗 id）；
 scene3d 全量 30/30、core 全量 94/94（+2 f5），三配置（`--features 3d` / `--features gpu` / 默认）+ desktop
 默认 + example `--features 3d`（完整 desktop+gpu+3d 二进制路径）check 零警告；双窗并发 3D 无串扰待实机确认）
+
+**第十一档（G2 + G4，2026-10 交付）**：可选 MSAA 与分数缩放折算单源化——
+【G2 `msaa: 1|4`】DSL 新增 `msaa`（别名 `msaa-samples`/`samples`/`sample-count`/`sample_count`；
+`true`→4、`false`→1；数值 >1 归一 4、≤1 归一 1、无法解析保持原档，渲染层再按设备能力降级）→
+`Scene3D.msaa`（默认 1，既有页面逐位零回归）→ `Viewport3DEntry.msaa`；`widget_trait` 场景级
+attr_keys 补 `msaa`（不落入 `_ =>` 实体广播）。【离屏与管线】`offscreen_cache` key 从三元组扩为
+`(视口序号,宽,高,采样数)`（1x/4x 纹理与管线不可混用）；`OffscreenTargets` 的 `sample_count` 直通
+color/depth，`resolve_texture` 补 `COPY_SRC`（headless 回读 resolve 结果）；`from_device` 在主管线
+（1x）外按能力补建 `pipeline_msaa4`，`create_pbr_pipeline_with_layout` 与主管线**共享同一份
+scene/model BGL 实例**（wgpu 按布局对象身份判定绑定组兼容性，另建等价布局会被拒）；新增
+`effective_samples()`（请求 ≥4 且 4x 管线可用 → 4，否则 1）与 `pipeline_for()`；`sample_view()`
+MSAA 时返回恒 1x 的 resolve 视图。【能力探测与逃生阀】wgpu 30 无
+`TextureFormat::sample_count_supported`，改用 `guaranteed_format_features(Features::empty()).flags`：
+color 需 4x + `MULTISAMPLE_RESOLVE`、depth 需 4x；环境变量 `HYGUI_DISABLE_MSAA`（非空且非 "0"）
+强制降级，作为 GL 驱动 resolve 不稳时的逃生阀。【合成绑定池】`quad_pool` key 加采样数——
+动态 1x↔4x 切档时绑定的视图不同（`color_view` vs `resolve_view`），复用旧组会采样到未 resolve
+纹理（补回归测试钉住）。
+
+【G4 分数缩放】把「逻辑 rect × scale → 物理尺寸」与「可见窗 scissor」抽成纯函数 `physical_size` /
+`visible_scissor`（`render3d/mod.rs`），`render_offscreen` 与 `composite_into_pass` 共用同源，
+离屏分配与合成落点不再各算一套；离屏尺寸截断取整且至少 1px；scissor 原点向下取整、右/下边界
+向上取整、clip 交集按逻辑坐标求，最后统一 clamp 到 target。**顺带修正既有 bug**：原公式把逻辑
+坐标与物理像素混比（`.min(target_w as f32)` 后仍乘 scale），scale>1 时 scissor 右/下边界可越出
+attachment 触发 wgpu 校验错误；scale=1 时新实现与原公式逐位一致。
+
+【顺带修复】`scene3d::f2_zorder_tests` / `f5_multiwindow_tests` 缺
+`use crate::render3d::collector::…`，HEAD 上 `cargo test -p huiyu-gui-core --features 3d` 即无法
+编译；G2 测试模块按同一模式补 import。
+
+**依据**：core `g2_msaa_tests` 4 测（默认 1 / 属性解析全写法 / 场景级不广播 / 收集器透传）+
+`readback_tests` 3 测（4x resolve 回读出几何或优雅降级、4x 与 1x 覆盖率差 <1/12 像素、
+1x→4x 动态切换后合成绑定组按采样数重建）+ G4 纯函数 3 测（1.25/1.5/2.0 尺寸取整与零/负收敛、
+scissor 截断/ceil/clip 交集/越界 clamp/空交集、scale=1.25 headless 合成落点）；
+`huiyu-gui-render-wgpu --features 3d` 59/59、`huiyu-gui-core --features 3d` 104/104、
+三配置 check（example `--features 3d` / 默认 / `--features wgpu`）零警告；本机 headless 实测
+`pipeline_msaa4=true`、4x resolve 与 1x 差异像素 0/40000。示例 `assets/ac/scene3d.ui` 新增
+MSAA 1x/4x 并排对比节；`documents/scene3d.md` 补 `msaa` 属性、4x 离屏/resolve/降级、分数缩放
+折算与 scissor 取整、quad 池 key，源码路径修正为 `huiyu-gui-render-wgpu/src/render3d/`。
+**待用户侧**：G4 实机回归（Windows 125%/150% 与 Android/iOS 高分屏）、G2 GL 后端真机矩阵
+（异常时 `HYGUI_DISABLE_MSAA=1` 验证降级后登记后端差异）。
 
 ---
 

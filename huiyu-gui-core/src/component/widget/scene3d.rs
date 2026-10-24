@@ -356,6 +356,9 @@ pub struct Scene3D {
     /// `true`（below）时 3D 先于 2D blit 合成，并在 2D base 打透明洞使 3D 穿透，
     /// 重叠于其上的 2D 控件正常遮盖 3D。
     pub z_below: bool,
+    /// M8·G2：可选 MSAA 采样数（1=关闭，4=4x）。默认 1 保持既有页面逐位零回归；
+    /// 渲染层在设备/格式不支持 4x 时自动降级为 1（见 `GpuContext::effective_samples`）。
+    pub msaa: u32,
 }
 
 #[cfg(feature = "3d")]
@@ -398,6 +401,7 @@ impl Scene3D {
             orbit_last: (0.0, 0.0),
             pick_press: None,
             z_below: false,
+            msaa: 1,
         }
     }
 
@@ -678,6 +682,23 @@ impl Scene3D {
             "z-order" | "zorder" | "z-index" | "z_index" => {
                 self.z_below = matches!(value, "below" | "under" | "back" | "bottom");
             }
+            // M8·G2：可选 MSAA（1=关闭，4=4x）。其余数值向最近的合法档归一：
+            // >1 一律取 4（渲染层再按设备能力降级），避免非法采样数进入管线。
+            "msaa" | "msaa-samples" | "samples" | "sample-count" | "sample_count" => {
+                let on = matches!(value, "true" | "on" | "yes");
+                let off = matches!(value, "false" | "off" | "no");
+                self.msaa = if off {
+                    1
+                } else if on {
+                    4
+                } else {
+                    match value.parse::<u32>() {
+                        Ok(v) if v > 1 => 4,
+                        Ok(_) => 1,
+                        Err(_) => self.msaa,
+                    }
+                };
+            }
             "light-direction" | "light_direction" => {
                 if let Some(d) = parse_tri(value) {
                     if self.lights.is_empty() {
@@ -872,6 +893,7 @@ impl Scene3D {
             },
             shadow_enabled: self.shadow,
             z_below: self.z_below,
+            msaa: self.msaa,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push((window_id, entry));
@@ -895,6 +917,7 @@ impl Scene3D {
             env: EnvSky::default(),
             shadow_enabled: false,
             z_below: false,
+            msaa: 1,
         };
         if let Ok(mut collector) = VIEWPORT_COLLECTOR.lock() {
             collector.push((window_id, entry));
@@ -1410,6 +1433,7 @@ mod e1_transform_tests {
 #[cfg(all(test, feature = "3d"))]
 mod f2_zorder_tests {
     use super::*;
+    use crate::render3d::collector::drain_3d_viewports_for;
 
     #[test]
     fn default_is_above() {
@@ -1452,11 +1476,75 @@ mod f2_zorder_tests {
     }
 }
 
+/// M8·G2：可选 MSAA 属性解析与视口透传——默认 1（零回归），显式 4 才启用；
+/// 非法/未知值不改变当前档位。
+#[cfg(all(test, feature = "3d"))]
+mod g2_msaa_tests {
+    use super::*;
+    use crate::render3d::collector::drain_3d_viewports_for;
+
+    #[test]
+    fn default_is_off() {
+        let s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(s.msaa, 1, "默认 msaa=1，既有页面逐位零回归");
+    }
+
+    #[test]
+    fn msaa_attr_parses_all_forms() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.apply_attr("msaa", "4");
+        assert_eq!(s.msaa, 4);
+        s.apply_attr("msaa", "1");
+        assert_eq!(s.msaa, 1);
+        // 布尔形式
+        s.apply_attr("samples", "true");
+        assert_eq!(s.msaa, 4);
+        s.apply_attr("sample-count", "false");
+        assert_eq!(s.msaa, 1);
+        // 别名 + 非 1/4 数值归一（>1 → 4，≤1 → 1）
+        s.apply_attr("sample_count", "8");
+        assert_eq!(s.msaa, 4, "非法高采样数归一为 4");
+        s.apply_attr("msaa", "0");
+        assert_eq!(s.msaa, 1, "0 归一为关闭");
+        s.apply_attr("msaa", "2");
+        assert_eq!(s.msaa, 4, "2 归一为 4x（渲染层再按能力降级）");
+        // 无法解析时保持当前档位，不静默抖动
+        s.apply_attr("msaa", "high");
+        assert_eq!(s.msaa, 4, "无法解析的值不应改变档位");
+    }
+
+    #[test]
+    fn msaa_is_scene_level_not_entity_broadcast() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.apply_attr("msaa", "4");
+        // 不得落入 `_ =>` 实体广播：实体材质/变换均不受影响
+        assert_eq!(s.entities.len(), 1);
+        assert_eq!(s.entities[0], EntityDesc::default());
+    }
+
+    #[test]
+    fn collect_viewport_carries_msaa() {
+        let mut s = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s.msaa = 4;
+        s.collect_viewport(None, 11);
+        let drained = drain_3d_viewports_for(11);
+        let vp = drained.iter().find(|v| v.id == s.viewport_id).expect("本实例视口应已入集");
+        assert_eq!(vp.msaa, 4, "场景 msaa 应透传到视口条目");
+
+        let s2 = Scene3D::new(0.0, 0.0, 400.0, 300.0);
+        s2.collect_viewport(None, 11);
+        let drained2 = drain_3d_viewports_for(11);
+        let vp2 = drained2.iter().find(|v| v.id == s2.viewport_id).expect("本实例视口应已入集");
+        assert_eq!(vp2.msaa, 1, "默认视口 msaa=1");
+    }
+}
+
 /// M8·F5：多窗口健壮性——视口收集器按 window_id 分桶，各窗 present 只 drain 本窗条目，
 /// 整树标志按窗独立，跨窗不互窃取。
 #[cfg(all(test, feature = "3d"))]
 mod f5_multiwindow_tests {
     use super::*;
+    use crate::render3d::collector::{drain_3d_viewports_for, mark_full_tree_render, take_full_tree_render};
 
     #[test]
     fn drain_filters_by_window_id() {

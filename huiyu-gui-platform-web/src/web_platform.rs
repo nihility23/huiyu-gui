@@ -681,6 +681,21 @@ fn apply_bounds(frame: &HtmlIFrameElement, x: f32, y: f32, w: f32, h: f32) {
     let _ = style.set_property("z-index", "1");
 }
 
+/// 按内容形态给出 iframe 的 sandbox 策略。
+///
+/// `srcdoc` 文档的 origin 继承宿主页（`about:srcdoc`）：若同时允许 `allow-scripts` 与
+/// `allow-same-origin`，内嵌脚本与宿主同源——可读写宿主 DOM / cookie / localStorage，并能移除
+/// 自身 sandbox，等于完全没有隔离（Chrome 也会就此告警）。故 `Html` 只给脚本/表单/弹窗。
+/// `Url` 内容跨域时本就是独立源、够不到宿主，保留 `allow-same-origin` 才能让第三方站点正常
+/// 使用 cookie / localStorage（去掉会让其访问这些 API 时抛 `SecurityError`）；同源的本地页面
+/// 视作宿主自带资源（与桌面 WebView 加载本地页同等信任），不再区分。
+fn desired_sandbox(content: &HtmlContent) -> &'static str {
+    match content {
+        HtmlContent::Html(_) => "allow-scripts allow-forms allow-popups",
+        HtmlContent::Url(_) => "allow-scripts allow-same-origin allow-forms allow-popups",
+    }
+}
+
 /// Html 组件 Web 后端：以绝对定位的 `<iframe>` 叠加在满屏画布之上，覆盖 Html 组件的逻辑矩形。
 /// `url` 走 `src`、内联 `html` 走 `srcdoc`。单线程 wasm 直接操作 DOM，方法同步、即时生效。
 pub struct WebWebview;
@@ -700,9 +715,6 @@ impl WebviewOps for WebWebview {
                 None => {
                     let Ok(el) = document.create_element("iframe") else { return };
                     let Ok(frame) = el.dyn_into::<HtmlIFrameElement>() else { return };
-                    // 隔离：不给脚本提权以外的能力，保持与桌面 child webview 等价的展示语义。
-                    frame.set_attribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups")
-                        .ok();
                     apply_bounds(&frame, x, y, w, h);
                     if let Some(body) = document.body() {
                         let _ = body.append_child(&frame);
@@ -712,6 +724,12 @@ impl WebviewOps for WebWebview {
                 }
             };
             apply_bounds(&frame, x, y, w, h);
+            // sandbox 按内容形态切换（见 desired_sandbox）。它是 reload 属性：值一旦变化浏览器
+            // 立即重载内容，故必须比对后再写，避免每次 upsert（滚动/尺寸变化）都刷新页面。
+            let sandbox = desired_sandbox(content);
+            if frame.get_attribute("sandbox").as_deref() != Some(sandbox) {
+                let _ = frame.set_attribute("sandbox", sandbox);
+            }
             match content {
                 HtmlContent::Url(u) => {
                     // src() 返回 String：仅在变化时重设，避免同内容重复触发导航。

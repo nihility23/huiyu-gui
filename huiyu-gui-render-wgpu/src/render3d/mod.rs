@@ -83,7 +83,11 @@ impl OffscreenTargets {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: color_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // RENDER_ATTACHMENT 供 MSAA resolve 写入；TEXTURE_BINDING 供 MSAA 回读测试
+            // 与合成共用；COPY_SRC 仅无头测试使用（生产不拷贝，开销可忽）。
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -122,6 +126,45 @@ pub fn shadow_light_matrix(direction: glam::Vec3) -> glam::Mat4 {
     proj * view
 }
 
+/// M8·G4：视口逻辑尺寸 → 物理像素尺寸（截断取整、至少 1 像素，与既有行为一致）。
+/// 离屏分配与合成 scissor 共用同一入口，保证 DPI 分数缩放（1.25/1.5）下尺寸一致。
+pub fn physical_size(rect: [f32; 4], scale: f32) -> (u32, u32) {
+    (
+        (rect[2] * scale).max(1.0) as u32,
+        (rect[3] * scale).max(1.0) as u32,
+    )
+}
+
+/// M8·G4：可见窗 = rect ∩ clip ∩ 物理目标边界的 scissor（物理像素）。
+/// 返回 `(x, y, w, h)`；交集为空返回 None（整块被遮挡，不合成）。
+///
+/// 屏幕边界先折回逻辑坐标再与 rect/clip 求交（scale=1 时与原公式逐位一致），
+/// 避免高 DPI 下 scissor 越过 attachment 触发 wgpu 校验错误。
+pub fn visible_scissor(
+    rect: [f32; 4],
+    clip: [f32; 4],
+    target_w: u32,
+    target_h: u32,
+    scale: f32,
+) -> Option<(u32, u32, u32, u32)> {
+    let inv = if scale > 0.0 { 1.0 / scale } else { 1.0 };
+    let max_x = target_w as f32 * inv;
+    let max_y = target_h as f32 * inv;
+    let x1 = (rect[0].max(clip[0]).max(0.0) * scale) as u32;
+    let y1 = (rect[1].max(clip[1]).max(0.0) * scale) as u32;
+    let x2 = ((rect[0] + rect[2]).min(clip[0] + clip[2]).min(max_x).max(0.0) * scale).ceil() as u32;
+    let y2 = ((rect[1] + rect[3]).min(clip[1] + clip[3]).min(max_y).max(0.0) * scale).ceil() as u32;
+    let x1 = x1.min(target_w);
+    let y1 = y1.min(target_h);
+    let x2 = x2.min(target_w);
+    let y2 = y2.min(target_h);
+    if x2 <= x1 || y2 <= y1 {
+        None
+    } else {
+        Some((x1, y1, x2 - x1, y2 - y1))
+    }
+}
+
 /// GPU 3D 渲染上下文：持有设备、管线、共享资源。
 /// 由 GpuPresent 创建，通过 Arc 共享；内部可变缓存用 `Mutex` 以支持 `&self` 渲染
 /// 并满足 `Send`（UI 单线程语义下仅作类型层面载体）。
@@ -132,6 +175,10 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     /// PBR 渲染管线
     pub pipeline: wgpu::RenderPipeline,
+    /// M8·G2：MSAA 4x PBR 管线（与主管线共用同一份 scene/model BGL 实例）。
+    /// `None` = 设备/格式不支持 4x 或 `HYGUI_DISABLE_MSAA` 置位；此时视口
+    /// `msaa: 4` 自动降级为 1x（见 [`GpuContext::effective_samples`]）。
+    pub pipeline_msaa4: Option<wgpu::RenderPipeline>,
     /// M8·C3：阴影深度管线（复用同一份 scene/model layout，无片元阶段）
     pub shadow_pipeline: wgpu::RenderPipeline,
     /// M8·C3：shadow map 采样器（Nearest + ClampToEdge，shader 手动 3×3 PCF）
@@ -170,24 +217,47 @@ pub struct GpuContext {
     custom_mesh_cache: Mutex<HashMap<String, Mesh>>,
     /// Albedo 贴图缓存（资源路径 → GPU 纹理），首次使用时经 AssetProvider + image 解码上传。
     texture_cache: Mutex<HashMap<String, Arc<TextureHandle>>>,
-    /// 离屏目标缓存（(视口序号,宽,高) → OffscreenTargets），按视口槽位+尺寸复用。
-    /// 必须含视口序号：多个同尺寸视口（如两个 320×240）若仅按尺寸作键会共用同一张
-    /// 目标，后一个 `LoadOp::Clear` 覆盖前一个，导致所有 quad 都采样最后渲染的内容。
-    offscreen_cache: Mutex<HashMap<(u32, u32, u32), OffscreenTargets>>,
+    /// 离屏目标缓存（(视口序号,宽,高,采样数) → OffscreenTargets），按视口槽位+尺寸
+    /// +采样数复用。必须含视口序号：多个同尺寸视口（如两个 320×240）若仅按尺寸作键
+    /// 会共用同一张目标，后一个 `LoadOp::Clear` 覆盖前一个，导致所有 quad 都采样最后
+    /// 渲染的内容。采样数也必须入键：1x/4x 的纹理与管线不可混用。
+    offscreen_cache: Mutex<HashMap<(u32, u32, u32, u32), OffscreenTargets>>,
     /// G1 池：场景 uniform 缓冲+绑定组（按 (视口序号, 阴影绑定态)）——阴影开关切换
     /// 时绑定的深度纹理不同（真 shadow map vs 1×1 默认），换 key 重建防旧绑定冻结。
     scene_pool: Mutex<HashMap<(u32, bool), PooledBind>>,
     /// G1 池：模型 uniform 缓冲+绑定组（按 (视口序号, 实体序号, 网格类型, 贴图路径, 法线贴图路径, MR 贴图路径)）——
     /// 材质参数变化仅走 write_buffer；贴图/网格/法线/MR 贴图切换换 key 自动重建绑定。
     model_pool: Mutex<HashMap<(u32, u32, String, String, String, String), PooledBind>>,
-    /// G1 池：合成 quad uniform+绑定组（按 (视口序号,宽,高)，尺寸变即换 key）
-    quad_pool: Mutex<HashMap<(u32, u32, u32), PooledBind>>,
+    /// G1 池：合成 quad uniform+绑定组（按 (视口序号,宽,高,采样数)，尺寸/采样数变即换 key）
+    quad_pool: Mutex<HashMap<(u32, u32, u32, u32), PooledBind>>,
 }
 
-/// 离屏渲染目标采样数。设为 1 关闭 MSAA：wgpu 的 OpenGL 后端对
-/// 「多重采样 color + resolve_target 到可采样纹理」支持不稳（resolve 可能不生效
-/// → 合成只读到 clear 色），且嵌入式小视口对 MSAA 需求低。改回 >1 即启用 MSAA。
-const MSAA_SAMPLE_COUNT: u32 = 1;
+/// M8·G2：可选 MSAA 的采样数上限（DSL `msaa: 4`）。默认 1（关闭）保持既有页面
+/// 逐位零回归；显式开启后还需设备/格式支持 4x，否则渲染层自动降级。
+/// 注：wgpu 的 OpenGL 后端对「多重采样 color + resolve_target 到可采样纹理」支持
+/// 不稳（resolve 可能不生效 → 合成只读到 clear 色），可用 `HYGUI_DISABLE_MSAA=1`
+/// 在此类环境统一降级为 1x。
+const MSAA_MAX_SAMPLE_COUNT: u32 = 4;
+
+/// G2：4x MSAA 能力判定——颜色/深度格式均需保证支持 4x，颜色格式还需支持
+/// 自动 resolve（否则合成只能读到多重采样附件），且未置 `HYGUI_DISABLE_MSAA`。
+/// `guaranteed_format_features` 基于 WebGPU 规范的格式保证（不依赖 adapter 参数）。
+fn msaa4_supported(color_format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat) -> bool {
+    let disabled = std::env::var_os("HYGUI_DISABLE_MSAA")
+        .is_some_and(|v| !v.is_empty() && v.to_string_lossy() != "0");
+    if disabled {
+        return false;
+    }
+    let color_flags = color_format
+        .guaranteed_format_features(wgpu::Features::empty())
+        .flags;
+    let depth_flags = depth_format
+        .guaranteed_format_features(wgpu::Features::empty())
+        .flags;
+    color_flags.sample_count_supported(MSAA_MAX_SAMPLE_COUNT)
+        && color_flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        && depth_flags.sample_count_supported(MSAA_MAX_SAMPLE_COUNT)
+}
 
 impl GpuContext {
     /// 从已有的 wgpu Device/Queue 创建 3D 上下文。
@@ -209,10 +279,25 @@ impl GpuContext {
             ..Default::default()
         });
 
-        let bundle = pipeline::create_pbr_pipeline(&device, color_format, depth_format, MSAA_SAMPLE_COUNT);
+        let bundle = pipeline::create_pbr_pipeline(&device, color_format, depth_format, 1);
         let pipeline = bundle.pipeline;
         let scene_bgl = bundle.scene_bgl;
         let model_bgl = bundle.model_bgl;
+
+        // M8·G2：4x 管线与主管线共享同一份 BGL 实例（绑定组可跨管线复用）；
+        // 设备/格式不支持或显式禁用时保持 None，视口 msaa=4 自动降级。
+        let pipeline_msaa4 = if msaa4_supported(color_format, depth_format) {
+            Some(pipeline::create_pbr_pipeline_with_layout(
+                &device,
+                color_format,
+                depth_format,
+                MSAA_MAX_SAMPLE_COUNT,
+                &scene_bgl,
+                &model_bgl,
+            ))
+        } else {
+            None
+        };
 
         // M8·C3：阴影管线复用主管线同一份 layout 实例（绑定组共用，不变量 3）
         let shadow_pipeline =
@@ -271,6 +356,7 @@ impl GpuContext {
             device,
             queue,
             pipeline,
+            pipeline_msaa4,
             shadow_pipeline,
             shadow_sampler,
             default_shadow_view,
@@ -441,9 +527,27 @@ impl GpuContext {
         bg
     }
 
-    /// 确保指定视口槽位、指定尺寸的离屏目标存在（按 (序号,尺寸) 复用）。
-    fn ensure_offscreen(&self, idx: u32, width: u32, height: u32) {
-        let key = (idx, width, height);
+    /// M8·G2：把视口请求的采样数按能力降为实际可用档（仅 1 / 4 两档）。
+    fn effective_samples(&self, requested: u32) -> u32 {
+        if requested >= MSAA_MAX_SAMPLE_COUNT && self.pipeline_msaa4.is_some() {
+            MSAA_MAX_SAMPLE_COUNT
+        } else {
+            1
+        }
+    }
+
+    /// M8·G2：按实际采样数取 PBR 管线（降级时回落主管线）。
+    fn pipeline_for(&self, samples: u32) -> &wgpu::RenderPipeline {
+        if samples > 1 {
+            self.pipeline_msaa4.as_ref().unwrap_or(&self.pipeline)
+        } else {
+            &self.pipeline
+        }
+    }
+
+    /// 确保指定视口槽位、尺寸与采样数的离屏目标存在（按 key 复用）。
+    fn ensure_offscreen(&self, idx: u32, width: u32, height: u32, samples: u32) {
+        let key = (idx, width, height, samples);
         if self.offscreen_cache.lock().unwrap().contains_key(&key) {
             return;
         }
@@ -453,7 +557,7 @@ impl GpuContext {
             height,
             self.color_format,
             self.depth_format,
-            MSAA_SAMPLE_COUNT,
+            samples,
         );
         self.offscreen_cache.lock().unwrap().insert(key, targets);
     }
@@ -502,11 +606,12 @@ impl GpuContext {
                 continue;
             }
             let idx = i as u32;
-            let rw = (vp.rect[2] * scale).max(1.0) as u32;
-            let rh = (vp.rect[3] * scale).max(1.0) as u32;
+            let (rw, rh) = physical_size(vp.rect, scale);
             if rw == 0 || rh == 0 {
                 continue;
             }
+            // M8·G2：按视口请求的采样数选管线/离屏目标；能力不足时降级 1x。
+            let samples = self.effective_samples(vp.msaa);
             // 惰性注册本视口用到的网格（程序化图元 / glTF 自定义）
             for e in &vp.entities {
                 if e.mesh_type == "gltf" {
@@ -517,7 +622,7 @@ impl GpuContext {
                     self.ensure_mesh(&e.mesh_type);
                 }
             }
-            self.ensure_offscreen(idx, rw, rh);
+            self.ensure_offscreen(idx, rw, rh, samples);
 
             // M8·C3：shadow pass 规划——仅第一盏方向光（lights[0] 且 Directional）投影，
             // 与着色器 i==0u 受遮蔽语义严格一致；关闭/无方向光时绑 1×1 默认深度图占坑
@@ -600,7 +705,7 @@ impl GpuContext {
 
             // 锁定离屏缓存（pass 期间持有；ensure_* 已释放，不与其他锁交叉死锁）
             let offscreen = self.offscreen_cache.lock().unwrap();
-            let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
+            let Some(targets) = offscreen.get(&(idx, rw, rh, samples)) else { continue };
             // C2/F3：背景色可配；alpha<1 时离屏透明，合成 quad 与 2D 底层 alpha 混合
             let bg = vp.background;
             {
@@ -630,7 +735,7 @@ impl GpuContext {
                     }),
                     ..Default::default()
                 });
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(self.pipeline_for(samples));
                 pass.set_bind_group(0, &scene_bg, &[]);
 
                 let meshes = self.mesh_cache.lock().unwrap();
@@ -658,10 +763,11 @@ impl GpuContext {
         }
     }
 
-    /// G1：取/建合成 quad 的 uniform 缓冲+绑定组（key 含离屏尺寸，尺寸变即重建），
-    /// rect/目标尺寸每帧写入复用缓冲。
-    fn quad_bind(&self, idx: u32, w: u32, h: u32, view: &wgpu::TextureView, data: &QuadUniform) -> wgpu::BindGroup {
-        let key = (idx, w, h);
+    /// G1：取/建合成 quad 的 uniform 缓冲+绑定组（key 含离屏尺寸与采样数，任一变化即重建），
+    /// rect/目标尺寸每帧写入复用缓冲。采样数必须入 key：1x/4x 切换时绑定的视图不同
+    /// （color_view vs resolve_view），复用旧绑定组会采样到未 resolve 的纹理。
+    fn quad_bind(&self, idx: u32, w: u32, h: u32, samples: u32, view: &wgpu::TextureView, data: &QuadUniform) -> wgpu::BindGroup {
+        let key = (idx, w, h, samples);
         let bytes = bytemuck::bytes_of(data);
         let mut pool = self.quad_pool.lock().unwrap();
         if let Some(hit) = pool.get(&key) {
@@ -713,38 +819,27 @@ impl GpuContext {
                 continue;
             }
             let idx = *idx;
-            let rw = (vp.rect[2] * scale).max(1.0) as u32;
-            let rh = (vp.rect[3] * scale).max(1.0) as u32;
-            let Some(targets) = offscreen.get(&(idx, rw, rh)) else { continue };
-            // F1：可见窗 = rect ∩ clip ∩ 屏幕（逻辑坐标）换算物理像素后 scissor。
+            let (rw, rh) = physical_size(vp.rect, scale);
+            // G2：与 render_offscreen 同一降级规则，保证取到同一份离屏目标。
+            let samples = self.effective_samples(vp.msaa);
+            let Some(targets) = offscreen.get(&(idx, rw, rh, samples)) else { continue };
+            // F1：可见窗 = rect ∩ clip ∩ 屏幕换算物理像素后 scissor。
             // 离屏仍按全视口渲染（透视正确不畸变），仅裁剪显示区域；交集为空则整块
             // 被遮挡，跳过本 quad。
-            let sx1 = (vp.rect[0].max(vp.clip[0]).max(0.0) * scale) as u32;
-            let sy1 = (vp.rect[1].max(vp.clip[1]).max(0.0) * scale) as u32;
-            let sx2 = ((vp.rect[0] + vp.rect[2])
-                .min(vp.clip[0] + vp.clip[2])
-                .min(target_w as f32)
-                .max(0.0)
-                * scale)
-                .ceil() as u32;
-            let sy2 = ((vp.rect[1] + vp.rect[3])
-                .min(vp.clip[1] + vp.clip[3])
-                .min(target_h as f32)
-                .max(0.0)
-                * scale)
-                .ceil() as u32;
-            if sx2 <= sx1 || sy2 <= sy1 {
+            let Some((sx, sy, sw, sh)) =
+                visible_scissor(vp.rect, vp.clip, target_w, target_h, scale)
+            else {
                 continue;
-            }
-            pass.set_scissor_rect(sx1, sy1, sx2 - sx1, sy2 - sy1);
+            };
+            pass.set_scissor_rect(sx, sy, sw, sh);
             let quad_data = QuadUniform {
                 // rect 折算到物理像素（与 target_w/h、离屏尺寸同一坐标系）。
                 rect: [vp.rect[0] * scale, vp.rect[1] * scale, rw as f32, rh as f32],
                 size: [target_w as f32, target_h as f32],
                 _pad: [0.0; 2],
             };
-            // G1：uniform 缓冲与绑定组按 (序号,尺寸) 池化，每帧仅写 rect/size
-            let quad_bg = self.quad_bind(idx, rw, rh, targets.sample_view(), &quad_data);
+            // G1：uniform 缓冲与绑定组按 (序号,尺寸,采样数) 池化，每帧仅写 rect/size
+            let quad_bg = self.quad_bind(idx, rw, rh, samples, targets.sample_view(), &quad_data);
             pass.set_bind_group(0, &quad_bg, &[]);
             pass.draw(0..6, 0..1);
         }
@@ -793,6 +888,7 @@ mod readback_tests {
             env: EnvSky::default(),
             shadow_enabled: false,
             z_below: false,
+            msaa: 1,
             entities: vec![Entity3DData {
                 name: String::new(),
                 mesh_type: "cube".to_string(),
@@ -813,7 +909,15 @@ mod readback_tests {
     }
 
     /// 离屏渲染单视口并回读整幅 RGBA（行主序，stride=w*4）。
-    fn render_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+    /// `samples` 需与视口实际生效的采样数一致：MSAA 时回读 resolve 纹理
+    /// （多重采样 color 纹理不可直接拷贝）。
+    fn render_and_readback_with_samples(
+        ctx: &GpuContext,
+        vp: &Viewport3DEntry,
+        w: u32,
+        h: u32,
+        samples: u32,
+    ) -> Vec<u8> {
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
         ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut encoder);
         ctx.queue.submit(std::iter::once(encoder.finish()));
@@ -827,11 +931,12 @@ mod readback_tests {
         });
         {
             let targets = ctx.offscreen_cache.lock().unwrap();
-            let t = targets.get(&(0, w, h)).expect("offscreen target missing");
+            let t = targets.get(&(0, w, h, samples)).expect("offscreen target missing");
+            let src = if samples > 1 { &t.resolve_texture } else { &t.color_texture };
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &t.color_texture,
+                    texture: src,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -862,6 +967,11 @@ mod readback_tests {
         data
     }
 
+    /// 单采样（默认）回读：绝大多数测试走此入口。
+    fn render_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+        render_and_readback_with_samples(ctx, vp, w, h, 1)
+    }
+
     #[test]
     fn offscreen_renders_geometry() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
@@ -889,7 +999,14 @@ mod readback_tests {
     /// 复刻 present() 的真实时序：同一 encoder 内先 render_offscreen、再在
     /// 一个 swapchain 风格的 target 上 begin pass + composite_into_pass，回读 target。
     /// target 初始 Clear 黑；若 quad 正常合成，应覆盖为离屏内容（navy+几何）。
-    fn composite_to_target_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+    /// `scale` 同时作用于离屏尺寸与合成插入点（DPI 分数缩放验证用）。
+    fn composite_to_target_and_readback_scaled(
+        ctx: &GpuContext,
+        vp: &Viewport3DEntry,
+        w: u32,
+        h: u32,
+        scale: f32,
+    ) -> Vec<u8> {
         let target = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("swap-like"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -903,7 +1020,7 @@ mod readback_tests {
         let tview = target.create_view(&Default::default());
 
         let mut enc = ctx.device.create_command_encoder(&Default::default());
-        ctx.render_offscreen(std::slice::from_ref(vp), 1.0, &mut enc);
+        ctx.render_offscreen(std::slice::from_ref(vp), scale, &mut enc);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("swap-pass"),
@@ -918,7 +1035,7 @@ mod readback_tests {
                 })],
                 ..Default::default()
             });
-            ctx.composite_into_pass(&[(0u32, vp)], 1.0, w, h, &mut pass);
+            ctx.composite_into_pass(&[(0u32, vp)], scale, w, h, &mut pass);
         }
         ctx.queue.submit(std::iter::once(enc.finish()));
 
@@ -946,6 +1063,11 @@ mod readback_tests {
         let data = slice.get_mapped_range().expect("mapped range").to_vec();
         buf.unmap();
         data
+    }
+
+    /// 单采样、scale=1 的合成回读包装。
+    fn composite_to_target_and_readback(ctx: &GpuContext, vp: &Viewport3DEntry, w: u32, h: u32) -> Vec<u8> {
+        composite_to_target_and_readback_scaled(ctx, vp, w, h, 1.0)
     }
 
     #[test]
@@ -1343,6 +1465,178 @@ mod readback_tests {
         assert!(
             mean_dark < mean_bright - 20.0,
             "MR 金属通道应显著压暗正面（bright={mean_bright:.1} dark={mean_dark:.1}）"
+        );
+    }
+
+    /// M8·G4：逻辑→物理尺寸的分数缩放折算（截断取整 + 至少 1px）。
+    #[test]
+    fn physical_size_scales_fractionally() {
+        assert_eq!(physical_size([0.0, 0.0, 320.0, 240.0], 1.0), (320, 240));
+        assert_eq!(physical_size([0.0, 0.0, 320.0, 240.0], 1.25), (400, 300));
+        assert_eq!(physical_size([0.0, 0.0, 320.0, 240.0], 1.5), (480, 360));
+        assert_eq!(physical_size([0.0, 0.0, 320.0, 240.0], 2.0), (640, 480));
+        // 非整数结果截断（与既有行为一致，避免离屏多分配 1px）
+        assert_eq!(physical_size([0.0, 0.0, 333.0, 100.0], 1.25), (416, 125));
+        // 零/负尺寸收敛到 1px，不产生 0 尺寸纹理
+        assert_eq!(physical_size([0.0, 0.0, 0.0, -5.0], 1.0), (1, 1));
+    }
+
+    /// M8·G4：scissor 交集与物理目标边界截断——分数缩放下不得越界（wgpu 校验
+    /// 要求 scissor 完全落在 attachment 内），越界部分被裁到屏幕边界。
+    #[test]
+    fn visible_scissor_clamps_at_fractional_scale() {
+        // 全可见、scale=1：与原公式逐位一致
+        assert_eq!(
+            visible_scissor([0.0, 0.0, 320.0, 240.0], [0.0, 0.0, 320.0, 240.0], 320, 240, 1.0),
+            Some((0, 0, 320, 240))
+        );
+        // 1.25 倍：原点向下取整、右/下边界向上取整（避免裁掉半个像素）
+        assert_eq!(
+            visible_scissor([10.0, 20.0, 160.0, 120.0], [0.0, 0.0, 1000.0, 1000.0], 800, 600, 1.25),
+            Some((12, 25, 201, 150))
+        );
+        // clip 只露左侧 → 交集按逻辑坐标先求交再折算
+        assert_eq!(
+            visible_scissor([10.0, 20.0, 160.0, 120.0], [0.0, 0.0, 90.0, 1000.0], 800, 600, 1.25),
+            Some((12, 25, 101, 150))
+        );
+        // 视口右/下越过物理目标：截到 target 边界（不得越界触发校验错误）
+        assert_eq!(
+            visible_scissor([300.0, 200.0, 200.0, 200.0], [0.0, 0.0, 1000.0, 1000.0], 400, 300, 1.25),
+            Some((375, 250, 25, 50))
+        );
+        // 完全在屏幕外 → 不合成
+        assert_eq!(
+            visible_scissor([500.0, 0.0, 100.0, 100.0], [0.0, 0.0, 1000.0, 1000.0], 400, 300, 1.25),
+            None
+        );
+        // 零尺寸视口 → 不合成
+        assert_eq!(
+            visible_scissor([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 100.0, 100.0], 100, 100, 1.0),
+            None
+        );
+    }
+
+    /// M8·G2：`msaa: 4` 时离屏 4x color 经 resolve 可回读出完整几何（证明
+    /// 4x 管线与离屏目标采样数匹配、resolve 链路生效）；设备不支持时
+    /// `pipeline_msaa4` 为 None，自动降级 1x 同样回读成功。
+    #[test]
+    fn msaa4_resolve_readback_produces_geometry_or_degrades() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        vp.msaa = 4;
+        let samples = ctx.effective_samples(vp.msaa);
+        eprintln!(
+            "MSAA 实际采样数={samples}（pipeline_msaa4={}）",
+            ctx.pipeline_msaa4.is_some()
+        );
+        let data = render_and_readback_with_samples(&ctx, &vp, w, h, samples);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut diff = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * bpr + x * 4) as usize;
+                let (r, g, b) = (data[i] as i32, data[i + 1] as i32, data[i + 2] as i32);
+                if (r - 26).abs() > 12 || (g - 26).abs() > 12 || (b - 38).abs() > 12 {
+                    diff += 1;
+                }
+            }
+        }
+        eprintln!("MSAA 回读：偏离 clear 像素={diff} / {}", w * h);
+        assert!(diff > 2000, "MSAA 回读未得到几何（samples={samples} diff={diff}）");
+    }
+
+    /// M8·G2：4x resolve 结果与 1x 的几何覆盖应基本一致（仅边缘抗锯齿差异），
+    /// 排除「resolve 未生效、合成只读到 clear 色」的 GL 后端回归。
+    #[test]
+    fn msaa4_resolve_matches_single_sample_coverage() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        if ctx.pipeline_msaa4.is_none() {
+            eprintln!("SKIP: 4x MSAA 不支持，已走降级路径");
+            return;
+        }
+        let (w, h) = (200u32, 200u32);
+        let mut vp = test_vp(w, h);
+        let single = render_and_readback(&ctx, &vp, w, h);
+        vp.msaa = 4;
+        let aa = render_and_readback_with_samples(&ctx, &vp, w, h, 4);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut diff_px = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * bpr + x * 4) as usize;
+                let d = (0..3)
+                    .map(|c| (single[i + c] as i32 - aa[i + c] as i32).abs())
+                    .max()
+                    .unwrap_or(0);
+                if d > 40 {
+                    diff_px += 1;
+                }
+            }
+        }
+        eprintln!("MSAA 与 1x 差异像素={diff_px} / {}", w * h);
+        assert!(
+            diff_px < (w * h) / 12,
+            "4x resolve 应与 1x 覆盖一致（仅边缘差异），diff_px={diff_px}"
+        );
+    }
+
+    /// M8·G4：scale=1.25 下离屏按物理尺寸分配、quad 插到物理位置——
+    /// 视口内应有内容，视口外与屏幕外保持 target 黑底。
+    #[test]
+    fn fractional_scale_composites_at_physical_position() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        // target 300×300 物理；视口逻辑 [100,50,160,120] → 物理 [125,62.5,200,150]
+        let (w, h) = (300u32, 300u32);
+        let mut vp = test_vp(160, 120);
+        vp.rect = [100.0, 50.0, 160.0, 120.0];
+        vp.clip = vp.rect;
+        vp.camera.aspect = 160.0 / 120.0;
+        let data = composite_to_target_and_readback_scaled(&ctx, &vp, w, h, 1.25);
+        let bpr = (w * 4).next_multiple_of(256);
+        let px = |x: u32, y: u32| -> [u8; 3] {
+            let i = (y * bpr + x * 4) as usize;
+            [data[i], data[i + 1], data[i + 2]]
+        };
+        let nonblack = |p: [u8; 3]| p[0] > 8 || p[1] > 8 || p[2] > 8;
+        assert!(nonblack(px(160, 100)), "quad 物理落点内应有离屏内容（{:?}）", px(160, 100));
+        assert!(!nonblack(px(20, 20)), "quad 左上角之前应保持黑底（{:?}）", px(20, 20));
+        assert!(!nonblack(px(290, 290)), "视口下边界之外应保持黑底（{:?}）", px(290, 290));
+    }
+
+    /// M8·G2：同一视口动态切换 msaa（1x→4x）时，合成绑定组必须按采样数重建——
+    /// 否则会复用绑定到旧 color_view 的组，合成出上一帧的旧内容（采样视图错位）。
+    /// 用「首帧红色 → 切 4x 改绿色」对比中心像素验证；4x 不可用时走降级路径，
+    /// 同一 1x 离屏目标被覆写，断言同样成立。
+    #[test]
+    fn quad_bind_key_tracks_sample_count() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (160u32, 120u32);
+        let mut vp = test_vp(w, h);
+        vp.rect = [0.0, 0.0, w as f32, h as f32];
+        vp.clip = vp.rect;
+        vp.camera.aspect = w as f32 / h as f32;
+        let bpr = (w * 4).next_multiple_of(256);
+        // headless 上下文 color_format = Bgra8Unorm：回读字节序为 B,G,R,A → 返回 RGB 便于断言。
+        let center = |data: &[u8]| -> [u8; 3] {
+            let i = ((h / 2) * bpr + (w / 2) * 4) as usize;
+            [data[i + 2], data[i + 1], data[i]]
+        };
+
+        // 第一帧：1x + 红色，绑定组落池
+        let first = composite_to_target_and_readback_scaled(&ctx, &vp, w, h, 1.0);
+        let c1 = center(&first);
+        assert!(c1[0] > c1[1] + 20, "1x 红色帧中心应偏红（{c1:?}）");
+
+        // 切到 4x + 绿色：若 key 未含采样数，会复用旧 color_view → 仍读到红色帧
+        vp.msaa = 4;
+        vp.entities[0].material.base_color = [0.1, 0.9, 0.1, 1.0];
+        let second = composite_to_target_and_readback_scaled(&ctx, &vp, w, h, 1.0);
+        let c2 = center(&second);
+        assert!(
+            c2[1] > c2[0] + 20,
+            "切换 msaa 后应合成新离屏内容（绿），实际 {c2:?}"
         );
     }
 }
