@@ -15,12 +15,22 @@
 //! 4. 「开始录音」→ `microphone_start_record`：原生端由独立写盘线程边收边落盘（44 字节
 //!    RIFF/PCM16 头，停止时回填长度），Web 端在内存累积、停止时打包 Blob 直接下载；
 //!    「停止录音」→ `microphone_stop_record` 返回最终路径（Web 为下载文件名）；
-//! 5. 设备回收挂生命周期钩子 `on_leave`（导航离开 / 关窗）：关流并结束进行中的录音。
+//! 5. 设备回收挂生命周期钩子 `on_leave`（导航离开 / 关窗）：关流并结束进行中的录音；
+//! 6. 「静音/取消」「增益 ±6dB」「归零」→ A1 软静音与软件增益：设备保持打开，只把**送出的**
+//!    PCM 置 0 / 缩放；原始电平照常跳动，右侧另给「送出电平」展示差异，录音照写 0 但帧数照常累加；
+//! 7. 推送 sink（A2）：打开后接一个 `set_sink`，用原子计数展示已收块数与丢弃块数——这是
+//!    直播链路的取流方式（预览用的 `capture` 是「最新覆盖」语义，会丢块）；
+//! 8. 「切换设备」（B2）轮转到下一个输入设备，保留静音/增益/推送；采集状态里的 `t = ... ms`
+//!    是 A3 的单调时间戳（以 open 时刻为 0），重采样点数是 D3 工具演示；权限（B3）在
+//!    「直播控制」一行展示（Web 授权后 / Android 已授权为「已授权」，桌面/iOS 为「待授权」）。
 //!
 //! 状态文本经 `{{status_label}}` 等属性绑定动态更新（回调后框架自动 apply_attr_bindings）。
 //! `open` 返回 `false` 只发生在「本平台发不出请求」时（无后端 / Web 非安全上下文）。
 //! 真机侧需事先声明权限：Android `android.permission.RECORD_AUDIO`、
 //! iOS `NSMicrophoneUsageDescription`（iOS 壳还需把 AVAudioSession 切到 PlayAndRecord）。
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
@@ -28,6 +38,12 @@ use huiyu_gui::huiyu_gui_macros::view;
 
 /// 本示例麦克风的逻辑 id（全局注册表键）
 const MIC_ID: &str = "demo_mic";
+
+/// 推送式 sink 已收到的块数（由 `set_sink` 的消费线程累加）。
+///
+/// sink 契约禁止在回调里再调 `Microphone::*`，故用一个进程级原子计数把「收到多少块」
+/// 带回 UI 线程展示；丢弃块数则从 core 的 `dropped_chunks` 读。
+static SINK_RECEIVED: AtomicU64 = AtomicU64::new(0);
 
 /// 期望采样率（`0` = 系统默认；48kHz 是四端都支持的常见值）
 const SAMPLE_RATE: u32 = 48_000;
@@ -73,6 +89,10 @@ pub struct MicrophoneView {
     pub level_percent: f32,
     /// 峰值百分比（`Progress.value` 绑定，0~100）
     pub peak_percent: f32,
+    /// 实际送出电平百分比（静音/增益之后，`Progress.value` 绑定，0~100）
+    pub out_percent: f32,
+    /// 直播控制状态：权限 / 软静音 / 增益 / 推送 sink（`{{live_text}}` 绑定）
+    pub live_text: String,
     /// 录音状态（`{{record_text}}` 绑定）
     pub record_text: String,
     /// 底部状态文本（`{{status_label}}` 绑定）
@@ -81,6 +101,8 @@ pub struct MicrophoneView {
     tick: u64,
     /// 上一轮看到的「是否已打开」，用于只在跃变时刷新统计文本
     was_open: bool,
+    /// 「切换设备」轮转游标（设备表下标，不是设备 `index`）
+    device_cursor: usize,
 }
 
 impl MicrophoneView {
@@ -98,12 +120,13 @@ impl MicrophoneView {
             return 0;
         }
         let mut out = String::new();
-        for d in devices.iter().take(8) {
+        // 只展开前 5 个：本卡片下方还要放「直播控制」一节，列表过长会被裁掉
+        for d in devices.iter().take(5) {
             let tag = if d.is_default { "（默认）" } else { "" };
             out.push_str(&format!("[{}] {}{}\n", d.index, d.name, tag));
         }
-        if devices.len() > 8 {
-            out.push_str(&format!("…… 其余 {} 个设备未展开\n", devices.len() - 8));
+        if devices.len() > 5 {
+            out.push_str(&format!("…… 其余 {} 个设备未展开\n", devices.len() - 5));
         }
         self.devices_text = out.trim_end().to_string();
         count
@@ -111,6 +134,7 @@ impl MicrophoneView {
 
     /// 刷新采集统计与录音进度（两个文本都只在有变化时才会真正重绘）。
     fn reload_capture(&mut self) {
+        self.reload_live();
         if !global_api::microphone_is_open(MIC_ID) {
             self.capture_text = "未打开（点「打开麦克风」后此处显示采样率与已收块数）".to_string();
             self.record_text = "未录音".to_string();
@@ -119,10 +143,22 @@ impl MicrophoneView {
         let rate = global_api::microphone_sample_rate(MIC_ID);
         let channels = global_api::microphone_channels(MIC_ID);
         let seq = global_api::microphone_seq(MIC_ID);
-        let samples = global_api::microphone_read_pcm(MIC_ID, |c| c.pcm.len()).unwrap_or(0);
+        // A3 时间戳 + D3 重采样工具：最近一块的采集时间戳（相对 open 的单调时钟）
+        // 与 16kHz 重采样后的点数（编码器普遍要 16k 单声道，这里只演示长度变化）。
+        let (samples, ts_ms, resampled) = global_api::microphone_capture(MIC_ID)
+            .map(|c| {
+                let len16k = global_api::microphone_resample_i16(
+                    c.pcm.as_slice(),
+                    c.sample_rate.max(1),
+                    16_000,
+                )
+                .len();
+                (c.pcm.len(), c.timestamp_us / 1000, len16k)
+            })
+            .unwrap_or((0, 0, 0));
         self.capture_text = format!(
-            "采样率 {} Hz · 声道 {} · 已收 {} 块（最近一块 {} 个采样点）",
-            rate, channels, seq, samples
+            "采样率 {} Hz · 声道 {} · 已收 {} 块\n最近一块 {} 点 · t = {} ms（相对打开时刻）· 重采样 16kHz → {} 点",
+            rate, channels, seq, samples, ts_ms, resampled
         );
         let frames = global_api::microphone_recorded_frames(MIC_ID);
         self.record_text = if global_api::microphone_is_recording(MIC_ID) {
@@ -138,6 +174,63 @@ impl MicrophoneView {
         } else {
             "未录音".to_string()
         };
+    }
+
+    /// 刷新直播控制状态：权限预查询（B3）· 软静音/增益（A1）· 推送 sink（A2）。
+    fn reload_live(&mut self) {
+        let perm = global_api::microphone_permission();
+        if !global_api::microphone_is_open(MIC_ID) {
+            self.live_text = format!(
+                "权限：{} · 未打开（静音/增益/推送只对已打开的实例生效）",
+                perm.label()
+            );
+            return;
+        }
+        let muted = global_api::microphone_is_muted(MIC_ID);
+        let gain = global_api::microphone_gain_db(MIC_ID);
+        let received = SINK_RECEIVED.load(Ordering::Relaxed);
+        let dropped = global_api::microphone_dropped_chunks(MIC_ID);
+        self.live_text = format!(
+            "权限：{} · {} · 增益 {:+.0} dB · 推送 sink 已收 {} 块（丢弃 {}）",
+            perm.label(),
+            if muted {
+                "已静音：送出全 0，电平仍动"
+            } else {
+                "未静音"
+            },
+            gain,
+            received,
+            dropped
+        );
+    }
+
+    /// 接上推送式 sink（A2）：每收一块就把原子计数 +1。
+    ///
+    /// 回调运行在 core 的 `mic-sink` 分发线程（Web 端为音频回调线程），按契约不得再调
+    /// 任何 `Microphone::*`，因此这里只做一次原子自增。
+    fn attach_sink() {
+        SINK_RECEIVED.store(0, Ordering::Relaxed);
+        let sink: global_api::MicrophoneSink =
+            Arc::new(|_chunk: &global_api::MicrophoneChunk| {
+                SINK_RECEIVED.fetch_add(1, Ordering::Relaxed);
+            });
+        global_api::microphone_set_sink(MIC_ID, Some(sink));
+    }
+
+    /// 调整软件增益（A1）：`set_gain_db` 内部已限幅到 -60~60 dB。
+    fn bump_gain(&mut self, delta: f32) {
+        if !global_api::microphone_is_open(MIC_ID) {
+            self.status_label = "请先打开麦克风再调增益".to_string();
+            return;
+        }
+        let next = (global_api::microphone_gain_db(MIC_ID) + delta).clamp(-60.0, 60.0);
+        if global_api::microphone_set_gain_db(MIC_ID, next) {
+            self.status_label = format!(
+                "软件增益 {:+.0} dB（只缩放送出的 PCM，原始电平不变；过大将限幅失真）",
+                next
+            );
+        }
+        self.reload_live();
     }
 }
 
@@ -155,6 +248,7 @@ impl MicrophoneView {
         self.status_label = "点「打开麦克风」开始采集（首次会弹系统/浏览器授权）".to_string();
         self.reload_devices();
         self.reload_capture();
+        self.reload_live();
     }
 
     /// 「刷新设备」：重新枚举设备清单
@@ -176,8 +270,18 @@ impl MicrophoneView {
             self.status_label = "麦克风已处于打开状态".to_string();
             return;
         }
-        // 0 号设备、期望 48kHz（后端按该采样率协商，取不到则回落到设备默认值）
-        if !global_api::microphone_open(MIC_ID, 0, SAMPLE_RATE) {
+        // B1：带完整参数打开——0 号设备、期望 48kHz 单声道；回声消除/降噪只在 Web 生效，
+        // 自动增益关掉（这里要演示框架自己的软件增益）；1024 帧 ≈ 21ms 一块（48kHz）。
+        let options = global_api::MicrophoneOptions {
+            index: Some(0),
+            sample_rate: Some(SAMPLE_RATE),
+            channels: Some(1),
+            echo_cancel: Some(true),
+            noise_suppress: Some(true),
+            auto_gain: Some(false),
+            buffer_frames: Some(1024),
+        };
+        if !global_api::microphone_open_with(MIC_ID, &options) {
             // 只有「请求根本没发出去」才走到这里，后续不会再有回报
             let err = global_api::microphone_error(MIC_ID).unwrap_or_else(|| "未知错误".to_string());
             self.status_label = format!("打开麦克风失败：{}", err);
@@ -186,6 +290,9 @@ impl MicrophoneView {
         self.status_label =
             "已请求打开麦克风（异步受理）：首次会弹系统/浏览器授权，就绪后电平表自动开始跳动"
                 .to_string();
+        self.device_cursor = 0;
+        Self::attach_sink();
+        self.reload_live();
     }
 
     /// 「关闭」：通知采集侧退出并立即返回（不 join，不等设备真正释放）
@@ -200,8 +307,87 @@ impl MicrophoneView {
         self.was_open = false;
         self.level_percent = 0.0;
         self.peak_percent = 0.0;
+        self.out_percent = 0.0;
         self.level_text = "—".to_string();
         self.reload_capture();
+    }
+
+    /// 「静音 / 取消」：软静音（A1）——设备保持打开，系统麦克风指示灯不会灭
+    #[callback]
+    async fn toggle_mute(&mut self) {
+        debug!("[MicrophoneView] toggle_mute");
+        if !global_api::microphone_is_open(MIC_ID) {
+            self.status_label = "请先打开麦克风再静音".to_string();
+            return;
+        }
+        let next = !global_api::microphone_is_muted(MIC_ID);
+        if global_api::microphone_set_muted(MIC_ID, next) {
+            self.status_label = if next {
+                "已软静音：送出的 PCM 全 0（电平仍反映原始输入，录音照写 0、帧数照常累加）"
+                    .to_string()
+            } else {
+                "已取消静音".to_string()
+            };
+        } else {
+            self.status_label = "静音设置未命中实例".to_string();
+        }
+        self.reload_live();
+    }
+
+    /// 「增益 +6dB」
+    #[callback]
+    async fn gain_up(&mut self) {
+        debug!("[MicrophoneView] gain_up");
+        self.bump_gain(6.0);
+    }
+
+    /// 「增益 -6dB」
+    #[callback]
+    async fn gain_down(&mut self) {
+        debug!("[MicrophoneView] gain_down");
+        self.bump_gain(-6.0);
+    }
+
+    /// 「归零」：增益回到 0 dB
+    #[callback]
+    async fn gain_reset(&mut self) {
+        debug!("[MicrophoneView] gain_reset");
+        if global_api::microphone_is_open(MIC_ID) {
+            global_api::microphone_set_gain_db(MIC_ID, 0.0);
+            self.status_label = "软件增益已归零".to_string();
+        }
+        self.reload_live();
+    }
+
+    /// 「切换设备」（B2）：轮转到下一个设备，保留静音/增益/推送
+    #[callback]
+    async fn switch_device(&mut self) {
+        debug!("[MicrophoneView] switch_device");
+        if !global_api::microphone_is_open(MIC_ID) {
+            self.status_label = "请先打开麦克风再切换设备".to_string();
+            return;
+        }
+        let devices = global_api::microphone_list_devices();
+        if devices.len() < 2 {
+            self.status_label = format!(
+                "只枚举到 {} 个设备，无法切换（Web 端需先授权一次）",
+                devices.len()
+            );
+            return;
+        }
+        self.device_cursor = (self.device_cursor + 1) % devices.len();
+        let target = devices[self.device_cursor].index;
+        if global_api::microphone_switch_device(MIC_ID, target) {
+            self.status_label = format!(
+                "已请求切换到 [{}] {}（静音/增益/推送保持）",
+                target, devices[self.device_cursor].name
+            );
+        } else {
+            let err =
+                global_api::microphone_error(MIC_ID).unwrap_or_else(|| "未知错误".to_string());
+            self.status_label = format!("切换设备失败：{}", err);
+        }
+        self.reload_live();
     }
 
     /// 「开始录音」：把后续音频块同时写入 WAV（原生写盘线程 / Web 内存累积）
@@ -254,15 +440,21 @@ impl MicrophoneView {
         if !open {
             self.level_percent = 0.0;
             self.peak_percent = 0.0;
+            self.out_percent = 0.0;
             self.level_text = "—".to_string();
             return;
         }
         let level = global_api::microphone_level(MIC_ID).clamp(0.0, 1.0);
         let peak = global_api::microphone_peak(MIC_ID).clamp(0.0, 1.0);
+        let out = global_api::microphone_level_out(MIC_ID).clamp(0.0, 1.0);
         let db = global_api::microphone_level_db(MIC_ID);
         self.level_percent = round1(level * 100.0);
         self.peak_percent = round1(peak * 100.0);
-        self.level_text = format!("RMS {:.3}（{:.1} dBFS） · 峰值 {:.3}", level, db, peak);
+        self.out_percent = round1(out * 100.0);
+        self.level_text = format!(
+            "原始 RMS {:.3}（{:.1} dBFS） · 峰值 {:.3} · 送出 RMS {:.3}",
+            level, db, peak, out
+        );
         if self.tick % STATS_EVERY == 0 {
             self.reload_capture();
         }
@@ -291,6 +483,11 @@ mod tests {
             "refresh_devices",
             "open_microphone",
             "close_microphone",
+            "toggle_mute",
+            "gain_up",
+            "gain_down",
+            "gain_reset",
+            "switch_device",
             "start_record",
             "stop_record",
             "on_frame_tick",

@@ -243,7 +243,7 @@ Window {
                     }
                 }
 
-                # 行 3（麦克风采集 / 网卡信息 + 3 个占位格，保持卡片宽度与前两行一致）
+                # 行 3（麦克风采集 / 网卡信息 / USB 设备 + 2 个占位格，保持卡片宽度与前两行一致）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -275,9 +275,33 @@ Window {
                         }
                     }
 
-                    # 占位格：本行只放两张卡片，用等宽空容器补齐，避免卡片被拉伸变宽
-                    BoxLayout { width: 0 height: match_parent weight: 1 }
-                    BoxLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：USB 设备接入（Usb 非 DSL 组件，v1 仅桌面 nusb）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
+                            Label { text: "U" font-size: 20px font-weight: bold color: #e6a23c width: wrap_content height: wrap_content } }
+                        Label { text: "USB 设备" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "goto_usb" }
+                        }
+                    }
+
+                    # 卡片：运行期权限授权页（网络 / 摄像头 / 麦克风，Android 运行期弹框）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #ffeef0 border-radius: 10px h-align: center v-align: center
+                            Label { text: "权" font-size: 20px font-weight: bold color: #d9534f width: wrap_content height: wrap_content } }
+                        Label { text: "运行期权限" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #d9534f border-width: 0 border-radius: 6px :hover { background-color: #e57373 } @click: "goto_permissions" }
+                        }
+                    }
+
+                    # 占位格：本行放四张卡片，用等宽空容器补齐，避免卡片被拉伸变宽
                     BoxLayout { width: 0 height: match_parent weight: 1 }
                 }
             }

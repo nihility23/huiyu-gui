@@ -4,21 +4,89 @@
 //!
 //! 1. 原生端（`sys-network` feature）由 if-addrs 一次性读取系统接口表，按接口名把
 //!    「一地址一条目」的扁平结果归并成接口级结构（名字/友好名/索引/up/回环/点对点/地址表）；
+//!    详情字段（网关/DNS/MTU/MAC/DHCP）由平台补充数据源填充：Windows 走 PowerShell
+//!    `Get-Net*` 单次调用、Linux 读 `/proc/net/route` 与 `/sys/class/net`，取不到即 `None`；
 //! 2. Web 端浏览器**不暴露网卡**：后端只返回一条虚拟接口「browser」，在线状态取
 //!    `navigator.onLine`、连接类型取 `navigator.connection.type`（取不到即「未知」）；
 //! 3. 连接类型在原生端是**启发式**推断（`wl*` → Wi-Fi、`en*/eth*` → 以太网、
 //!    `rmnet*/ccmni*` → 蜂窝），不保证准确；Web 端以浏览器上报为准；
-//! 4. 本页只在「进入」与「重新枚举」时读取一次接口表（不挂 FrameAnimation），
-//!    避免对系统接口表做无谓的高频轮询；状态经 `{{}}` 绑定回推文本。
+//! 4. 「进入」与「重新枚举」各做一次系统枚举（后者走 `network_refresh()` 强制重算并
+//!    回写 2 秒 TTL 缓存）；30fps 的 tick 只读一个原子标记（网络探测结果回投），
+//!    不碰系统接口表；
+//! 5. 「网络探测」演示 D1：TCP 握手计时 + DNS 解析在**后台线程**跑，结果经原子标记回投
+//!    （不在 UI 消息循环里同步等待）；Web 端没有原生 socket，直接给出不支持提示；
+//! 6. 概要区展示 C2 快照字段（计费网络 / 省流量 / 快照年龄），接口清单展示 C1 详情与
+//!    C3 的计费标记——取不到一律显示「—/无法判定」，不拿 0 或空串冒充。
 //!
-//! 不含 MAC 地址（if-addrs 不提供，跨端取 MAC 需要 ioctl/sysctl 分支），也不做 Wi-Fi 扫描/连接。
+//! `Network` **只做看、不做管**：改 IP/网关、Wi-Fi 扫描、流量统计明确不在门面内
+//! （Roadmap M14 E 组），本页亦不提供入口。
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 
-/// 清单最多展开的接口条数（其余折叠成一行说明，避免一长串文本溢出卡片）
-const MAX_LISTED: usize = 12;
+/// 清单最多展开的接口条数（每个接口 3 行，过多会溢出卡片）
+const MAX_LISTED: usize = 4;
+
+/// D1 探测目标：443 端口握手一次 + 域名解析，3s 超时（断网时能较快失败）
+/// （Web 端没有原生 socket，探测分支不参与编译）
+#[cfg(not(target_arch = "wasm32"))]
+const PROBE_HOST: &str = "www.baidu.com";
+#[cfg(not(target_arch = "wasm32"))]
+const PROBE_PORT: u16 = 443;
+#[cfg(not(target_arch = "wasm32"))]
+const PROBE_TIMEOUT_MS: u32 = 3000;
+
+/// 后台探测结果（`None` = 尚无结果）与完成标记（由帧 tick 轮询取回）
+static PROBE_RESULT: Mutex<Option<String>> = Mutex::new(None);
+static PROBE_DONE: AtomicBool = AtomicBool::new(false);
+
+/// `Option<bool>` 的三态展示：取不到与「否」必须区分（C3 契约）
+fn tri(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "是",
+        Some(false) => "否",
+        None => "无法判定",
+    }
+}
+
+/// `Option<T>` 的展示：`None` 显示为「—」而非 0/空串
+fn or_dash<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "—".to_string())
+}
+
+/// 详情字段的数据源说明（不同平台能力差异大，页面上要照实标注）
+fn source_text() -> &'static str {
+    #[cfg(windows)]
+    {
+        "PowerShell Get-Net*（Windows）"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "/proc/net/route + /sys/class/net（Linux）"
+    }
+    #[cfg(target_os = "android")]
+    {
+        "if-addrs（Android 详情暂缺）"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "if-addrs（macOS 详情暂缺）"
+    }
+    #[cfg(target_os = "ios")]
+    {
+        "if-addrs（iOS 详情暂缺）"
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        "浏览器 navigator（无接口详情）"
+    }
+}
 
 /// 网卡信息视图模型
 #[view("ac/network.ui")]
@@ -31,44 +99,58 @@ pub struct NetworkView {
     pub type_text: String,
     /// 概要卡：本机首选 IP（`{{ip_text}}` 绑定）
     pub ip_text: String,
+    /// 快照属性：计费网络 / 省流量 / 快照年龄（`{{detail_text}}` 绑定）
+    pub detail_text: String,
     /// 接口清单（`{{interfaces_text}}` 绑定）
     pub interfaces_text: String,
+    /// D1 探测结果（`{{probe_text}}` 绑定）
+    pub probe_text: String,
     /// 底部状态文本（`{{status_label}}` 绑定）
     pub status_label: String,
 }
 
 impl NetworkView {
-    /// 读取一次接口表并刷新全部文本（原生端毫秒级；Web 端只有虚拟接口）。
+    /// 强制重算一次快照并刷新全部文本（原生端毫秒级；Web 端只有虚拟接口）。
     fn reload(&mut self) {
         if !global_api::network_supported() {
             self.count_text = "无枚举后端".to_string();
             self.online_text = "不可用".to_string();
             self.type_text = "未知".to_string();
             self.ip_text = "—".to_string();
+            self.detail_text = "计费网络：无法判定 · 省流量模式：无法判定".to_string();
             self.interfaces_text =
                 "当前平台没有网卡枚举后端：原生端需开启 core 的 sys-network feature，\nWeb 端需由平台层注入 NetworkOps 能力槽"
                     .to_string();
+            self.probe_text = "无后端时不做探测".to_string();
             self.status_label = "网卡枚举不可用".to_string();
             return;
         }
 
-        let list = global_api::network_list_interfaces();
-        let online = global_api::network_is_online();
-        self.online_text = if online { "在线" } else { "离线" }.to_string();
-        self.type_text = global_api::network_connection_type().label().to_string();
+        // C2：一次 refresh 拿全量快照（接口表 + 在线 + 类型 + 计费），展示不再各自枚举
+        let snap = global_api::network_refresh();
+        self.online_text = if snap.online { "在线" } else { "离线" }.to_string();
+        self.type_text = snap.connection_type.label().to_string();
+        // 首选 IP 走同一份缓存（refresh 刚写回，不会二次枚举）
         self.ip_text = global_api::network_primary_ip()
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "—".to_string());
-        self.count_text = format!("共 {} 个接口", list.len());
+        self.count_text = format!("共 {} 个接口", snap.interfaces.len());
+        self.detail_text = format!(
+            "计费网络：{} · 省流量模式：{} · 快照年龄：{} ms\n详情数据源：{}",
+            tri(snap.metered),
+            tri(snap.save_data),
+            snap.age_ms,
+            source_text()
+        );
 
-        if list.is_empty() {
+        if snap.interfaces.is_empty() {
             self.interfaces_text = "未读取到任何接口（系统调用失败或后端不可用）".to_string();
             self.status_label = "接口表为空".to_string();
             return;
         }
 
         let mut out = String::new();
-        for i in list.iter().take(MAX_LISTED) {
+        for i in snap.interfaces.iter().take(MAX_LISTED) {
             let state = if i.is_up { "up" } else { "down" };
             let addrs = if i.addresses.is_empty() {
                 "无地址".to_string()
@@ -82,32 +164,54 @@ impl NetworkView {
                     .collect::<Vec<_>>()
                     .join(" · ")
             };
-            // 友好名仅 Windows 提供（「以太网」「WLAN」），与系统标识名不同才并列显示
-            let mut extras: Vec<&str> = Vec::new();
-            if let Some(f) = i.friendly_name.as_deref() {
-                if !f.is_empty() && f != i.name {
-                    extras.push(f);
+            // 友好名仅 Windows 提供（「以太网」「WLAN」），与系统标识名不同才并列显示；
+            // Windows 的标识名是 GUID 形状（太长且不可读），此时只显示友好名。
+            let title = match i.friendly_name.as_deref() {
+                Some(f) if !f.is_empty() && f != i.name => {
+                    if i.name.starts_with('{') && i.name.ends_with('}') {
+                        f.to_string()
+                    } else {
+                        format!("{}（{}）", f, i.name)
+                    }
                 }
-            }
+                _ => i.name.clone(),
+            };
+            out.push_str(&format!("{} [{}] {}\n", title, state, addrs));
+            // C1 详情一行：取不到显示「—」（不拿 0/空串冒充）
+            let mut extras: Vec<String> = vec![
+                format!("网关 {}", or_dash(i.gateway)),
+                format!("MTU {}", or_dash(i.mtu)),
+                format!("DHCP {}", tri(i.is_dhcp)),
+                format!("MAC {}", or_dash(i.hw_addr.clone())),
+            ];
             if i.is_loopback {
-                extras.push("回环");
+                extras.push("回环".to_string());
             }
             if i.is_p2p {
-                extras.push("点对点");
+                extras.push("点对点".to_string());
             }
-            out.push_str(&format!("{} [{}] {}", i.name, state, addrs));
-            if !extras.is_empty() {
-                out.push_str(&format!(" · {}", extras.join(" · ")));
-            }
-            out.push('\n');
+            out.push_str(&format!("    {}\n", extras.join(" · ")));
+            let dns = if i.dns.is_empty() {
+                "—".to_string()
+            } else {
+                i.dns
+                    .iter()
+                    .map(|ip| ip.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            out.push_str(&format!("    DNS {}\n", dns));
         }
-        if list.len() > MAX_LISTED {
-            out.push_str(&format!("…… 其余 {} 个接口未展开\n", list.len() - MAX_LISTED));
+        if snap.interfaces.len() > MAX_LISTED {
+            out.push_str(&format!(
+                "…… 其余 {} 个接口未展开\n",
+                snap.interfaces.len() - MAX_LISTED
+            ));
         }
         self.interfaces_text = out.trim_end().to_string();
         self.status_label = format!(
-            "已重新读取接口表：{} 个接口，本机{}",
-            list.len(),
+            "已读取快照：{} 个接口，本机{}",
+            snap.interfaces.len(),
             self.online_text
         );
     }
@@ -118,14 +222,79 @@ impl NetworkView {
     /// 视图创建：进入即读一次接口表
     async fn on_create(&mut self) {
         debug!("[NetworkView] View created");
+        self.probe_text = "未探测（点「网络探测」在后台线程跑 TCP 握手 + DNS 解析）".to_string();
         self.reload();
     }
 
-    /// 「重新枚举」：再读一次接口表（网络热插拔后手动刷新）
+    /// 「重新枚举」：强制重算快照（网络热插拔后立即反映）
     #[callback]
     async fn refresh_network(&mut self) {
         debug!("[NetworkView] refresh_network");
         self.reload();
+        self.status_label = format!("已重新枚举：{}，本机{}", self.count_text, self.online_text);
+    }
+
+    /// 「网络探测」（D1）：TCP 握手计时 + DNS 解析在后台线程跑，结果由帧 tick 回投
+    #[callback]
+    async fn probe_network(&mut self) {
+        debug!("[NetworkView] probe_network");
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.probe_text =
+                "Web 端没有原生 socket，无法做 TCP 探测；DNS 解析同样不可用（D1 仅原生端）"
+                    .to_string();
+            self.status_label = "当前平台不支持网络探测".to_string();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            PROBE_DONE.store(false, Ordering::Relaxed);
+            *PROBE_RESULT.lock().unwrap() = None;
+            self.probe_text = format!(
+                "探测中：TCP {}:{}（{} ms 超时）+ DNS 解析，后台线程执行、结果由帧 tick 取回",
+                PROBE_HOST, PROBE_PORT, PROBE_TIMEOUT_MS
+            );
+            self.status_label = "探测已启动（不阻塞 UI 消息循环）".to_string();
+            std::thread::spawn(|| {
+                let ping = global_api::network_tcp_ping(PROBE_HOST, PROBE_PORT, PROBE_TIMEOUT_MS);
+                let addrs = global_api::network_dns_lookup(PROBE_HOST);
+                let ping_text = match ping {
+                    Some(ms) => format!("TCP {}:{} 握手耗时 {} ms", PROBE_HOST, PROBE_PORT, ms),
+                    None => format!(
+                        "TCP {}:{} 连接失败或超过 {} ms",
+                        PROBE_HOST, PROBE_PORT, PROBE_TIMEOUT_MS
+                    ),
+                };
+                let dns_text = if addrs.is_empty() {
+                    format!("DNS {} 未解析到地址", PROBE_HOST)
+                } else {
+                    format!(
+                        "DNS {} → {}",
+                        PROBE_HOST,
+                        addrs
+                            .iter()
+                            .map(|a: &IpAddr| a.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                *PROBE_RESULT.lock().unwrap() = Some(format!("{}\n{}", ping_text, dns_text));
+                PROBE_DONE.store(true, Ordering::Relaxed);
+            });
+        }
+    }
+
+    /// 逐帧轮询探测结果：只读一个原子标记，不触发任何系统调用（探测完成才写文本）
+    #[callback]
+    async fn on_frame_tick(&mut self) {
+        if !PROBE_DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        PROBE_DONE.store(false, Ordering::Relaxed);
+        if let Some(text) = PROBE_RESULT.lock().unwrap().take() {
+            self.probe_text = text;
+            self.status_label = "网络探测完成".to_string();
+        }
     }
 }
 
@@ -140,7 +309,16 @@ mod tests {
         assert!(!ui.trim().is_empty(), "network empty content");
         // 根为 Window，可经 navigate_to_view 新开窗口进入
         assert!(global_api::check_ui_is_window_root("ac/network"));
-        assert!(ui.contains("refresh_network"), "missing refresh_network callback");
-        assert!(ui.contains("interfaces_text"), "missing interfaces_text binding");
+        for cb in ["refresh_network", "probe_network", "on_frame_tick"] {
+            assert!(ui.contains(cb), "missing callback {cb}");
+        }
+        for field in [
+            "interfaces_text",
+            "detail_text",
+            "probe_text",
+            "status_label",
+        ] {
+            assert!(ui.contains(field), "missing binding {field}");
+        }
     }
 }

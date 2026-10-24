@@ -29,7 +29,7 @@ Window {
 ```rust
 #[callback]
 async fn show_dialog(&mut self) {
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_dialog_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::show_dialog_by_ui_name(&self.ui_name);
 }
 ```
 

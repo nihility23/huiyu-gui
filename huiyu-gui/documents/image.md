@@ -12,7 +12,7 @@
 Image {
     width: 160px
     height: 120px
-    src: "assets/a.jpg"
+    src: "assets/image/a.jpg"
     fit: fill
 }
 ```
@@ -21,7 +21,7 @@ Image {
 
 ```qml
 Image {
-    src: "assets/b.png"
+    src: "assets/image/b.png"
     width: 160px
     height: 120px
     fit: cover
@@ -34,10 +34,10 @@ Image {
 ### 填充模式
 
 ```qml
-Image { src: "assets/a.jpg" fit: contain }
-Image { src: "assets/a.jpg" fit: cover }
-Image { src: "assets/a.jpg" fit: fit-width }
-Image { src: "assets/a.jpg" fit: none }   # 原尺寸居中，超出容器部分裁剪
+Image { src: "assets/image/a.jpg" fit: contain }
+Image { src: "assets/image/a.jpg" fit: cover }
+Image { src: "assets/image/a.jpg" fit: fit-width }
+Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器部分裁剪
 ```
 
 ## Image Attributes

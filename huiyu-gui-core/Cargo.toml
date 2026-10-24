@@ -50,6 +50,9 @@ rfd = { workspace = true, optional = true }
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 nokhwa = { workspace = true }
+# USB 设备接入（Usb 组件，`sys-usb` 门控）：nusb 纯 Rust、无 C/FFI，仅支持这三大桌面目标；
+# Web/Android/iOS 不引入（无通用 USB 主机 API），`Usb::supported()` 随之恒 false。
+nusb = { workspace = true, optional = true }
 # 注：`wgpu`/`pollster` 已上移至 `[dependencies]` 全 target 可选（M8 Web 接入需 wasm 亦解析 `dep:wgpu`）。
 # 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
@@ -83,6 +86,7 @@ default = [
     "sys-audio",
     "sys-microphone",
     "sys-network",
+    "sys-usb",
     "hot-reload",
 ]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
@@ -103,6 +107,9 @@ sys-microphone = ["dep:cpal"]
 # 网卡枚举（if-addrs 接口/地址/状态）。关闭后 `Network::list_interfaces()` 仅走平台能力槽
 # （原生端未注入时为空表，Web 端由 platform-web 注入）。
 sys-network = ["dep:if-addrs"]
+# USB 设备接入（nusb 枚举 + 描述符 + bulk/interrupt 读写，仅 Windows/macOS/Linux 有后端）。
+# 关闭后 `Usb` 只走平台能力槽（Web/Android/iOS 未注入：`supported()` 为 false）。
+sys-usb = ["dep:nusb"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
 # 系统 WebView（Html 组件）：core 仅定义 WebviewOps 能力槽与 Html 组件，不直接依赖

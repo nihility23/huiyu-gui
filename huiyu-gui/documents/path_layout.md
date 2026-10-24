@@ -79,6 +79,4 @@ VLayout {
 ## 相关组件
 
 - [PathAnimation 路径动画](path_animation.md)
-- [HBoxLayout 水平布局](hbox_layout.md)
-- [VBoxLayout 垂直布局](vbox_layout.md)
-- [GridLayout 网格布局](grid_layout.md)
+- [Container 布局容器](container.md)（HLayout / VLayout / BoxLayout / GridLayout / FrameLayout）

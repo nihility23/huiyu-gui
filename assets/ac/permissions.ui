@@ -1,0 +1,133 @@
+# 运行期权限示例（网络 / 摄像头 / 麦克风 授权页）
+# Android 的 CAMERA / RECORD_AUDIO 是 dangerous 权限：必须在运行期弹系统授权框授予；
+# INTERNET 是普通权限，安装即生效（清单里没声明就永远拿不到，查询会一直 false）。
+# 本页演示 core 的通用权限桥（platform::PermissionOps → global_api::permission_*）：
+#   1. 进入即查询三项权限的当前状态（Android 经 JNI checkSelfPermission，毫秒级）；
+#   2. 「申请」按钮发起系统授权框（不阻塞，结果靠轮询）；
+#   3. FrameAnimation 帧回调只在有待确认的申请时才刷新状态，用户点「允许」后页面自动更新；
+#   4. 桌面 / iOS / Web 没有运行期危险权限，页面只展示后端可用性（不是「被拒绝」）。
+# 权限本身由**打包选项**写进壳工程清单：cargo hygui android --permissions network,camera,microphone
+# 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
+# 交互逻辑见 view/permissions.rs（PermissionsView）。
+Window {
+    title: "Huiyu GUI - 运行期权限"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：标题 + 已授予数量 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "Permissions · 运行期权限" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{count_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 主体：三张权限卡 + 说明 =====
+        VLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 16px
+            padding: 16px
+
+            # 三张权限卡：网络 / 摄像头 / 麦克风
+            HLayout {
+                width: match_parent
+                height: 188px
+                space: 16px
+
+                # 卡片：网络权限（INTERNET，普通权限）
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 10px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                    Label { text: "网络权限" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                    Label { text: "INTERNET" font-size: 12px color: #909399 width: match_parent height: 18px }
+                    Label { text: {{network_state}} font-size: 13px color: #606266 width: match_parent height: 30px background-color: #ffffff }
+                    BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                        Button { text: "检查" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "request_network" }
+                    }
+                }
+
+                # 卡片：摄像头权限（CAMERA，dangerous）
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 10px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                    Label { text: "摄像头权限" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                    Label { text: "CAMERA" font-size: 12px color: #909399 width: match_parent height: 18px }
+                    Label { text: {{camera_state}} font-size: 13px color: #606266 width: match_parent height: 30px background-color: #ffffff }
+                    BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                        Button { text: "申请授权" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "request_camera" }
+                    }
+                }
+
+                # 卡片：麦克风权限（RECORD_AUDIO，dangerous）
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 10px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                    Label { text: "麦克风权限" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                    Label { text: "RECORD_AUDIO" font-size: 12px color: #909399 width: match_parent height: 18px }
+                    Label { text: {{microphone_state}} font-size: 13px color: #606266 width: match_parent height: 30px background-color: #ffffff }
+                    BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                        Button { text: "申请授权" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "request_microphone" }
+                    }
+                }
+            }
+
+            # 平台说明 + 打包选项提示
+            VLayout {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 12px
+                background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                HLayout {
+                    width: match_parent
+                    height: 36px
+                    space: 12px
+                    v-align: center
+                    Label { text: "权限来源与平台差异" font-size: 16px font-weight: bold color: #1f2329 width: 0 height: 26px weight: 1 }
+                    Button { text: "重新检查" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "refresh_permissions" }
+                }
+                # 固定行高：multiline 的 wrap_content 不按折行数计高（只数显式 \n），给固定高避免子件重叠；
+                # background-color 用于铺底，避免文案变短时残留上一次的字形像素。
+                Label { text: {{detail_text}} font-size: 13px color: #606266 width: match_parent height: 96px multiline: true background-color: #ffffff }
+                Label { text: {{pack_text}} font-size: 13px color: #909399 width: match_parent height: 60px multiline: true background-color: #ffffff }
+                BoxLayout { width: match_parent height: 0 weight: 1 }
+                # 仅用于轮询授权结果（有待确认的申请时每帧查一次系统状态，空闲时零开销）
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
+            }
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部状态条 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: {{status_label}} font-size: 14px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+        }
+    }
+}

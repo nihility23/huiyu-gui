@@ -22,7 +22,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use huiyu_gui_core::component::widget::microphone::{Microphone, MicrophoneDevice};
+use huiyu_gui_core::component::widget::microphone::{
+    Microphone, MicrophoneDevice, MicrophoneOptions, PermissionState,
+};
 use huiyu_gui_core::platform::MicrophoneOps;
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::closure::Closure;
@@ -60,13 +62,21 @@ thread_local! {
     static DEVICES: RefCell<Vec<MicrophoneDevice>> = RefCell::new(Vec::new());
     /// 是否已有一次枚举在飞。
     static REFRESHING: Cell<bool> = Cell::new(false);
+    /// 最近一次 getUserMedia 反映的授权状态：首次打开前为 Prompt。
+    static PERMISSION: Cell<PermissionState> = Cell::new(PermissionState::Prompt);
 }
 
 /// 麦克风采集的 Web 后端。零大小：真正的状态都在 [`WEBMICS`]（web-sys 句柄 `!Send`）。
 pub struct WebMicrophone;
 
 impl MicrophoneOps for WebMicrophone {
-    fn open(&self, id: &str, index: usize, _sample_rate: u32) -> bool {
+    fn open(
+        &self,
+        id: &str,
+        index: usize,
+        _sample_rate: u32,
+        options: &MicrophoneOptions,
+    ) -> bool {
         if media_devices().is_none() {
             tracing::warn!("[WebMicrophone] navigator.mediaDevices 不可用（需 HTTPS 或 localhost）");
             return false;
@@ -76,8 +86,9 @@ impl MicrophoneOps for WebMicrophone {
             s.borrow_mut().remove(id);
         });
         let id = id.to_string();
+        let options = options.clone();
         // spawn_local 把控制权立刻还给调用方（点击回调所在的浏览器主线程）
-        spawn_local(async move { start_capture(id, index).await });
+        spawn_local(async move { start_capture(id, index, options).await });
         true
     }
 
@@ -100,18 +111,26 @@ impl MicrophoneOps for WebMicrophone {
     fn save_recording(&self, name: &str, bytes: &[u8]) -> bool {
         download_wav(name, bytes)
     }
+
+    /// 最近一次 getUserMedia 的结果（首次打开前 Prompt）。
+    fn permission_state(&self) -> PermissionState {
+        PERMISSION.with(|p| p.get())
+    }
 }
 
 /// 授权 + 建音频图 + 接回调的完整异步流程。
-async fn start_capture(id: String, index: usize) {
+async fn start_capture(id: String, index: usize, options: MicrophoneOptions) {
     let Some(md) = media_devices() else {
         fail(&id, "浏览器未提供 mediaDevices 接口（页面需 HTTPS 或 localhost 安全上下文）");
         return;
     };
     let device = device_id_for(index).await;
-    let stream = match get_user_audio(&md, device.as_deref()).await {
+    let stream = match get_user_audio(&md, device.as_deref(), &options).await {
         Ok(s) => s,
         Err(e) => {
+            if error_name(&e).contains("NotAllowed") || error_name(&e) == "SecurityError" {
+                PERMISSION.with(|p| p.set(PermissionState::Denied));
+            }
             fail(&id, &describe_error(&e));
             return;
         }
@@ -121,6 +140,7 @@ async fn start_capture(id: String, index: usize) {
         stop_tracks(&stream);
         return;
     }
+    PERMISSION.with(|p| p.set(PermissionState::Granted));
     let Ok(ctx) = AudioContext::new() else {
         stop_tracks(&stream);
         fail(&id, "浏览器无法创建 AudioContext");
@@ -136,7 +156,7 @@ async fn start_capture(id: String, index: usize) {
     };
     let processor = match ctx
         .create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(
-            BUFFER_FRAMES, 1, 1,
+            buffer_frames(options.buffer_frames), 1, 1,
         ) {
         Ok(n) => n,
         Err(_) => {
@@ -309,34 +329,52 @@ async fn device_id_for(index: usize) -> Option<String> {
     None // index 越界：交回默认设备
 }
 
-/// 取麦克风流。关掉回声消除/降噪/自动增益，让电平表与 PCM 反映原始输入。
-async fn get_user_audio(md: &MediaDevices, device_id: Option<&str>) -> Result<MediaStream, JsValue> {
+/// ScriptProcessor 的块大小：必须是 256 的倍数且在 [256, 16384] 内。
+fn buffer_frames(wanted: Option<u32>) -> u32 {
+    let frames = wanted.unwrap_or(BUFFER_FRAMES).clamp(256, 16384);
+    frames / 256 * 256
+}
+
+/// 取麦克风流。语音相关的三个约束默认关（让电平表与 PCM 反映原始输入），
+/// 可由 [`MicrophoneOptions`] 逐项开启；声道数默认单声道。
+async fn get_user_audio(
+    md: &MediaDevices,
+    device_id: Option<&str>,
+    options: &MicrophoneOptions,
+) -> Result<MediaStream, JsValue> {
     let c = MediaStreamConstraints::new();
-    match device_id {
-        Some(d) => {
-            let inner = Object::new();
-            let _ = Reflect::set(&inner, &"exact".into(), &JsValue::from_str(d));
-            let outer = Object::new();
-            let _ = Reflect::set(&outer, &"deviceId".into(), &inner);
-            for key in ["echoCancellation", "noiseSuppression", "autoGainControl"] {
-                let _ = Reflect::set(&outer, &JsValue::from_str(key), &JsValue::from_bool(false));
-            }
-            let _ = Reflect::set(&outer, &"channelCount".into(), &JsValue::from_f64(1.0));
-            c.set_audio(&outer.into());
-        }
-        None => c.set_audio_bool(true),
+    let audio = Object::new();
+    if let Some(d) = device_id {
+        let inner = Object::new();
+        let _ = Reflect::set(&inner, &"exact".into(), &JsValue::from_str(d));
+        let _ = Reflect::set(&audio, &"deviceId".into(), &inner);
     }
+    for (key, value) in [
+        ("echoCancellation", options.echo_cancel.unwrap_or(false)),
+        ("noiseSuppression", options.noise_suppress.unwrap_or(false)),
+        ("autoGainControl", options.auto_gain.unwrap_or(false)),
+    ] {
+        let _ = Reflect::set(&audio, &JsValue::from_str(key), &JsValue::from_bool(value));
+    }
+    let channels = options.channels.unwrap_or(1).max(1);
+    let _ = Reflect::set(&audio, &"channelCount".into(), &JsValue::from_f64(channels as f64));
+    c.set_audio(&audio.into());
     let promise = md.get_user_media_with_constraints(&c)?;
     let value = JsFuture::from(promise).await?;
     value.dyn_into::<MediaStream>()
 }
 
-/// `DOMException` → 用户能看懂的一句话（带处置建议）。
-fn describe_error(err: &JsValue) -> String {
-    let name = Reflect::get(err, &"name".into())
+/// DOMException 的 `name` 字段（区分授权拒绝与设备被占）。
+fn error_name(err: &JsValue) -> String {
+    Reflect::get(err, &"name".into())
         .ok()
         .and_then(|v| v.as_string())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// `DOMException` → 用户能看懂的一句话（带处置建议）。
+fn describe_error(err: &JsValue) -> String {
+    let name = error_name(err);
     let detail = Reflect::get(err, &"message".into())
         .ok()
         .and_then(|v| v.as_string())

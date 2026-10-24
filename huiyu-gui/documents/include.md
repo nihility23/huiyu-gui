@@ -90,9 +90,12 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 
 > 配合要点：默认页已编译期内联，`on_render` **不应**再对同一插槽异步 `update_region` 该页（否则二次重建闪烁）。
 > 改 `.ui` 后 cargo 不自动重编，需 `cargo clean -p <crate>` 强制重烤。
-> 完整背景见 ReadMe「§4.4 `Include` 标签」与「§2.3 自绘组件重绘契约」。
+> 完整背景见仓库根 `ReadMe.md`「§4.4 `Include` 标签」与「§2.3 自绘组件重绘契约」。
 
-## 相关
+## 相关组件
 
 - [Label 标签](label.md)
-- 完整语法见 ReadMe「`.ui` 文件语法 → Include 标签」小节。
+- [Container 容器](container.md)
+- [ScrollView 滚动视图](scrollview.md)
+
+> `.ui` 文件语法（含 Include 标签）以仓库根 `ReadMe.md` 为准。

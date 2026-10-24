@@ -30,16 +30,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use huiyu_gui_core::app::app::{Application, HtmlCommand, HtmlEventKind, HtmlEventMsg, UserEvent};
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
-use jni::objects::{JObject, JValue};
+use jni::objects::{JClass, JObject, JValue};
 use tracing::warn;
 use winit::event_loop::EventLoopProxy;
 
-use crate::android_platform::{activity_class, android_context};
+use crate::android_platform::android_context;
+
+/// Java 桥类全限定名（点分形式，供 `ClassLoader.loadClass` 使用；与 `nEvent` 导出符号
+/// `Java_com_huiyu_gui_example_HuiyuWebview_nEvent` 必须保持同一类）。
+const BRIDGE_CLASS: &str = "com.huiyu.gui.example.HuiyuWebview";
 
 // Java 桥类 FQN（模板固定字面量，与 `HuiyuActivity` 同款约束，第三方勿改）：
-// 它仍决定 `nEvent` 的 JNI 导出符号名，但**不再用于 FindClass**——桥方法改由
-// `activity_class` 取 Activity 运行时类后调用（native 线程的 FindClass 只认 boot
-// classloader，找不到应用兜类，详见 android_platform::activity_class）。
+// 决定 `nEvent` 的 JNI 导出符号名，也是 native 线程加载桥类的唯一入口。
+// ⚠ 桥方法全部声明在 `HuiyuWebview` 上，**不在 Activity 类上**——故不能像 SAF/权限桥
+// 那样复用 `activity_class`（那是 HuiyuActivity 的运行期类，调 upsert 必 NoSuchMethodError，
+// 表现为 Html 区域只剩占位底色 = 白屏）；改为经 Activity 的 ClassLoader.loadClass 取桥类
+// （native 线程 FindClass 只认 boot classloader 的原因见 android_platform::activity_class）。
 
 /// winit 事件循环代理槽：`install` 存入，供 Java UI 线程的 `nEvent` 回投取用
 /// （不借道 `global_api::get_instance()`——那是对 `Application` 的跨线程 `&mut` 解引用，
@@ -214,13 +220,56 @@ fn jstr<'e>(env: &mut jni::JNIEnv<'e>, s: &str) -> JObject<'e> {
         .unwrap_or_else(|_| JObject::null())
 }
 
-/// 打开桥调用通道：取 (JNIEnv, Activity, Activity 运行时类) 并执行 `f`；上下文缺失/attach 失败仅告警丢弃。
+/// 取 Java 桥类 `HuiyuWebview`（**不是** Activity 的运行期类，桥方法不在 Activity 上）。
 ///
-/// 闭包第三参是 `JClass` 而不是 `BRIDGE_CLASS` 字符串：字符串类名走 `FindClass`，在
-/// native 事件线程只认 boot classloader，找不到应用桥类（详见 `activity_class`）。
+/// 为什么不 `FindClass("com/huiyu/gui/example/HuiyuWebview")`：本函数跑在 winit 事件循环
+/// 线程（android_native_app_glue 的 native 线程），`FindClass` 在那里只认 boot classloader，
+/// 找不到应用 dex 里的类；且本 .so 由 NativeActivity 直接 dlopen，ART 不会为它记录应用
+/// classloader 作兜底。故先取 Activity 所属应用的 ClassLoader 再 `loadClass`（与
+/// `android_platform::activity_class` 解决 SAF 桥同因，只是目标是另一个类）。
+fn bridge_class<'e>(env: &mut jni::JNIEnv<'e>, activity: &JObject<'_>) -> Option<JClass<'e>> {
+    // 一段“取 ClassLoader → loadClass”的直链：任一步失败都得 Option，避免深嵌套。
+    let loaded = (|| -> Option<JObject<'e>> {
+        let host = env.get_object_class(activity).ok()?;
+        let loader = env
+            .call_method(&host, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        if loader.is_null() {
+            return None;
+        }
+        let name = env.new_string(BRIDGE_CLASS).ok()?;
+        let cls = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if cls.is_null() { None } else { Some(cls) }
+    })();
+    if let Some(cls) = loaded {
+        return Some(JClass::from(cls));
+    }
+    // 兜底：若调用线程本就由 Java 创建，FindClass 可用。先清掉 loadClass 的挂起异常——
+    // 未处理的 Java 异常会让下一次 JNI 入口直接 abort（表现为闪退）。
+    if env.exception_check().unwrap_or(false) {
+        env.exception_clear().ok();
+    }
+    env.find_class("com/huiyu/gui/example/HuiyuWebview").ok()
+}
+
+/// 打开桥调用通道：取 (JNIEnv, Activity, 桥类) 并执行 `f`；上下文缺失/attach 失败仅告警丢弃。
+///
+/// 闭包第三参是**桥类** `HuiyuWebview` 的 `JClass`（经 ClassLoader 加载），不是 Activity 类，
+/// 也不是类名字符串（字符串类名走 `FindClass`，在 native 事件线程只会失败，见 [`bridge_class`]）。
 fn with_bridge(
     method: &str,
-    f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'static>, &jni::objects::JClass<'_>) -> jni::errors::Result<()>,
+    f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'static>, &JClass<'_>) -> jni::errors::Result<()>,
 ) {
     let Some((vm, activity)) = android_context() else {
         warn!("HtmlOp: ndk-context 无 Activity，丢弃 {method}");
@@ -230,8 +279,8 @@ fn with_bridge(
         warn!("HtmlOp: JNI attach 失败，丢弃 {method}");
         return;
     };
-    let Some(class) = activity_class(&mut env, &activity) else {
-        warn!("HtmlOp: 取 Activity 运行时类失败，丢弃 {method}");
+    let Some(class) = bridge_class(&mut env, &activity) else {
+        warn!("HtmlOp: 取 HuiyuWebview 桥类失败，丢弃 {method}");
         return;
     };
     if let Err(e) = f(&mut env, &activity, &class) {

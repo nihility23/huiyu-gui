@@ -44,7 +44,7 @@ HLS/FLV 的支持文件由 `huiyu-gui-build` 写进 Web 产物 `assets/js/vendor
 Video {
     width: 640px
     height: 360px
-    src: "assets/movie.mp4"
+    src: "assets/video/oceans.mp4"
     autoplay: true
     loop: true
     fit: contain
@@ -69,7 +69,7 @@ video.set_attr("loop", "true"); // 循环
 
 ```qml
 Video {
-    src: "assets/movie.mp4"
+    src: "assets/video/oceans.mp4"
     autoplay: true
     @time: "on_video_time"      # 播放中周期性触发，事件值 = 当前秒数(f64)
     @ended: "on_video_ended"    # 播放到末尾触发
@@ -82,9 +82,9 @@ Video {
 
 ```rust
 // 加载并播放指定路径（内部依次 set_attr("src") + set_attr("play")）
-WidgetFactory::video_load_and_play("assets/movie.mp4");
+global_api::video_load_and_play("assets/video/oceans.mp4");
 // 播放控制："play" / "pause" / "stop"
-WidgetFactory::video_command("pause");
+global_api::video_command("pause");
 ```
 
 ## Video Attributes

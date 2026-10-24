@@ -20,8 +20,11 @@
 
 use crate::app::app::Application;
 use crate::component::widget::camera::CameraDevice;
-use crate::component::widget::microphone::MicrophoneDevice;
-use crate::component::widget::network::{NetworkConnectionType, NetworkInterfaceInfo};
+use crate::component::widget::microphone::{MicrophoneDevice, MicrophoneOptions, PermissionState};
+use crate::component::widget::network::{
+    NetworkChangeListener, NetworkConnectionType, NetworkInterfaceInfo,
+};
+use crate::component::widget::usb::UsbDeviceInfo;
 use crate::event::UiMessage;
 use std::future::Future;
 use std::pin::Pin;
@@ -253,7 +256,13 @@ pub trait CameraOps: Send + Sync {
 pub trait MicrophoneOps: Send + Sync {
     /// 受理一次打开请求。返回 `false` 表示连请求都发不出去（无 mediaDevices、非安全上下文、
     /// 参数非法），core 据此立即把该实例标记为失败；返回 `true` 表示已发起，终态稍后经 report_* 回报。
-    fn open(&self, id: &str, index: usize, sample_rate: u32) -> bool;
+    fn open(
+        &self,
+        id: &str,
+        index: usize,
+        sample_rate: u32,
+        options: &MicrophoneOptions,
+    ) -> bool;
 
     /// 停止采集并释放设备。**绝不得阻塞**调用线程（Web 即浏览器主线程）。
     fn close(&self, id: &str);
@@ -266,6 +275,12 @@ pub trait MicrophoneOps: Send + Sync {
     /// 不会调到本方法，故默认实现返回 `false`。
     fn save_recording(&self, _name: &str, _bytes: &[u8]) -> bool {
         false
+    }
+
+    /// 麦克风授权状态的预查询（[`Microphone::permission`](crate::component::widget::microphone::Microphone::permission)）。
+    /// 默认 `Unknown`；Web 端实现按最近一次 `getUserMedia` 的结果缓存。
+    fn permission_state(&self) -> PermissionState {
+        PermissionState::Unknown
     }
 }
 
@@ -282,6 +297,61 @@ pub trait NetworkOps: Send + Sync {
 
     /// 当前连接类型（Web = `navigator.connection.type`；不可用时回退 `Unknown`）。
     fn connection_type(&self) -> NetworkConnectionType;
+
+    /// 是否计费网络（`None` = 无法判定）。默认 `None`；Web 端按 `connection.type` 推断。
+    fn is_metered(&self) -> Option<bool> {
+        None
+    }
+
+    /// 是否开启省流量模式（`None` = 无法判定）。默认 `None`；Web 端读 `connection.saveData`。
+    fn save_data(&self) -> Option<bool> {
+        None
+    }
+
+    /// 注册/取消网络变化监听。默认不支持（`false`）；Web 端监听
+    /// `window` 的 `online`/`offline` 与 `navigator.connection` 的 `change` 事件。
+    fn set_change_listener(&self, listener: Option<NetworkChangeListener>) -> bool {
+        let _ = listener;
+        false
+    }
+}
+
+/// USB 设备接入能力抽象（`Usb` 门面在非桌面平台的扩展点）。
+///
+/// **v1 桌面（Windows/macOS/Linux）由 core 内建 nusb 后端，不注入本槽**；
+/// Web/Android/iOS 当前都没有注入实现（`Usb::supported()` 恒 false），保留本槽是为了让
+/// 后续接 WebUSB / `UsbManager` 时只加一个 backend、core 与业务代码零改动：
+/// - **Web**：WebUSB 只能由用户手势 `requestDevice()` 选设备，`list_devices()` 只能返回已授权设备；
+/// - **Android**：`UsbManager` 枚举 + `ACTION_USB_PERMISSION` 授权 Intent + `openDevice` 后走
+///   `ParcelFileDescriptor` 传输（与相机权限同一套壳 Activity 静态桥形式）；
+/// - **iOS**：无通用 USB 主机 API（仅 MFi / ExternalAccessory 特定硬件），预期永不注入。
+///
+/// 错误一律用 `Err(String)`（人类可读原因）表达，由 `Usb` 门面统一记账并供 `Usb::error` 读取，
+/// 因此实现方无需自己维护错误表。
+pub trait UsbOps: Send + Sync {
+    /// 枚举设备（只读描述符，不得打开设备或触发授权）；无能力/失败返回空表。
+    fn list_devices(&self) -> Vec<UsbDeviceInfo>;
+
+    /// 打开设备并占用指定接口。成功 `Ok(())`，失败 `Err(原因)`。
+    fn open(&self, id: &str, interface: u8) -> Result<(), String>;
+
+    /// 关闭句柄并释放接口。返回是否确实关闭了一个已打开句柄。
+    fn close(&self, id: &str) -> bool;
+
+    /// 句柄是否处于打开状态。
+    fn is_open(&self, id: &str) -> bool;
+
+    /// 从 IN 端点读一次（超时视为合法空结果 `Ok(Vec::new())`，真错误才 `Err`）。
+    fn read(
+        &self,
+        id: &str,
+        endpoint: u8,
+        max_len: usize,
+        timeout_ms: u32,
+    ) -> Result<Vec<u8>, String>;
+
+    /// 向 OUT 端点写一次（应阻塞到完成或报错）。
+    fn write(&self, id: &str, endpoint: u8, data: &[u8]) -> Result<(), String>;
 }
 
 /// 运行期权限申请能力抽象（**仅 Android 注入**）。
@@ -310,13 +380,14 @@ struct Slots {
     camera: Option<Arc<dyn CameraOps>>,
     microphone: Option<Arc<dyn MicrophoneOps>>,
     network: Option<Arc<dyn NetworkOps>>,
+    usb: Option<Arc<dyn UsbOps>>,
     permission: Option<Arc<dyn PermissionOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, permission: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -437,9 +508,14 @@ pub fn microphone_ops_available() -> bool {
 }
 
 /// 把一次麦克风打开请求转交平台后端；未注入时返回 `false`（调用方按「不支持」处置）。
-pub fn open_microphone_view(id: &str, index: usize, sample_rate: u32) -> bool {
+pub fn open_microphone_view(
+    id: &str,
+    index: usize,
+    sample_rate: u32,
+    options: &MicrophoneOptions,
+) -> bool {
     match microphone_ops() {
-        Some(ops) => ops.open(id, index, sample_rate),
+        Some(ops) => ops.open(id, index, sample_rate, options),
         None => false,
     }
 }
@@ -464,6 +540,26 @@ pub fn save_microphone_recording(name: &str, bytes: &[u8]) -> bool {
     match microphone_ops() {
         Some(ops) => ops.save_recording(name, bytes),
         None => false,
+    }
+}
+
+/// 麦克风权限是否已授予（仅 Android 等注入了权限桥的平台返回 `Some`）。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn microphone_permission_granted() -> Option<bool> {
+    permission_ops().map(|ops| ops.is_granted("android.permission.RECORD_AUDIO"))
+}
+
+/// 麦克风权限是否已授予（wasm 无运行期权限桥，恒 `None`）。
+#[cfg(target_arch = "wasm32")]
+pub fn microphone_permission_granted() -> Option<bool> {
+    None
+}
+
+/// 平台后端缓存的麦克风授权状态（Web）；未注入时 `Unknown`。
+pub fn microphone_permission_state() -> PermissionState {
+    match microphone_ops() {
+        Some(ops) => ops.permission_state(),
+        None => PermissionState::Unknown,
     }
 }
 
@@ -506,9 +602,104 @@ pub fn network_connection_type() -> NetworkConnectionType {
     }
 }
 
-// 权限桥只在原生目标的采集线程上使用（Web 无此路径），与 `ensure_permission` 同门控，
-// 否则 wasm 构建会留下一个未使用的私有函数警告。
-#[cfg(not(target_arch = "wasm32"))]
+/// 是否计费网络（Web 槽）；未注入或后端不确定时 `None`。
+pub fn network_is_metered() -> Option<bool> {
+    match network_ops() {
+        Some(ops) => ops.is_metered(),
+        None => None,
+    }
+}
+
+/// 是否开启省流量模式（Web 槽）；未注入或后端不确定时 `None`。
+pub fn network_save_data() -> Option<bool> {
+    match network_ops() {
+        Some(ops) => ops.save_data(),
+        None => None,
+    }
+}
+
+/// 注册网络变化监听（Web 槽：`online` / `offline` / `connection.change` 事件）；
+/// 未注入或后端不支持时返回 `false`。
+pub fn network_set_change_listener(listener: Option<NetworkChangeListener>) -> bool {
+    match network_ops() {
+        Some(ops) => ops.set_change_listener(listener),
+        None => false,
+    }
+}
+
+fn usb_ops() -> Option<Arc<dyn UsbOps>> {
+    slots().lock().expect("platform slots lock poisoned").usb.clone()
+}
+
+/// 注入 USB 后端（Web/Android 将来接入时调用；桌面走 core 内建 nusb，不注入）。
+pub fn set_usb_ops(ops: Arc<dyn UsbOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.usb = Some(ops);
+}
+
+/// 是否存在已注入的 USB 后端（`Usb::supported()` 据此判断非桌面平台能否用）。
+pub fn usb_ops_available() -> bool {
+    usb_ops().is_some()
+}
+
+/// 把一次 USB 设备枚举请求转交平台后端；未注入时返回空表。
+pub fn usb_list_devices() -> Vec<UsbDeviceInfo> {
+    match usb_ops() {
+        Some(ops) => ops.list_devices(),
+        None => Vec::new(),
+    }
+}
+
+/// 把一次 USB 打开请求转交平台后端；未注入时返回可读错误（而非静默失败）。
+pub fn usb_open(id: &str, interface: u8) -> Result<(), String> {
+    match usb_ops() {
+        Some(ops) => ops.open(id, interface),
+        None => Err(
+            "当前平台没有 USB 后端（v1 仅桌面 Windows/macOS/Linux 内建 nusb；Web/Android/iOS 未接入）"
+                .to_string(),
+        ),
+    }
+}
+
+/// 把一次 USB 关闭请求转交平台后端；未注入或未打开时返回 `false`。
+pub fn usb_close(id: &str) -> bool {
+    match usb_ops() {
+        Some(ops) => ops.close(id),
+        None => false,
+    }
+}
+
+/// 询问平台后端某句柄是否打开；未注入时恒 `false`。
+pub fn usb_is_open(id: &str) -> bool {
+    match usb_ops() {
+        Some(ops) => ops.is_open(id),
+        None => false,
+    }
+}
+
+/// 把一次 USB IN 端点读取转交平台后端；未注入时返回可读错误。
+pub fn usb_read(
+    id: &str,
+    endpoint: u8,
+    max_len: usize,
+    timeout_ms: u32,
+) -> Result<Vec<u8>, String> {
+    match usb_ops() {
+        Some(ops) => ops.read(id, endpoint, max_len, timeout_ms),
+        None => Err("当前平台没有 USB 后端".to_string()),
+    }
+}
+
+/// 把一次 USB OUT 端点写入转交平台后端；未注入时返回可读错误。
+pub fn usb_write(id: &str, endpoint: u8, data: &[u8]) -> Result<(), String> {
+    match usb_ops() {
+        Some(ops) => ops.write(id, endpoint, data),
+        None => Err("当前平台没有 USB 后端".to_string()),
+    }
+}
+
+// 权限桥在原生目标与 wasm 上都可查询（wasm 只是没有注入者，恒为不可用），
+// 故不再按目标门控；`ensure_permission` 仍只编译到原生目标。
 fn permission_ops() -> Option<Arc<dyn PermissionOps>> {
     slots().lock().expect("platform slots lock poisoned").permission.clone()
 }
@@ -517,6 +708,40 @@ fn permission_ops() -> Option<Arc<dyn PermissionOps>> {
 pub fn set_permission_ops(ops: Arc<dyn PermissionOps>) {
     let mut guard = slots().lock().expect("platform slots lock poisoned");
     guard.permission = Some(ops);
+}
+
+/// 当前平台是否具备运行期权限桥。
+///
+/// 仅 Android 注入（`CAMERA` / `RECORD_AUDIO` 等 dangerous 权限必须运行期弹框）；
+/// 桌面/iOS/Web 无此概念，恒 `false`。页面据此区分「无需运行期授权」与「未授予」：
+/// 前者应展示平台差异说明，而不是把查询结果当成「权限被拒」。
+pub fn permission_available() -> bool {
+    permission_ops().is_some()
+}
+
+/// 查询某项运行期权限是否已授予；权限名用平台原生写法（Android：`android.permission.CAMERA`）。
+///
+/// 未注入权限桥的平台恒 `false`（`INTERNET` 这类普通权限也查不到），先看
+/// [`permission_available`] 再解释结果。Android 上普通权限（如 `INTERNET`）安装即授予，
+/// 查询同样返回 `true`，但**不会**也无法弹框。
+pub fn permission_is_granted(permission: &str) -> bool {
+    match permission_ops() {
+        Some(ops) => ops.is_granted(permission),
+        None => false,
+    }
+}
+
+/// 发起系统授权弹窗（**不阻塞**，结果由调用方轮询 [`permission_is_granted`] 确认）。
+///
+/// 与 [`ensure_permission`] 的区别：本函数立即返回、不在调用线程里等用户点授权框，
+/// 可在 UI 回调里直接调（Android 实现内部经壳 Activity 的 `runOnUiThread` 投递）；
+/// 需要「申请并等结果」的采集线程应改用 [`ensure_permission`]。
+/// 未注入权限桥的平台返回 `Err`（没有运行期权限可申请）。
+pub fn permission_request(permission: &str) -> Result<(), String> {
+    match permission_ops() {
+        Some(ops) => ops.request(permission),
+        None => Err("当前平台没有运行期权限桥（仅 Android 需要）".to_string()),
+    }
 }
 
 /// 确保某项运行期权限已授予：已授予立即返回；否则弹框并轮询等待（上限 30s）。

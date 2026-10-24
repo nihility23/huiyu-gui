@@ -147,6 +147,10 @@ cpal = "0.17"
 # 网卡枚举（if-addrs：Windows 走 GetAdaptersAddresses，类 Unix 走 getifaddrs；
 # Linux/macOS/Android/iOS 全覆盖，Network 组件后端）。
 if-addrs = "0.15"
+# USB 设备接入（nusb：全 Rust、无 C/FFI；Windows 走 WinUSB、macOS 走 IOKit、
+# Linux 走 usbfs/udev，Usb 组件后端，`sys-usb` 门控且仅桌面目标引入）。
+# 内置 hotplug 走本框架自己的轮询线程，故只要基本枚举/传输能力。
+nusb = { version = "0.2", default-features = false }
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
 # GPU 直出后端（可选 feature "render-wgpu"，用户侧经门面 feature "wgpu"）：WgpuRender GPU 光栅

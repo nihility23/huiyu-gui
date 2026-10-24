@@ -128,6 +128,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
 | 麦克风采集 | [microphone.md](huiyu-gui/documents/microphone.md) | `global_api::microphone_*` 门面（原生 cpal / Web `getUserMedia`，`open` 为异步受理；设备枚举 + 实时电平/PCM + WAV 录音） |
 | 网卡与网络状态 | [network.md](huiyu-gui/documents/network.md) | `global_api::network_*` 门面（原生 if-addrs 接口枚举；Web 为浏览器视角虚拟接口 + `navigator.onLine`） |
+| USB 设备 | [usb.md](huiyu-gui/documents/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
+| 运行期权限 | [permissions.md](huiyu-gui/documents/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
@@ -1457,6 +1459,7 @@ cargo hygui android                # release APK（缺 keystore.properties 时�
 cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
 cargo hygui android --aab          # release AAB（Play 上架格式）
 cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
+cargo hygui android --permissions camera,microphone   # 仅声明摄像头+麦克风权限（不声明网络）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
 ```
 
@@ -1485,6 +1488,14 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   `fullSensor` 允许双向旋转，`locked` 锁当前方向；取值按清单枚举做白名单校验（拼错直接报参数错误、
   退出码 2，不会拖到 gradle 清单合并阶段才炸）。该属性**要求壳工程已接入占位符**：内嵌模板已带，
   老壳（本轮之前生成、或人为定制过的）需按 §10.3 自补；工具检测到缺占位符会打印警告，不静默失效；
+- **清单权限 `--permissions`**（仅 android）：壳工程清单的权限声明交给打包参数决定——工具重写
+  `AndroidManifest.xml` 中 `hygui:permissions:begin` 与 `hygui:permissions:end` 两行标记之间的
+  `<uses-permission>` / `<uses-feature>` 块（标记之外的清单内容原样保留）。取值为逗号分隔的
+  `network`（INTERNET）/ `camera`（CAMERA + feature required=false）/ `microphone`（RECORD_AUDIO +
+  feature required=false），另收 `all` 与 `none`，别名 `internet`/`cam`/`mic`；拼错直接报参数错误。
+  **不传 = 不动清单**（沿用壳工程既有声明，模板默认三组全开），故既有流程零变化；老壳工程没有标记行时
+  工具只告警不改文件（同 `--orientation` 的占位符策略）。注意：它只管**声明**，CAMERA / RECORD_AUDIO
+  的运行期授权框仍由应用调用（见 `documents/permissions.md`）；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
@@ -1772,6 +1783,13 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
   `configChanges` 已含 `orientation`，故用 `sensor` 旋转时**不会重建 Activity**（Rust 呈现面只做 resize）；
   但 Android 12L+ 在分屏/大屏上会忽略应用的方向请求（本壳 `targetSdk 34`，属该策略）。同一份壳工程
   可反复用不同参数出包，无需改文件。
+- **清单权限由打包参数决定**：`cargo hygui android --permissions network,camera,microphone`
+  （缺省不改清单；`none` 全不声明；可只挑需要的组）。工具把选中组写成 `AndroidManifest.xml` 里
+  `hygui:permissions:begin/end` 标记间的声明块（`INTERNET` / `CAMERA` + `uses-feature required=false` /
+  `RECORD_AUDIO` + `uses-feature required=false`），`INTERNET` 是普通权限（安装即授予），
+  后两者是 dangerous 权限，必须运行期弹框：core 提供 `global_api::permission_*` 通用入口（
+  查询 / 申请 / 轮询），示例页 `ac/permissions` 即网络/摄像头/麦克风的授权页。老壳工程若清单里没有
+  标记行，工具会告警且不改文件（按 §10.3 自补标记即可）；
 - `android/`（壳工程）与 `build.rs` / `app.manifest` 均为工具生成物、已被 example 的 `.gitignore` 忽略，因此
   **`git clean -xdf` 会把它们连 `local.properties` / `keystore.properties` 一起删掉**：重跑 `cargo hygui init`（或直接打包）
   可恢复壳工程与签名配置（身份不变），唯独 **`local.properties` 的 `sdk.dir` 需自补**（或设 `ANDROID_HOME` /
@@ -1921,11 +1939,13 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 - **M12 · Web 字体外置与呈现层遗留成本（P2）**：字体字节多份驻留、明文分发阻塞首屏、
   缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
   26.7MB→7.9MB（本轮已交付）带出的五项代价，均非阻塞、待浏览器基线数据后排序
-- **M13 · USB 设备接入（P2，仅方案）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽
-  （桌面 `nusb` / Web WebUSB / Android `UsbManager` JNI），v1 = 枚举 + 描述符 + 批量/中断传输
-- **M14 · 麦克风直播能力与网络详情（P1）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
+- **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
+  桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
+  iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/usb.md)、示例 `ac/usb`）
+- **M14 · 麦克风直播能力与网络详情（P1，已交付）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
   `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
-  网卡改 IP 与推流协议栈明确不做（A 组三项纯 core，四端零平台代码）
+  网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
+  [`network.md`](huiyu-gui/documents/network.md)）
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

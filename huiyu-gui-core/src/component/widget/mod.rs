@@ -102,6 +102,9 @@ pub mod microphone;
 // 网卡枚举门面（非 DSL 组件）：原生端 if-addrs 枚举接口/地址/状态（features `sys-network`），
 // Web 端走能力槽（浏览器只给在线状态与连接类型，无法枚举真实网卡）。
 pub mod network;
+// USB 设备接入门面（非 DSL 组件）：桌面端内建 nusb（features `sys-usb`）做枚举/描述符/
+// bulk+interrupt 读写；Web/Android/iOS 未注入 UsbOps 能力槽时 supported() 恒 false。
+pub mod usb;
 
 // Scene3D 三维场景组件：组件类型仅 gpu feature 下存在（非 gpu 无此组件）；
 // 模块本身无条件编译（视口收集器/全树帧标志等辅助项供 widget_factory 使用）。

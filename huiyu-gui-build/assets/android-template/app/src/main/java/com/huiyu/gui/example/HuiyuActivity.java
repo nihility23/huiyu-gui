@@ -21,9 +21,9 @@ import java.io.OutputStream;
  *       {@code onActivityResult} 读字节后经 {@link #nDeliver} 按模式回投（符号
  *       {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
  *       由 huiyu-gui-platform-android 导出）；保存产出的可写 uri 经 {@link #writeDocument} 落字节；</li>
- *   <li>CAMERA 运行期授权弹窗——{@code Activity.requestPermissions} 只能在主线程调，
- *       而摄像头采集跑在 Rust 专用线程，故由 {@link #requestCameraPermission} 切线程投递；
- *       采集本身（Camera2 + AImageReader）走 NDK 纯 native，不经本类；</li>
+ *   <li>运行期权限弹窗（CAMERA / RECORD_AUDIO）——{@code Activity.requestPermissions} 只能在主线程调，
+ *       而采集（Camera2 / AAudio）跑在 Rust 专用线程，故由 {@link #requestRuntimePermissions} 切线程投递；
+ *       采集本身走 NDK 纯 native，不经本类；</li>
  *   <li>清单里的 activity 由 {@code android.app.NativeActivity} 改指向本类
  *       （同时移除 {@code hasCode=false}，需要 dex 装载本类）。</li>
  * </ul>

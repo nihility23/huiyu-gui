@@ -63,7 +63,7 @@ Tree {
 
 ### 可搜索过滤（searchable）
 
-`searchable: true` 开启过滤能力（关键词经命令式 `set_search_keyword` 接入，常搭配一个搜索 `Input`）；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `WidgetFactory::with_tree_by_id` 定位。
+`searchable: true` 开启过滤能力（关键词经命令式 `set_search_keyword` 接入，常搭配一个搜索 `Input`）；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `global_api::with_tree_by_id` 定位。
 
 ```qml
 Input { placeholder: "搜索…" @input: "on_tree_search" }
@@ -80,7 +80,7 @@ Tree {
 #[callback]
 async fn on_tree_search(&mut self, event: &Event) {
     let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::with_tree_by_id("ac_tree", |tree| {
+    huiyu_gui_core::common::global_api::with_tree_by_id("ac_tree", |tree| {
         tree.set_search_keyword(kw);
     });
 }
@@ -91,7 +91,7 @@ async fn on_tree_search(&mut self, event: &Event) {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | data | 树节点数据（含 `children` 递归字段，`#[key]` 标记唯一键） | — | — | — |
-| id | 字符串标识，供 `WidgetFactory::with_tree_by_id` 命令式定位 | string | — | — |
+| id | 字符串标识，供 `global_api::with_tree_by_id` 命令式定位 | string | — | — |
 | checkable | 节点是否显示复选框 | boolean | true / false | false |
 | searchable | 是否可搜索过滤（关键词经 `set_search_keyword` 接入） | boolean | true / false | false |
 | row-height | 节点行高 | number (px) | — | — |
@@ -117,7 +117,7 @@ async fn on_tree_search(&mut self, event: &Event) {
 
 ## 运行时方法（命令式）
 
-推荐经 `WidgetFactory::with_tree_by_id(id, |tree| ..)` 命中并自动标脏重绘：
+推荐经 `global_api::with_tree_by_id(id, |tree| ..)` 命中并自动标脏重绘：
 
 | 方法 | 说明 |
 |------|------|

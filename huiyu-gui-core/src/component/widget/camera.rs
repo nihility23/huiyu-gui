@@ -35,8 +35,7 @@ use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::shape::Shape;
 
 use crate::app::app::Application;
-// 仅桌面采集线程用它算实测帧率（非桌面 open 改走 CameraOps，本模块内无计时点）。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+// 帧时间戳（全平台）与桌面采集线程的帧率统计都靠它。
 use crate::common::time_compat::Instant;
 use crate::component::widget::common::MessageType;
 use crate::component::widget::surface::Surface;
@@ -50,6 +49,8 @@ pub struct CameraFrame {
     pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    /// 采集时间戳（微秒）：以实例 `open` 时刻为 0 的单调时钟。
+    pub timestamp_us: u64,
 }
 
 /// 一颗可打开的摄像头设备描述（[`Camera::list_devices`] 的返回项）。
@@ -77,6 +78,8 @@ pub struct CameraShared {
     pub open: bool,
     /// 最近一次错误（打开失败/持续取帧失败），成功打开时清空
     pub error: Option<String>,
+    /// 实例 open 时刻：帧时间戳都相对它计时（与 MicrophoneChunk::timestamp_us 同构）。
+    pub t0: Instant,
 }
 
 impl CameraShared {
@@ -86,6 +89,7 @@ impl CameraShared {
             frame_seq: 0,
             open: false,
             error: None,
+            t0: Instant::now(),
         }
     }
 }
@@ -414,10 +418,12 @@ impl Camera {
             let mut s = inst.shared.lock().unwrap();
             if s.open {
                 s.frame_seq += 1;
+                let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 s.frame = Some(CameraFrame {
                     rgba: Arc::new(rgba),
                     width,
                     height,
+                    timestamp_us,
                 });
             }
         }
@@ -709,10 +715,12 @@ fn camera_worker(
                 let mut s = shared.lock().unwrap();
                 if s.open {
                     s.frame_seq += 1;
+                    let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
                     s.frame = Some(CameraFrame {
                         rgba: Arc::new(rgba),
                         width: fw,
                         height: fh,
+                        timestamp_us,
                     });
                 }
             }

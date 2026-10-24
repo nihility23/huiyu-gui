@@ -8,8 +8,10 @@
 Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热重载、导航与局部刷新。
 
 - 定义：[`huiyu-gui-core/src/ui/widget_factory.rs`](../../huiyu-gui-core/src/ui/widget_factory.rs) 的 `impl WidgetFactory`
-- 导入：`use huiyu_gui_core::ui::widget_factory::WidgetFactory;`（或 `use huiyu_gui_core::ui::WidgetFactory;`）
-- **全部为静态关联函数**（无 `self`），以 `WidgetFactory::xxx(...)` 调用。
+- **调用入口**：本章列出的工厂静态方法在 core 内均为 `pub(crate)`，应用侧统一经公开门面
+  `huiyu_gui_core::common::global_api` 的**同名自由函数**调用（签名一致、直接转发；经 `huiyu-gui` 门面 crate 时为
+  `huiyu_gui::core::common::global_api`）。下表以 `xxx(...)` 列出方法名，仅表示归属 `WidgetFactory` 模块。
+- **全部为静态关联函数**（无 `self`），导入门面后以 `global_api::xxx(...)` 调用。
 - `*_by_id` / `*_by_name` / `*_by_ui_name` 一类会**遍历全部视图**按标识命中；多数命中后自动 `mark_dirty` 触发重绘。
 
 > 视图工厂由 `#[view("x.ui")]` 宏在编译期以 `ui_name`（不含 `.ui`）注册，`create_view` 据此构建实例。
@@ -72,11 +74,17 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 | `set_canvas_damage_rect` | `pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32)` | 按 `id` 登记 Canvas 本帧脏子矩形（绝对逻辑像素）并标脏，供增量重绘裁剪。 |
 | `clear_canvas_damage_rects` | `pub fn clear_canvas_damage_rects(id: &str)` | 按 `id` 清空 Canvas 脏子矩形，恢复整画布绘制（全量重绘前必调）。 |
 
-## 6. Tree / Surface / Video / RichEditor 命令式驱动
+## 6. Tree / List / Tab / ScrollView / MenuBar / Surface / Video / RichEditor 命令式驱动
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `with_tree_by_id` | `pub fn with_tree_by_id<F>(id: &str, f: F) -> bool` | 按 DSL 字符串 `id` 命中 `Tree`，执行 `&mut Tree` 闭包（如 `expand_all`）并标脏重绘。 |
+| `with_tree_by_id` / `with_tree_by_id_in_view` | `pub fn with_tree_by_id<F>(id: &str, f: F) -> bool` / `with_tree_by_id_in_view(view_id, id, f)` | 按 DSL 字符串 `id` 命中 `Tree`，执行 `&mut Tree` 闭包（如 `expand_all`）并标脏重绘。 |
+| `with_tab_by_id` / `with_tab_by_id_in_view` | `pub fn with_tab_by_id<F>(id: &str, f: F) -> bool` / `with_tab_by_id_in_view(view_id, id, f)` | 命中 `TabControl`（运行时切换标签栏方位等）。 |
+| `with_list_by_id` / `with_list_by_id_in_view` | `pub fn with_list_by_id<F>(id: &str, f: F) -> bool` / `with_list_by_id_in_view(view_id, id, f)` | 命中 `List`。 |
+| `with_scrollview_by_id` / `with_scrollview_by_id_in_view` | `pub fn with_scrollview_by_id<F>(id: &str, f: F) -> bool` / `with_scrollview_by_id_in_view(view_id, id, f)` | 命中 `ScrollView`（读写 `scroll_offset_x` 等，需 `.ui` 写 `id:`）。 |
+| `with_menu_bar_by_id` / `with_menu_bar_by_id_in_view` | `pub fn with_menu_bar_by_id<F>(id: &str, f: F) -> bool` / `with_menu_bar_by_id_in_view(view_id, id, f)` | 命中 `MenuBar`。 |
+| `with_scene3d_by_id` | `pub fn with_scene3d_by_id<F>(id: &str, f: F) -> bool` | 命中 `Scene3D`（仅 `3d` feature），命中后自动标脏、下帧重新收集视口合成。 |
+| `with_widget_by_id` / `with_widget_by_id_in_view` | `pub fn with_widget_by_id<T, F>(id: &str, f: F) -> bool` / `with_widget_by_id_in_view::<T, F>(view_id, id, f)` | **通配版**：按 `id` 命中任意实现了 `Widget::set_dsl_id` 的组件类型 `T`（Canvas / Mask / MouseArea / Surface / SpeedDial / FloatLayout / Scene3D 等），免为每种类型再加专名门面。 |
 | `update_all_surfaces` | `pub fn update_all_surfaces<F>(f: F) -> usize` | 遍历所有 `Surface` 各回调一次并标脏，返回访问数量。 |
 | `any_surface_blank` | `pub fn any_surface_blank() -> bool` | **只读**探测：任一视图（含插槽 ScrollView 内部）存在**已创建但前台无内容**的 `Surface`（`!has_content()`）则返回 `true`。**不 `mark_dirty`**、不登记渲染，可安全在 `on_update` 每渲染调用；用于快速连点 `update_region` 把一次性脏标记提前消耗后的**自愈补绘**（详见 [Surface · 片段就绪首绘](surface.md)）。
 | `video_load_and_play` | `pub fn video_load_and_play(path: &str) -> usize` | 让视图中的 `Video` 载入并播放 `path`，返回命中数量。 |
@@ -85,9 +93,14 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 | `richtext_insert_image` | `pub fn richtext_insert_image(name: &str, path: &str) -> bool` | 向指定 `RichEditor` 光标处内联插入图片。 |
 | `richtext_get_plain` | `pub fn richtext_get_plain(name: &str) -> Option<String>` | 只读获取指定 `RichEditor` 的纯文本（去样式标记），用于统计字数等。 |
 
+> `*_in_view` 变体只在指定视图注册表内查找，规避多视图 `Include` 同名 `id`（或导航残留旧视图）命中错误视图；
+> 常配合 `global_api::get_current_view_id()` 定位当前视图。
+
 ```rust
+use huiyu_gui_core::common::global_api;
+
 // 点击按钮展开全部树节点（.ui 中 Tree 需写 id: "ac_tree"）
-WidgetFactory::with_tree_by_id("ac_tree", |tree| tree.expand_all());
+global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 ```
 
 ## 7. 表单校验（按 ui_name 遍历命中）
@@ -149,15 +162,19 @@ WidgetFactory::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 
 ```rust
 // 无论焦点在哪，按 Ctrl+Alt+G 都回调 on_global_prog（通常在 on_create 里注册）
-WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
+use huiyu_gui_core::common::global_api;
+global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 ```
 
-> 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见 [ReadMe §6.10 键盘事件与全局快捷键](../../ReadMe.md)。
+> 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见仓库根 `ReadMe.md` §6.10「键盘事件与全局快捷键」（不在本站点章节内）。
 
 ---
 
-## 相关
+## 相关组件
 
 - [Application 应用与窗口管理](application.md)
 - [Include 文件引用](include.md)
-- [事件分发流程图（ReadMe §6.6）](../../ReadMe.md)
+- [Container 容器](container.md)
+- [Canvas 画布](canvas.md)
+
+> 事件分发流程图见仓库根 `ReadMe.md` §6.6。

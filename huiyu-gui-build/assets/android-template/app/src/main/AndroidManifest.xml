@@ -2,25 +2,32 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Html component (sys-webview) loads remote URLs in the overlaid android.webkit.WebView
-         (HuiyuWebview.java); without INTERNET every http(s) navigation fails with @load("error"). -->
-    <uses-permission android:name="android.permission.INTERNET" />
+         (HuiyuWebview.java); without INTERNET every http(s) navigation fails with @load("error").
 
-    <!-- Camera component: captured by NDK Camera2 (libcamera2ndk, see android_camera.rs in
+         Camera component: captured by NDK Camera2 (libcamera2ndk, see android_camera.rs in
          huiyu-gui-platform-android), not by any Java camera API. CAMERA is a *dangerous* runtime
          permission, so the grant dialog is bridged to the main thread by
-         HuiyuActivity.requestCameraPermission, and Rust polls checkSelfPermission for the result.
+         HuiyuActivity.requestRuntimePermissions, and Rust polls checkSelfPermission for the result.
          The required=false feature keeps the APK installable on devices with no camera (the
-         Camera widget then reports a terminal error instead of crashing). -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
+         Camera widget then reports a terminal error instead of crashing).
 
-    <!-- Microphone component: captured by cpal's AAudio backend (pure native, no Java AudioRecord).
+         Microphone component: captured by cpal's AAudio backend (pure native, no Java AudioRecord).
          RECORD_AUDIO is a *dangerous* runtime permission: the grant dialog goes through
          HuiyuActivity.requestRuntimePermissions, and the capture thread polls checkSelfPermission
          (see permissions.rs in huiyu-gui-platform-android). required=false keeps the APK
-         installable on devices with no microphone (Microphone::open then reports an error). -->
+         installable on devices with no microphone (Microphone::open then reports an error).
+
+         The declarations between the two markers below are rewritten at packaging time by the
+         huiyu-gui-build permissions option (cargo hygui android, list network / camera /
+         microphone, or all / none). Keep both marker lines: an unmarked manifest is treated as a
+         custom shell and left untouched. -->
+    <!-- hygui:permissions:begin -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- hygui:permissions:end -->
 
     <!-- Shell WITH dex code: the Rust cdylib entry is still loaded by lib_name meta-data (crate
          name, hyphens become underscores), while HuiyuActivity (fixed FQN, see

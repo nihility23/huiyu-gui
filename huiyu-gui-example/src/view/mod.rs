@@ -11,6 +11,8 @@ pub mod mouse_area_demo;
 pub mod camera;
 pub mod microphone;
 pub mod network;
+pub mod usb;
+pub mod permissions;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;

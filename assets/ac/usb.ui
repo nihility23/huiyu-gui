@@ -1,0 +1,126 @@
+# USB 设备接入示例（Usb 非 DSL 组件 + 枚举 + 句柄 + 端点读写）
+# 从启动中心卡片进入：v1 仅桌面内建 nusb（Windows WinUSB / macOS IOKit / Linux usbfs），
+# Web / Android / iOS 未接入（usb_supported() = false，页面只给说明）。
+# 「重新枚举」只读描述符、不打开设备；「打开」占用接口 0；
+# 「端点读写演示」向 OUT 0x01 写、从 IN 0x81 读（800ms 超时），在后台线程执行、帧 tick 回投结果。
+# 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
+# 交互逻辑见 view/usb.rs（UsbView）。
+Window {
+    title: "Huiyu GUI - USB 设备接入"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：标题 + 设备数量 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "Usb · USB 设备接入（桌面内建 nusb）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{count_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 主体：概要三卡 + 清单/操作 =====
+        VLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 14px
+            padding: 16px
+
+            # 概要：后端 / 已打开句柄 / 热插拔监听
+            HLayout {
+                width: match_parent
+                height: 88px
+                space: 16px
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "后端" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{backend_text}} font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+                }
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "已打开句柄" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{opened_text}} font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+                }
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "热插拔监听" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{watch_text}} font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+                }
+            }
+
+            # 设备清单 + 选中设备操作
+            VLayout {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 10px
+                background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                HLayout {
+                    width: match_parent
+                    height: 36px
+                    space: 10px
+                    v-align: center
+                    Label { text: "USB 设备清单（选中项前加 ▶）" font-size: 16px font-weight: bold color: #1f2329 width: 0 height: 26px weight: 1 }
+                    Button { text: "重新枚举" width: 96px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "refresh_usb" }
+                    Button { text: "上一台" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "select_prev" }
+                    Button { text: "下一台" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "select_next" }
+                }
+                Label { text: {{devices_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+
+                Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 10px
+                    v-align: center
+                    Label { text: "选中设备（打开 = 占用接口 0；失败原因经 Usb::error 读取）" font-size: 13px color: #909399 width: 0 height: 20px weight: 1 }
+                    Button { text: "打开" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "open_selected" }
+                    Button { text: "关闭" width: 80px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "close_selected" }
+                    Button { text: "热插拔监听" width: 112px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "toggle_watch" }
+                    Button { text: "端点读写演示" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "loopback_io" }
+                }
+                Label { text: {{selected_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Label { text: {{io_text}} font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
+                BoxLayout { width: match_parent height: 0 weight: 1 }
+                # 仅用于取回后台端点读写结果与热插拔事件（原子标记轮询），不发系统调用
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
+            }
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部状态条 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: {{status_label}} font-size: 14px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+        }
+    }
+}

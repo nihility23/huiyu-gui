@@ -57,6 +57,7 @@ windows = [
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
     "huiyu-gui-core/sys-network",
+    "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
@@ -67,6 +68,7 @@ linux = [
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
     "huiyu-gui-core/sys-network",
+    "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
@@ -77,6 +79,7 @@ mac = [
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
     "huiyu-gui-core/sys-network",
+    "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]

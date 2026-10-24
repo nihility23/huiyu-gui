@@ -30,12 +30,12 @@ Surface {
 
 ### 提交一帧（lock → 绘制 → unlockAndPost）
 
-通过 `WidgetFactory::update_all_surfaces` 遍历全部曲面，按其 `id` 分发绘制逻辑。绘制命令只在锁定期间写入后备缓冲，`post` 后才提交到前台。
+通过 `global_api::update_all_surfaces` 遍历全部曲面，按其 `id` 分发绘制逻辑。绘制命令只在锁定期间写入后备缓冲，`post` 后才提交到前台。
 
 ```rust
 use huiyu_gui_core::component::widget::surface::Surface;
 use huiyu_gui_core::theme::Color;
-use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+use huiyu_gui_core::common::global_api;
 
 fn paint_wave(surface: &mut Surface) {
     // 曲面无效时先重建（对应 surfaceCreated）
@@ -78,12 +78,12 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 **共用的范式**（语义与 Canvas 完全一致）：
 
 - **渲染触发总纲**：`on_update` 是唯一重绘入口；`handle_window_resize`（最大化/拖拽）整树重建后经 `on_dirty_update` 补调 `on_update`。
-- **Resize 重绘（消除白屏）**：resize 会整树重建、清空 Surface 内容，`on_update` 必须识别出"刚发生 resize"再重新 `lock→绘制→post` 一帧。同样分 **R-1 画布尺寸检测**（自适应 `match_parent`）与 **R-2 窗口尺寸检测**（固定尺寸，用 `Application::get_current_view_size()` 比对窗口逻辑尺寸）——参照 `all_components` 的 `AcSurface`（固定尺寸曲面即靠 R-2 复原）。
+- **Resize 重绘（消除白屏）**：resize 会整树重建、清空 Surface 内容，`on_update` 必须识别出"刚发生 resize"再重新 `lock→绘制→post` 一帧。同样分 **R-1 画布尺寸检测**（自适应 `match_parent`）与 **R-2 窗口尺寸检测**（固定尺寸，用 `global_api::get_current_view_size()` 比对窗口逻辑尺寸）——参照 `all_components` 的 `AcSurface`（固定尺寸曲面即靠 R-2 复原）。
 - **片段就绪首绘**：经 `update_region` 换入的曲面，`on_update` 里调绘制入口、**命中才复位 dirty 标志并请求重绘**。
   ⚠ **一次性 `dirty` 会被快速连点重建提前消耗**：侧栏 List `@click` 每次点击都发，连点同一页会排队多条 `update_region`，
   共享的 `dirty` 被第一条渲染消耗置 false，后续重建的空白曲面因 `dirty` 已假、尺寸未变而**跳过补绘、永久空白**。修法：
-  补绘条件额外叠加**只读探测** `WidgetFactory::any_surface_blank()`（不标脏、可每渲染安全调用）自愈；更优是从源头对切页
-  回调做**页码去重**（页码未变直接 `return`）。详见 [Canvas · 片段就绪首绘范式](canvas.md#3-片段就绪首绘范式-updateregion-局部重建)。
+  补绘条件额外叠加**只读探测** `global_api::any_surface_blank()`（不标脏、可每渲染安全调用）自愈；更优是从源头对切页
+  回调做**页码去重**（页码未变直接 `return`）。详见 [Canvas · 片段就绪首绘范式](canvas.md#3-片段就绪首绘范式update_region-局部重建)。
 - **全量 vs 增量重绘**：`request_redraw`（整帧清空重建）/ `request_redraw_dirty`（只重画被标脏组件、局部提交）；无背景透明组件在增量下叠印的注意同样适用。
 
 **Surface 与 Canvas 的差异**：
@@ -150,7 +150,7 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 
 ## 运行时属性（set_attr）
 
-通过 `WidgetFactory` 的属性推送或数据绑定可在运行时更新以下属性：
+通过 `set_attr` / `set_widget_attr` 的属性推送或数据绑定可在运行时更新以下属性：
 
 | 属性名 | 效果 |
 |------|------|

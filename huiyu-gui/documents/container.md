@@ -2,7 +2,7 @@
 
 ## 概述
 
-布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`HLayout` / `VLayout`（线性布局）、`BoxLayout` 等容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
+布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`HLayout` / `VLayout`（线性流式）、`BoxLayout` / `FrameLayout`（叠放）、`GridLayout`（网格）五类容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
 
 ## 代码演示
 
@@ -66,6 +66,7 @@ Window {
 | `set_window_icon(window_id, path)` | 运行时替换指定窗口的标题栏 / 任务栏图标（`path` 为资源路径，空/加载失败则清除回默认） |
 | `set_current_window_icon(path) -> bool` | 替换当前活跃窗口的图标 |
 | `set_default_window_icon(path)` | 设置**全局默认图标**（一般在 `configure` 调一次）：此后建窗时凡 DSL 未声明 `icon` 的窗口都沿用它；已声明 `icon` 的窗口以自身为准 |
+| `get_default_window_icon() -> String` | 读取当前全局默认图标路径；空串表示未设置（经 `global_api` 调用） |
 
 > 💡 图标也可**声明式**指定：`Window { icon: "资源路径" }`，建窗时即应用（Windows 下替换任务栏默认图标）。`icon` 经 `asset_image::load_rgba` 解码为 RGBA8，支持 PNG/JPG 等；路径为空或解码失败则保留系统默认图标，不影响建窗。运行时替换仅在桌面端生效（Web/Android 无系统任务栏图标概念，静默忽略）。
 
@@ -88,18 +89,48 @@ HLayout {                 # 水平排列；VLayout 为垂直排列
 - `space`：子组件之间的间距（参与布局偏移计算）。
 - `weight`：在兄弟组件中按比例分配剩余空间。
 
-### BoxLayout
+### BoxLayout（堆叠布局）
 
-`BoxLayout` 与线性布局接口一致（`space`、`weight`、背景边框均支持），用于需要通用盒模型排列的场景。
+`BoxLayout` 是**叠放**容器，不是线性流式布局：所有非浮层子件占据同一块可用区域，各自按 `h-align` / `v-align` 定位（容器级值作为默认，子件自身声明可覆盖），按 `.ui` 声明顺序绘制，**后声明者覆盖在上层**。它**不消费** `space` / `weight`，也不按行/列推进。
 
 ```qml
 BoxLayout {
     width: match_parent
     height: 200px
-    space: 12px
-    # ... 子组件
+    h-align: center          # 容器级默认；子件可各自覆盖
+    v-align: center
+
+    Image { src: "assets/image/b.png" width: 120px height: 90px }
+    Label { text: "居中叠放" font-size: 16px }   # 绘制在 Image 之上
 }
 ```
+
+### FrameLayout（叠放，等价 BoxLayout）
+
+`FrameLayout` 与 `BoxLayout` 同义（源码中直接委托 box 布局）：子件全部叠放在容器内，按 `h-align` / `v-align` 对齐（默认左上角），后声明者在上层。保留该标签只为兼容旧 `.ui`，新页面建议直接用 `BoxLayout`。
+
+### GridLayout（网格布局）
+
+按**行优先**把非浮层子件填进等宽等高单元格；单元格尺寸缺省时由容器尺寸等分：
+
+```qml
+GridLayout {
+    width: match_parent
+    height: 240px
+    columns: 3          # 别名 cols；不写且未给 rows 时 = 子件数（即单行）
+    space: 8px          # 别名 gap / spacing
+    # column-width / col-width、row-height 可固定单元格尺寸（缺省按容器等分）
+
+    Button { text: "1" }
+    Button { text: "2" }
+    Button { text: "3" }
+    Button { text: "4" }
+}
+```
+
+- 单元格宽 = `(可用宽 - space×(列数-1)) / 列数`，高同理；`column-width` / `row-height` > 0 时改用固定值。
+- 只给 `rows` 时列数 = `ceil(子件数 / rows)`；两属性同给时 `columns` 决定列数、`rows` 直接生效（超出 `rows` 的子件继续往下排）。
+- 浮层子件（`Popup` / `Dialog` 等）**不参与网格**，走自身 `x` / `y` 定位。
 
 ### 尺寸与单位
 
@@ -115,15 +146,20 @@ BoxLayout {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | width / height | 尺寸 | — | px / match_parent / wrap_content | — |
-| space | 子组件间距（仅布局容器） | number (px) | — | 0 |
+| space | 子组件间距（`HLayout` / `VLayout` / `GridLayout`；`BoxLayout` 不消费） | number (px) | — | 0 |
+| columns / cols | `GridLayout` 列数 | number | — | 0（= 子件数，单行） |
+| rows | `GridLayout` 行数 | number | — | 0（按列数反推） |
+| column-width / col-width | `GridLayout` 固定列宽 | number (px) | — | 0（等分容器宽） |
+| row-height | `GridLayout` 固定行高 | number (px) | — | 0（等分容器高） |
 | margin | 外边距 | number (px) | — | 0 |
 | padding | 内边距 | number (px) | — | 0 |
 | background / background-color | 背景色 | string | 颜色值 | — |
 | border | 边框 | string | `"1px solid #888888"` | — |
 | border-radius | 圆角半径 | number (px) | — | — |
-| h-align / v-align | 子组件对齐 | string | start / center / end / stretch | — |
+| h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐 | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
 
 ## 相关组件
 
 - [ScrollView 滚动容器](scrollview.md)
+- [PathLayout 路径布局](path_layout.md)
 - [Divider 分割线](divider.md)

@@ -35,7 +35,7 @@ Input {
     width: 240px
     height: 36px
     placeholder: "Search"
-    prefix-icon: "assets/b.png"
+    prefix-icon: "assets/image/b.png"
     prefix-icon-width: 16px
     prefix-icon-height: 16px
 }

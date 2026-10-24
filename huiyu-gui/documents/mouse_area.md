@@ -55,7 +55,7 @@ async fn on_area_drag(&mut self, event: &Event) {
         // 交互态（小球位置 / 半径 / 是否拖拽）受 #[view] 字段类型限制，用 thread_local 承载
         BALL.with(|b| b.set((lx, ly)));
         self.status_label = format!("拖拽中 @ ({:.0}, {:.0})", lx, ly);
-        self.repaint();   // WidgetFactory::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
+        self.repaint();   // global_api::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
     }
 }
 ```

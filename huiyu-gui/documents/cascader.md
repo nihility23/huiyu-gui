@@ -1,5 +1,7 @@
 # Cascader 级联选择器
 
+## 概述
+
 点击输入框弹出多列级联面板（Overlay 悬浮层）：每一列展示一层选项，点击含 `children` 的项展开下一列，点击叶子项确认选择并收起，输入框显示「省 / 市 / 区」样式的路径文本。选中叶子收起时派发 `@change`（value=各层 value 以 `/` 连接）。
 
 ## 基本用法
@@ -73,3 +75,9 @@ pub struct AcCascadeData {
 - registry `set_cascader_data`/`set_cascader_nodes`/`get_all_cascader_data` 支持顶层、
   TabControl 与 ScrollView 内部缓存穿透；resize 重建后按 `(nodes, confirmed)` 快照回注恢复
 - 点击处理返回 `CascaderClickAction::{Ignored, Keep, Open, Close}`，调用方（registry / ScrollView）据此注册/注销 Overlay 并派发 `@change`
+
+## 相关组件
+
+- [Select 选择器](select.md)
+- [TreeSelect 下拉树选择](tree_select.md)
+- [Tree 树形控件](tree.md)

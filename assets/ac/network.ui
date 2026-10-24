@@ -1,7 +1,9 @@
-# 网卡信息示例（Network 非 DSL 组件）
+# 网卡信息示例（Network 非 DSL 组件 + 快照 + 网络详情 + 后台探测）
 # 从启动中心卡片进入：Network 在原生端由 if-addrs 一次性读取系统接口表（毫秒级），
+# 详情字段（网关/DNS/MTU/MAC/DHCP）由平台补充数据源填充，取不到显示「—」。
 # Web 端浏览器不暴露网卡，只能给出虚拟接口 + navigator.onLine / connection.type。
-# 本页只在进入与点击「重新枚举」时读取一次（不挂 FrameAnimation），避免无谓系统调用。
+# 本页只在进入与点击「重新枚举」时做系统枚举（走 network_refresh 强制重算）；
+# FrameAnimation 只用来取回后台探测结果（只读一个原子标记，不碰系统接口表）。
 # 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
 # 交互逻辑见 view/network.rs（NetworkView）。
 Window {
@@ -65,6 +67,9 @@ Window {
                 }
             }
 
+            # C2/C3：快照属性（计费网络 / 省流量 / 快照年龄）与详情数据源
+            Label { text: {{detail_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+
             # 接口清单
             VLayout {
                 width: match_parent
@@ -77,11 +82,18 @@ Window {
                     height: 36px
                     space: 12px
                     v-align: center
-                    Label { text: "网络接口清单（含回环）" font-size: 16px font-weight: bold color: #1f2329 width: 0 height: 26px weight: 1 }
+                    Label { text: "网络接口清单（含回环，含网关/DNS/MTU/MAC/DHCP）" font-size: 16px font-weight: bold color: #1f2329 width: 0 height: 26px weight: 1 }
                     Button { text: "重新枚举" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "refresh_network" }
+                    Button { text: "网络探测" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "probe_network" }
                 }
                 Label { text: {{interfaces_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Label { text: {{probe_text}} font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
                 BoxLayout { width: match_parent height: 0 weight: 1 }
+                # 仅用于取回后台探测结果（原子标记轮询），不发任何系统调用
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
             }
         }
 

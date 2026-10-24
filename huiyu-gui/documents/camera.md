@@ -140,3 +140,5 @@ if let Some(front) = devices.iter().find(|d| d.name.contains("前置")) {
 - [Image 图片](image.md)
 - [Video 视频](video.md)
 - [Canvas 画布](canvas.md)
+- [Usb USB 设备接入](usb.md)
+- [Permissions 运行期权限](permissions.md)

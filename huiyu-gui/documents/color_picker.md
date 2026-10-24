@@ -1,5 +1,7 @@
 # ColorPicker 颜色选择器
 
+## 概述
+
 点击色块弹出调色面板（Overlay 悬浮层），面板内含 SV 饱和度/明度面板、色相滑条、透明度滑条、预览色块与数值行（HEX/HSB/RGB 格式循环切换）。收起面板或滑条拖拽结束时，若颜色发生变化则派发 `@change`（value=hex 字符串）。
 
 ## 基本用法
@@ -55,3 +57,8 @@
 - 颜色模型内部为 HSV + alpha；`set_attr`/初始值按 hex 解析，`@change` 按 hex 输出
 - Overlay 重绘优化：面板动态状态（h/s/v/a/format）经 `Arc<Mutex<CpVisual>>` 与
   render_fn 共享，拖拽/格式切换仅需 `overlay_dirty` 重绘 Overlay 层，无需重注册条目
+
+## 相关组件
+
+- [Color 色彩](color.md)
+- [Slider 滑块](slider.md)

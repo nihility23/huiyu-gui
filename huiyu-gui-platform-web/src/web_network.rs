@@ -12,10 +12,16 @@
 //! `navigator.connection`（Network Information API）目前仅 Chromium 系实现，Firefox/Safari
 //! 上属性不存在，本模块统一回退 `Unknown`，不猜。
 
-use huiyu_gui_core::component::widget::network::{NetworkConnectionType, NetworkInterfaceInfo};
+use std::cell::RefCell;
+
+use huiyu_gui_core::component::widget::network::{
+    Network, NetworkChangeListener, NetworkConnectionType, NetworkInterfaceInfo, NetworkSnapshot,
+};
 use huiyu_gui_core::platform::NetworkOps;
 use js_sys::Reflect;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::JsValue;
+use wasm_bindgen::JsCast;
 
 /// 网卡枚举的 Web 后端。零大小：状态全在 `navigator` 里，无本地句柄。
 pub struct WebNetwork;
@@ -34,6 +40,11 @@ impl NetworkOps for WebNetwork {
             is_up: self.is_online(),
             is_p2p: false,
             addresses: Vec::new(),
+            gateway: None,
+            dns: Vec::new(),
+            is_dhcp: None,
+            mtu: None,
+            hw_addr: None,
         }]
     }
 
@@ -60,6 +71,120 @@ impl NetworkOps for WebNetwork {
             _ => NetworkConnectionType::Unknown,
         }
     }
+
+    /// 只有明确是蜂窝时才敢说「计费」；其余情况（尤其接口类型缺失）不猜。
+    fn is_metered(&self) -> Option<bool> {
+        match self.connection_type() {
+            NetworkConnectionType::Cellular => Some(true),
+            NetworkConnectionType::Ethernet | NetworkConnectionType::Wifi => Some(false),
+            NetworkConnectionType::Unknown => None,
+        }
+    }
+
+    /// `navigator.connection.saveData`（仅 Chromium 系提供，缺失即 `None`）。
+    fn save_data(&self) -> Option<bool> {
+        let conn = connection()?;
+        Reflect::get(&conn, &JsValue::from_str("saveData"))
+            .ok()
+            .and_then(|v| v.as_bool())
+    }
+
+    /// 监听 `window` 的 `online`/`offline` 与 `navigator.connection` 的 `change`。
+    fn set_change_listener(&self, listener: Option<NetworkChangeListener>) -> bool {
+        set_browser_change_listener(listener)
+    }
+}
+
+/// 已挂上的浏览器事件句柄（Closure 必须存活，否则 JS 侧回调会指向已释放内存）。
+struct ChangeListeners {
+    on_online: Closure<dyn FnMut(web_sys::Event)>,
+    on_offline: Closure<dyn FnMut(web_sys::Event)>,
+    /// `navigator.connection` 的 `change`（仅 Chromium 系存在）
+    conn: Option<(web_sys::EventTarget, Closure<dyn FnMut(web_sys::Event)>)>,
+}
+
+impl ChangeListeners {
+    fn detach(self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback(
+                "online",
+                self.on_online.as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "offline",
+                self.on_offline.as_ref().unchecked_ref(),
+            );
+        }
+        if let Some((target, cb)) = self.conn.as_ref() {
+            let _ = target.remove_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
+        }
+    }
+}
+
+thread_local! {
+    /// 当前回调（`None` = 未监听）
+    static CHANGE_LISTENER: RefCell<Option<NetworkChangeListener>> = const { RefCell::new(None) };
+    /// 浏览器事件句柄（取消监听时摘除并释放）
+    static CHANGE_HANDLES: RefCell<Option<ChangeListeners>> = const { RefCell::new(None) };
+}
+
+/// 注册/取消浏览器网络变化监听。重复注册以最后一次为准，`None` 为取消。
+fn set_browser_change_listener(listener: Option<NetworkChangeListener>) -> bool {
+    // 先摘旧监听（拿回 Closure 并在函数尾部释放，不在回调栈上 drop）
+    let old = CHANGE_HANDLES.with(|h| h.borrow_mut().take());
+    CHANGE_LISTENER.with(|l| *l.borrow_mut() = listener);
+    if CHANGE_LISTENER.with(|l| l.borrow().is_none()) {
+        if let Some(old) = old {
+            old.detach();
+        }
+        return true;
+    }
+    let Some(window) = web_sys::window() else {
+        CHANGE_LISTENER.with(|l| *l.borrow_mut() = None);
+        if let Some(old) = old {
+            old.detach();
+        }
+        return false;
+    };
+
+    let on_online = Closure::<dyn FnMut(web_sys::Event)>::new(|_e: web_sys::Event| notify_change());
+    let on_offline =
+        Closure::<dyn FnMut(web_sys::Event)>::new(|_e: web_sys::Event| notify_change());
+    let _ = window
+        .add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
+    let _ = window
+        .add_event_listener_with_callback("offline", on_offline.as_ref().unchecked_ref());
+
+    let conn = connection()
+        .and_then(|c| c.dyn_into::<web_sys::EventTarget>().ok())
+        .and_then(|target| {
+            let cb =
+                Closure::<dyn FnMut(web_sys::Event)>::new(|_e: web_sys::Event| notify_change());
+            target
+                .add_event_listener_with_callback("change", cb.as_ref().unchecked_ref())
+                .ok()?;
+            Some((target, cb))
+        });
+
+    CHANGE_HANDLES.with(|h| {
+        *h.borrow_mut() = Some(ChangeListeners {
+            on_online,
+            on_offline,
+            conn,
+        });
+    });
+    if let Some(old) = old {
+        old.detach();
+    }
+    true
+}
+
+/// 事件到达：强制刷新一次快照（2 秒 TTL 会让出旧值）再交给回调。
+fn notify_change() {
+    let cb = CHANGE_LISTENER.with(|l| l.borrow().clone());
+    let Some(cb) = cb else { return };
+    let snap: NetworkSnapshot = Network::refresh();
+    cb(&snap);
 }
 
 /// 取 `navigator.connection`；Firefox/Safari 上属性不存在，返回 `None`。
