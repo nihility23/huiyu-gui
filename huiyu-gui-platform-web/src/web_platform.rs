@@ -810,9 +810,11 @@ impl WebviewOps for WebWebview {
 // ---------------------------------------------------------------------------
 
 /// 已挂载的 `<video>` 及其 objectURL（close 时 revoke 防泄漏）。
+/// `src_path` 记录当前已加载的资源路径，供 `upsert` 判定 src 是否变更（变更则换源）。
 struct VideoEntry {
     el: HtmlVideoElement,
     object_url: String,
+    src_path: String,
 }
 
 thread_local! {
@@ -850,6 +852,37 @@ fn apply_video_bounds(el: &HtmlVideoElement, x: f32, y: f32, w: f32, h: f32) {
     let _ = style.set_property("z-index", "1");
 }
 
+/// 取资源字节 → `Blob` → `objectURL`（供首次创建与换源复用）。资源不存在/构造失败返回 `None`（内部已 warn）。
+/// 资源解析链：动态表（如文件选择器回投的 `picked://`）→ 宿主页预取表 → 内嵌表。
+fn video_object_url(src_path: &str) -> Option<String> {
+    let load = match huiyu_gui_common::asset::global_provider().load(src_path) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("WebVideo: 资源加载失败 '{}'：{}", src_path, e);
+            return None;
+        }
+    };
+    let mime = video_mime(src_path);
+    let parts = Array::new();
+    parts.push(&Uint8Array::from(load.as_slice()));
+    let opts = BlobPropertyBag::new();
+    opts.set_type(mime);
+    let blob = match Blob::new_with_buffer_source_sequence_and_options(&parts, &opts) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("WebVideo: 构造 Blob 失败：{:?}", e);
+            return None;
+        }
+    };
+    match Url::create_object_url_with_blob(&blob) {
+        Ok(u) => Some(u),
+        Err(e) => {
+            tracing::warn!("WebVideo: 创建 objectURL 失败：{:?}", e);
+            None
+        }
+    }
+}
+
 /// Video 组件 Web 后端：以绝对定位的浏览器原生 `<video>` 叠加在满屏画布之上，覆盖 Video 组件的
 /// 逻辑矩形。视频字节由 `.ui` 声明的资源路径经全局资源提供者（wasm 内嵌字节表）取出，转
 /// `Blob → objectURL` 交给元素；解码/渲染/音频全部交浏览器原生实现（GPU 合成），彻底规避
@@ -869,38 +902,29 @@ impl VideoOps for WebVideo {
         };
         VIDEOS.with(|cell| {
             let mut map = cell.borrow_mut();
-            // 已创建：仅校正位置尺寸（src/属性以首次创建为准，运行期变更走专门方法）。
-            if let Some(entry) = map.get(handle) {
+            // 已创建：校正位置尺寸；src 未变则就此返回（幂等，避免 resize/重建树重复下载与打断播放）；
+            // src 变更则换源（revoke 旧 objectURL → 取新字节重建 → set_src + load）。
+            if let Some(entry) = map.get_mut(handle) {
                 apply_video_bounds(&entry.el, x, y, w, h);
+                if entry.src_path == src_path {
+                    return;
+                }
+                if let Some(new_url) = video_object_url(src_path) {
+                    let _ = Url::revoke_object_url(&entry.object_url);
+                    entry.el.set_src(&new_url);
+                    entry.el.load();
+                    entry.object_url = new_url;
+                    entry.src_path = src_path.to_string();
+                    if autoplay {
+                        let _ = entry.el.play();
+                    }
+                } else {
+                    tracing::warn!("WebVideo: 换源加载失败 '{}'，保留旧叠加层", src_path);
+                }
                 return;
             }
-            // 首次创建：取内嵌字节 → Blob → objectURL（一次性，之后不重复下载）。
-            let load = match huiyu_gui_common::asset::global_provider().load(src_path) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!("WebVideo: 资源加载失败 '{}'：{}", src_path, e);
-                    return;
-                }
-            };
-            let mime = video_mime(src_path);
-            let parts = Array::new();
-            parts.push(&Uint8Array::from(load.as_slice()));
-            let opts = BlobPropertyBag::new();
-            opts.set_type(mime);
-            let blob = match Blob::new_with_buffer_source_sequence_and_options(&parts, &opts) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!("WebVideo: 构造 Blob 失败：{:?}", e);
-                    return;
-                }
-            };
-            let object_url = match Url::create_object_url_with_blob(&blob) {
-                Ok(u) => u,
-                Err(e) => {
-                    tracing::warn!("WebVideo: 创建 objectURL 失败：{:?}", e);
-                    return;
-                }
-            };
+            // 首次创建：取字节 → Blob → objectURL（一次性，之后不重复下载）。
+            let Some(object_url) = video_object_url(src_path) else { return };
             let Ok(el) = document.create_element("video") else { return };
             let Ok(video) = el.dyn_into::<HtmlVideoElement>() else { return };
             video.set_src(&object_url);
@@ -918,7 +942,7 @@ impl VideoOps for WebVideo {
             if autoplay {
                 let _ = video.play();
             }
-            map.insert(handle.to_string(), VideoEntry { el: video, object_url });
+            map.insert(handle.to_string(), VideoEntry { el: video, object_url, src_path: src_path.to_string() });
         });
     }
 
@@ -990,7 +1014,12 @@ impl VideoOps for WebVideo {
     fn close(&self, handle: &str, _window_id: u64) {
         VIDEOS.with(|cell| {
             if let Some(entry) = cell.borrow_mut().remove(handle) {
-                // 摘除 DOM 并 revoke objectURL，释放内嵌字节引用，防泄漏。
+                // 必须先 pause 再摘 DOM：从文档移除 <video> 并不会停止播放，元素被 GC 前音频
+                // 仍会继续出声（切页后“视频还在响”的直接原因）。
+                let _ = entry.el.pause();
+                // 清空 src 并 load()：进入 empty state，终止进行中的解码/网络请求，释放管线资源。
+                let _ = entry.el.remove_attribute("src");
+                entry.el.load();
                 entry.el.remove();
                 let _ = Url::revoke_object_url(&entry.object_url);
             }

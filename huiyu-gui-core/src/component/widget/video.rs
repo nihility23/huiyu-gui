@@ -183,7 +183,21 @@ impl Video {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = path;
+            // Web：委托浏览器原生 `<video>` 叠加层。`window_id` 平台侧忽略（叠加层按 handle
+            // 全局唯一定位），传 0 占位；坐标取组件当前逻辑矩形（与 sync_video_for_view 同源）。
+            // upsert 幂等：句柄不存在则取内嵌/动态字节建元素，已存在且 src 未变则仅校正 bounds。
+            crate::platform::video_upsert(
+                &self.handle,
+                0,
+                path,
+                self.x,
+                self.y,
+                self.width,
+                self.height,
+                self.autoplay,
+                self.loop_play,
+                self.volume,
+            );
         }
     }
 
@@ -357,6 +371,8 @@ impl Widget for Video {
             "autoplay" => self.autoplay = parse_bool(value),
             "loop" => {
                 self.loop_play = parse_bool(value);
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_set_loop(&self.handle, 0, self.loop_play);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::SetLoop(self.loop_play));
                 }
@@ -364,6 +380,8 @@ impl Widget for Video {
             "volume" => {
                 if let Ok(v) = value.parse::<f32>() {
                     self.volume = v.clamp(0.0, 1.0);
+                    #[cfg(target_arch = "wasm32")]
+                    crate::platform::video_set_volume(&self.handle, 0, self.volume);
                     if let Some(e) = &self.engine {
                         e.send(VideoCmd::SetVolume(self.volume));
                     }
@@ -375,6 +393,8 @@ impl Widget for Video {
                 }
             }
             "play" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_play(&self.handle, 0);
                 if self.engine.is_none() {
                     if let Some(src) = self.src.clone() {
                         self.load_src(&src);
@@ -385,17 +405,23 @@ impl Widget for Video {
                 }
             }
             "pause" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_pause(&self.handle, 0);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::Pause);
                 }
             }
             "stop" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_stop(&self.handle, 0);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::Stop);
                 }
             }
             "seek" => {
                 if let Ok(s) = value.parse::<f64>() {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::platform::video_seek(&self.handle, 0, s);
                     if let Some(e) = &self.engine {
                         e.send(VideoCmd::Seek(s));
                     }

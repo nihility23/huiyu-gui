@@ -218,6 +218,79 @@ impl Atlas {
     }
 }
 
+/// 可增长的持久 GPU 顶点/索引/Uniform 缓冲：每帧 `write_buffer` 覆盖，装不下时才重建。
+///
+/// 原先是每帧 `create_buffer_init` 新建 vbo/ibo/ubo/img_*/text_*，再随旧 `wgpu::Buffer` 析构释放：
+/// wasm 上每次都要向 GPU 进程申请/归还显存，并制造一批 JS 侧 `GPUBuffer` 对象。拖动这类逐帧
+/// 重绘的场景里这是纯浪费，也是偶发 GC/驱动抖动的来源。改为按容量翻倍复用后，稳态下每帧
+/// 只剩一次 `queue.write_buffer` 的数据拷贝。
+struct PersistentBuffer {
+    buffer: wgpu::Buffer,
+    /// 当前字节容量（恒 ≥ 4：wgpu 禁止 0 尺寸缓冲）。
+    capacity: u64,
+    /// 建缓冲时的用途位（`COPY_DST` 由本结构统一补上，不随用途字段保存）。
+    usage: wgpu::BufferUsages,
+}
+
+impl PersistentBuffer {
+    /// 初始容量取 4KB：容纳常见控件页的顶点/索引绰绰有余，避免首帧就扩容。
+    const INITIAL_CAPACITY: u64 = 4096;
+
+    fn new(device: &wgpu::Device, label: &str, usage: wgpu::BufferUsages) -> Self {
+        let capacity = Self::INITIAL_CAPACITY;
+        Self {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: capacity,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            capacity,
+            usage,
+        }
+    }
+
+    /// 上传本帧数据，返回是否因扩容而换了底层 `buffer`（绑定了它的 bind group 需随之重建）。
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        data: &[u8],
+    ) -> bool {
+        let need = (data.len() as u64).max(4);
+        let mut recreated = false;
+        if need > self.capacity {
+            // 翻倍扩容：拖动时顶点量会在首帧后基本稳定，之后不再触发重建。
+            let capacity = need.next_power_of_two().max(self.capacity * 2);
+            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: capacity,
+                usage: self.usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.capacity = capacity;
+            recreated = true;
+        }
+        if data.is_empty() {
+            return recreated;
+        }
+        // `write_buffer` 要求长度按 COPY_BUFFER_ALIGNMENT(4) 对齐：顶点/索引/Uniform 本就都是
+        // 4 字节的整数倍，这里的补齐只为异常输入（如按半字节打包的自定义数据）兜底。
+        let aligned;
+        let bytes = if data.len() % 4 == 0 {
+            data
+        } else {
+            let mut v = data.to_vec();
+            v.resize((data.len() + 3) & !3, 0);
+            aligned = v;
+            aligned.as_slice()
+        };
+        queue.write_buffer(&self.buffer, 0, bytes);
+        recreated
+    }
+}
+
 /// wgpu GPU 光栅后端。
 pub struct WgpuRender {
     ctx: GpuContext,
@@ -239,6 +312,17 @@ pub struct WgpuRender {
     image_bgl: wgpu::BindGroupLayout,
     image_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+
+    // —— 逐帧复用的绘流缓冲（见 [`PersistentBuffer`]）：稳态下每帧只 `write_buffer`，不再新建 GPUBuffer ——
+    stream_vbo: PersistentBuffer,
+    stream_ibo: PersistentBuffer,
+    stream_ubo: PersistentBuffer,
+    /// 图元 bind group（绑 `stream_ubo`，逐图元走动态 offset）；`stream_ubo` 重建时随之重建。
+    stream_bind_group: Option<wgpu::BindGroup>,
+    stream_img_vbo: PersistentBuffer,
+    stream_img_ibo: PersistentBuffer,
+    stream_text_vbo: PersistentBuffer,
+    stream_text_ibo: PersistentBuffer,
 
     // —— M6：持久单采样 framebuffer（真源画布，copy-back/脏区/present 皆作用其上）+ 合成到它的管线 ——
     /// 持久画布（真源），`copy_texture_to_texture` 全链路（save/restore/滚动/resize）与
@@ -279,6 +363,10 @@ pub struct WgpuRender {
     vertices: Vec<[f32; 2]>,
     indices: Vec<u32>,
     uniforms: Vec<DrawUniform>,
+    /// Uniform 上传暂存（按 `uniform_stride` 打包的字节），跨帧复用容量。
+    /// 原先每帧对每个图元都 `vec![0u8; stride]` 再 `collect`，拖动时一帧几十上百个图元就是
+    /// 同等数量的堆分配；改为就地写入同一块 Vec。
+    uniform_bytes: Vec<u8>,
     cmds: Vec<StreamCmd>,
     /// 图像顶点（NDC pos + uv）与索引，与图元顶点分开（两管线顶点布局不同）。
     image_vertices: Vec<TextureVertex>,
@@ -443,6 +531,14 @@ impl WgpuRender {
             image_bgl,
             image_pipeline,
             sampler,
+            stream_vbo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-vbo", wgpu::BufferUsages::VERTEX),
+            stream_ibo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-ibo", wgpu::BufferUsages::INDEX),
+            stream_ubo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-ubo", wgpu::BufferUsages::UNIFORM),
+            stream_bind_group: None,
+            stream_img_vbo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-img-vbo", wgpu::BufferUsages::VERTEX),
+            stream_img_ibo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-img-ibo", wgpu::BufferUsages::INDEX),
+            stream_text_vbo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-text-vbo", wgpu::BufferUsages::VERTEX),
+            stream_text_ibo: PersistentBuffer::new(&device, "huiyu-wgpu-stream-text-ibo", wgpu::BufferUsages::INDEX),
             framebuffer_texture: dummy_texture(&device),
             framebuffer_view: dummy_view(&device),
             composite_pipeline,
@@ -464,6 +560,7 @@ impl WgpuRender {
             vertices: Vec::new(),
             indices: Vec::new(),
             uniforms: Vec::new(),
+            uniform_bytes: Vec::new(),
             cmds: Vec::new(),
             image_vertices: Vec::new(),
             image_indices: Vec::new(),
@@ -1026,108 +1123,134 @@ impl WgpuRender {
                 let has_image = self.cmds.iter().any(|c| matches!(c, StreamCmd::Image(_)));
                 let has_text = self.cmds.iter().any(|c| matches!(c, StreamCmd::Text(_)));
 
-                // 图元资源仅在有 shape 命令时建：否则空 uniforms 使 `ubo` 退化为 4B 占位，
+                // 图元数据仅在有 shape 命令时上传：否则空 uniforms 会让 ubo 退化为 4B 占位，
                 // 而 shape bind group 要绑 304B——会触发 “binding would overflow buffer size” 验证错。
-                let shape = if has_shape {
-                    let vbo = self.make_buffer(
-                        "vbo",
-                        bytemuck::cast_slice(&self.vertices),
-                        wgpu::BufferUsages::VERTEX,
-                    );
-                    let ibo = self.make_buffer(
-                        "ibo",
-                        bytemuck::cast_slice(&self.indices),
-                        wgpu::BufferUsages::INDEX,
-                    );
+                let shape_stride = if has_shape {
                     let stride = uniform_stride(&self.ctx.device);
-                    let uni_bytes: Vec<u8> = self
-                        .uniforms
-                        .iter()
-                        .flat_map(|u| {
-                            let mut b = vec![0u8; stride as usize];
-                            b[..core::mem::size_of::<DrawUniform>()]
-                                .copy_from_slice(bytemuck::bytes_of(u));
-                            b
-                        })
-                        .collect();
-                    let ubo = self.make_buffer("ubo", &uni_bytes, wgpu::BufferUsages::UNIFORM);
-                    let bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("huiyu-wgpu-raster-bg"),
-                        layout: &self.bgl,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &ubo,
-                                offset: 0,
-                                size: wgpu::BufferSize::new(core::mem::size_of::<DrawUniform>() as u64),
-                            }),
-                        }],
-                    });
-                    Some((vbo, ibo, ubo, bind_group, stride))
+                    // Uniform 打包就地写入复用的暂存 Vec（只扩容不重建），避免逐图元分配。
+                    let stride_usize = stride as usize;
+                    let draw_size = core::mem::size_of::<DrawUniform>();
+                    let need = self.uniforms.len() * stride_usize;
+                    if self.uniform_bytes.len() < need {
+                        self.uniform_bytes.resize(need, 0);
+                    }
+                    for (i, u) in self.uniforms.iter().enumerate() {
+                        let off = i * stride_usize;
+                        self.uniform_bytes[off..off + draw_size]
+                            .copy_from_slice(bytemuck::bytes_of(u));
+                    }
+                    self.stream_vbo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-vbo",
+                        bytemuck::cast_slice(&self.vertices),
+                    );
+                    self.stream_ibo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-ibo",
+                        bytemuck::cast_slice(&self.indices),
+                    );
+                    let recreated = self.stream_ubo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-ubo",
+                        &self.uniform_bytes[..need],
+                    );
+                    // bind group 只绑 ubo，故仅在扩容换了底层 buffer（或首次）时重建。
+                    if recreated || self.stream_bind_group.is_none() {
+                        self.stream_bind_group = Some(self.ctx.device.create_bind_group(
+                            &wgpu::BindGroupDescriptor {
+                                label: Some("huiyu-wgpu-raster-bg"),
+                                layout: &self.bgl,
+                                entries: &[wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                        buffer: &self.stream_ubo.buffer,
+                                        offset: 0,
+                                        size: wgpu::BufferSize::new(
+                                            core::mem::size_of::<DrawUniform>() as u64,
+                                        ),
+                                    }),
+                                }],
+                            },
+                        ));
+                    }
+                    Some(stride)
                 } else {
                     None
                 };
 
-                // 图像顶点/索引缓冲仅在有 image 命令时建。
-                let image = if has_image {
-                    let img_vbo = self.make_buffer(
-                        "img_vbo",
+                // 图像顶点/索引仅在有 image 命令时上传。
+                if has_image {
+                    self.stream_img_vbo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-img-vbo",
                         bytemuck::cast_slice(&self.image_vertices),
-                        wgpu::BufferUsages::VERTEX,
                     );
-                    let img_ibo = self.make_buffer(
-                        "img_ibo",
+                    self.stream_img_ibo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-img-ibo",
                         bytemuck::cast_slice(&self.image_indices),
-                        wgpu::BufferUsages::INDEX,
                     );
-                    Some((img_vbo, img_ibo))
-                } else {
-                    None
-                };
+                }
 
-                // 文字顶点/索引缓冲仅在有 text 命令时建（atlas bind group 为全帧静态、无需重建）。
-                let text = if has_text {
-                    let tvbo = self.make_buffer(
-                        "text_vbo",
+                // 文字顶点/索引仅在有 text 命令时上传（atlas bind group 为全帧静态、无需重建）。
+                if has_text {
+                    self.stream_text_vbo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-text-vbo",
                         bytemuck::cast_slice(&self.text_vertices),
-                        wgpu::BufferUsages::VERTEX,
                     );
-                    let tibo = self.make_buffer(
-                        "text_ibo",
+                    self.stream_text_ibo.upload(
+                        &self.ctx.device,
+                        &self.ctx.queue,
+                        "huiyu-wgpu-stream-text-ibo",
                         bytemuck::cast_slice(&self.text_indices),
-                        wgpu::BufferUsages::INDEX,
                     );
-                    Some((tvbo, tibo))
-                } else {
-                    None
-                };
+                }
 
                 // 按提交顺序逐条切管线：图元走 shape、图像走纹理管线（各自 vbo/ibo 重绑 slot0）。
+                // 顶点/索引/Uniform 已写进持久缓冲，本趟不再产生任何 GPU 资源分配。
+                let stride = shape_stride.unwrap_or(0);
                 for cmd in &self.cmds {
                     match cmd {
                         StreamCmd::Shape(d) => {
-                            let (vbo, ibo, _ubo, bind_group, stride) = shape.as_ref().unwrap();
                             pass.set_pipeline(&self.pipeline);
-                            pass.set_vertex_buffer(0, vbo.slice(..));
-                            pass.set_index_buffer(ibo.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_vertex_buffer(0, self.stream_vbo.buffer.slice(..));
+                            pass.set_index_buffer(
+                                self.stream_ibo.buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                             pass.set_scissor_rect(d.scissor.0, d.scissor.1, d.scissor.2, d.scissor.3);
-                            pass.set_bind_group(0, bind_group, &[d.slot * stride]);
+                            pass.set_bind_group(
+                                0,
+                                self.stream_bind_group.as_ref().unwrap(),
+                                &[d.slot * stride],
+                            );
                             pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, 0..1);
                         }
                         StreamCmd::Image(d) => {
-                            let (img_vbo, img_ibo) = image.as_ref().unwrap();
                             pass.set_pipeline(&self.image_pipeline);
-                            pass.set_vertex_buffer(0, img_vbo.slice(..));
-                            pass.set_index_buffer(img_ibo.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_vertex_buffer(0, self.stream_img_vbo.buffer.slice(..));
+                            pass.set_index_buffer(
+                                self.stream_img_ibo.buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                             pass.set_scissor_rect(d.scissor.0, d.scissor.1, d.scissor.2, d.scissor.3);
                             pass.set_bind_group(0, &d.entry.bind_group, &[]);
                             pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, 0..1);
                         }
                         StreamCmd::Text(d) => {
-                            let (tvbo, tibo) = text.as_ref().unwrap();
                             pass.set_pipeline(&self.text_pipeline);
-                            pass.set_vertex_buffer(0, tvbo.slice(..));
-                            pass.set_index_buffer(tibo.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_vertex_buffer(0, self.stream_text_vbo.buffer.slice(..));
+                            pass.set_index_buffer(
+                                self.stream_text_ibo.buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                             pass.set_scissor_rect(d.scissor.0, d.scissor.1, d.scissor.2, d.scissor.3);
                             pass.set_bind_group(0, &self.atlas.bind_group, &[]);
                             pass.draw_indexed(d.first_index..d.first_index + d.index_count, 0, 0..1);

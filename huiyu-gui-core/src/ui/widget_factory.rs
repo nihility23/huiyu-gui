@@ -1923,6 +1923,51 @@ impl WidgetFactory {
         }
     }
 
+    /// 快照本视图内全部 Html/Video 叠加层句柄，供重建后的「求差关闭」使用。
+    /// 调用方须已持有 `widget_registry` 锁；本函数不获取其他锁。
+    fn collect_overlay_handles(reg: &crate::component::widget::widget_trait::WidgetRegistry) -> (Vec<String>, Vec<String>) {
+        (
+            reg.collect_html_ops().into_iter().map(|op| op.0).collect(),
+            reg.collect_video_ops().into_iter().map(|op| op.0).collect(),
+        )
+    }
+
+    /// 关闭 `before` 中存在、`after` 中已消失的 Html iframe / Video `<video>` 叠加层。
+    ///
+    /// 原生叠加层不随 widget 树销毁（iframe 与 `<video>` 都是独立于画布的 DOM 元素/子窗口）：
+    /// 重建后句柄不在新树里的必须显式 close，否则切页/热重载后旧页面仍存活（视频还会继续出声）。
+    /// 句柄仍存在者一律保留：upsert 幂等，元素不重建，播放/网页状态不中断（如媒体页内局部刷新）。
+    ///
+    /// 硬约束：调用方不得持有 `VIEW_REGISTRY` 写锁与任何窗口 `Mutex`（内部会逐个锁窗口读 view_id）。
+    fn close_stale_overlays(
+        view_id: ViewId,
+        html_before: &[String],
+        html_after: &[String],
+        video_before: &[String],
+        video_after: &[String],
+    ) {
+        if !crate::platform::webview_available() && !crate::platform::video_available() {
+            return;
+        }
+        let Some(window_id) = crate::app::app::Application::get_window_id_by_view_id(view_id) else {
+            return;
+        };
+        if crate::platform::webview_available() {
+            for handle in html_before {
+                if !html_after.iter().any(|h| h == handle) {
+                    crate::platform::html_close(handle, window_id);
+                }
+            }
+        }
+        if crate::platform::video_available() {
+            for handle in video_before {
+                if !video_after.iter().any(|h| h == handle) {
+                    crate::platform::video_close(handle, window_id);
+                }
+            }
+        }
+    }
+
     /// 主线程：把原生侧回投的 Html 事件（`@load`/`@message`/`@navigate`/`@titlechange`/`@evalresult`）
     /// 路由到对应视图/组件的 DSL `#[callback]`。
     ///
@@ -1963,6 +2008,11 @@ impl WidgetFactory {
             .collect();
 
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        // 整树重建前/后的叠加层句柄快照（供末尾求差关闭）。热重载（reload_view）会重解析 .ui，
+        // 被删掉的 Html/Video 句柄不在新树里，其 iframe/`<video>` 必须显式 close；resize 重建
+        // 句柄不变，diff 恒空，不打断网页/视频播放。
+        let mut overlays_before: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        let mut overlays_after: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         if let Some(view_info) = view_registry.get_mut(view_id) {
             view_info.layout_results = layout_results.to_vec();
             view_info.components = components.to_vec();
@@ -1994,6 +2044,7 @@ impl WidgetFactory {
             // （工作线程退出 + 音频静音）、新实例 src 复位为 DSL 占位默认值 → 黑屏无声。须在重建前
             // 抓出实际加载源与播放位置/态，重建后回注（与上述各态回注同源）。
             let video_states = widget_registry.get_all_video_states();
+            overlays_before = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -2178,6 +2229,7 @@ impl WidgetFactory {
             // 由父容器背景刷净整帧后重建，杜绝此类残影。
             widget_registry.request_full_render();
 
+            overlays_after = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
         }
         // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
@@ -2185,6 +2237,13 @@ impl WidgetFactory {
         drop(view_registry);
         Self::sync_html_for_view(view_id);
         Self::sync_video_for_view(view_id);
+        Self::close_stale_overlays(
+            view_id,
+            &overlays_before.0,
+            &overlays_after.0,
+            &overlays_before.1,
+            &overlays_after.1,
+        );
     }
 
     pub async fn reload_view(view_id: ViewId) -> bool {
@@ -2877,8 +2936,14 @@ impl WidgetFactory {
         view_info.layout_bindings.retain(|wid, _| !removed(*wid));
         view_info.options_bindings.retain(|entry| !removed(entry.1));
         view_info.bindings.retain(|_, wid| !removed(*wid));
+        // Web 端 Html/Video 是浏览器原生叠加层（iframe / `<video>`），生命周期不随 widget 树：
+        // 旧片段里的组件被 drop（连同插槽 ScrollView 一起替换）后，元素仍挂在 DOM 上（视频还会
+        // 继续出声）。故在拆旧子树前快照本视图全部叠加句柄，重建后与现存句柄求差关闭。
+        // 无 webview/VideoOps 注入（桌面默认）时本段零开销。
+        let overlays_before: (Vec<String>, Vec<String>);
         {
             let mut reg = view_info.widget_registry.lock().unwrap();
+            overlays_before = Self::collect_overlay_handles(&reg);
             reg.drop_widgets(&removed_ids);
         }
 
@@ -2890,6 +2955,7 @@ impl WidgetFactory {
             _ => return false,
         };
 
+        let overlays_after: (Vec<String>, Vec<String>);
         {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
@@ -2914,6 +2980,7 @@ impl WidgetFactory {
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
             reg.mark_dirty(slot_id);
+            overlays_after = Self::collect_overlay_handles(&reg);
         }
 
         tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
@@ -2921,6 +2988,15 @@ impl WidgetFactory {
         drop(view_registry);
         Self::sync_html_for_view(view_id);
         Self::sync_video_for_view(view_id);
+        // 关闭已随旧片段移除的叠加层：句柄仍存在于新片段者保留（元素不重建、播放不中断，
+        // 如媒体页内局部刷新）；已消失者必须显式 close，否则 iframe/`<video>` 脱离页面继续存活。
+        Self::close_stale_overlays(
+            view_id,
+            &overlays_before.0,
+            &overlays_after.0,
+            &overlays_before.1,
+            &overlays_after.1,
+        );
         true
     }
 
