@@ -110,7 +110,7 @@ public class HuiyuActivity extends NativeActivity {
         return v.toArray(new String[0]);
     }
 
-    /** 取 MIME 数组首项，空则回退 "*/*"（保存面板 setType 需单一类型）。 */
+    /** 取 MIME 数组首项；空则回退通配 MIME（保存面板 setType 需单一类型）。 */
     private static String firstOrNull(String[] mimes) {
         return (mimes != null && mimes.length > 0) ? mimes[0] : "*/*";
     }

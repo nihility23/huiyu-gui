@@ -32,7 +32,8 @@ use std::process::Command;
 /// 使 `cargo install` 到别处的二进制不依赖仓内 `scripts/` 文件。保持纯 ASCII。
 const ANDROID_SCRIPT: &str = include_str!("../assets/build_android.ps1");
 
-/// 内嵌的 Gradle 壳工程模板（NativeActivity 子类 HuiyuActivity：带 dex 以承载 SAF 回投）。每项为 (相对路径, 内容)。
+/// 内嵌的 Gradle 壳工程模板（NativeActivity 子类 HuiyuActivity：带 dex 以承载 SAF 回投；
+/// HuiyuWebview：Html 组件的 WebView JNI 桥）。每项为 (相对路径, 内容)。
 /// 目标 crate 缺 `android/` 目录时，用它在写出前替换 `{{CRATE}}`/`{{CRATE_UNDER}}`/`{{PKG}}` 生成。
 /// 注：Java 源文件路径与类名是固定字面量（JNI 符号名由 platform-android 硬编码），不随包名变化。
 const ANDROID_TEMPLATE: &[(&str, &str)] = &[
@@ -47,6 +48,10 @@ const ANDROID_TEMPLATE: &[(&str, &str)] = &[
     (
         "app/src/main/java/com/huiyu/gui/example/HuiyuActivity.java",
         include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuActivity.java"),
+    ),
+    (
+        "app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java",
+        include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java"),
     ),
 ];
 
