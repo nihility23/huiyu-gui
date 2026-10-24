@@ -4,7 +4,8 @@
 //! Android 的编排脚本与一份最小 Gradle 壳工程模板均以 `include_str!` 内嵌，Gradle Wrapper
 //! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入目标 `android/`；Web 宿主页
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
-//! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）。
+//! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
+//! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
 //! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；仓根按运行期解析。
 //!
 //! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
@@ -1100,7 +1101,7 @@ fn usage() {
     println!("示例:");
     println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
     println!("  cargo hygui windows              # 本机 exe（跨系统平台会拦截提示）");
-    println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js，serve 根即此目录）");
+    println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js + assets/js/vendor，serve 根即此目录）");
     println!("  cargo hygui android --debug      # debug APK（自动签名可直接安装）");
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");

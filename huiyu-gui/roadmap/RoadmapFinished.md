@@ -22,6 +22,7 @@
 | Chart 扩充（原 M5，三轮 11→15→19 种） | ✅ | area/donut/gauge/stacked-bar + heatmap/funnel/rose/waterfall + bubble/kline/stacked-area/percent-bar；chart.md、单测 6/6、示例 15 节 |
 | Html/WebView 完善（原 M7，#1–#12/#14） | ✅ | 原生侧→DSL 事件总线（load/navigate/titlechange/message/evalresult/historystate）、new-window 策略、导航历史、JS↔Rust IPC、滚动跟随、免重加载；文档 html.md |
 | wgpu 3D 渲染（原 M6）+ Scene3D 两档能力（M8 第一/二档） | ✅ | render3d+scene3d 单测 21/21（含 headless 离屏回读）、三 feature 配置 check 零警告、示例重烤注册 11/11；剩余扩展见 M8 |
+| Web 端视频流（URL 直通 + HLS / FLV） | ✅ 实测 | 本地 Blob / 远程 mp4 直通 / 远程 `.m3u8`→hls.js / `.flv`→mpegts.js（vendored `assets/js/vendor/`，不进 Cargo 依赖树；触发来源：用户诉求 2026-10）；三源浏览器实测播放、切页归零、重复点击与 resize 不打断；文档 `documents/video.md` |
 
 ---
 

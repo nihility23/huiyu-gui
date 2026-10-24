@@ -69,16 +69,21 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
 | 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
 | 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
+| 表单 | `InputNumber` | — | 数字输入（`Input` 别名；范围 / 步进与失焦归一化） | [input_number.md](huiyu-gui/documents/input_number.md)             |
 | 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md)                     |
+| 表单 | `RichEditor` | — | 富文本编辑（自绘工具栏与样式模型，别名 `RichText`） | [richtext.md](huiyu-gui/documents/richtext.md)                     |
 | 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
 | 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
 | 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
+| 表单 | `ColorPicker` | — | 颜色选择（调色面板，`@change` 值 = hex 串） | [color_picker.md](huiyu-gui/documents/color_picker.md)             |
+| 表单 | `Cascader` | — | 级联选择（多列面板，`@change` 值 = 各级 value 以 `/` 连接） | [cascader.md](huiyu-gui/documents/cascader.md)                     |
 | 表单 | `TreeSelect` | — | 下拉树勾选多选（数据与 Tree 同构） | [tree_select.md](huiyu-gui/documents/tree_select.md)               |
 | 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md)                         |
 | 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md)                         |
 | 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md)                         |
 | 数据 | `List` | `ListItemLayout` | 模板化数据列表 | [list.md](huiyu-gui/documents/list.md)                             |
 | 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md)                           |
+| 数据 | `Pagination` | — | 分页（总条数 / 页码 / 每页条数） | [pagination.md](huiyu-gui/documents/pagination.md)                 |
 | 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md)                             |
 | 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md)                     |
 | 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md)                     |
@@ -86,13 +91,17 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md)                     |
 | 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
 | 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
+| 数据 | `Chart` | — | 图表（19 种类型，组件内自包含渲染） | [chart.md](huiyu-gui/documents/chart.md)                           |
 | 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
+| 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/video.md)                           |
+| 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/audio.md)                           |
 | 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/html.md)） | [html.md](huiyu-gui/documents/html.md)                       |
 | 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/mouse_area.md)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
 | 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
 | 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md)                           |
+| 浮层 | `Mask` | — | 半透明遮罩 / 聚光灯镂空（scrim） | [mask.md](huiyu-gui/documents/mask.md)                             |
 | 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
 | 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/drawer.md)                         |
 | 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
@@ -108,6 +117,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md)       |
 | 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
 | 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/path_animation.md)         |
+| 动画 | `BehaviorAnimation` | — | 行为联动动画（滚动 / 手势驱动目标属性） | [behavior_animation.md](huiyu-gui/documents/behavior_animation.md) |
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
@@ -116,6 +126,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 | 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
+| 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -368,8 +379,10 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 
 #### 自绘组件与视频：共用同一管线
 
-- **Video**：解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
-  自己的渲染通道。
+- **Video**：原生端解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
+  自己的渲染通道；**Web(wasm32) 例外**——浏览器里跑不了 Rust 解码线程，由 `platform-web`
+  叠加一个浏览器原生 `<video>`（本地 Blob / 远程 URL 直通 / `.m3u8`→hls.js / `.flv`→mpegts.js），
+  解码与上屏全交浏览器，见 [video.md](huiyu-gui/documents/video.md)。
 - **Surface**：持有独立的 Shape 命令双缓冲（back/front buffer，仿 Android SurfaceView），
   但提交后仍在同一管线回放，最终与其它组件一样按声明顺序合成。
 - **Canvas 静态层**：失效重烘焙时经 `rasterize_static_bitmap()` 把一批图元离屏光栅成
@@ -641,6 +654,8 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 
 > 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
+>
+> 分文档：[include.md](huiyu-gui/documents/include.md)。
 
 ### 4.5 浮层组件对比与选型
 
@@ -1255,7 +1270,7 @@ Tab {
 | 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
 | 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
 | winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
-| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制。**Web 例外**：Video 无 Rust 解码线程，浏览器 `<video>` 叠加层自解码（见 §3.6 与 [video.md](huiyu-gui/documents/video.md)） |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
 #### 动画组件注册与识别
@@ -1272,8 +1287,8 @@ Tab {
 | `SpriteAnimation` | 逐帧图片/精灵图切换 | `auto-play: true` 构造即播；否则 `play()` API |
 | `FrameAnimation` | 内部帧号 +1 | `running: true` 构造即启动 |
 | `PropertyAnimation` | from→to 插值 | `auto-start: true` 构造即启动 |
-| `Video` | 解码线程产帧读取 | `auto-play: true` 构造即播 |
-| `Audio` | 播放进度检测 | `auto-play: true` 构造即播 |
+| `Video` | 解码线程产帧读取（Web 为原生 `<video>` 叠加层） | `autoplay: true` 加载即播 |
+| `Audio` | 播放进度检测 | `autoplay: true` 加载即播 |
 | `Scene3D` (3d) | 自旋转角度 | `auto-rotate: true` 构造即转 |
 
 删除组件时 (`remove`) 同步从 `anim_widget_ids` 移除，保证不空转。
@@ -1412,7 +1427,7 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 | 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
 |--------|-------------|------|
 | windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
-| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
 | android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
@@ -1476,7 +1491,7 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
 
 #### 10.0.2 复用到其他工作区 / 工程（独立二进制）
 
-huiyu-gui-build（bin 名 `cargo-hygui`）自包含（Android 脚本、壳工程模板、编译期输入模板（build.rs / app.manifest）、Gradle Wrapper、Web 宿主页均 `include_bytes!`/`include_str!` 编入），可单独安装后驱动**任意同构的 huiyu-gui 应用工程**。被打包 crate 只需 `Cargo.toml` + `src/`，其余由工具生成。
+huiyu-gui-build（bin 名 `cargo-hygui`）自包含（Android 脚本、壳工程模板、编译期输入模板（build.rs / app.manifest）、Gradle Wrapper、Web 宿主页与播放器库均 `include_bytes!`/`include_str!` 编入），可单独安装后驱动**任意同构的 huiyu-gui 应用工程**。被打包 crate 只需 `Cargo.toml` + `src/`，其余由工具生成。
 
 **安装**（本 crate `publish = false`，未上 crates.io，故**不能** `cargo install huiyu-gui-build`，只能从路径或 git）：
 
@@ -1557,7 +1572,9 @@ cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
   `huiyu-gui-build/assets/rust-template/`）：跑 `cargo hygui windows` 会自动补齐，纯 IDE/`cargo run` 开发则先跑一次
   `cargo hygui init`（未生成时仅表现为产物无 DPI 声明，编译不报错）。
 - **运行时外部资源**：若应用 `.ui` 引用了 `assets/` 下的图片/视频等运行期资源（非字体），
-  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。
+  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。Web 端视频也可直接用远程
+  `http(s)://` URL（mp4/webm 直通，`.m3u8`/`.flv` 经产物内播放器库），这类源不占产物体积，
+  但受 CORS 与混合内容约束（详见 [video.md](huiyu-gui/documents/video.md)）。
 - Linux/macOS 产物为裸二进制；如需 `.deb`/`.rpm`/`.app` 等格式，建议引入
   [`cargo-bundle`](https://github.com/burtonageo/cargo-bundle) 或 [`cargo-generate-tarball`](https://github.com/Aarond5/cargo-generate-tarball) 等外部工具包装（本仓库未内置）。
 
@@ -1570,19 +1587,22 @@ cargo install wasm-pack
 
 # 构建（发布用默认 release；调试加 --dev）—— 日常直接走 cargo hygui web
 wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js
-# 产物：target/web/huiyu-gui-example/assets/js/（.wasm + JS 绑定）；宿主页 target/web/huiyu-gui-example/index.html 由工具每次从内嵌模板生成
+# 产物：target/web/huiyu-gui-example/assets/js/（.wasm + JS 绑定）+ assets/js/vendor/（播放器库）
+# 宿主页与播放器库均由 cargo hygui web 从内嵌模板写出；裸 wasm-pack 不生成这两者
 ```
 
 部署与验证：
 
-1. 宿主页 `target/web/huiyu-gui-example/index.html`（每次构建由工具从 `huiyu-gui-build` 内嵌的 `assets/web-template/` 生成；它引用 `./assets/js/huiyu_gui_example.js`，
-   并内置了 panic/异常回显诊断）；页面无需手写 `<canvas>`，winit 以 `with_append(true)` 自动挂载。
+1. 宿主页 `target/web/huiyu-gui-example/index.html`（每次构建由工具从 `huiyu-gui-build` 内嵌的 `assets/web-template/` 生成）：
+   module script 引用 `./assets/js/huiyu_gui_example.js`，并在其之前同步加载
+   `./assets/js/vendor/{hls.light.min.js,mpegts.js,hyvideo.js}`；页面还内置 panic/异常回显诊断，
+   无需手写 `<canvas>`（winit 以 `with_append(true)` 自动挂载）。
 2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm），任意静态服务器即可：
    ```bash
    npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1   # 根 = target/web/<crate>
    # 访问 http://localhost:8080/
    ```
-3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/`）打包即可，保持 index.html 与 assets 的相对位置；
+3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/`：`js/`、`js/vendor/`、`fonts/`、`hygui-assets.json`）打包即可，保持 index.html 与 assets 的相对位置；
    图片已编译进 `.wasm`，**字体不在**——它随产物以 `assets/hygui-assets.json` + `assets/fonts/*` 分发，宿主页在 `init()` 前
    fetch 进 `window.__hyguiAssets`，wasm 内经 `PrefetchAssetProvider`（`huiyu-gui-platform-web/src/web_asset.rs`）同步取字节。
    这样 wasm 从 26.7MB 降到约 8MB，字体走浏览器 HTTP 缓存、与 wasm 并行下载；漏拷 `assets/` 会在宿主页直接硬报错并拒绝启动
@@ -1630,6 +1650,19 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    服务必须给 COOP/COEP（否则 `measureUserAgentSpecificMemory` 不可用），故不能直接用 `http-server` 替。
    **一个坑**：页面处于隐藏态（后台标签/最小化/非交互桌面会话）时 rAF 实质冻结，帧类采样
    全部失真（探针会直接报 `vis=hidden`、`frames` 几乎不涨）——此时只有内存与传输数字可信。
+9. **视频流播放器库（仅 Web）**：产物 `assets/js/vendor/` 由打包工具随宿主页写出（源文件
+   `huiyu-gui-build/assets/web-template/vendor/`，`include_bytes!` 内嵌；不参与 Cargo 依赖树，
+   原生构建不引用）：
+   - `hls.light.min.js`（hls.js 1.7.3 light）+ `mpegts.js`（1.8.2），均为 Apache-2.0，负责远程
+     `.m3u8` / `.flv` 播放（基于 MSE）；许可全文与升级步骤见同目录 `NOTICE.txt` / `LICENSE-*.txt`；
+   - `hyvideo.js` 是轻量适配层，向 wasm 暴露 `window.__hyguiVideo.attach(el, url, 'hls'|'flv')`
+     （返回 `hls.js` / `mpegts.js` / `native` / `unsupported`）与 `detach(el)`；`platform-web`
+     只经该契约分派，不感知具体库 API；
+   - 自写宿主页须保留这三个普通 `<script>` 且在 wasm `init()` 之前执行：缺失时 HLS 退化为
+     浏览器原生播放（Safari/iOS 可播），FLV 告警且不创建叠加层；
+   - 远程流受 CORS / 混合内容约束（https 页面不能拉 http），有声自动播放需用户手势；本地
+     `.flv` / `.m3u8` 仍按 Blob 直给 `<video>`、浏览器无法解码。详见
+     [video.md](huiyu-gui/documents/video.md)。
 
 ### 10.3 Android
 

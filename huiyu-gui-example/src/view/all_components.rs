@@ -1305,9 +1305,9 @@ impl AllComponents {
         debug!("[AllComponents] Audio pause triggered");
     }
 
-    /// Video「选择视频文件」：调起操作系统原生文件选择器选取本地视频，选中后让片段内的
-    /// Video 组件加载并自动播放（经 [`WidgetFactory::video_load_and_play`] 穿透插槽 ScrollView
-    /// 内部缓存命中 update_region 片段创建的 Video）。
+    /// Video「选择视频文件」：调起文件选择器（桌面系统对话框 / Web 文件选择 API）选取本地视频，
+    /// 选中后让片段内的 Video 组件加载并自动播放（经 [`WidgetFactory::video_load_and_play`] 穿透
+    /// 插槽 ScrollView 内部缓存命中 update_region 片段创建的 Video）。
     #[callback]
     async fn video_pick_play(&mut self) {
         use huiyu_gui::core::common::global_api::FileDialogMode;
@@ -1318,8 +1318,9 @@ impl AllComponents {
                 ("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..]),
                 ("FLV (H.264/AAC)", &["flv"][..]),
                 ("WebM/MKV (VP9/MJPEG)", &["webm", "mkv"][..]),
-                // HLS 点播：需 `sys-hls`(feature) 且为 http:// 明文 VOD（本地 .m3u8 会诚实报错，仅支持远程）。
-                ("M3U8 (HLS 点播, 需 http)", &["m3u8"][..]),
+                // HLS 点播：仅远程 URL；原生端需 `sys-hls` feature，Web 端自动交宿主页 hls.js
+                //（无需 feature；本地 .m3u8 文件两端都不收）。
+                ("M3U8 (HLS 点播, 仅远程)", &["m3u8"][..]),
             ][..],
         )
         .await;

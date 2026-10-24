@@ -13,6 +13,9 @@
 //!   改以一个**标签页**为一个窗口；配套 [`startup_view_from_url`] 读 URL 参数定启动页）。
 //! - [`WebCamera`](super::web_camera::WebCamera)：摄像头采集（getUserMedia 取流 +
 //!   离屏 canvas 逐帧取 RGBA，实现在同目录 `web_camera.rs`）。
+//! - [`WebVideo`]：Video 组件的原生 `<video>` 叠加层——本地资源走 Blob → objectURL，
+//!   远程容器 URL 直通，远程 `.m3u8`/`.flv` 分派宿主页 hls.js / mpegts.js（无库时 HLS 回退
+//!   原生、FLV 降级）；实例随切页销毁，避免后台拉流。
 //!
 //! 注：wasm 单线程世界 web-sys 对象均 `!Send`，配套 `BoxFuture` 在 wasm 下
 //! 无 `Send` bound（见 core::platform 的 cfg 分裂）。
@@ -1008,7 +1011,10 @@ fn release_video_source(el: &HtmlVideoElement, source: Option<VideoSource>) {
         Some(VideoSource::ObjectUrl(url)) => {
             let _ = Url::revoke_object_url(&url);
         }
-        Some(VideoSource::PlayerLib(_)) => adapter_detach(el),
+        Some(VideoSource::PlayerLib(backend)) => {
+            tracing::debug!("WebVideo: 释放 {} 实例", backend);
+            adapter_detach(el);
+        }
         Some(VideoSource::DirectUrl) | None => {}
     }
 }
