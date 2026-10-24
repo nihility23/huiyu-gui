@@ -171,7 +171,7 @@ Window {
                     }
                 }
 
-                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 侧滑抽屉）
+                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -226,19 +226,6 @@ Window {
                         Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
                             Button { text: "新窗打开 →" width: 112px height: 34px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "goto_borderless_window" }
-                        }
-                    }
-
-                    # 卡片：侧滑抽屉（Drawer 浮层组件示例）
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 10px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
-                        BoxLayout { width: 44px height: 44px background-color: #e8f8f2 border-radius: 10px h-align: center v-align: center
-                            Label { text: "屉" font-size: 20px font-weight: bold color: #2fa476 width: wrap_content height: wrap_content } }
-                        Label { text: "侧滑抽屉 Drawer" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "placement 贴边滑出 · 遮罩 · 内容表单交互" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #2fa476 border-width: 0 border-radius: 6px :hover { background-color: #4cb98d } @click: "goto_drawer_window" }
                         }
                     }
                 }

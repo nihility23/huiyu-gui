@@ -37,6 +37,12 @@ pub struct HtmlView {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl HtmlView {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     /// 视图创建：提示叠加模型与当前后端可用性。
     async fn on_create(&mut self) {
         debug!("[HtmlView] View created");
@@ -228,13 +234,13 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn html_view_is_registered_and_window_root() {
+    fn html_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/html")
             .expect("view 'ac/html' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "html empty content");
-        // 根为 Window，经 navigate_to_view 新开窗口进入
-        assert!(global_api::check_ui_is_window_root("ac/html"));
+        // 根为 VLayout（非 Window），原地导航进入/返回
+        assert!(!global_api::check_ui_is_window_root("ac/html"));
         // Html 句柄与交互回调齐备
         assert!(ui.contains("demo_web"), "missing demo_web handle");
         assert!(ui.contains("eval_bg"), "missing eval_bg callback");

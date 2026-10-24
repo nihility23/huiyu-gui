@@ -45,8 +45,10 @@ android-activity = { workspace = true, optional = true }
 
 [features]
 # 对外仅暴露六个平台开关（不再透出 sys-* 细粒度能力 feature）。
-# 桌面三平台映射同一组系统能力（文件对话框/剪贴板/音频/热重载），在任一
+# 桌面三平台映射同一组系统能力（文件对话框/剪贴板/音频/麦克风/摄像头录像/热重载），在任一
 # 桌面目标上同时开启无副作用：对应 crate 的后端按 target-cfg 只在当前平台编译。
+# 注：`sys-camera-record`（openh264 编码 + mp4 封装）仅桌面三端可用（需 C 工具链），
+# 故只在 windows/linux/mac 三个平台 feature 中透传；Android/iOS 不开启，录像 API 返回 false。
 # default 含全部桌面平台 = 改造前 core default 行为，桌面零回归；
 # Web/Android/iOS 用户用 default-features = false + 对应平台 feature（无 sys-*）。
 default = ["windows", "linux", "mac"]
@@ -56,6 +58,7 @@ windows = [
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
@@ -67,6 +70,7 @@ linux = [
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
@@ -78,6 +82,7 @@ mac = [
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
     "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",

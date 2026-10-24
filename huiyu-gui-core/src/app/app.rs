@@ -220,9 +220,13 @@ impl Application {
         Self::get_instance().windows.clone()
     }
 
-    /// 获取 UI 消息发送端的克隆引用
+    /// 获取 UI 消息发送端的克隆引用。
+    ///
+    /// 应用尚未初始化（无 `App::new()`：单元测试、无 UI 嵌入）时返回 `None`，而不是在
+    /// `get_instance()` 里解包 panic——采集线程的 `report_opened` / `report_error` 会走到
+    /// 这里，无 UI 时应「静默不发通知」，不能把采集线程打死（否则流会随线程退出而中断）。
     pub fn get_ui_sender() -> Option<UiSender> {
-        Self::get_instance().ui_sender.clone()
+        unsafe { APP.as_ref().and_then(|app| app.ui_sender.clone()) }
     }
 
     /// 读取指定窗口的 DPI 缩放比，供 winit 主线程的高频鼠标事件（CursorMoved/MouseWheel）使用。

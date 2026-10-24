@@ -632,6 +632,46 @@ pub fn camera_frame_seq(id: &str) -> Option<u64> {
     Camera::frame_seq(id)
 }
 
+/// 当前平台是否具备摄像头**录像**后端（转发 [`Camera::record_supported`]）。
+/// 仅桌面三端 + `sys-camera-record` 为真；无后端时 [`camera_start_record`] 恒返回 `false`。
+pub fn camera_record_supported() -> bool {
+    Camera::record_supported()
+}
+
+/// 开始录像并落 H.264/MP4（转发 [`Camera::start_record`]）。
+///
+/// 要求该 id 已打开且已就绪（`camera_is_open`）；返回 `true` 只代表写盘线程已起、
+/// 文件已创建，编码进度看 [`camera_recorded_frames`]，错误看 [`camera_record_error`]。
+pub fn camera_start_record(id: &str, path: &str) -> bool {
+    Camera::start_record(id, path)
+}
+
+/// 停止录像并封盘，返回落盘路径（转发 [`Camera::stop_record`]）。未在录像时返回 `None`。
+/// 写盘线程还需几毫秒写 moov，紧接着就播放可能失败。
+pub fn camera_stop_record(id: &str) -> Option<String> {
+    Camera::stop_record(id)
+}
+
+/// 是否正在录像（转发 [`Camera::is_recording`]）。
+pub fn camera_is_recording(id: &str) -> bool {
+    Camera::is_recording(id)
+}
+
+/// 已写入 MP4 的帧数（录像进度；转发 [`Camera::recorded_frames`]）。
+pub fn camera_recorded_frames(id: &str) -> u64 {
+    Camera::recorded_frames(id)
+}
+
+/// 本次（或最近一次）录像的落盘路径（转发 [`Camera::record_path`]，停录后仍保留）。
+pub fn camera_record_path(id: &str) -> Option<String> {
+    Camera::record_path(id)
+}
+
+/// 最近一次录像错误（转发 [`Camera::record_error`]）。
+pub fn camera_record_error(id: &str) -> Option<String> {
+    Camera::record_error(id)
+}
+
 // ==================== Microphone 麦克风 ====================
 
 /// 打开麦克风并开始持续采集（转发 [`Microphone::open`]）。
@@ -730,6 +770,12 @@ pub fn microphone_is_recording(id: &str) -> bool {
 /// 已写入的采样帧数（录音进度；转发 [`Microphone::recorded_frames`]）。
 pub fn microphone_recorded_frames(id: &str) -> u64 {
     Microphone::recorded_frames(id)
+}
+
+/// 本次（或最近一次）录音的保存目标：原生为路径，Web 为下载文件名（转发 [`Microphone::record_path`]）。
+/// 停止录音后仍保留，供 UI 常驻展示。
+pub fn microphone_record_path(id: &str) -> Option<String> {
+    Microphone::record_path(id)
 }
 
 /// 用完整参数打开麦克风（转发 [`Microphone::open_with`]）。

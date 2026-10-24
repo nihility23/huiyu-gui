@@ -199,6 +199,12 @@ impl UsbView {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl UsbView {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     /// 视图创建：进入即枚举一次并注册热插拔监听
     async fn on_create(&mut self) {
         debug!("[UsbView] View created");
@@ -441,12 +447,12 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn usb_view_is_registered_and_window_root() {
+    fn usb_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/usb").expect("view 'ac/usb' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "usb empty content");
-        // 根为 Window，可经 navigate_to_view 新开窗口进入
-        assert!(global_api::check_ui_is_window_root("ac/usb"));
+        // 根为 VLayout（非 Window），原地导航进入/返回
+        assert!(!global_api::check_ui_is_window_root("ac/usb"));
         for cb in [
             "refresh_usb",
             "select_prev",

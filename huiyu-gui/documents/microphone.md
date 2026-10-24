@@ -136,7 +136,7 @@ for d in &devices {
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `index` | `Option<usize>` | 设备序号（`None` = 0 号 / 系统默认） |
+| `index` | `Option<usize>` | 设备序号：`None` = **系统默认输入设备**；`Some(i)` = `microphone_list_devices` 返回的 `index` |
 | `sample_rate` | `Option<u32>` | 期望采样率（`None` 或 `0` = 系统默认） |
 | `channels` | `Option<u16>` | 期望声道数（`None` = 单声道优先；原生在 `pick_config` 里协商） |
 | `echo_cancel` / `noise_suppress` / `auto_gain` | `Option<bool>` | **仅 Web 生效**（`getUserMedia` 三个约束）；桌面/移动原生为 no-op |
@@ -146,7 +146,7 @@ for d in &devices {
 use huiyu_gui::core::common::global_api::{self, MicrophoneOptions};
 
 let ok = global_api::microphone_open_with("mic0", &MicrophoneOptions {
-    index: Some(0),
+    index: None, // 系统默认设备；要指定设备填 list_devices 返回的 index
     sample_rate: Some(48_000),
     channels: Some(1),
     echo_cancel: Some(true),
@@ -234,8 +234,8 @@ global_api::microphone_set_sink("mic0", None); // 取消
 ::: warning 注意
 - `android.permission.RECORD_AUDIO` 由 core 的采集线程主动申请（经 `platform::PermissionOps`，由 `huiyu-gui-platform-android` 注入桥接实现）；`requestPermissions` 只能主线程调用，故桥内 `runOnUiThread` 投递，NativeActivity 不回投授权结果 → 只能轮询 `checkSelfPermission` 确认。
 - iOS 无需在 Rust 侧申请：`AVAudioSession` 配好后系统在首次访问音频输入时自动弹框。
-- 桌面端会按「请求采样率 → 设备支持格式」协商；请求值不可用时回落到设备默认采样率，真实值以 `microphone_sample_rate` 为准。
-- `index` 为枚举序号（Web 按 `enumerate_devices` 的 `audioinput` 顺序，`0` 走浏览器默认设备）；**旧 `open`** 对无效序号不会返回 `false`，而是稍后经 `error(id)` 回报；需要立即失败语义用 `microphone_switch_device`（它先校验序号）。
+- 桌面端会按「请求采样率 → 设备支持格式」协商；只在可构建的 `F32/I16/U16` 里挑（WASAPI 会把 U8/I24/I32 等一并列为支持，不能照单全收）；协商或开流失败会**自动退回系统默认配置 + 默认缓冲**再试一次，仍失败才经 `error` 回报；真实采样率以 `microphone_sample_rate` 为准。
+- `index` 为枚举序号（Web 按 `enumerate_devices` 的 `audioinput` 顺序，`0` 走浏览器默认设备）；传 `None` 在桌面走 `default_input_device`，**不能把 `None` 折成枚举 0 号**（Windows 枚举顺序不等于默认设备，0 号可能是 ToDesk Virtual Audio 等虚拟声卡，采到的只是循环缓冲/静音）；**旧 `open`** 对无效序号不会返回 `false`，而是稍后经 `error(id)` 回报；需要立即失败语义用 `microphone_switch_device`（它先校验序号）。
 - 平台没有采集能力时（未注入后端且未开启 `sys-microphone`）`open` 返回 `false` 且不会 panic，可用 `microphone_supported()` 先行降级提示。
 :::
 

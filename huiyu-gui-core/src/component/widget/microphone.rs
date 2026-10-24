@@ -130,7 +130,7 @@ impl PermissionState {
 /// 需要原生端消回声/降噪时应在系统音频设置里开或自行处理 PCM。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MicrophoneOptions {
-    /// 设备序号（`None` = 0 号/系统默认）。
+    /// 设备序号（`None` = 系统默认输入设备；`Some(i)` = [`Microphone::list_devices`] 返回的 `index`）。
     pub index: Option<usize>,
     /// 期望采样率（`None` 或 `Some(0)` = 系统默认）。
     pub sample_rate: Option<u32>,
@@ -392,7 +392,7 @@ impl Microphone {
     
     /// 用完整参数打开麦克风（语义同 [`Microphone::open`]）。
     ///
-    /// `options.index` 缺省为 0 号设备；`sample_rate` 缺省（或 0）用系统默认；
+    /// `options.index` 缺省用系统默认输入设备；`sample_rate` 缺省（或 0）用系统默认；
     /// `channels` 缺省偏好单声道；Web 端的回声消除/降噪/自动增益与缓冲帧数在此生效，
     /// 原生端只认 index/sample_rate/channels/buffer_frames。
     pub fn open_with(id: &str, options: &MicrophoneOptions) -> bool {
@@ -791,8 +791,13 @@ impl Microphone {
             let tx = record.tx.lock().unwrap().take();
             drop(tx);
             let Ok(mut s) = shared.lock() else { return None };
+            // 未在录音：返回 None（不能把上一段留下的路径当成这次的结果）
+            if !s.recording {
+                return None;
+            }
             s.recording = false;
-            s.record_path.take()
+            // 路径有意不清空：停止后 UI 还要常驻显示「录到哪儿了」（与 Camera 录像同语义）
+            s.record_path.clone()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -802,7 +807,8 @@ impl Microphone {
                     return None;
                 }
                 s.recording = false;
-                let name = s.record_path.take().unwrap_or_else(|| "microphone.wav".to_string());
+                // 同原生端：路径保留，供 UI 停止后继续展示下载文件名
+                let name = s.record_path.clone().unwrap_or_else(|| "microphone.wav".to_string());
                 (std::mem::take(&mut s.record_pcm), s.sample_rate, s.channels, name)
             };
             let bytes = wav_bytes(&pcm, rate, channels);
@@ -819,6 +825,13 @@ impl Microphone {
     /// 已写入的采样帧数（录音进度）。
     pub fn recorded_frames(id: &str) -> u64 {
         with_shared(id, |s| s.recorded_frames).unwrap_or(0)
+    }
+
+    /// 本次（或最近一次）录音的保存目标：原生为文件路径，Web 为下载文件名。
+    ///
+    /// 停止录音后**不清空**（[`Self::stop_record`] 亦返回同一值），供 UI 常驻展示。
+    pub fn record_path(id: &str) -> Option<String> {
+        with_shared(id, |s| s.record_path.clone()).flatten()
     }
 
     // -------------------------------------------------------------------------
@@ -1136,45 +1149,65 @@ mod native {
             return;
         }
         let host = cpal::default_host();
-        let device = match pick_device(&host, options.index.unwrap_or(0)) {
+        let device = match pick_device(&host, options.index) {
             Ok(d) => d,
             Err(e) => return Microphone::report_error(&id, e),
         };
-        let (mut config, format) = match pick_config(
-            &device,
-            options.sample_rate.unwrap_or(0),
-            options.channels,
-        ) {
-            Ok(c) => c,
-            Err(e) => return Microphone::report_error(&id, e),
-        };
-        // 显式缓冲帧数：cpal 的 BufferSize::Fixed（后端不支持时 build_input_stream 会报错）
-        if let Some(frames) = options.buffer_frames.filter(|f| *f > 0) {
-            config.buffer_size = cpal::BufferSize::Fixed(frames);
+        // 候选档位：① 按期望参数协商出的配置（带用户指定固定缓冲）；② 系统默认配置 + 后端
+        // 默认缓冲。部分设备的 supported_input_configs 只反映部分组合（或对固定缓冲报错），
+        // 一档失败退下一档，而不是直接判死（Windows 实测：协商失败或格式不支持时仍需能开流）。
+        let mut candidates: Vec<(StreamConfig, SampleFormat, bool)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        match pick_config(&device, options.sample_rate.unwrap_or(0), options.channels) {
+            Ok((config, format)) => candidates.push((config, format, true)),
+            Err(e) => errors.push(e),
         }
-        // 先把实际采样率/声道数写进共享态：录音 WAV 头与 UI 展示都要用
+        if let Ok(default) = device.default_input_config() {
+            let config = default.config();
+            let format = default.sample_format();
+            let dup = candidates.first().is_some_and(|(c, f, _)| {
+                c.sample_rate == config.sample_rate && c.channels == config.channels && *f == format
+            });
+            if !dup {
+                candidates.push((config, format, false));
+            }
+        }
+        let mut opened: Option<(cpal::Stream, u32, u16)> = None;
+        for (mut config, format, use_fixed) in candidates {
+            // 显式缓冲帧数只加在协商档：cpal 的 BufferSize::Fixed（后端不支持时开流会报错）
+            if use_fixed {
+                if let Some(frames) = options.buffer_frames.filter(|f| *f > 0) {
+                    config.buffer_size = cpal::BufferSize::Fixed(frames);
+                }
+            }
+            let rate = config.sample_rate;
+            let channels = config.channels;
+            let stream = match format {
+                SampleFormat::F32 => build::<f32>(&device, &config, &id, rate, channels),
+                SampleFormat::I16 => build::<i16>(&device, &config, &id, rate, channels),
+                SampleFormat::U16 => build::<u16>(&device, &config, &id, rate, channels),
+                other => Err(format!("不支持的输入采样格式：{other:?}")),
+            };
+            match stream {
+                Ok(s) => match s.play() {
+                    Ok(()) => {
+                        opened = Some((s, rate, channels));
+                        break;
+                    }
+                    Err(e) => errors.push(format!(
+                        "启动采集流失败：{e}（{rate} Hz/{channels} 声道/{format:?}）"
+                    )),
+                },
+                Err(e) => errors.push(format!("{e}（{rate} Hz/{channels} 声道/{format:?}）")),
+            }
+        }
+        let Some((stream, rate, channels)) = opened else {
+            return Microphone::report_error(&id, errors.join("；"));
+        };
+        // 实际采样率/声道数写进共享态：录音 WAV 头与 UI 展示都要用
         if let Ok(mut s) = shared.lock() {
-            s.sample_rate = config.sample_rate;
-            s.channels = config.channels;
-        }
-        let rate = config.sample_rate;
-        let channels = config.channels;
-        let err_id = id.clone();
-        let err_fn = move |err: cpal::StreamError| {
-            Microphone::report_error(&err_id, format!("采集流出错：{err}"));
-        };
-        let stream = match format {
-            SampleFormat::F32 => build::<f32>(&device, &config, &id, rate, channels, err_fn),
-            SampleFormat::I16 => build::<i16>(&device, &config, &id, rate, channels, err_fn),
-            SampleFormat::U16 => build::<u16>(&device, &config, &id, rate, channels, err_fn),
-            other => Err(format!("不支持的输入采样格式：{other:?}")),
-        };
-        let stream = match stream {
-            Ok(s) => s,
-            Err(e) => return Microphone::report_error(&id, e),
-        };
-        if let Err(e) = stream.play() {
-            return Microphone::report_error(&id, format!("启动采集流失败：{e}"));
+            s.sample_rate = rate;
+            s.channels = channels;
         }
         if stop.load(Ordering::SeqCst) {
             return;
@@ -1188,21 +1221,58 @@ mod native {
         tracing::debug!("[Microphone] '{id}' 采集线程退出");
     }
 
-    fn pick_device(host: &cpal::Host, index: usize) -> Result<cpal::Device, String> {
+    /// 取输入设备：`None` = 系统默认设备，`Some(i)` = 枚举顺序下标。
+    ///
+    /// 不能把 `None` 折成 0 号：Windows 的枚举顺序不等于默认设备（本机 0 号就可能是
+    /// ToDesk Virtual Audio 这类虚拟声卡，采到的只是循环缓冲/静音），默认设备只能经
+    /// `default_input_device` 拿到。
+    fn pick_device(host: &cpal::Host, index: Option<usize>) -> Result<cpal::Device, String> {
+        if let Some(index) = index {
+            let devices: Vec<cpal::Device> = host
+                .input_devices()
+                .map_err(|e| format!("枚举输入设备失败：{e}"))?
+                .collect();
+            if devices.is_empty() {
+                return Err("未找到任何麦克风输入设备".to_string());
+            }
+            return devices
+                .get(index)
+                .cloned()
+                .ok_or_else(|| format!("麦克风设备序号 {index} 越界（共 {} 个）", devices.len()));
+        }
+        if let Some(device) = host.default_input_device() {
+            return Ok(device);
+        }
+        // 未设置默认设备的环境退化到第一个可用输入设备，至少让采集能起来
         let devices: Vec<cpal::Device> = host
             .input_devices()
             .map_err(|e| format!("枚举输入设备失败：{e}"))?
             .collect();
-        if devices.is_empty() {
-            return Err("未找到任何麦克风输入设备".to_string());
-        }
         devices
-            .get(index)
-            .cloned()
-            .ok_or_else(|| format!("麦克风设备序号 {index} 越界（共 {} 个）", devices.len()))
+            .into_iter()
+            .next()
+            .ok_or_else(|| "未找到系统默认麦克风输入设备".to_string())
+    }
+
+    /// [`build`] 能实例化的采样格式集合。
+    fn buildable_format(format: SampleFormat) -> bool {
+        matches!(format, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16)
+    }
+
+    /// 采样格式偏好（越小越优先）：WASAPI 共享模式原生是 F32，其次 I16，最后 U16。
+    fn format_rank(format: SampleFormat) -> u8 {
+        match format {
+            SampleFormat::F32 => 0,
+            SampleFormat::I16 => 1,
+            _ => 2,
+        }
     }
 
     /// 选采集配置：优先「期望声道数（默认单声道）+ 期望采样率」，退化到系统默认输入配置。
+    ///
+    /// 只在 [`buildable_format`] 能构建的格式里挑：WASAPI 的 `supported_input_configs` 会
+    /// 把 U8/I24/I32 等大量格式一并列出，若只看采样率不看格式，可能选中构建分支处理不了的
+    /// 格式（Windows 实测 48kHz 首个命中就是 U8），开流前即报「不支持的输入采样格式」。
     fn pick_config(
         device: &cpal::Device,
         wanted_rate: u32,
@@ -1211,31 +1281,40 @@ mod native {
         let prefer = wanted_channels.unwrap_or(1).max(1);
         if wanted_rate > 0 {
             if let Ok(ranges) = device.supported_input_configs() {
-                let mut fallback: Option<(StreamConfig, SampleFormat)> = None;
+                // 打分（越小越优先）：先看声道是否命中，再看格式档位
+                let mut best: Option<(u8, u8, StreamConfig, SampleFormat)> = None;
                 for range in ranges {
-                    let min = range.min_sample_rate();
-                    let max = range.max_sample_rate();
-                    if !(min..=max).contains(&wanted_rate) {
+                    let format = range.sample_format();
+                    if !buildable_format(format) {
                         continue;
                     }
-                    let supported = range.with_sample_rate(wanted_rate);
-                    let (config, format) = (supported.config(), supported.sample_format());
-                    if config.channels == prefer {
-                        return Ok((config, format));
+                    if !(range.min_sample_rate()..=range.max_sample_rate()).contains(&wanted_rate) {
+                        continue;
                     }
-                    if fallback.is_none() {
-                        fallback = Some((config, format));
+                    let config = range.with_sample_rate(wanted_rate).config();
+                    let score = (u8::from(config.channels != prefer), format_rank(format));
+                    // 逐项比较替代元组比较：语义相同，但避免部分 IDE 对元组 `<` 的误判
+                    let better = match &best {
+                        Some((ch, f, _, _)) => score.0 < *ch || (score.0 == *ch && score.1 < *f),
+                        None => true,
+                    };
+                    if better {
+                        best = Some((score.0, score.1, config, format));
                     }
                 }
-                if let Some(c) = fallback {
-                    return Ok(c);
+                if let Some((_, _, config, format)) = best {
+                    return Ok((config, format));
                 }
             }
         }
         let supported = device
             .default_input_config()
             .map_err(|e| format!("读取默认输入配置失败：{e}"))?;
-        Ok((supported.config(), supported.sample_format()))
+        let format = supported.sample_format();
+        if !buildable_format(format) {
+            return Err(format!("默认输入采样格式 {format:?} 不受支持"));
+        }
+        Ok((supported.config(), format))
     }
 
     fn build<T>(
@@ -1244,7 +1323,6 @@ mod native {
         id: &str,
         rate: u32,
         channels: u16,
-        err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
     ) -> Result<cpal::Stream, String>
     where
         T: SizedSample + ToI16,
@@ -1252,6 +1330,10 @@ mod native {
         // 回调里复用同一块 Vec：避免每块都新分配（音频回调路径对分配很敏感）
         let mut buf: Vec<i16> = Vec::with_capacity(2048);
         let id = id.to_string();
+        let err_id = id.clone();
+        let err_fn = move |err: cpal::StreamError| {
+            Microphone::report_error(&err_id, format!("采集流出错：{err}"));
+        };
         device
             .build_input_stream(
                 config,

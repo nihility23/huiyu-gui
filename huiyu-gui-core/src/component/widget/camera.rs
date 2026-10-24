@@ -37,6 +37,7 @@ use huiyu_gui_graphics::shape::Shape;
 use crate::app::app::Application;
 // 帧时间戳（全平台）与桌面采集线程的帧率统计都靠它。
 use crate::common::time_compat::Instant;
+use crate::component::widget::camera_record::{RecordHandle, RECORD_SUPPORTED};
 use crate::component::widget::common::MessageType;
 use crate::component::widget::surface::Surface;
 use crate::ui::widget_factory::WidgetFactory;
@@ -109,6 +110,11 @@ struct CameraInstance {
     /// 据此把整幅帧缩放到最终绘制尺寸，使渲染侧退化为≈1:1 拷贝——避免每帧对
     /// 整幅源图（720p 约 0.9M 像素）在 UI 线程重采样。AtomicU64 无锁，跨线程读写安全。
     target: Arc<AtomicU64>,
+    /// 录像会话（H.264→MP4 写盘线程句柄）；未录像时内部的发送端为 None。
+    /// 采集侧每帧经 [`RecordHandle::feed`] 分流到这里，与预览上屏互不影响。
+    recorder: Arc<RecordHandle>,
+    /// open 时请求的帧率：录像编码器用它做码控与关键帧间隔
+    fps: u32,
 }
 
 /// 打包预览目标尺寸
@@ -172,6 +178,7 @@ impl Camera {
         let shared = Arc::new(Mutex::new(CameraShared::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let target = Arc::new(AtomicU64::new(0));
+        let recorder = Arc::new(RecordHandle::new());
 
         // 先登记实例再发起采集：后端的回报可能在其内部线程/回调里立刻发生，
         // 若注册表还是空的，report/publish 会因命中不了 id 而丢状态。
@@ -186,6 +193,8 @@ impl Camera {
                     surface_id: None,
                     painted_seq: 0,
                     target: Arc::clone(&target),
+                    recorder: Arc::clone(&recorder),
+                    fps,
                 },
             );
         }
@@ -203,6 +212,7 @@ impl Camera {
                 height,
                 fps,
                 Arc::clone(&target),
+                Arc::clone(&recorder),
             );
             if let Some(inst) = CAMERAS.lock().unwrap().get_mut(id) {
                 inst.handle = Some(handle);
@@ -246,6 +256,9 @@ impl Camera {
         // （如 Web 已拿到的 MediaStream），而重复 close 必须安全 no-op。
         crate::platform::close_camera_view(id);
         if let Some(inst) = inst {
+            // 录像中则先停录：摘掉发送端让写盘线程收尾封盘，否则文件停在半截（无 moov 不可播）。
+            // stop 只做一次通道断开，不阻塞，符合本函数「立即返回」的约束。
+            inst.recorder.stop();
             inst.stop.store(true, Ordering::SeqCst);
             if let Some(handle) = inst.handle {
                 std::thread::spawn(move || {
@@ -311,6 +324,100 @@ impl Camera {
     pub fn frame_seq(id: &str) -> Option<u64> {
         let reg = CAMERAS.lock().unwrap();
         reg.get(id).map(|i| i.shared.lock().unwrap().frame_seq)
+    }
+
+    // -------------------------------------------------------------------------
+    // 录像（H.264 → MP4）
+    //
+    // 采集/预览/抓帧不依赖这些 API；录像失败也绝不影响画面。
+    // -------------------------------------------------------------------------
+
+    /// 本平台是否具备录像后端（`sys-camera-record` + 桌面三端）。
+    /// 供示例/业务页提前给出「本平台不支持录像」文案，而不是等 [`Camera::start_record`] 失败。
+    pub fn record_supported() -> bool {
+        RECORD_SUPPORTED
+    }
+
+    /// 开始录像，落盘到 `path`（H.264 / MP4）。返回是否成功开始。
+    ///
+    /// 前置条件：该 id 已 [`Camera::open`] 且已就绪（`is_open`）——未就绪时可能迟迟等不到帧，
+    /// 只会留下一个空文件，故直接返回 `false`。已在录像时也返回 `false`（先
+    /// [`Camera::stop_record`] 收尾上一段）。
+    ///
+    /// 返回 `true` 只代表写盘线程已起、文件已创建；实际编码进度看
+    /// [`Camera::recorded_frames`]，编码/落盘错误看 [`Camera::record_error`]。
+    ///
+    /// ⚠ 录像帧取自**完整采集分辨率**（不被预览曲面尺寸拖低）；编码与写盘在独立线程
+    /// `huiyu-camera-rec` 完成，本函数与采集线程都不承担编码耗时。
+    pub fn start_record(id: &str, path: &str) -> bool {
+        if !RECORD_SUPPORTED {
+            return false;
+        }
+        let (recorder, fps, open) = {
+            let reg = CAMERAS.lock().unwrap();
+            match reg.get(id) {
+                Some(inst) => (Arc::clone(&inst.recorder), inst.fps, inst.shared.lock().unwrap().open),
+                None => return false,
+            }
+        };
+        if !open {
+            return false;
+        }
+        recorder.start(path, fps)
+    }
+
+    /// 停止录像并封盘，返回本次落盘路径；未在录像返回 `None`。
+    ///
+    /// ⚠ 写盘线程还需几毫秒收尾（flush 末帧 + 写 moov）——若紧接着立刻读该文件，请给一点时间。
+    /// 另外：关闭摄像头（[`Camera::close`]）会自动结束进行中的录像。
+    pub fn stop_record(id: &str) -> Option<String> {
+        let recorder = {
+            let reg = CAMERAS.lock().unwrap();
+            Arc::clone(&reg.get(id)?.recorder)
+        };
+        recorder.stop()
+    }
+
+    /// 是否正在录像
+    pub fn is_recording(id: &str) -> bool {
+        let recorder = {
+            let reg = CAMERAS.lock().unwrap();
+            match reg.get(id) {
+                Some(inst) => Arc::clone(&inst.recorder),
+                None => return false,
+            }
+        };
+        recorder.is_recording()
+    }
+
+    /// 已写入 MP4 的帧数（录像进度）
+    pub fn recorded_frames(id: &str) -> u64 {
+        let recorder = {
+            let reg = CAMERAS.lock().unwrap();
+            match reg.get(id) {
+                Some(inst) => Arc::clone(&inst.recorder),
+                None => return 0,
+            }
+        };
+        recorder.frames()
+    }
+
+    /// 本次（或最近一次）录像的落盘路径（停止后仍保留，供 UI 常驻展示）
+    pub fn record_path(id: &str) -> Option<String> {
+        let recorder = {
+            let reg = CAMERAS.lock().unwrap();
+            Arc::clone(&reg.get(id)?.recorder)
+        };
+        recorder.path()
+    }
+
+    /// 最近一次录像错误（编码器初始化/编码/落盘失败）
+    pub fn record_error(id: &str) -> Option<String> {
+        let recorder = {
+            let reg = CAMERAS.lock().unwrap();
+            Arc::clone(&reg.get(id)?.recorder)
+        };
+        recorder.error()
     }
 
     /// 当前平台是否有可用的摄像头采集后端（桌面内建 nokhwa，或已注入 [`CameraOps`](crate::platform::CameraOps)）。
@@ -414,18 +521,20 @@ impl Camera {
     /// 平台后端专用；桌面 nokhwa worker 直写共享状态（免每帧抢注册表锁），语义与本函数相同。
     pub fn publish(id: &str, rgba: Vec<u8>, width: u32, height: u32) {
         let reg = CAMERAS.lock().unwrap();
-        if let Some(inst) = reg.get(id) {
-            let mut s = inst.shared.lock().unwrap();
-            if s.open {
-                s.frame_seq += 1;
-                let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
-                s.frame = Some(CameraFrame {
-                    rgba: Arc::new(rgba),
-                    width,
-                    height,
-                    timestamp_us,
-                });
-            }
+        let Some(inst) = reg.get(id) else { return };
+        let mut s = inst.shared.lock().unwrap();
+        if s.open {
+            s.frame_seq += 1;
+            let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            let frame = CameraFrame {
+                rgba: Arc::new(rgba),
+                width,
+                height,
+                timestamp_us,
+            };
+            // 录像分流：与预览共用同一份像素；未录像时 feed 是零成本 no-op
+            inst.recorder.feed(&frame.rgba, width, height, timestamp_us);
+            s.frame = Some(frame);
         }
     }
 
@@ -585,10 +694,13 @@ impl Camera {
         height: u32,
         fps: u32,
         target: Arc<AtomicU64>,
+        recorder: Arc<RecordHandle>,
     ) -> JoinHandle<()> {
         std::thread::Builder::new()
             .name(format!("huiyu-camera-{id}"))
-            .spawn(move || camera_worker(id, shared, stop, index, width, height, fps, target))
+            .spawn(move || {
+                camera_worker(id, shared, stop, index, width, height, fps, target, recorder)
+            })
             .expect("spawn camera worker thread")
     }
 }
@@ -632,6 +744,7 @@ fn camera_worker(
     height: u32,
     fps: u32,
     target: Arc<AtomicU64>,
+    recorder: Arc<RecordHandle>,
 ) {
     use nokhwa::pixel_format::RgbAFormat;
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType, Resolution};
@@ -689,6 +802,17 @@ fn camera_worker(
                     Some(v) => v,
                     None => continue, // 未知源格式：跳过该帧
                 };
+                // 时间戳只取一次：预览帧与录像样本共用同一个时刻，两者进度才对得上
+                let timestamp_us = shared
+                    .lock()
+                    .unwrap()
+                    .t0
+                    .elapsed()
+                    .as_micros()
+                    .min(u64::MAX as u128) as u64;
+                // 录像分流：必须在预览降采样**之前**投递——否则录像分辨率会被曲面尺寸
+                // （可能只有几百像素宽）拖低；未录像时 feed 是零成本 no-op。
+                recorder.feed(&rgba, fw, fh, timestamp_us);
                 // 预览预降采样（只缩不放，尺寸差要求明显，避免同尺寸往返）：在采集线程
                 // 把整幅帧缩到 UI 侧写入的曲面目标尺寸，渲染侧随后退化为≈1:1 拷贝，
                 // 避免每帧在 UI 线程对整幅源图（可达 0.9M 像素）重采样。
@@ -715,7 +839,6 @@ fn camera_worker(
                 let mut s = shared.lock().unwrap();
                 if s.open {
                     s.frame_seq += 1;
-                    let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
                     s.frame = Some(CameraFrame {
                         rgba: Arc::new(rgba),
                         width: fw,

@@ -96,6 +96,9 @@ pub mod audio;
 // 摄像头采集门面（非 DSL 组件）：无 widget 实例，按逻辑 id 全局管理 nokhwa 采集线程，
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;
+// 摄像头录像（H.264→MP4 写盘线程）：仅 `sys-camera-record` + 桌面三端编译真实后端，
+// 其余目标为 `start` 恒失败的空实现（模块本身无条件编译，门控在模块内部）。
+pub(crate) mod camera_record;
 // 麦克风采集门面（非 DSL 组件）：与 camera 同构（静态 API + 全局注册表 + 异步受理），
 // 原生端 cpal 输流采集（features `sys-microphone`），Web 端走能力槽注入。
 pub mod microphone;

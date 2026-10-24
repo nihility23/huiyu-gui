@@ -140,6 +140,14 @@ rusty_vp9 = "0.1"
 # default-features 不含任何输入后端，需显式开 input-native（按目标平台选 MSMF/AVFoundation/V4L2）；
 # decoding 提供帧解码工具。
 nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
+# 摄像头录像（Camera 组件的 start_record/stop_record）：openh264 为 Cisco 官方 H.264 编码器
+# （C 源码随 crate 打包、经 cc 用本机工具链编译，故仅桌面三端引入）；mp4 为纯 Rust 封装器，
+# 负责把 AVCC 样本写成 avc1/mp4。框架自带 Video 组件（rusty_h264）可直接回放该产物。
+openh264 = "0.9"
+mp4 = "0.14"
+# mp4 的样本类型 `Mp4Sample.bytes` 用 `bytes::Bytes`（该 crate 不 re-export），故一并声明；
+# 版本与 mp4 内部依赖同为主版本 1，Cargo 合并为同一份产物。
+bytes = "1"
 # 麦克风采集（cpal 纯 Rust 跨平台音频 I/O，Microphone 组件后端）。版本与 rodio 0.22 内部的
 # cpal 依赖同为主版本 0.17，Cargo 会合并为同一份产物（不重复编译）；wasm 目标不引入——
 # Web 端由 platform-web 经 getUserMedia + AudioContext 注入能力槽实现。

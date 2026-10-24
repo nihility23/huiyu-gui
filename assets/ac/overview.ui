@@ -86,6 +86,7 @@ VLayout {
     HLayout {
         width: match_parent height: wrap_content space: 10px
         Button { text: "右键菜单 ContextMenu" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
+        Button { text: "侧滑抽屉 Drawer" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
     }
 
     # ===== 多媒体动画 =====

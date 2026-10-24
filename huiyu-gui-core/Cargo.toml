@@ -50,6 +50,11 @@ rfd = { workspace = true, optional = true }
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 nokhwa = { workspace = true }
+# 摄像头录像（H.264 编码 + MP4 封装，`sys-camera-record` 门控）：openh264 为 C 源码构建，
+# 仅桌面三端可用；Web/Android/iOS 不引入，record 系列 API 随之为不可用（返回 false）。
+openh264 = { workspace = true, optional = true }
+mp4 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 # USB 设备接入（Usb 组件，`sys-usb` 门控）：nusb 纯 Rust、无 C/FFI，仅支持这三大桌面目标；
 # Web/Android/iOS 不引入（无通用 USB 主机 API），`Usb::supported()` 随之恒 false。
 nusb = { workspace = true, optional = true }
@@ -85,6 +90,7 @@ default = [
     "sys-clipboard",
     "sys-audio",
     "sys-microphone",
+    "sys-camera-record",
     "sys-network",
     "sys-usb",
     "hot-reload",
@@ -104,6 +110,9 @@ sys-audio = ["dep:rodio", "dep:rusty_aac"]
 # 麦克风采集（cpal 输入流 + 电平/PCM 读取 + WAV 录音落盘）。关闭后 core 无内建采集后端，
 # `Microphone::supported()` 仅取决于平台能力槽是否注入（Web 恒可）。
 sys-microphone = ["dep:cpal"]
+# 摄像头录像（openh264 编码 + mp4 封装落盘）。关闭后 `Camera::start_record` 恒返回 false，
+# 预览/抓帧等采集能力不受影响。仅桌面三端有效（openh264 需 C 工具链）。
+sys-camera-record = ["dep:openh264", "dep:mp4", "dep:bytes"]
 # 网卡枚举（if-addrs 接口/地址/状态）。关闭后 `Network::list_interfaces()` 仅走平台能力槽
 # （原生端未注入时为空表，Web 端由 platform-web 注入）。
 sys-network = ["dep:if-addrs"]

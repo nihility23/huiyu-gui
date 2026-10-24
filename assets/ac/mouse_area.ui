@@ -2,79 +2,84 @@
 # 从启动中心卡片进入：一张不可见的 MouseArea 覆盖层叠在 Canvas 之上（同为 BoxLayout 子节点、
 # match_parent 叠放于同一矩形），MouseArea 专职捕获全部鼠标信号（拖拽/单击/双击/滚轮/悬停进入离开），
 # Canvas 只做绘制——QML 里 MouseArea 叠加在可视内容之上的典型用法。
-# 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
+# 根为 VLayout（非 Window）：从启动中心原地进入，顶栏「← 返回首页」原地回到启动中心。
 # 交互与绘制逻辑见 view/mouse_area_demo.rs（MouseAreaDemo）。
-Window {
-    title: "Huiyu GUI - MouseArea 鼠标交互"
-    width: 1080px
-    height: 720px
-    min-width: 860px
-    min-height: 600px
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
     background-color: #f0f2f5
 
-    VLayout {
+    # ===== 顶部栏：标题 =====
+    HLayout {
         width: match_parent
-        height: match_parent
-        space: 0
+        height: 64px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+
+        Label { text: "MouseArea · 鼠标交互演示（覆盖层捕获 + Canvas 绘制）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 交互区：Canvas 打底绘制，MouseArea 透明覆盖其上捕获全部鼠标事件 =====
+    # BoxLayout 为堆叠布局：两子件均 match_parent、默认左上对齐 → 叠放在同一矩形，
+    # MouseArea 在 Canvas 之上（声明在后 = z 序更高），透明不可见但拦截鼠标。
+    BoxLayout {
+        width: match_parent
+        height: 0
+        weight: 1
         background-color: #f0f2f5
 
-        # ===== 顶部栏：标题 =====
-        HLayout {
+        Canvas { id: ma_canvas width: match_parent height: match_parent background-color: #eef3fb }
+
+        # hover-enabled 开启悬停信号；event-throttle 对 @mousedrag/@mousemove 前缘节流 16ms
+        MouseArea {
+            id: ma_overlay
             width: match_parent
-            height: 64px
-            space: 14px
-            padding-left: 24px
-            padding-right: 24px
-            v-align: center
-            background-color: #ffffff
-            Label { text: "MouseArea · 鼠标交互演示（覆盖层捕获 + Canvas 绘制）" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
-        }
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
-
-        # ===== 交互区：Canvas 打底绘制，MouseArea 透明覆盖其上捕获全部鼠标事件 =====
-        # BoxLayout 为堆叠布局：两子件均 match_parent、默认左上对齐 → 叠放在同一矩形，
-        # MouseArea 在 Canvas 之上（声明在后 = z 序更高），透明不可见但拦截鼠标。
-        BoxLayout {
-            width: match_parent
-            height: 0
-            weight: 1
-            background-color: #f0f2f5
-
-            Canvas { id: ma_canvas width: match_parent height: match_parent background-color: #eef3fb }
-
-            # hover-enabled 开启悬停信号；event-throttle 对 @mousedrag/@mousemove 前缘节流 16ms
-            MouseArea {
-                id: ma_overlay
-                width: match_parent
-                height: match_parent
-                hover-enabled: "true"
-                accepted-buttons: "left"
-                event-throttle: "16"
-                @mousedown:   "on_area_down"
-                @mousedrag:   "on_area_drag"
-                @mouseup:     "on_area_up"
-                @click:       "on_area_click"
-                @doubleclick: "on_area_double"
-                @wheel:       "on_area_wheel"
-                @mouseenter:  "on_area_enter"
-                @mouseleave:  "on_area_leave"
-                @mousemove:   "on_area_move"
-            }
-        }
-
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
-
-        # ===== 底部状态条：实时文本 =====
-        HLayout {
-            width: match_parent
-            height: 56px
-            space: 14px
-            padding-left: 24px
-            padding-right: 24px
-            v-align: center
-            background-color: #ffffff
-            Label { text: "状态：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
-            Label { text: {{status_label}} font-size: 14px color: #409EFF width: wrap_content height: wrap_content }
+            height: match_parent
+            hover-enabled: "true"
+            accepted-buttons: "left"
+            event-throttle: "16"
+            @mousedown:   "on_area_down"
+            @mousedrag:   "on_area_drag"
+            @mouseup:     "on_area_up"
+            @click:       "on_area_click"
+            @doubleclick: "on_area_double"
+            @wheel:       "on_area_wheel"
+            @mouseenter:  "on_area_enter"
+            @mouseleave:  "on_area_leave"
+            @mousemove:   "on_area_move"
         }
     }
+
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 底部状态条：实时文本 =====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "状态：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+        Label { text: {{status_label}} font-size: 14px color: #409EFF width: wrap_content height: wrap_content }
+    }
 }
+

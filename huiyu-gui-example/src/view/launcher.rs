@@ -3,26 +3,28 @@
 //! 应用起始页，以卡片形式汇集各大示例应用的入口，避免把所有示例的导航按钮杂糅在一起。
 //! 点击卡片按钮进入各自分类的 home 页：
 //!
-//! - `ac/launcher` → 组件示例库   `ac/all_components`      （VLayout 根）
+//! - `ac/launcher` → 组件示例库   `ac/all_components`      （VLayout 根，含侧滑抽屉 Drawer 页）
 //! - `ac/launcher` → 健康体检系统 `exam/exam_home`         （Window 根）
-//! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （Window 根，Canvas 绘图示例）
-//! - `ac/launcher` → MouseArea 交互 `ac/mouse_area`         （Window 根，仿 QML MouseArea 覆盖层示例）
-//! - `ac/launcher` → 摄像头预览   `ac/camera`              （Window 根，Camera + Surface 示例）
-//! - `ac/launcher` → 网页嵌入     `ac/html`                （Window 根，Html + WebView 叠加示例）
-//! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
-//! - `ac/launcher` → 麦克风采集   `ac/microphone`          （Window 根，Microphone + Progress 电平表 + WAV 录音）
-//! - `ac/launcher` → 网卡信息     `ac/network`             （Window 根，Network 接口枚举与地址/状态）
-//! - `ac/launcher` → USB 设备     `ac/usb`                 （Window 根，Usb 枚举/句柄/端点读写，v1 仅桌面）
-//! - `ac/launcher` → 运行期权限   `ac/permissions`         （Window 根，网络/摄像头/麦克风授权页，Android 主用）
+//! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （VLayout 根，Canvas 绘图示例）
+//! - `ac/launcher` → MouseArea 交互 `ac/mouse_area`         （VLayout 根，仿 QML MouseArea 覆盖层示例）
+//! - `ac/launcher` → 摄像头预览   `ac/camera`              （VLayout 根，Camera + Surface + MP4 录像示例）
+//! - `ac/launcher` → 网页嵌入     `ac/html`                （VLayout 根，Html + WebView 叠加示例）
+//! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （VLayout 根，RichEditor 示例）
+//! - `ac/launcher` → 麦克风采集   `ac/microphone`          （VLayout 根，Microphone + Progress 电平表 + WAV 录音）
+//! - `ac/launcher` → 网卡信息     `ac/network`             （VLayout 根，Network 接口枚举与地址/状态）
+//! - `ac/launcher` → USB 设备     `ac/usb`                 （VLayout 根，Usb 枚举/句柄/端点读写，v1 仅桌面）
+//! - `ac/launcher` → 运行期权限   `ac/permissions`         （VLayout 根，网络/摄像头/麦克风授权页，Android 主用）
+//! - `ac/launcher` → 无边框窗口   `ac/borderless_window`   （Window 根，borderless，唯一保留 Window 的示例）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
-//! → 在当前启动窗口内原地替换内容。Android 单窗口（winit 后端只支持一个窗口）：`Window` 根
-//! 同样原地替换——根是否为 `Window` 没有区别，只要目标界面在当前界面显示出来。
+//! → 在当前启动窗口内原地替换内容。除无边框窗口（borderless 只在建窗时生效，必须新开窗）外，
+//! 所有组件示例页根都是 `VLayout`，进入/返回均在同一窗口内原地切换。
+//! Android 单窗口（winit 后端只支持一个窗口）：`Window` 根同样原地替换——根是否为 `Window` 没有区别。
 //!
-//! 方向上不一样：组件总览 `ac/all_components` 的「返回首页」（ac/launcher 根为 `Window`）属于**在当前窗口内返回**，
-//! 走 `navigate_to_view_in_place`，不因为目标是 `Window` 根而再弹一个启动中心窗口；
-//! 其余 `Window` 根示例页不再放返回按钮（它们本身就是独立窗口，关掉即回到启动中心）。
+//! 返回方向：各组件示例页顶栏均有「← 返回首页」按钮（`goto_examples_home`），
+//! 走 `navigate_to_view_in_place("ac/launcher")` 复用当前窗口返回，不因目标是 `Window` 根而再弹一个启动中心窗口；
+//! 无边框窗口示例不放返回按钮（它本身就是独立新窗，关掉即回）。
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
@@ -72,10 +74,6 @@ impl Launcher {
         debug!("launcher open new window: ac/borderless_window");
         global_api::get_instance().navigate_to_view("ac/borderless_window");
     }
-
-    /// 侧滑抽屉演示：Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力；
-    /// 本页根为 Window，按统一规则经 `navigate_to_view` 新开窗口展示（Android：原地替换）。
-    #[callback] pub async fn goto_drawer_window(&mut self) { enter("ac/drawer_window"); }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
     #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }

@@ -5,7 +5,7 @@
 //! 1. 「刷新设备」→ `microphone_list_devices` 只读枚举（原生由 cpal 当场枚举设备表，
 //!    不碰设备也不开流、不会弹授权；Web 受浏览器限制，**首次多半为空**，要等一次授权后
 //!    才拿得到真实名称与数量）；
-//! 2. 「打开麦克风」→ `microphone_open` 发出打开请求（0 号设备、48kHz）。
+//! 2. 「打开麦克风」→ `microphone_open` 发出打开请求（系统默认设备、48kHz）。
 //!    ⚠ **本调用是异步受理**：返回 true 只代表「请求已发出」——Web 要走 `getUserMedia`，
 //!    Android 要过 `RECORD_AUDIO` 运行期授权，桌面/iOS 要开流，都不会在本次调用内出结果；
 //!    终态由 core 弹全局通知播报，本页靠 `on_frame_tick` 轮询 `microphone_is_open` 追踪；
@@ -103,6 +103,8 @@ pub struct MicrophoneView {
     was_open: bool,
     /// 「切换设备」轮转游标（设备表下标，不是设备 `index`）
     device_cursor: usize,
+    /// 最近一次展示过的打开失败原因（只在变化时刷新，避免每帧覆盖操作提示）
+    shown_error: Option<String>,
 }
 
 impl MicrophoneView {
@@ -137,7 +139,11 @@ impl MicrophoneView {
         self.reload_live();
         if !global_api::microphone_is_open(MIC_ID) {
             self.capture_text = "未打开（点「打开麦克风」后此处显示采样率与已收块数）".to_string();
-            self.record_text = "未录音".to_string();
+            // 关麦 / 离开后重进，仍能看到上一段录音落在哪儿（路径常驻）
+            self.record_text = match global_api::microphone_record_path(MIC_ID) {
+                Some(p) => format!("未录音（最近一次保存：{}）", p),
+                None => "未录音".to_string(),
+            };
             return;
         }
         let rate = global_api::microphone_sample_rate(MIC_ID);
@@ -170,7 +176,11 @@ impl MicrophoneView {
                 record_path()
             )
         } else if frames > 0 {
-            format!("已停止 · 本次共录 {} 帧", frames)
+            // 停止后路径常驻（core 的 stop_record 不再清空 record_path）：录完文件在哪一眼可见
+            let saved = global_api::microphone_record_path(MIC_ID).unwrap_or_else(record_path);
+            format!("已停止 · 本次共录 {} 帧\n保存路径：{}", frames, saved)
+        } else if let Some(saved) = global_api::microphone_record_path(MIC_ID) {
+            format!("未录音（最近一次保存：{}）", saved)
         } else {
             "未录音".to_string()
         };
@@ -236,6 +246,14 @@ impl MicrophoneView {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl MicrophoneView {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        // 先关流并结束录音，再回启动中心（on_leave 会再兜一次，close 幂等）
+        global_api::microphone_close(MIC_ID);
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     /// 视图创建：给出操作引导并做一次设备枚举
     async fn on_create(&mut self) {
         debug!("[MicrophoneView] View created");
@@ -270,10 +288,13 @@ impl MicrophoneView {
             self.status_label = "麦克风已处于打开状态".to_string();
             return;
         }
-        // B1：带完整参数打开——0 号设备、期望 48kHz 单声道；回声消除/降噪只在 Web 生效，
+        // 新一轮请求：清掉上一次的失败展示，等采集线程回报终态
+        self.shown_error = None;
+        // B1：带完整参数打开——系统默认设备（`None`；枚举 0 号可能是 ToDesk 等虚拟声卡，
+        // 采到的是循环缓冲/静音）、期望 48kHz 单声道；回声消除/降噪只在 Web 生效，
         // 自动增益关掉（这里要演示框架自己的软件增益）；1024 帧 ≈ 21ms 一块（48kHz）。
         let options = global_api::MicrophoneOptions {
-            index: Some(0),
+            index: None,
             sample_rate: Some(SAMPLE_RATE),
             channels: Some(1),
             echo_cancel: Some(true),
@@ -436,8 +457,20 @@ impl MicrophoneView {
             // Web 端只有授权成功后才拿得到真实设备名，故跃变时补一次枚举
             self.reload_devices();
             self.reload_capture();
+            if open {
+                self.shown_error = None;
+            }
         }
         if !open {
+            // 采集线程的终态失败只会弹一条 3 秒通知；这里落到页面状态条上，
+            // 避免「点了打开没反应/打不开」却看不到原因（仅在错误变化时刷新）
+            if let Some(err) = global_api::microphone_error(MIC_ID) {
+                if self.shown_error.as_deref() != Some(err.as_str()) {
+                    self.shown_error = Some(err.clone());
+                    self.status_label = format!("打开麦克风失败：{err}");
+                    self.reload_capture();
+                }
+            }
             self.level_percent = 0.0;
             self.peak_percent = 0.0;
             self.out_percent = 0.0;
@@ -472,13 +505,13 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn microphone_view_is_registered_and_window_root() {
+    fn microphone_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/microphone")
             .expect("view 'ac/microphone' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "microphone empty content");
-        // 根为 Window，可经 navigate_to_view 新开窗口进入
-        assert!(global_api::check_ui_is_window_root("ac/microphone"));
+        // 根为 VLayout（非 Window），原地导航进入/返回
+        assert!(!global_api::check_ui_is_window_root("ac/microphone"));
         for cb in [
             "refresh_devices",
             "open_microphone",
@@ -490,6 +523,7 @@ mod tests {
             "switch_device",
             "start_record",
             "stop_record",
+            "goto_examples_home",
             "on_frame_tick",
         ] {
             assert!(ui.contains(cb), "missing callback {cb}");
