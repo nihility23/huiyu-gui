@@ -19,6 +19,7 @@
 //! 颜色字段既作颜色绑定源又作展示文本。相邻 `weight:1` 弹性区随绑定盒变宽被压缩，体现“重排兄弟”。
 
 use tracing::debug;
+use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 布局属性绑定演示视图模型
@@ -43,6 +44,12 @@ const FG_PALETTE: [&str; 4] = ["#ffffff", "#1f2329", "#409EFF", "#e91e63"];
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl LayoutBindDemo {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     /// 视图创建：初始化各绑定字段（注册流程随后应用初值完成首帧重排）
     async fn on_create(&mut self) {
         debug!("[LayoutBindDemo] View created");
@@ -142,12 +149,12 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn layout_bind_view_is_registered_and_window_root() {
+    fn layout_bind_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/layout_bind")
             .expect("view 'ac/layout_bind' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "layout_bind empty content");
-        assert!(global_api::check_ui_is_window_root("ac/layout_bind"));
+        assert!(!global_api::check_ui_is_window_root("ac/layout_bind"));
         // 布局绑定源字段以未加引号的整体插值出现在 width/height/padding 上
         assert!(ui.contains("width: {{box_w}}"), "missing width layout binding");
         assert!(ui.contains("height: {{box_h}}"), "missing height layout binding");

@@ -17,10 +17,8 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时 render 初始化为具体 `Box::new(TinySkiaRender)` 后直接调用 `set_scale_factor`（trait
-// 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。二者共存故显式导入。
-use huiyu_gui_graphics::render::Render;
-use huiyu_gui_render_tiny_skia::TinySkiaRender;
+// 建窗时经 core `create_render` 工厂装配渲染器（PC 默认 tiny-skia），返回 `Box<dyn Render>`；
+// 对其调 `set_scale_factor`/`set_window_id` 等 trait 方法无需 `Render` 在 scope（dyn Trait 自带方法集）。
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -273,24 +271,23 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // drain 以同一 id 分流，多窗口互不串扰。
             let window_id: u64 = arc_win.id().into();
 
-            // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
+            // 呈现表面 + 渲染器：core `create_window_parts` 统一装配（默认 tiny-skia+softbuffer/gpu；
+            // 开 render-wgpu 时走 GPU 直出、二者共享 GpuContext）。见 core window.rs。
+            let (mut render, surface) = huiyu_gui_core::window::window::create_window_parts(
+                arc_win.clone(),
+                physical_width,
+                physical_height,
+            );
+            render.set_scale_factor(scale_factor);
+            render.set_window_id(window_id);
             let win = Window {
                 winit_window: arc_win.clone(),
-                surface: huiyu_gui_core::window::window::create_present_surface(
-                    arc_win.clone(),
-                    physical_width,
-                    physical_height,
-                ),
+                surface,
                 window_attr,
                 scale_factor,
                 render_scale: 1.0,
                 last_physical_size: (physical_width, physical_height),
-                render: {
-                    let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
-                    r.set_scale_factor(scale_factor);
-                    r.set_window_id(window_id);
-                    r
-                },
+                render,
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
@@ -1060,30 +1057,32 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let physical_width = physical_size.width;
                     let physical_height = physical_size.height;
                     
-                    // 呈现表面：core 工厂按 feature "gpu" 择 wgpu/softbuffer（见 create_present_surface）。
+                    // 呈现表面 + 渲染器：core `create_window_parts` 统一装配（默认 tiny-skia+softbuffer/gpu；
+                    // 开 render-wgpu 时走 GPU 直出、二者共享 GpuContext）。见 core window.rs。
+                    // M8·F5：先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给渲染器置
+                    // window_id——动态新建窗口同样需置位，否则 3D 视口采集/合成以 id=0 分桶、多窗口互串。
+                    let window_id: u64 = arc_win.id().into();
+                    let (mut render, surface) = huiyu_gui_core::window::window::create_window_parts(
+                        arc_win.clone(),
+                        physical_width,
+                        physical_height,
+                    );
+                    render.set_scale_factor(scale_factor);
+                    render.set_window_id(window_id);
                     let win = Window {
                         winit_window: arc_win.clone(),
-                        surface: huiyu_gui_core::window::window::create_present_surface(
-                            arc_win.clone(),
-                            physical_width,
-                            physical_height,
-                        ),
+                        surface,
                         window_attr,
                         scale_factor,
                         render_scale: 1.0,
                         last_physical_size: (physical_width, physical_height),
-                        render: {
-                            let mut r = Box::new(TinySkiaRender::new(physical_width, physical_height));
-                            r.set_scale_factor(scale_factor);
-                            r
-                        },
+                        render,
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                         needs_full_present: false,
                         pending_resize: None,
                     };
                     
-                    let window_id: u64 = arc_win.id().into();
                     let win = Arc::new(std::sync::Mutex::new(win));
                     
                     self.executor.block_on(async {

@@ -1,0 +1,54 @@
+[package]
+name = "huiyu-gui-render-wgpu"
+version = {workspace = true}
+edition = {workspace = true}
+authors = {workspace = true}
+build = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Huiyu GUI wgpu 渲染后端（GPU 光栅化，经 core 的 feature \"render-wgpu\" / 门面 feature \"wgpu\" 门控；与 tiny-skia 完全隔离的光栅后端）"
+readme = {workspace = true}
+keywords = {workspace = true}
+license = { workspace = true }
+repository = {workspace = true}
+
+# GPU 光栅化后端。实现 huiyu-gui-graphics::render::Render，与 TinySkiaRender 平级、
+# 由 core 的 create_render 工厂按 feature "render-wgpu" 择一装配（PC 默认 tiny-skia、开 feature 走 wgpu）。
+#
+# 与 tiny-skia 完全隔离：不依赖 huiyu-gui-render-tiny-skia、开本 feature 时依赖图内无 tiny-skia 光栅。
+# M2：WgpuRender 持共享 GpuContext + 离屏 MSAA 纹理，用 lyon 细分矩形/圆角矩形、经 WGSL
+# 管线做纯色/线性渐变填充、scissor rect 实现裁剪；present（core GpuPresent）blit 帧纹理到 swapchain。
+#
+# 依赖仅桌面目标生效：web 已退回 tiny-skia、M8 才接入 wasm(WebGPU)；届时 wgpu 改 per-target 加 wasm 段。
+[dependencies]
+huiyu-gui-graphics = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+tracing = { workspace = true }
+wgpu = { workspace = true }
+lyon = { workspace = true }
+bytemuck = { workspace = true }
+# M5 文字：复用 cosmic-text 的 CPU shaping + SwashCache 字形灰度光栅（经其 re-export 拿
+# SwashImage/CacheKey/SubpixelBin，无需直接依赖 swash）；load_msyh_font 内嵌中文字体来自 common。
+cosmic-text = { workspace = true }
+huiyu-gui-common = { workspace = true }
+# 建窗工厂（window_parts）：对窗口类型泛型化，仅要求 rwh 句柄 trait，不依赖 winit。
+raw-window-handle = { workspace = true }
+# 同步驱动 request_adapter/request_device 的 async future（桌面建窗工厂用；wasm 真异步不调）。
+pollster = { workspace = true }
+# render3d 环境/模型贴图解码（render3d/asset_image 全局解码缓存）与 lazy 静态。
+image = { workspace = true }
+once_cell = { workspace = true }
+
+# 3D 渲染子系统（feature "3d"，由 core 的 `3d` 透传开启）：数学库与 glTF 解析仅桌面目标
+# 引入（与 core 旧声明一致：不开 3d 时零依赖；wasm 下开 3d 因 dep 不存在而无法解析）。
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+glam = { workspace = true, optional = true }
+gltf = { workspace = true, optional = true }
+
+[features]
+# 3D 渲染能力（render3d PBR 子系统 + 视口收集器，供 core Scene3D 组件与 GpuPresent 3D 合成）。
+3d = ["dep:glam", "dep:gltf"]
+
+# 无头回读测试（M2 像素级验证 WGSL/管线，cargo check 不校验着色器）用 pollster（已在主依赖）。

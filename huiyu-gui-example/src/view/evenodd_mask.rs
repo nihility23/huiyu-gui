@@ -78,6 +78,12 @@ pub struct EvenOddMask {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl EvenOddMask {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     /// 视图创建：初始化蒙版状态与文案（默认开启蒙版、高亮第 0 张卡片）
     async fn on_create(&mut self) {
         debug!("[EvenOddMask] View created");
@@ -366,13 +372,13 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn evenodd_mask_view_is_registered_and_window_root() {
+    fn evenodd_mask_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/evenodd_mask")
             .expect("view 'ac/evenodd_mask' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "evenodd_mask empty content");
-        // 根为 Window，经 navigate_to_view 新开窗口进入
-        assert!(global_api::check_ui_is_window_root("ac/evenodd_mask"));
+        // 根为 VLayout（非 Window），原地导航进入/返回
+        assert!(!global_api::check_ui_is_window_root("ac/evenodd_mask"));
         // 画布与回调齐备
         assert!(ui.contains("mask_canvas"), "missing mask_canvas");
         assert!(ui.contains("next_spotlight"), "missing next_spotlight callback");

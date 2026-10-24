@@ -181,6 +181,30 @@ VLayout {
         }
     }
 
+    # ===== 侧滑抽屉 Drawer（Overlay 层浮层，供「侧滑抽屉」页按钮/API 开关）=====
+    # 浮层组件须声明在 shell 根部，脱离 content_slot ScrollView 的 inner 缓存，方能被 find_drawer_id 命中。
+    Drawer {
+        placement: right
+        width: 30%
+        title: "个人信息"
+        visible: false
+        close-on-click-modal: true
+        @click: "on_drawer_action"
+        @close: "on_drawer_close"
+
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 10px
+            padding: 4px
+
+            Label { text: "姓名：" width: match_parent height: 24px }
+            Input { placeholder: "请输入姓名" text: {{drawer_name}} width: match_parent height: 34px }
+            CheckBox { text: "接收通知" checked: {{drawer_enabled}} width: match_parent height: 28px }
+            Button { text: "面板内提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_drawer_submit" }
+        }
+    }
+
     # ===== 悬浮窗 FloatLayout（Overlay 层非模态浮窗，供「悬浮窗」页按钮按名切换显隐）=====
     # 浮层组件须声明在 shell 根部，脱离 content_slot ScrollView 的 inner 缓存，方能被 find_float_layout_by_name 命中。
     FloatLayout {

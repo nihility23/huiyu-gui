@@ -3,7 +3,5 @@
 
 pub mod window;
 
-// GPU 呈现表面（feature "gpu" + 桌面目标）：WgpuSurface 实现 PresentSurface，
-// 由 window::create_present_surface 在运行时择用（失败回退 softbuffer）。
-#[cfg(all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux")))]
-pub(crate) mod wgpu_surface;
+// GPU 直出呈现表面（GpuPresent）已随呈现层外迁至 huiyu-gui-render-wgpu（gpu_present.rs），
+// 由该 crate 的 window_parts 工厂与 WgpuRender 共享 GpuContext 协同装配。

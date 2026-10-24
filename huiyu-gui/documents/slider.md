@@ -69,7 +69,7 @@ async fn on_dynamic_slider_change(&mut self, event: &Event) {
     let widget_id = event.widget_id;
     let value = event.value.as_ref().and_then(|v| v.as_f32()).unwrap_or(0.0);
     // 按数值区间切换图标与配色
-    let (icon, fill) = if value < 30.0 { ("assets/a.jpg", "#e05c5c") } else { ("assets/b.png", "#4caf7d") };
+    let (icon, fill) = if value < 30.0 { ("assets/image/a.jpg", "#e05c5c") } else { ("assets/image/b.png", "#4caf7d") };
     let registry = view_registry.lock().await;
     let reg = registry.get_by_ui_name("zoo.ui").unwrap().get_widget_registry();
     reg.lock().unwrap().set_widget_attr(widget_id, "icon", icon);

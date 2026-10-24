@@ -9,11 +9,14 @@ pub mod launcher;
 pub mod evenodd_mask;
 pub mod mouse_area_demo;
 pub mod camera;
+pub mod microphone;
+pub mod network;
+pub mod usb;
+pub mod permissions;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;
 pub mod borderless_window;
-pub mod drawer_window;
 pub mod all_components;
 pub mod exam;
 

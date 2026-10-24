@@ -1,7 +1,7 @@
-//! 3D 渲染子系统（feature "gpu" 门控）。
+//! 3D 渲染子系统（本 crate feature "3d" 门控）。
 //!
 //! 提供 GpuContext（共享 wgpu 设备/管线）与离屏渲染目标管理，
-//! 供 Scene3D 组件与 WgpuSurface 统一渲染管线使用。
+//! 供呈现层 `GpuPresent` 的 swapchain 3D 合成与 core 的 Scene3D 组件使用。
 
 pub mod types;
 pub mod uniforms;
@@ -11,6 +11,8 @@ pub mod texture;
 pub mod gltf_loader;
 pub mod pick;
 pub mod tangents;
+pub mod asset_image;
+pub mod collector;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -121,10 +123,10 @@ pub fn shadow_light_matrix(direction: glam::Vec3) -> glam::Mat4 {
 }
 
 /// GPU 3D 渲染上下文：持有设备、管线、共享资源。
-/// 由 WgpuSurface 创建，通过 Arc 共享；内部可变缓存用 `Mutex` 以支持 `&self` 渲染
+/// 由 GpuPresent 创建，通过 Arc 共享；内部可变缓存用 `Mutex` 以支持 `&self` 渲染
 /// 并满足 `Send`（UI 单线程语义下仅作类型层面载体）。
 pub struct GpuContext {
-    /// wgpu 设备（与 WgpuSurface 共享同一逻辑设备）
+    /// wgpu 设备（与 GpuPresent 共享同一逻辑设备）
     pub device: wgpu::Device,
     /// wgpu 队列
     pub queue: wgpu::Queue,
@@ -161,7 +163,7 @@ pub struct GpuContext {
     /// 视口 quad 合成的 bind group layout
     pub quad_bgl: wgpu::BindGroupLayout,
     /// 程序化网格缓存（mesh_type → Mesh），首次使用时惰性注册。
-    /// 用 `Mutex` 而非 `RefCell`：WgpuSurface 需满足 `PresentSurface: Send`（要求内部
+    /// 用 `Mutex` 而非 `RefCell`：GpuPresent 需满足 `PresentSurface: Send`（要求内部
     /// `Arc<GpuContext>: Sync`），而 wgpu 资源均为 `Send`，Mutex 可提供 Sync。
     mesh_cache: Mutex<HashMap<String, Mesh>>,
     /// glTF 自定义网格缓存（资源路径 → GPU Mesh），CPU 数据来自 gltf_loader 全局缓存。
@@ -189,7 +191,7 @@ const MSAA_SAMPLE_COUNT: u32 = 1;
 
 impl GpuContext {
     /// 从已有的 wgpu Device/Queue 创建 3D 上下文。
-    /// 由 WgpuSurface::new() 在初始化成功后调用。
+    /// 由 GpuPresent::from_parts() 在初始化成功后调用。
     pub fn from_device(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -325,7 +327,7 @@ impl GpuContext {
         if let Some(hit) = self.texture_cache.lock().ok()?.get(path) {
             return Some(Arc::clone(hit));
         }
-        let decoded = crate::common::asset_image::load_rgba(path)?;
+        let decoded = asset_image::load_rgba(path)?;
         let handle = Arc::new(TextureHandle::from_rgba(
             &self.device,
             &self.queue,

@@ -83,7 +83,7 @@ pub struct TinySkiaRender {
     present_rects: Mutex<Option<Vec<DamageRect>>>,
     /// 本渲染器归属的窗口标识（M8·F5 多窗口 3D 视口路由）。默认 0，
     /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
-    /// WgpuSurface drain 侧同源）。非 3D / 未置位平台保持 0。
+    /// GpuPresent drain 侧同源）。非 3D / 未置位平台保持 0。
     window_id: u64,
     /// 当前字体库中**实际存在**的倾斜样式集合（Normal/Italic/Oblique 的子集）。
     /// 由 [`TinySkiaRender::new`] 装完字体后探测一次，供 [`TinySkiaRender::style_attrs`]
@@ -1954,7 +1954,7 @@ impl Render for TinySkiaRender {
         self.window_id
     }
 
-    /// M8·F5：建窗时置为真实 winit 窗口 id（与 WindowMap key、WgpuSurface 侧一致）。
+    /// M8·F5：建窗时置为真实 winit 窗口 id（与 WindowMap key、GpuPresent 侧一致）。
     fn set_window_id(&mut self, id: u64) {
         self.window_id = id;
     }

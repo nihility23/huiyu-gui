@@ -25,7 +25,7 @@ pub struct Mp4Sample {
 
 /// 解封装出来的视频轨信息
 pub struct VideoTrack {
-    /// `avcC` 盒的原始 payload（供 rust_h264::parse_avcc_config 解析）
+    /// `avcC` 盒的原始 payload（供 video_player::parse_avc_config 自写解析）
     pub avcc: Vec<u8>,
     /// 视频 sample 列表（按解码顺序，即 stbl 中的 sample 编号顺序）
     pub samples: Vec<Mp4Sample>,
@@ -592,6 +592,199 @@ pub fn demux(data: &[u8]) -> R<VideoTrack> {
         return Err("MP4: 视频轨无 sample".to_string());
     }
     Ok(track)
+}
+
+// ===================== 音频轨（AAC）解封装 =====================
+//
+// 供 rusty_aac 使用：从 MP4 抽出首条 AAC 音频轨的 AudioSpecificConfig（esds 内
+// DecoderSpecificInfo）与逐 sample 的文件偏移/大小/pts，由上层逐 AU 解码为 PCM。
+// 复用视频轨已有的通用 stbl 解析件（stsz/stco/stsc/stts）。
+
+/// 音频轨单个 access unit（AAC raw block）定位。
+#[derive(Clone, Copy)]
+pub struct AudioAu {
+    /// 在文件中的起始偏移（字节）
+    pub offset: u64,
+    /// access unit 字节长度
+    pub size: u32,
+    /// 呈现时间戳（timescale 单位；AAC 无重排，dts 即 pts）
+    pub pts: i64,
+}
+
+/// 解封装出来的 AAC 音频轨。
+pub struct AudioTrack {
+    /// AudioSpecificConfig 原始字节（esds 里 DecoderSpecificInfo 的 payload），交 rusty_aac 配置解码器
+    pub asc: Vec<u8>,
+    /// 音频 access unit 序列（按解码/文件顺序）
+    pub samples: Vec<AudioAu>,
+}
+
+/// 顶层定位 moov 盒。
+fn find_moov(data: &[u8]) -> Option<BoxHdr> {
+    let mut off = 0usize;
+    while off < data.len() {
+        match read_box(data, off) {
+            Some((hdr, next)) => {
+                if fourcc_eq(&hdr.kind, "moov") {
+                    return Some(hdr);
+                }
+                if next <= off {
+                    break;
+                }
+                off = next;
+            }
+            None => break,
+        }
+    }
+    None
+}
+
+/// 解封装入口：读取 MP4 的（首条）AAC 音频轨。找不到音频轨/无 esds 即返回错误。
+pub fn demux_audio(data: &[u8]) -> R<AudioTrack> {
+    let moov = find_moov(data).ok_or_else(|| "MP4: 未找到 moov 盒".to_string())?;
+    for trak in children(data, &moov) {
+        if !fourcc_eq(&trak.kind, "trak") {
+            continue;
+        }
+        let mdia = match find_child(data, &trak, "mdia") {
+            Some(m) => m,
+            None => continue,
+        };
+        let minf = match find_child(data, &mdia, "minf") {
+            Some(m) => m,
+            None => continue,
+        };
+        let stbl = match find_child(data, &minf, "stbl") {
+            Some(s) => s,
+            None => continue,
+        };
+        if let Some(at) = try_parse_audio_stbl(data, &stbl) {
+            return Ok(at);
+        }
+    }
+    Err("MP4: 未找到 AAC 音频轨(mp4a/esds)".to_string())
+}
+
+/// 尝试把 stbl 解析为 AAC 音频轨（mp4a sample entry + esds + sample 表）；否则 None。
+fn try_parse_audio_stbl(data: &[u8], stbl: &BoxHdr) -> Option<AudioTrack> {
+    let stsd = find_child(data, stbl, "stsd")?;
+    // stsd: ver/flags(4) + entry_count(4) + 首个 sample entry
+    let mut r = Reader::new(data, stsd.body);
+    let _ = r.u32();
+    let _ = r.u32();
+    let entry = read_box(data, r.pos)?.0;
+    if !matches!(entry.kind, k
+        if fourcc_eq(&k, "mp4a") || fourcc_eq(&k, "samr") || fourcc_eq(&k, "sawb") || fourcc_eq(&k, "aac "))
+    {
+        return None;
+    }
+    // 定位 esds：AudioSampleEntry 定长头 28 字节后为子盒；兜底在整个 entry 体扫描。
+    let base = (entry.body + 28).min(entry.end);
+    let esds_pos = find_fourcc(data, base, entry.end, b"esds")
+        .or_else(|| find_fourcc(data, entry.body, entry.end, b"esds"))?;
+    let esds_box = read_box(data, esds_pos.checked_sub(4)?)?.0;
+    let asc = parse_esds_asc(&data[esds_box.body..esds_box.end])?;
+
+    // sample 表（复用视频轨的通用 stbl 解析件）
+    let stsz = find_child(data, stbl, "stsz")?;
+    let sizes = parse_stsz(data, &stsz)?;
+    let count = sizes.len();
+    if count == 0 {
+        return None;
+    }
+    let chunk_offsets = if let Some(c) = find_child(data, stbl, "co64") {
+        parse_stco(data, &c, true)
+    } else if let Some(c) = find_child(data, stbl, "stco") {
+        parse_stco(data, &c, false)
+    } else {
+        return None;
+    };
+    let stsc = find_child(data, stbl, "stsc")?;
+    let offsets = parse_sample_offsets(data, &stsc, &chunk_offsets, &sizes)?;
+    // AAC 无 ctts（无 B 帧）：dts 累加即呈现时间戳。
+    let stts = find_child(data, stbl, "stts")?;
+    let pts_list = parse_stts(data, &stts, count)?;
+
+    let mut samples = Vec::with_capacity(count);
+    for i in 0..count {
+        samples.push(AudioAu {
+            offset: offsets[i],
+            size: sizes[i],
+            pts: pts_list[i],
+        });
+    }
+    Some(AudioTrack { asc, samples })
+}
+
+/// 从 esds 盒体（ver/flags 后由 0x03 ES_Descriptor 起）提取 AudioSpecificConfig
+/// （DecoderConfigDescriptor 0x04 内嵌的 DecoderSpecificInfo 0x05 payload）。
+fn parse_esds_asc(body: &[u8]) -> Option<Vec<u8>> {
+    // 跳过 esds 的 version(1)+flags(3)
+    let mut p = 4usize;
+    let (tag, cs, ce) = read_descriptor(body, &mut p)?;
+    if tag != 0x03 || ce > body.len() {
+        return None;
+    } // ES_Descriptor
+    // ES_Descriptor 定长头：ES_ID(2) + flags(1)，随后按 flags 可选 depends(2)/url/OCR(2)
+    let mut q = cs;
+    if q + 3 > ce {
+        return None;
+    }
+    q += 2; // ES_ID
+    let flags = body[q];
+    q += 1;
+    if flags & 0x80 != 0 {
+        q += 2; // streamDependenceFlag → dependsOnES_ID(2)
+    }
+    if flags & 0x40 != 0 {
+        // URL_Flag → 以 0 结尾的字符串
+        while q < ce && body[q] != 0 {
+            q += 1;
+        }
+        q += 1;
+    }
+    if flags & 0x20 != 0 {
+        q += 2; // OCRstreamFlag → OCR_ES_ID(2)
+    }
+    // 遍历 ES_Descriptor 内子描述符，找 0x04 DecoderConfigDescriptor
+    while q < ce {
+        let (ctag, ccs, cce) = read_descriptor(body, &mut q)?;
+        if ctag == 0x04 {
+            // DecoderConfigDescriptor 定长头 13 字节后为子描述符，找 0x05 DecoderSpecificInfo
+            let mut z = (ccs + 13).min(cce);
+            while z < cce {
+                let (dtag, dcs, dce) = read_descriptor(body, &mut z)?;
+                if dtag == 0x05 {
+                    return Some(body[dcs..dce].to_vec());
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// 读一个 MPEG-4 描述符头：tag(1) + 可变长长度(1~4 字节，各 7 位、高位为续读标志)。
+/// 返回 (tag, 内容起始, 内容结束)；`p` 前移到下一描述符起始。
+fn read_descriptor(body: &[u8], p: &mut usize) -> Option<(u8, usize, usize)> {
+    let tag = *body.get(*p)?;
+    *p += 1;
+    let mut len = 0usize;
+    for _ in 0..4 {
+        let b = *body.get(*p)?;
+        *p += 1;
+        len = (len << 7) | (b as usize & 0x7F);
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    let start = *p;
+    let end = start.checked_add(len)?;
+    if end > body.len() {
+        return None;
+    }
+    *p = end;
+    Some((tag, start, end))
 }
 
 impl<'a> Reader<'a> {

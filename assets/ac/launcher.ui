@@ -171,7 +171,7 @@ Window {
                     }
                 }
 
-                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 侧滑抽屉）
+                # 行 2（MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口）
                 HLayout {
                     width: match_parent
                     height: 200px
@@ -228,19 +228,68 @@ Window {
                             Button { text: "新窗打开 →" width: 112px height: 34px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "goto_borderless_window" }
                         }
                     }
+                }
 
-                    # 卡片：侧滑抽屉（Drawer 浮层组件示例）
+                # 行 3（麦克风采集 / 网卡信息 / USB 设备 + 2 个占位格，保持卡片宽度与前两行一致）
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 20px
+
+                    # 卡片：麦克风采集（Microphone 非 DSL 组件 + Progress 电平表 + WAV 录音）
                     VLayout {
                         width: 0 height: match_parent weight: 1 space: 10px
                         background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
-                        BoxLayout { width: 44px height: 44px background-color: #e8f8f2 border-radius: 10px h-align: center v-align: center
-                            Label { text: "屉" font-size: 20px font-weight: bold color: #2fa476 width: wrap_content height: wrap_content } }
-                        Label { text: "侧滑抽屉 Drawer" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
-                        Label { text: "placement 贴边滑出 · 遮罩 · 内容表单交互" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: 44px height: 44px background-color: #e9f9f3 border-radius: 10px h-align: center v-align: center
+                            Label { text: "麦" font-size: 20px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
+                        Label { text: "麦克风采集" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
                         BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
-                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #2fa476 border-width: 0 border-radius: 6px :hover { background-color: #4cb98d } @click: "goto_drawer_window" }
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "goto_microphone" }
                         }
                     }
+
+                    # 卡片：网卡与网络状态（Network 非 DSL 组件）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #eef1ff border-radius: 10px h-align: center v-align: center
+                            Label { text: "卡" font-size: 20px font-weight: bold color: #6a5acd width: wrap_content height: wrap_content } }
+                        Label { text: "网卡与网络状态" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "goto_network" }
+                        }
+                    }
+
+                    # 卡片：USB 设备接入（Usb 非 DSL 组件，v1 仅桌面 nusb）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
+                            Label { text: "U" font-size: 20px font-weight: bold color: #e6a23c width: wrap_content height: wrap_content } }
+                        Label { text: "USB 设备" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "goto_usb" }
+                        }
+                    }
+
+                    # 卡片：运行期权限授权页（网络 / 摄像头 / 麦克风，Android 运行期弹框）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #ffeef0 border-radius: 10px h-align: center v-align: center
+                            Label { text: "权" font-size: 20px font-weight: bold color: #d9534f width: wrap_content height: wrap_content } }
+                        Label { text: "运行期权限" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #d9534f border-width: 0 border-radius: 6px :hover { background-color: #e57373 } @click: "goto_permissions" }
+                        }
+                    }
+
+                    # 占位格：本行放四张卡片，用等宽空容器补齐，避免卡片被拉伸变宽
+                    BoxLayout { width: 0 height: match_parent weight: 1 }
                 }
             }
         }

@@ -21,9 +21,9 @@ import java.io.OutputStream;
  *       {@code onActivityResult} 读字节后经 {@link #nDeliver} 按模式回投（符号
  *       {@code Java_com_huiyu_gui_example_HuiyuActivity_nDeliver}
  *       由 huiyu-gui-platform-android 导出）；保存产出的可写 uri 经 {@link #writeDocument} 落字节；</li>
- *   <li>CAMERA 运行期授权弹窗——{@code Activity.requestPermissions} 只能在主线程调，
- *       而摄像头采集跑在 Rust 专用线程，故由 {@link #requestCameraPermission} 切线程投递；
- *       采集本身（Camera2 + AImageReader）走 NDK 纯 native，不经本类；</li>
+ *   <li>运行期权限弹窗（CAMERA / RECORD_AUDIO）——{@code Activity.requestPermissions} 只能在主线程调，
+ *       而采集（Camera2 / AAudio）跑在 Rust 专用线程，故由 {@link #requestRuntimePermissions} 切线程投递；
+ *       采集本身走 NDK 纯 native，不经本类；</li>
  *   <li>清单里的 activity 由 {@code android.app.NativeActivity} 改指向本类
  *       （同时移除 {@code hasCode=false}，需要 dex 装载本类）。</li>
  * </ul>
@@ -38,8 +38,8 @@ public class HuiyuActivity extends NativeActivity {
     /** startActivityForResult 请求码（与 Rust 侧协议对应，仅内部使用）。 */
     private static final int REQ_PICK = 0x4842;
 
-    /** requestPermissions 请求码（Camera 授权，结果不回投 Rust，见 {@link #requestCameraPermission}）。 */
-    private static final int REQ_CAMERA = 0x4843;
+    /** requestPermissions 请求码（运行期权限授权，结果不回投 Rust，见 {@link #requestRuntimePermissions}）。 */
+    private static final int REQ_PERM = 0x4844;
 
     /** 选择面板模式：打开（文件）。 */
     private static final int MODE_OPEN = 0;
@@ -48,8 +48,9 @@ public class HuiyuActivity extends NativeActivity {
     /** 选择面板模式：保存。 */
     private static final int MODE_SAVE = 2;
 
-    /** 当前在途面板模式（同一时刻仅一个面板，onActivityResult 据此解析负载）。 */
-    private static int sMode = MODE_OPEN;
+    /** 当前在途面板模式（同一时刻仅一个面板，onActivityResult 据此解析负载）。
+     *  volatile：由 Rust 线程写入（openDocument）、UI 线程读取（onActivityResult），需保证可见性。 */
+    private static volatile int sMode = MODE_OPEN;
 
     /**
      * 由 Rust 经 JNI 静态调用（可能来自非 UI 线程）：切到主线程按 {@code mode} 拉起 SAF 面板。
@@ -89,7 +90,7 @@ public class HuiyuActivity extends NativeActivity {
                     activity.startActivityForResult(intent, REQ_PICK);
                 } catch (Throwable t) {
                     // 无法拉起（非前台/无 Activity）：以取消回投，避免 Rust 侧 future 挂起
-                    nDeliver(3, null, null, null);
+                    safeDeliver(3, null, null, null);
                 }
             }
         });
@@ -110,28 +111,38 @@ public class HuiyuActivity extends NativeActivity {
         return v.toArray(new String[0]);
     }
 
-    /** 取 MIME 数组首项，空则回退 "*/*"（保存面板 setType 需单一类型）。 */
+    /** 取 MIME 数组首项；空则回退通配 MIME（保存面板 setType 需单一类型）。 */
     private static String firstOrNull(String[] mimes) {
         return (mimes != null && mimes.length > 0) ? mimes[0] : "*/*";
     }
 
     /**
-     * 由 Rust 采集线程经 JNI 静态调用：切到主线程弹出运行期授权框。
+     * 由 Rust 采集线程经 JNI 静态调用：切到主线程弹出运行期授权框（Camera 专用入口，保留兼容）。
+     *
+     * @deprecated 新代码请用 {@link #requestRuntimePermissions}（同一实现，权限名参数化）。
+     */
+    @Deprecated
+    public static void requestCameraPermission(final Activity activity, final String[] permissions) {
+        requestRuntimePermissions(activity, permissions);
+    }
+
+    /**
+     * 通用运行期权限申请桥（由 Rust 经 JNI 静态调用）：切到主线程弹出授权框。
      *
      * <p>{@code Activity.requestPermissions} 内部是 FragmentManager 事务（{@code commitNow}），
      * <b>只能在主线程调用</b>，而本项目在 Android 上只有 NativeActivity + 一个后台 UI 消息
-     * 循环线程，摄像头 open 又在采集专用线程里等权限，故经本桥 {@code runOnUiThread} 投递。
-     * 授权结果无需回投：NativeActivity 不会把 {@code onRequestPermissionsResult} 转发到
-     * native，Rust 侧改为轮询 {@code checkSelfPermission} 确认（见
-     * huiyu-gui-platform-android/src/android_camera.rs）；此处就地吞掉异常（Activity 非前台/
-     * 已销毁），由 Rust 侧轮询超时给出终态提示，不致于让 native 调用栈带着挂起异常返回。
+     * 循环线程，采集（Camera2 / AAudio）又在专用线程里等权限，故经本桥 {@code runOnUiThread} 投递。
+     * 权限名由调用方传入（CAMERA / RECORD_AUDIO …）；授权结果无需回投：NativeActivity 不会把
+     * {@code onRequestPermissionsResult} 转发到 native，Rust 侧改为轮询 {@code checkSelfPermission}
+     * 确认（见 huiyu-gui-platform-android/src/permissions.rs）；此处就地吞掉异常（Activity 非前台/
+     * 已销毁），由 Rust 侧轮询超时给出终态提示。
      */
-    public static void requestCameraPermission(final Activity activity, final String[] permissions) {
+    public static void requestRuntimePermissions(final Activity activity, final String[] permissions) {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    activity.requestPermissions(permissions, REQ_CAMERA);
+                    activity.requestPermissions(permissions, REQ_PERM);
                 } catch (Throwable ignored) {
                     // 非前台/已销毁：Rust 侧轮询超时后会报“权限未授予”
                 }
@@ -144,6 +155,19 @@ public class HuiyuActivity extends NativeActivity {
      * 2=保存(extra=可写 uri), 3=取消。
      */
     private static native void nDeliver(int kind, String[] names, byte[][] datas, String extra);
+
+    /**
+     * 回投的安全包装：{@link #nDeliver} 是 native 方法，壳与 .so 版本不匹配（符号未导出）
+     * 时会抛 {@link UnsatisfiedLinkError}；异常若从 onActivityResult / openDocument 递出，
+     * 会直接终止进程（表现为点开文件就闪退）。这里吞掉异常——牺牲一次回投（Rust 侧按取消
+     * 结束）换取不崩溃。
+     */
+    private static void safeDeliver(int kind, String[] names, byte[][] datas, String extra) {
+        try {
+            nDeliver(kind, names, datas, extra);
+        } catch (Throwable ignored) {
+        }
+    }
 
     /**
      * 由 Rust 经 JNI 静态调用：把 {@code data} 写入 {@code uri} 指向的文档（保存面板产出的可写 uri）。
@@ -175,18 +199,18 @@ public class HuiyuActivity extends NativeActivity {
                     } catch (Throwable ignored) {
                     }
                 }
-                nDeliver(tree != null ? 1 : 3, null, null, tree != null ? tree.toString() : null);
+                safeDeliver(tree != null ? 1 : 3, null, null, tree != null ? tree.toString() : null);
                 return;
             }
             if (sMode == MODE_SAVE) {
                 Uri save = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
-                nDeliver(save != null ? 2 : 3, null, null, save != null ? save.toString() : null);
+                safeDeliver(save != null ? 2 : 3, null, null, save != null ? save.toString() : null);
                 return;
             }
             // 打开模式：收集单/多 URIs，逐个读字节 + 取显示名
             java.util.ArrayList<Uri> uris = collectUris(resultCode, data);
             if (uris.isEmpty()) {
-                nDeliver(3, null, null, null);
+                safeDeliver(3, null, null, null);
                 return;
             }
             String[] names = new String[uris.size()];
@@ -200,7 +224,7 @@ public class HuiyuActivity extends NativeActivity {
                     datas[i] = new byte[0];
                 }
             }
-            nDeliver(0, names, datas, null);
+            safeDeliver(0, names, datas, null);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);

@@ -75,12 +75,39 @@ pub mod html;
 // 阶段 2「媒体/tick 分发的平台化重构」一并落地（届时把分发点收敛为可 cfg 的门控辅助函数）。
 pub mod audio_host;
 pub mod mp4_demux;
+// 纯 Rust Matroska/WebM EBML 抽取器，取单条视频轨（V_VP9 / V_MJPEG）逐帧块（绕开上游
+// oximedia-container 的 map_codec_id 缺映射）。常驻编译：VP9 经 rusty_vp9、MJPEG 经 rusty_jpeg 逐帧解码。
+pub mod mkv_demux;
+// 纯 Rust FLV(Flash Video) 解封装器：抽单条 H.264(AVC) 视频轨 + 一路 AAC 音频轨，
+// 视频 AVCC 载荷/音频 ASC+裸 AU 皆与 MP4 同构，直接复用既有 rusty_h264/rusty_aac 解码链。
+pub mod flv_demux;
+// HLS(M3U8) 远程点播子系统（feature `sys-hls` 门控，默认关，零回归）：
+// 手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 + MPEG-TS 解封装(Annex-B H.264 + ADTS AAC)，
+// 复用同款 rusty_h264/rusty_aac 解码链。依赖仅 std::net，故 wasm 目标不启用（std::net 在 wasm32 不可用）。
+#[cfg(feature = "sys-hls")]
+pub mod hls_http;
+#[cfg(feature = "sys-hls")]
+pub mod hls_playlist;
+#[cfg(feature = "sys-hls")]
+pub mod ts_demux;
 pub mod video_player;
 pub mod video;
 pub mod audio;
 // 摄像头采集门面（非 DSL 组件）：无 widget 实例，按逻辑 id 全局管理 nokhwa 采集线程，
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;
+// 摄像头录像（H.264→MP4 写盘线程）：仅 `sys-camera-record` + 桌面三端编译真实后端，
+// 其余目标为 `start` 恒失败的空实现（模块本身无条件编译，门控在模块内部）。
+pub(crate) mod camera_record;
+// 麦克风采集门面（非 DSL 组件）：与 camera 同构（静态 API + 全局注册表 + 异步受理），
+// 原生端 cpal 输流采集（features `sys-microphone`），Web 端走能力槽注入。
+pub mod microphone;
+// 网卡枚举门面（非 DSL 组件）：原生端 if-addrs 枚举接口/地址/状态（features `sys-network`），
+// Web 端走能力槽（浏览器只给在线状态与连接类型，无法枚举真实网卡）。
+pub mod network;
+// USB 设备接入门面（非 DSL 组件）：桌面端内建 nusb（features `sys-usb`）做枚举/描述符/
+// bulk+interrupt 读写；Web/Android/iOS 未注入 UsbOps 能力槽时 supported() 恒 false。
+pub mod usb;
 
 // Scene3D 三维场景组件：组件类型仅 gpu feature 下存在（非 gpu 无此组件）；
 // 模块本身无条件编译（视口收集器/全树帧标志等辅助项供 widget_factory 使用）。

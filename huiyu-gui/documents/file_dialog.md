@@ -10,7 +10,7 @@ FileDialog **是 DSL 组件**，可在 `.ui` 中以 `FileDialog` 标签声明。
 
 ### DSL 用法
 
-声明后默认隐藏，由命令式 `WidgetFactory::show_file_dialog_by_ui_name` 触发显示（注册 Overlay 模态浮层）。
+声明后默认隐藏，由命令式 `global_api::show_file_dialog_by_ui_name` 触发显示（注册 Overlay 模态浮层）。
 
 ```qml
 Window {
@@ -26,7 +26,7 @@ Window {
 ```rust
 #[callback]
 async fn pick_file(&mut self) {
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_file_dialog_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::show_file_dialog_by_ui_name(&self.ui_name);
 }
 ```
 
@@ -114,6 +114,31 @@ match dlg.result.take() {
 - 模态时会在对话框下绘制半透明黑色遮罩。
 - 确认按钮文本随模式可能不同（当前渲染示例为 "Open"）。
 :::
+
+## 原生文件选择（非 DSL，`global_api`）
+
+除 `.ui` 的 `FileDialog` 自绘浮层外，四端还提供系统原生文件面板（桌面 rfd、Web `<input type=file>`、Android/iOS 系统选择器），统一在 `global_api` 门面：
+
+| API | 说明 | 返回 |
+|------|------|------|
+| `pick_supported()` | 当前平台是否具备可用文件选择后端（桌面与已注入能力槽的三端均为 `true`） | `bool` |
+| `pick_file(title, filters)` / `pick_files(title, filters)` | 选单个 / 多个文件；`filters` 为 `&[("图片", &["png", "jpg"])]`（扩展名不带点，空表不过滤） | `Option<String>` / `Vec<String>` |
+| `pick_folder(title)` | 选择目录（平台不支持或取消返回 `None`） | `Option<String>` |
+| `pick_save_path(title, default_name, filters)` | 选保存目标，返回的路径再交给 `write_file` 落字节 | `Option<String>` |
+| `open_native(mode, title, filters)` / `open_native_multi(title, filters, multiple)` | 按 `FileDialogMode::{Open, Directory, Save}` 调起对应原生面板；`save_bytes(target, bytes)` 写回保存目标 | `Option<String>` / `Vec<String>` |
+
+```rust
+use huiyu_gui_core::common::global_api;
+
+if global_api::pick_supported() {
+    if let Some(path) = global_api::pick_file("选择图片", &[("图片", &["png", "jpg"])]).await {
+        // 桌面为真实绝对路径；Web/Android/iOS 为 `picked://...` 虚拟路径，可直接交给 Image 的 src
+    }
+}
+```
+
+> `open_native` / `save_bytes` 与 `FileDialogMode` 均随 `global_api` 门面重导出，无需再深入 `component::widget::file_dialog` 模块路径；
+> 两个原生 API 为 `async`，须在异步回调（`#[callback] async fn`）中 `.await`。
 
 ## 相关组件
 

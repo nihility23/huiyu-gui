@@ -66,6 +66,12 @@ pub struct MouseAreaDemo {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl MouseAreaDemo {
+    /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
+    #[callback]
+    async fn goto_examples_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+    }
+
     async fn on_create(&mut self) {
         debug!("[MouseAreaDemo] View created");
         self.status_label = "在区域内按下并拖动小球；滚轮缩放；双击复位".to_string();
@@ -315,12 +321,12 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     #[test]
-    fn mouse_area_demo_view_is_registered_and_window_root() {
+    fn mouse_area_demo_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ac/mouse_area")
             .expect("view 'ac/mouse_area' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "mouse_area empty content");
-        assert!(global_api::check_ui_is_window_root("ac/mouse_area"));
+        assert!(!global_api::check_ui_is_window_root("ac/mouse_area"));
         // MouseArea 覆盖层 + Canvas 底 + 关键回调齐备
         assert!(ui.contains("MouseArea"), "missing MouseArea tag");
         assert!(ui.contains("ma_canvas"), "missing ma_canvas");

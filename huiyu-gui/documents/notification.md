@@ -9,12 +9,15 @@
 ### 基础用法
 
 ```rust
+use huiyu_gui_core::common::global_api;
+use huiyu_gui_core::component::widget::common::MessageType;
+
 #[callback]
 async fn notify_info(&mut self) {
-    huiyu_gui_core::app::app::Application::notification(
+    global_api::notification(
         "Info",                                   // 标题
         "This is an info notification",           // 内容
-        huiyu_gui_core::component::widget::common::MessageType::Info, // 类型
+        MessageType::Info,                        // 类型
         3000,                                     // 显示时长（毫秒）
     );
 }
@@ -23,10 +26,12 @@ async fn notify_info(&mut self) {
 ### 四种类型
 
 ```rust
-Application::notification("Success", "操作成功", MessageType::Success, 3000);
-Application::notification("Warning", "请注意",   MessageType::Warning, 3000);
-Application::notification("Error",   "操作失败", MessageType::Error,   3000);
-Application::notification("Info",    "提示信息", MessageType::Info,    3000);
+use huiyu_gui_core::component::widget::common::MessageType;
+
+global_api::notification("Success", "操作成功", MessageType::Success, 3000);
+global_api::notification("Warning", "请注意",   MessageType::Warning, 3000);
+global_api::notification("Error",   "操作失败", MessageType::Error,   3000);
+global_api::notification("Info",    "提示信息", MessageType::Info,    3000);
 ```
 
 | MessageType | 语义     |
@@ -54,6 +59,21 @@ Notification {
     show-close: true
     visible: true
 }
+```
+
+## Rust API
+
+| 方法 | 说明 |
+|------|------|
+| `global_api::notification(title, message, message_type, duration_ms)` | 在当前窗口 overlay 层弹出通知，位置取默认（右上）。 |
+| `global_api::notification_with_position(title, message, message_type, duration_ms, position)` | 同上并指定六向位置：`NotificationPosition::{TopRight, BottomRight, TopLeft, BottomLeft, TopCenter, BottomCenter}`（枚举位于 `component::widget::notification`）。 |
+
+```rust
+use huiyu_gui_core::component::widget::notification::NotificationPosition;
+
+global_api::notification_with_position(
+    "保存成功", "文件已写入磁盘", MessageType::Success, 2500, NotificationPosition::BottomRight,
+);
 ```
 
 ## Notification Attributes

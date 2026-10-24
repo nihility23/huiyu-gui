@@ -36,7 +36,8 @@ pub mod ui;
 pub mod theme;
 pub mod platform;
 
-// 3D 渲染子系统（feature "3d" 门控，3d 自动开启 gpu）：GpuContext / PBR pipeline / 程序化几何 / 纹理。
+// 3D 渲染子系统与视口收集器已外迁至 render-wgpu 后端（feature "3d" 透传开 render-wgpu/3d）；
+// 此处重导出保持 `crate::render3d::…` 旧路径可用（Scene3D 组件 / GpuPresent 接线点）。
 #[cfg(feature = "3d")]
-pub mod render3d;
+pub use huiyu_gui_render_wgpu::render3d;
 

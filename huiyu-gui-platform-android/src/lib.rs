@@ -8,6 +8,8 @@
 //! - [`executor`]：原生多线程 tokio Runtime 封装（与桌面成员一致）；
 //! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `NativeApp` 转发到
 //!   core 的 `Application` 单例）；
+//! - [`surface`]：原生呈现面 `AndroidSurface`（直接锁 `ANativeWindow` 缓冲写像素，
+//!   替代 core 的 `SoftbufferSurface`——其 android 后端每帧整幅转换/分配/逐字节重排）；
 //! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）；
 //! - [`logging`]：tracing → logcat 桥，使 `[PERF]`/`[SV_SCROLL]` 等诊断日志在
 //!   `adb logcat -s HuiyuGui` 中可见（Android 无控制台，不装订阅者则全部丢弃）；
@@ -37,12 +39,18 @@ mod android_platform;
 mod handler;
 #[cfg(target_os = "android")]
 mod logging;
+// 原生呈现面（ANativeWindow 直写）：替代 core 的 SoftbufferSurface（见模块注释）。
+#[cfg(target_os = "android")]
+mod surface;
 // Html 组件 JNI 真嵌 WebView 后端（feature 门控；未开启时由 android_platform 注入 no-op 桩）。
 #[cfg(all(target_os = "android", feature = "sys-webview"))]
 mod webview;
 // Camera 组件的 NDK Camera2 采集后端（android_camera.rs）：由 android_platform::install 注入。
 #[cfg(target_os = "android")]
 mod android_camera;
+// 运行期 hazardous 权限桥（JNI 查询 + 壳 Activity 弹框）：cameras/microphone 共用。
+#[cfg(target_os = "android")]
+mod permissions;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
 
@@ -78,6 +86,9 @@ mod run_pub {
 
         // 事件循环构建：Android 必须把 `android_main` 传入的 `AndroidApp` 交给 winit
         // （`EventLoopBuilderExtAndroid::with_android_app`），否则后端拿不到 Activity 上下文。
+        // 移交前先把 Activity 存成自有全局引用：JNI 桥（SAF/摄像头/WebView）要的是 **Activity**，
+        // 而 ndk-context 里存的是 Application（详见 android_platform::install_activity）。
+        super::android_platform::install_activity(&app);
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .with_android_app(app)
             .build()

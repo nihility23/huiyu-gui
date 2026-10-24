@@ -32,7 +32,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用（2D
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布（2D
   图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
   桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
@@ -69,16 +69,21 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
 | 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
 | 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
+| 表单 | `InputNumber` | — | 数字输入（`Input` 别名；范围 / 步进与失焦归一化） | [input_number.md](huiyu-gui/documents/input_number.md)             |
 | 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md)                     |
+| 表单 | `RichEditor` | — | 富文本编辑（自绘工具栏与样式模型，别名 `RichText`） | [richtext.md](huiyu-gui/documents/richtext.md)                     |
 | 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
 | 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
 | 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
+| 表单 | `ColorPicker` | — | 颜色选择（调色面板，`@change` 值 = hex 串） | [color_picker.md](huiyu-gui/documents/color_picker.md)             |
+| 表单 | `Cascader` | — | 级联选择（多列面板，`@change` 值 = 各级 value 以 `/` 连接） | [cascader.md](huiyu-gui/documents/cascader.md)                     |
 | 表单 | `TreeSelect` | — | 下拉树勾选多选（数据与 Tree 同构） | [tree_select.md](huiyu-gui/documents/tree_select.md)               |
 | 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md)                         |
 | 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md)                         |
 | 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md)                         |
 | 数据 | `List` | `ListItemLayout` | 模板化数据列表 | [list.md](huiyu-gui/documents/list.md)                             |
 | 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md)                           |
+| 数据 | `Pagination` | — | 分页（总条数 / 页码 / 每页条数） | [pagination.md](huiyu-gui/documents/pagination.md)                 |
 | 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md)                             |
 | 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md)                     |
 | 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md)                     |
@@ -86,13 +91,17 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md)                     |
 | 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
 | 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
+| 数据 | `Chart` | — | 图表（19 种类型，组件内自包含渲染） | [chart.md](huiyu-gui/documents/chart.md)                           |
 | 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
+| 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/video.md)                           |
+| 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/audio.md)                           |
 | 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/html.md)） | [html.md](huiyu-gui/documents/html.md)                       |
 | 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/mouse_area.md)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
 | 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
 | 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md)                           |
+| 浮层 | `Mask` | — | 半透明遮罩 / 聚光灯镂空（scrim） | [mask.md](huiyu-gui/documents/mask.md)                             |
 | 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
 | 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/drawer.md)                         |
 | 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
@@ -108,6 +117,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md)       |
 | 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
 | 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/path_animation.md)         |
+| 动画 | `BehaviorAnimation` | — | 行为联动动画（滚动 / 手势驱动目标属性） | [behavior_animation.md](huiyu-gui/documents/behavior_animation.md) |
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
@@ -116,6 +126,11 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 | 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
+| 麦克风采集 | [microphone.md](huiyu-gui/documents/microphone.md) | `global_api::microphone_*` 门面（原生 cpal / Web `getUserMedia`，`open` 为异步受理；设备枚举 + 实时电平/PCM + WAV 录音） |
+| 网卡与网络状态 | [network.md](huiyu-gui/documents/network.md) | `global_api::network_*` 门面（原生 if-addrs 接口枚举；Web 为浏览器视角虚拟接口 + `navigator.onLine`） |
+| USB 设备 | [usb.md](huiyu-gui/documents/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
+| 运行期权限 | [permissions.md](huiyu-gui/documents/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
+| 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -196,57 +211,64 @@ impl ZooModel {
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`（各自的触发时机与调用点见 [§3.7](#37-视图生命周期回调)）。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
-### 3.4 GPU 呈现层（`gpu` feature）
+### 3.4 GPU 直出后端（`wgpu` / `3d` feature）
 
-默认窗口呈现走 softbuffer（CPU 软 blit）。开启桌面专属的 `gpu` feature 后，呈现层替换为
-wgpu swapchain（光栅仍由 tiny-skia 在 CPU 完成，只换“最后一帧上屏”）；GPU 初始化失败
-自动回退 softbuffer。仅桌面生效，iOS/Android/Web 不受影响（各端呈现路径全览见 [§3.5](#35-分端渲染路径总览呈现层)）。
+光栅与呈现是两个正交层（`Render` / `PresentSurface` trait，均定义于 `huiyu-gui-graphics`）。
+GPU 直出的**全套实现**（`WgpuRender` GPU 光栅 + `GpuPresent` swapchain 呈现 + `render3d` 3D
+子系统 + `window_parts` 建窗工厂）收敛在 `huiyu-gui-render-wgpu` crate，feature 门控：
+
+- **桌面默认 tiny-skia CPU 软渲 + softbuffer 呈现（零回归）**；`--features wgpu` 切 GPU 直出；
+- **Web 默认 wgpu 直出**（WebGPU）；可显式 `--no-default-features --features soft` 回退
+  CPU 软渲 + `WebCanvasSurface`；
+- `3d` 在 GPU 直出之上加 Scene3D PBR 合成，当前仅桌面（`glam`/`gltf` 为桌面专属依赖）。
 
 ```powershell
-cargo run -p huiyu-gui-example --features gpu
+# 桌面 GPU 直出 + 3D 合成
+cargo run -p huiyu-gui-example --features 3d
 ```
 
 自己移植的应用，在应用 crate 的 `Cargo.toml` 加一段转发即可：
 
 ```toml
 [features]
-gpu = ["huiyu-gui/gpu"]
+wgpu = ["huiyu-gui/wgpu"]
+3d = ["huiyu-gui/3d"]
 ```
 
-验证：日志（需 `RUST_LOG` 含 `huiyu_gui_core::window=debug`）出现
-`present surface: WgpuSurface (feature gpu)` 即生效；上屏耗时从 ~100ms 降到 ~5ms（
-分段计时见 `[PERF-wgpu]` DEBUG 日志）。注意它**不加速 tiny-skia 光栅本身**，
-每帧大图重采样（摄像头/视频）导致的帧率瓶颈需另行优化。
+装配入口：桌面建窗走 core `create_window_parts()`（薄壳，开 `render-wgpu` 时转发
+render-wgpu 的 `window_parts::create_gpu_window_parts`，泛型 rwh 窗口、不依赖 winit）；
+Web 建窗由 `platform-web` 在异步任务里 await
+`window_parts::create_gpu_window_parts_wasm`（canvas 构 `SurfaceTarget::Canvas` 传入）。
 
-### 3.5 分端渲染路径总览（呈现层）
+### 3.5 分端渲染路径总览（光栅 + 呈现层）
 
-所有平台的**光栅化完全相同**——tiny-skia 在 CPU 上把组件树画成一帧像素；平台差异只在
-「**最后一帧怎么上屏**」。呈现层由 core 的 `PresentSurface` trait 抽象
-（`Window.surface: Box<dyn PresentSurface>`）：**桌面/Android** 经 `create_present_surface()`
-工厂按 feature/目标择一实现；**Web/iOS** 因为需要平台专属句柄（`<canvas>` 元素 /
-`CAMetalLayer`），由各自 platform 成员在建窗时直接注入，**不走工厂**：
+光栅有两档后端（tiny-skia CPU / wgpu GPU，feature 互斥）；呈现层由 `PresentSurface` trait
+抽象（`Window.surface: Box<dyn PresentSurface>`）。**桌面**经 `create_window_parts()` 工厂装配；
+**Android/Web/iOS** 需要平台专属句柄（`ANativeWindow` / `<canvas>` / `CAMetalLayer`），
+由各自 platform 成员在建窗时直接注入：
 
 ```mermaid
 flowchart TD
     EVT["事件 / 动画 / 回调触发重绘"] --> RDW["render_dirty_window() 或 draw()<br/>脏区增量 或 全量整树重建"]
-    RDW --> TINY["tiny-skia CPU 光栅化<br/>（所有端一致，无 GPU 渲染管线）"]
-    TINY --> PIX["Window pixmap：一帧像素（内部预乘 RGBA8，stride = width*4）"]
-    PIX --> SEL{"呈现表面选择<br/>桌面/Android：create_present_surface()<br/>Web/iOS：platform 成员建窗时直接注入"}
-    SEL -->|"桌面 win/mac/linux<br/>gpu feature 关（默认）"| SB1["SoftbufferSurface<br/>GDI / CoreGraphics / X11 CPU 拷贝<br/>present p50 ≈ 100ms"]
-    SEL -->|"桌面<br/>gpu feature 开"| WGPU["WgpuSurface<br/>wgpu swapchain 纹理拷贝提交 ≈ 5ms"]
-    WGPU -.->|"GPU 初始化失败<br/>运行时自动回退"| SB1
-    SEL -->|"Android"| SB2["SoftbufferSurface<br/>ANativeWindow 队列 buffer 提交"]
-    SEL -->|"Web wasm32"| WCV["WebCanvasSurface（platform-web 实现）<br/>present_rgba 零拷贝取 pixmap 本体<br/>常驻 ImageData + 逐脏矩形 putImageData"]
-    SEL -->|"iOS"| METAL["MetalSurface（platform-ios 实现）<br/>CAMetalLayer：memcpy 进 drawable 纹理后 present<br/>（softbuffer 0.4.8 无 iOS 后端）"]
+    RDW --> RSEL{"光栅后端选择<br/>feature render-wgpu（门面 wgpu）"}
+    RSEL -->|"关（桌面/Android/iOS 默认，Web soft）"| TINY["tiny-skia CPU 光栅化<br/>持久 pixmap（预乘 RGBA8）"]
+    RSEL -->|"开（Web 默认开，桌面 opt-in）"| WGPR["WgpuRender GPU 光栅化<br/>离屏 → 持久 framebuffer 帧纹理"]
+    TINY --> SEL{"呈现表面选择（PresentSurface）"}
+    SEL -->|"桌面 win/mac/linux 默认"| SB1["SoftbufferSurface（core）<br/>GDI / CoreGraphics / X11 CPU 拷贝"]
+    SEL -->|"Android"| SB2["AndroidSurface（platform-android）<br/>present_rgba 零拷贝 + ANativeWindow 直写"]
+    SEL -->|"iOS"| METAL["MetalSurface（platform-ios）<br/>CAMetalLayer drawable memcpy 后 present"]
+    SEL -->|"Web soft"| WCV["WebCanvasSurface（platform-web）<br/>present_rgba 零拷贝 + 逐脏矩形 putImageData"]
+    WGPR --> GPS["GpuPresent（render-wgpu）<br/>帧纹理 copy/blit 到 swapchain<br/>3d：同 pass 合成 Scene3D 离屏视口"]
 ```
 
-| 端 | 呈现表面 | 上屏方式 | 备注 |
-|------|----------|----------|------|
-| 桌面（默认） | `SoftbufferSurface` | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
-| 桌面（`--features gpu`） | `WgpuSurface` | wgpu swapchain 纹理拷贝提交 | 仅换「上屏」一步；运行时失败回退 softbuffer |
-| Android | `SoftbufferSurface` | `ANativeWindow` 队列 buffer 提交 | 无 GPU 呈现路径 |
-| Web (wasm32) | `WebCanvasSurface`（platform-web） | 常驻全屏 `ImageData` 原位写入 + 逐脏矩形 `putImageData`，浏览器合成器负责合成 | 经 `present_rgba` 零拷贝取帧，无全幅中转缓冲；无 GPU 呈现路径 |
-| iOS | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 纹理 memcpy 后 present | softbuffer 无 iOS 后端，故自研实现 |
+| 端 | 光栅 | 呈现表面 | 上屏方式 | 备注 |
+|------|------|----------|----------|------|
+| 桌面（默认） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
+| 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
+| Android | tiny-skia CPU | `AndroidSurface`（platform-android） | 锁 `ANativeWindow` 缓冲后整幅 memcpy 写像素，guard 析构即 `unlockAndPost` | 无 GPU 路径；`present_rgba` 零拷贝取帧，省掉 softbuffer android 后端每帧的整幅转换 + 全幅分配 + 逐字节重排 |
+| Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
+| Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
+| iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化拿不到脏区收益 |
 
 **Web 高分屏封顶开关**：core `Window` 另有 `render_scale`（与 `scale_factor` 分离）——渲染缓冲尺寸
 = 物理尺寸 × `render_scale`，输入坐标换算仍用真 `scale_factor`。桌面/Android/iOS 恒为 `1.0`；Web 由
@@ -254,19 +276,16 @@ flowchart TD
 现为 `f32::MAX` = **不降采样**（降采样会让高分屏文字发虚，而卡顿主因已由逐脏矩形上传解决）；
 日后要再省 CPU，把它调低（如 `1.5`）即可。
 
-> **为什么 `gpu` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），限制在
-> 本项目的接线范围：`WgpuSurface` 的 cfg 门控为
-> `all(feature = "gpu", any(windows, target_os = "macos", target_os = "linux"))`
-> （`huiyu-gui-core/src/window/window.rs`），且该 feature 只解决桌面 softbuffer 的
-> GDI 整幅拷贝痛点。Android/Web 各有独立呈现路径（ANativeWindow / canvas）且无等价瓶颈，
-> 若要接 WebGPU 属独立的移植任务；iOS 的呈现本就是自研 `MetalSurface`，与 `gpu` feature 无关。
+> **为什么 `3d` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），GPU 直出路径
+> 桌面与 Web 均已接通；`3d`（Scene3D 组件 + render3d）受 `glam`/`gltf` 的桌面 target 声明
+> 限制，wasm 下开启会因依赖无法解析而编译失败——属尚未接线的独立移植任务。
 >
-> 源码锚点：`PresentSurface` / `SoftbufferSurface` / `create_present_surface` 见
-> `huiyu-gui-core/src/window/window.rs`；`WgpuSurface` 见
-> `huiyu-gui-core/src/window/wgpu_surface.rs`；`MetalSurface` 见
-> `huiyu-gui-platform-ios/src/metal_surface.rs`；`WebCanvasSurface` 见
-> `huiyu-gui-platform-web/src/web_surface.rs`。两个不走工厂的表面，注入点都在各自
-> `handler.rs` 的建窗函数内。
+> 源码锚点：`Render` / `PresentSurface` trait 见 `huiyu-gui-graphics/src/render.rs`；
+> `SoftbufferSurface` / `create_present_surface` / `create_window_parts`（薄壳）见
+> `huiyu-gui-core/src/window/window.rs`；`WgpuRender` / `GpuPresent` / `window_parts` / `render3d`
+> 全部在 `huiyu-gui-render-wgpu/src/`；`MetalSurface` 见 `huiyu-gui-platform-ios/src/metal_surface.rs`；
+> `AndroidSurface` 见 `huiyu-gui-platform-android/src/surface.rs`；
+> `WebCanvasSurface` 见 `huiyu-gui-platform-web/src/web_surface.rs`。
 
 ### 3.6 2D 图层模型与渲染管线
 
@@ -309,16 +328,19 @@ mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同�
 尺寸，典型 2MB memset），而是只清上一轮 `fill_path` 真正写脏的那块（缓存里的 `filled` 区域，
 遮罩只有这一处写入入口，故非零区必落在旧 clip 矩形内）——代价与裁剪窗面积成正比而非与全屏
 成正比（页内多个不同视口——ScrollView + Table + Tab 等——交替裁剪时每帧固定耗时的主因）。
-滚动条带的裁剪边界按**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
+滚动位移在分数缩放下按**物理像素**吸附（`(offset·sf).round()/sf`），避免半像素错位导致的
+文字模糊与接缝条纹。
 
-#### 持久画布与滚动原地平移
+#### 持久画布与滚动重绘
 
 `pixmap` 跨帧**不清空、无双缓冲交换**（换缓冲方案会让未重绘组件隔帧回退、且每帧多一次
-整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走 `blit_scroll()`：
-直接在 pixmap 上把可视区按位移**逐行 memmove 原地平移**（按位移方向反向行序拷贝防
-覆盖），源区与目标区都登记为脏，随后只补绘新露出的条带；嵌套 ScrollView 与顶层共用该
-逻辑（父先平移，子在当前画面上自我平移）。resize 重建缓冲当帧标记 `frame_reusable = false`
-强制全量提交，之后恢复增量。
+整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走「清空内容区 +
+视口裁剪内整页重绘」，**不复用**上一帧像素。早期为移动端性能启用的 `blit_scroll()` 条带
+复用（在 pixmap 上把可视区逐行 memmove 平移，随后只补绘新露出的窄条）会残留未被补绘
+条带覆盖的旧帧像素，且这类像素之后只会跟着平移继续搬运、无法自愈，叠加后形成竖直拖影
+（Android 触屏拖动最明显），故已在所有平台**默认关闭**，仅保留环境变量
+`HYGUI_SCROLL_BLIT=1` 供性能对比时临时开启。resize 重建缓冲当帧标记
+`frame_reusable = false` 强制全量提交，之后恢复增量。
 
 #### 脏区记账与提交决策
 
@@ -326,9 +348,9 @@ mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同�
 外扩、并与裁剪窗求交）。`full_damage` 原子标记覆盖首帧、resize、`clear()`、主题底色变化
 等整屏场景。呈现路径有四条取帧形态：`render_to_buffer`（写 softbuffer `&[u32]`，逐像素 RGBA8→0RGB 重排）、
 `render_to_rgba`（写 wgpu staging `Vec<u8>`，无重排）、`present_rgba`（**零拷贝**：把 tiny-skia 的
-pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 用，省掉一份全幅 RGBA 后备与每帧整幅
-memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识 RGBA 内部缓冲的
-渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
+pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 与 Android `AndroidSurface` 用，省掉一份全幅
+RGBA 后备与每帧整幅 memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识
+RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
 但**目前尚未收敛到同一函数**：`present_rgba` 走 `flush_layers()` + `take_frame_damage()`（后者把
 三态归一成 `FrameDamage::{Skip,Full,Rects}` 并统一把矩形裁到画布内），其余两条仍在函数体内联
 同一套图元 dispatch 与判定——**新增图元变体时这几处必须同步改**（漏一处则该路径不画该图元）。
@@ -344,6 +366,12 @@ memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实�
 > 内容未定义，无法只更新脏区，故它走 `render_to_buffer` + **始终整幅** `replaceRegion` 上传；
 > 仅靠 `Some(空)` 跳过无变化的帧（否则空闲时白耗 GPU 并闪烁）。要拿脏区需改用
 > 持久纹理 + 局部上传，属独立优化。
+>
+> **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
+> `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
+> 停在旧帧；故它走 `present_rgba` 但**始终整幅**写入，仅用 `Some(空)` 跳过无变化的帧。相较旧路径
+> （softbuffer android 后端 `age()` 恒 0 → 每帧强制整幅 + `vec![0; w*h]` 重建缓冲 + 逐字节重排，
+> 1080×2400 桌面基准实测约 5.4ms/帧固定成本），省掉两次整幅遍历与一次全幅分配，滚动帧的固定税降到一次 memcpy。
 >
 > `present_rgba` 交出的像素切片**只在回调期间有效**（即渲染器的 pixmap 本体，下一帧会改写它），
 > 呈现层不得跨帧持有，必须当场写进自己的缓冲（Web 侧就是当场写进常驻 `ImageData`）。
@@ -365,8 +393,10 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 
 #### 自绘组件与视频：共用同一管线
 
-- **Video**：解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
-  自己的渲染通道。
+- **Video**：原生端解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
+  自己的渲染通道；**Web(wasm32) 例外**——浏览器里跑不了 Rust 解码线程，由 `platform-web`
+  叠加一个浏览器原生 `<video>`（本地 Blob / 远程 URL 直通 / `.m3u8`→hls.js / `.flv`→mpegts.js），
+  解码与上屏全交浏览器，见 [video.md](huiyu-gui/documents/video.md)。
 - **Surface**：持有独立的 Shape 命令双缓冲（back/front buffer，仿 Android SurfaceView），
   但提交后仍在同一管线回放，最终与其它组件一样按声明顺序合成。
 - **Canvas 静态层**：失效重烘焙时经 `rasterize_static_bitmap()` 把一批图元离屏光栅成
@@ -453,6 +483,10 @@ impl ZooModel {
 > [application.md](huiyu-gui/documents/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
 > （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
 > 而来源视图同样不被 leave/销毁。
+> **Android 单窗口**：winit 的 Android 后端只有一个由 Activity 提供的窗口，core 依
+> [`platform::supports_multi_window()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/platform.rs)
+> 把该分支降为**原地替换**——根是否为 `Window` 没有区别，目标界面直接在当前界面显示（来源视图照常
+> leave/注销）。
 
 ---
 
@@ -638,6 +672,8 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 
 > 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
+>
+> 分文档：[include.md](huiyu-gui/documents/include.md)。
 
 ### 4.5 浮层组件对比与选型
 
@@ -1252,7 +1288,7 @@ Tab {
 | 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
 | 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
 | winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
-| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制 |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制。**Web 例外**：Video 无 Rust 解码线程，浏览器 `<video>` 叠加层自解码（见 §3.6 与 [video.md](huiyu-gui/documents/video.md)） |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
 #### 动画组件注册与识别
@@ -1269,8 +1305,8 @@ Tab {
 | `SpriteAnimation` | 逐帧图片/精灵图切换 | `auto-play: true` 构造即播；否则 `play()` API |
 | `FrameAnimation` | 内部帧号 +1 | `running: true` 构造即启动 |
 | `PropertyAnimation` | from→to 插值 | `auto-start: true` 构造即启动 |
-| `Video` | 解码线程产帧读取 | `auto-play: true` 构造即播 |
-| `Audio` | 播放进度检测 | `auto-play: true` 构造即播 |
+| `Video` | 解码线程产帧读取（Web 为原生 `<video>` 叠加层） | `autoplay: true` 加载即播 |
+| `Audio` | 播放进度检测 | `autoplay: true` 加载即播 |
 | `Scene3D` (3d) | 自旋转角度 | `auto-rotate: true` 构造即转 |
 
 删除组件时 (`remove`) 同步从 `anim_widget_ids` 移除，保证不空转。
@@ -1409,8 +1445,8 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 | 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
 |--------|-------------|------|
 | windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
-| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
-| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
+| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
 
@@ -1422,6 +1458,8 @@ cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto
 cargo hygui android                # release APK（缺 keystore.properties 时自动生成开发用签名身份并签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
 cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
 cargo hygui android --aab          # release AAB（Play 上架格式）
+cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
+cargo hygui android --permissions camera,microphone   # 仅声明摄像头+麦克风权限（不声明网络）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
 ```
 
@@ -1443,6 +1481,21 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
   对桌面与 android 生效（web 走 wasm-pack 自身档位、不传该 profile，故 web 始终吃满 release 档的 fat LTO），
   正式发版仍用不带 `--fast` 的默认 release；
+- **屏幕方向 `--orientation`**（仅 android）：把 `android:screenOrientation` 交给打包参数决定——工具以
+  `-PscreenOrientation=<值>` 传给 gradle，壳工程 `app/build.gradle` 把它映射成清单占位符
+  `${screenOrientation}`，`AndroidManifest.xml` 的 `<activity>` 引用该占位符。不传 = 模板里的
+  `unspecified`（随系统/自动旋转，与既有行为一致）；`landscape`/`portrait` 锁死方向，`sensor`/
+  `fullSensor` 允许双向旋转，`locked` 锁当前方向；取值按清单枚举做白名单校验（拼错直接报参数错误、
+  退出码 2，不会拖到 gradle 清单合并阶段才炸）。该属性**要求壳工程已接入占位符**：内嵌模板已带，
+  老壳（本轮之前生成、或人为定制过的）需按 §10.3 自补；工具检测到缺占位符会打印警告，不静默失效；
+- **清单权限 `--permissions`**（仅 android）：壳工程清单的权限声明交给打包参数决定——工具重写
+  `AndroidManifest.xml` 中 `hygui:permissions:begin` 与 `hygui:permissions:end` 两行标记之间的
+  `<uses-permission>` / `<uses-feature>` 块（标记之外的清单内容原样保留）。取值为逗号分隔的
+  `network`（INTERNET）/ `camera`（CAMERA + feature required=false）/ `microphone`（RECORD_AUDIO +
+  feature required=false），另收 `all` 与 `none`，别名 `internet`/`cam`/`mic`；拼错直接报参数错误。
+  **不传 = 不动清单**（沿用壳工程既有声明，模板默认三组全开），故既有流程零变化；老壳工程没有标记行时
+  工具只告警不改文件（同 `--orientation` 的占位符策略）。注意：它只管**声明**，CAMERA / RECORD_AUDIO
+  的运行期授权框仍由应用调用（见 `documents/permissions.md`）；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
@@ -1473,7 +1526,7 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
 
 #### 10.0.2 复用到其他工作区 / 工程（独立二进制）
 
-huiyu-gui-build（bin 名 `cargo-hygui`）自包含（Android 脚本、壳工程模板、编译期输入模板（build.rs / app.manifest）、Gradle Wrapper、Web 宿主页均 `include_bytes!`/`include_str!` 编入），可单独安装后驱动**任意同构的 huiyu-gui 应用工程**。被打包 crate 只需 `Cargo.toml` + `src/`，其余由工具生成。
+huiyu-gui-build（bin 名 `cargo-hygui`）自包含（Android 脚本、壳工程模板、编译期输入模板（build.rs / app.manifest）、Gradle Wrapper、Web 宿主页与播放器库均 `include_bytes!`/`include_str!` 编入），可单独安装后驱动**任意同构的 huiyu-gui 应用工程**。被打包 crate 只需 `Cargo.toml` + `src/`，其余由工具生成。
 
 **安装**（本 crate `publish = false`，未上 crates.io，故**不能** `cargo install huiyu-gui-build`，只能从路径或 git）：
 
@@ -1554,7 +1607,9 @@ cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
   `huiyu-gui-build/assets/rust-template/`）：跑 `cargo hygui windows` 会自动补齐，纯 IDE/`cargo run` 开发则先跑一次
   `cargo hygui init`（未生成时仅表现为产物无 DPI 声明，编译不报错）。
 - **运行时外部资源**：若应用 `.ui` 引用了 `assets/` 下的图片/视频等运行期资源（非字体），
-  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。
+  分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。Web 端视频也可直接用远程
+  `http(s)://` URL（mp4/webm 直通，`.m3u8`/`.flv` 经产物内播放器库），这类源不占产物体积，
+  但受 CORS 与混合内容约束（详见 [video.md](huiyu-gui/documents/video.md)）。
 - Linux/macOS 产物为裸二进制；如需 `.deb`/`.rpm`/`.app` 等格式，建议引入
   [`cargo-bundle`](https://github.com/burtonageo/cargo-bundle) 或 [`cargo-generate-tarball`](https://github.com/Aarond5/cargo-generate-tarball) 等外部工具包装（本仓库未内置）。
 
@@ -1567,19 +1622,22 @@ cargo install wasm-pack
 
 # 构建（发布用默认 release；调试加 --dev）—— 日常直接走 cargo hygui web
 wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js
-# 产物：target/web/huiyu-gui-example/assets/js/（.wasm + JS 绑定）；宿主页 target/web/huiyu-gui-example/index.html 由工具每次从内嵌模板生成
+# 产物：target/web/huiyu-gui-example/assets/js/（.wasm + JS 绑定）+ assets/js/vendor/（播放器库）
+# 宿主页与播放器库均由 cargo hygui web 从内嵌模板写出；裸 wasm-pack 不生成这两者
 ```
 
 部署与验证：
 
-1. 宿主页 `target/web/huiyu-gui-example/index.html`（每次构建由工具从 `huiyu-gui-build` 内嵌的 `assets/web-template/` 生成；它引用 `./assets/js/huiyu_gui_example.js`，
-   并内置了 panic/异常回显诊断）；页面无需手写 `<canvas>`，winit 以 `with_append(true)` 自动挂载。
+1. 宿主页 `target/web/huiyu-gui-example/index.html`（每次构建由工具从 `huiyu-gui-build` 内嵌的 `assets/web-template/` 生成）：
+   module script 引用 `./assets/js/huiyu_gui_example.js`，并在其之前同步加载
+   `./assets/js/vendor/{hls.light.min.js,mpegts.js,hyvideo.js}`；页面还内置 panic/异常回显诊断，
+   无需手写 `<canvas>`（winit 以 `with_append(true)` 自动挂载）。
 2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm），任意静态服务器即可：
    ```bash
    npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1   # 根 = target/web/<crate>
    # 访问 http://localhost:8080/
    ```
-3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/`）打包即可，保持 index.html 与 assets 的相对位置；
+3. 独立发布时把整个 `target/web/<crate>/` 目录（`index.html` + `assets/`：`js/`、`js/vendor/`、`fonts/`、`hygui-assets.json`）打包即可，保持 index.html 与 assets 的相对位置；
    图片已编译进 `.wasm`，**字体不在**——它随产物以 `assets/hygui-assets.json` + `assets/fonts/*` 分发，宿主页在 `init()` 前
    fetch 进 `window.__hyguiAssets`，wasm 内经 `PrefetchAssetProvider`（`huiyu-gui-platform-web/src/web_asset.rs`）同步取字节。
    这样 wasm 从 26.7MB 降到约 8MB，字体走浏览器 HTTP 缓存、与 wasm 并行下载；漏拷 `assets/` 会在宿主页直接硬报错并拒绝启动
@@ -1627,6 +1685,19 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    服务必须给 COOP/COEP（否则 `measureUserAgentSpecificMemory` 不可用），故不能直接用 `http-server` 替。
    **一个坑**：页面处于隐藏态（后台标签/最小化/非交互桌面会话）时 rAF 实质冻结，帧类采样
    全部失真（探针会直接报 `vis=hidden`、`frames` 几乎不涨）——此时只有内存与传输数字可信。
+9. **视频流播放器库（仅 Web）**：产物 `assets/js/vendor/` 由打包工具随宿主页写出（源文件
+   `huiyu-gui-build/assets/web-template/vendor/`，`include_bytes!` 内嵌；不参与 Cargo 依赖树，
+   原生构建不引用）：
+   - `hls.light.min.js`（hls.js 1.7.3 light）+ `mpegts.js`（1.8.2），均为 Apache-2.0，负责远程
+     `.m3u8` / `.flv` 播放（基于 MSE）；许可全文与升级步骤见同目录 `NOTICE.txt` / `LICENSE-*.txt`；
+   - `hyvideo.js` 是轻量适配层，向 wasm 暴露 `window.__hyguiVideo.attach(el, url, 'hls'|'flv')`
+     （返回 `hls.js` / `mpegts.js` / `native` / `unsupported`）与 `detach(el)`；`platform-web`
+     只经该契约分派，不感知具体库 API；
+   - 自写宿主页须保留这三个普通 `<script>` 且在 wasm `init()` 之前执行：缺失时 HLS 退化为
+     浏览器原生播放（Safari/iOS 可播），FLV 告警且不创建叠加层；
+   - 远程流受 CORS / 混合内容约束（https 页面不能拉 http），有声自动播放需用户手势；本地
+     `.flv` / `.m3u8` 仍按 Blob 直给 `<video>`、浏览器无法解码。详见
+     [video.md](huiyu-gui/documents/video.md)。
 
 ### 10.3 Android
 
@@ -1664,8 +1735,21 @@ gradle assembleDebug --no-daemon
 SAF 文件选择回投；`meta-data` 的 `android.app.lib_name` = crate 名下划线形式 `huiyu_gui_example`）。
 该类的包名与类名是**固定字面量**——`huiyu-gui-platform-android` 导出的 JNI 符号
 `Java_com_huiyu_gui_example_HuiyuActivity_nDeliver` 由它派生，与 gradle 的 namespace/applicationId 无关。
-`app/build.gradle` 声明 `abiFilters 'arm64-v8a'` 与 `compileOptions` 1.8；`ndkVersion`（供 AGP 对 jniLibs 的
-Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndkVersion')) ndkVersion = project.ndkVersion`，
+Rust 侧调该类的静态桥（`openDocument`/`writeDocument`/`requestCameraPermission`）一律经
+`JNIEnv::get_object_class(activity)` 取**Activity 运行时类**再 `call_static_method`，不得写字符串类名：
+本 .so 由 NativeActivity 直接 `dlopen`、无 `JNI_OnLoad`，而 native 线程（`huiyu-ui-loop`、摄像头采集线程）
+上的 `FindClass` 只认 boot classloader，写类名会 `ClassNotFoundException`（表现：面板不弹；
+残留异常还会让该线程下一次 JNI 入口 abort，即「点上传直接闪退」）。
+Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activity.getApplication()` 初始化它，
+拿到的是 **Application**（能当 Context 用于剪贴板，但上述桥方法的形参是 Activity，传错类型同样被 ART 拒绝）。
+故 `huiyu-gui-platform-android` 在 `run()` 启动时用 `AndroidApp::activity_as_ptr()` 复制一份**自有**
+全局引用（`install_activity`），`android_context()` 统一返回它。
+`app/build.gradle` 声明 `abiFilters 'arm64-v8a'` 与 `compileOptions` 1.8；`defaultConfig` 里还有一行清单占位符
+`manifestPlaceholders = [screenOrientation: (project.findProperty('screenOrientation') ?: 'unspecified')]`，
+对应 `AndroidManifest.xml` 的 `<activity android:screenOrientation="${screenOrientation}">`——值由
+`cargo hygui android --orientation <值>` 经 `-PscreenOrientation` 注入（见 §10.0.1；不传即 `unspecified`）。
+`ndkVersion`（供 AGP 对 jniLibs 的 Rust `.so` 做 strip）不硬编码版本，而是
+`if (project.hasProperty('ndkVersion')) ndkVersion = project.ndkVersion`，
 由 `cargo hygui android` 传入实测发现的 NDK 版本（`-PndkVersion`）；老壳若硬编码 `ndkVersion` 会忽略该属性。
 
 也可以不碰壳工程先验证链接：`cargo install cargo-ndk` 后
@@ -1693,6 +1777,19 @@ Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndk
 - **正式发布前请换自有密钥**（工具生成的是开发用身份，口令由时间/进程号/线程号经哈希扩散得出）：删掉 `~/.huiyu-android/`
   与 `<crate>/android/keystore.properties`，用自有 keystore 重写该文件（口令没有真正入库，但也不该共享）。换密钥后
   旧包无法升级安装，需先 `adb uninstall <package>`。
+- 屏幕方向（横竖屏控制）由**打包参数**决定，壳工程本身不硬编码：`cargo hygui android --orientation <值>`，
+  取值即清单枚举——`unspecified`（缺省，随系统与自动旋转）/`portrait`/`landscape`（锁死）/`sensor`、
+  `fullSensor`（可双向旋转）/`reverseLandscape` 等反向值/`locked`（锁当前）/`nosensor`。清单里的
+  `configChanges` 已含 `orientation`，故用 `sensor` 旋转时**不会重建 Activity**（Rust 呈现面只做 resize）；
+  但 Android 12L+ 在分屏/大屏上会忽略应用的方向请求（本壳 `targetSdk 34`，属该策略）。同一份壳工程
+  可反复用不同参数出包，无需改文件。
+- **清单权限由打包参数决定**：`cargo hygui android --permissions network,camera,microphone`
+  （缺省不改清单；`none` 全不声明；可只挑需要的组）。工具把选中组写成 `AndroidManifest.xml` 里
+  `hygui:permissions:begin/end` 标记间的声明块（`INTERNET` / `CAMERA` + `uses-feature required=false` /
+  `RECORD_AUDIO` + `uses-feature required=false`），`INTERNET` 是普通权限（安装即授予），
+  后两者是 dangerous 权限，必须运行期弹框：core 提供 `global_api::permission_*` 通用入口（
+  查询 / 申请 / 轮询），示例页 `ac/permissions` 即网络/摄像头/麦克风的授权页。老壳工程若清单里没有
+  标记行，工具会告警且不改文件（按 §10.3 自补标记即可）；
 - `android/`（壳工程）与 `build.rs` / `app.manifest` 均为工具生成物、已被 example 的 `.gitignore` 忽略，因此
   **`git clean -xdf` 会把它们连 `local.properties` / `keystore.properties` 一起删掉**：重跑 `cargo hygui init`（或直接打包）
   可恢复壳工程与签名配置（身份不变），唯独 **`local.properties` 的 `sdk.dir` 需自补**（或设 `ANDROID_HOME` /
@@ -1842,6 +1939,13 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 - **M12 · Web 字体外置与呈现层遗留成本（P2）**：字体字节多份驻留、明文分发阻塞首屏、
   缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
   26.7MB→7.9MB（本轮已交付）带出的五项代价，均非阻塞、待浏览器基线数据后排序
+- **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
+  桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
+  iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/usb.md)、示例 `ac/usb`）
+- **M14 · 麦克风直播能力与网络详情（P1，已交付）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
+  `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
+  网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
+  [`network.md`](huiyu-gui/documents/network.md)）
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

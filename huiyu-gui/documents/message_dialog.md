@@ -5,7 +5,7 @@
 消息框（MessageBox，位于 `message_dialog` 模块）是一个模态对话框，用于向用户展示**信息 / 警告 / 错误 / 成功**四类消息，并根据消息类型显示对应图标与颜色。用户操作结果通过 `MessageBoxResult` 返回。
 
 ::: tip DSL 支持
-MessageBox **是 DSL 组件**，可在 `.ui` 中以 `MessageBox` 标签声明（缺省尺寸宽 400、高 200）。声明后默认隐藏，由命令式 `WidgetFactory::show_message_box_by_ui_name` 触发显示（注册 Overlay 模态浮层）；也可在 Rust 侧构造、`show()` 后调用 `render` 绘制，并按需 `set_result`。
+MessageBox **是 DSL 组件**，可在 `.ui` 中以 `MessageBox` 标签声明（缺省尺寸宽 400、高 200）。声明后默认隐藏，由命令式 `global_api::show_message_box_by_ui_name` 触发显示（注册 Overlay 模态浮层）；也可在 Rust 侧构造、`show()` 后调用 `render` 绘制，并按需 `set_result`。
 :::
 
 ### DSL 用法
@@ -24,7 +24,7 @@ Window {
 ```rust
 #[callback]
 async fn show_msg(&mut self) {
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_message_box_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::show_message_box_by_ui_name(&self.ui_name);
 }
 ```
 

@@ -15,9 +15,7 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-kurbo = { workspace = true }
 winit = { workspace = true }
-bytemuck = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
@@ -25,8 +23,11 @@ tiny-skia = { workspace = true, optional = true }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
+huiyu-gui-render-wgpu = { workspace = true, optional = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
+# 注：`wgpu`/`pollster` 已随呈现层（GpuPresent）与建窗工厂外迁至 render-wgpu，core 去 wgpu 化：
+# 开 `render-wgpu` 时 core 仅通过 render-wgpu 的公开 API（泛型 rwh 窗口/ SurfaceTarget 参数）装配。
 tokio = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
@@ -35,7 +36,10 @@ notify = { workspace = true, optional = true }
 image = { workspace = true }
 qrcode = { workspace = true }
 rodio = { workspace = true, optional = true }
-rust_h264 = { workspace = true }
+rusty_aac = { workspace = true, optional = true }
+rusty_h264 = { workspace = true }
+rusty_jpeg = { workspace = true }
+rusty_vp9 = { workspace = true }
 arboard = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
 
@@ -46,14 +50,26 @@ rfd = { workspace = true, optional = true }
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 nokhwa = { workspace = true }
-# GPU 呈现层（feature "gpu" 开启时参与编译）：WgpuSurface 实现 PresentSurface，
-# 接管窗口 swapchain 提交；非桌面目标不存在此 dep，feature 开启也为空操作。
-wgpu = { workspace = true, optional = true }
-pollster = { workspace = true, optional = true }
-# 3D 渲染数学库（Scene3D/render3d，feature "3d" 门控）。
+# 摄像头录像（H.264 编码 + MP4 封装，`sys-camera-record` 门控）：openh264 为 C 源码构建，
+# 仅桌面三端可用；Web/Android/iOS 不引入，record 系列 API 随之为不可用（返回 false）。
+openh264 = { workspace = true, optional = true }
+mp4 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+# USB 设备接入（Usb 组件，`sys-usb` 门控）：nusb 纯 Rust、无 C/FFI，仅支持这三大桌面目标；
+# Web/Android/iOS 不引入（无通用 USB 主机 API），`Usb::supported()` 随之恒 false。
+nusb = { workspace = true, optional = true }
+# 注：`wgpu`/`pollster` 已上移至 `[dependencies]` 全 target 可选（M8 Web 接入需 wasm 亦解析 `dep:wgpu`）。
+# 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
-# glTF 2.0 模型解析（Scene3D·A2，随 3d feature 开启）。
-gltf = { workspace = true, optional = true }
+
+# 原生（非 wasm）通用设备后端：
+# - cpal：麦克风输入采集（Microphone 组件，`sys-microphone` 门控）；
+# - if-addrs：网卡接口/地址枚举（Network 组件，`sys-network` 门控）。
+# Web 端两者都改由 huiyu-gui-platform-web 注入能力槽（getUserMedia / navigator.onLine），
+# 故 wasm32 目标不引入这两个 crate（cpal 在 wasm 还需另开 webaudio 特性，与本槽模型重复）。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = { workspace = true, optional = true }
+if-addrs = { workspace = true, optional = true }
 
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
@@ -68,26 +84,54 @@ web-time = "1.1"
 # 默认全开：桌面构建行为与改造前完全一致；
 # sys-*/hot-reload 为平台强相关能力，Web/Android 构建时按需关闭。
 # 注：本阶段仅建立 feature 骨架，源码层 `#[cfg(feature)]` 门控随阶段 1 事件循环重构一并落地。
-default = ["tiny-skia", "sys-filedialog", "sys-clipboard", "sys-audio", "hot-reload"]
+default = [
+    "tiny-skia",
+    "sys-filedialog",
+    "sys-clipboard",
+    "sys-audio",
+    "sys-microphone",
+    "sys-camera-record",
+    "sys-network",
+    "sys-usb",
+    "hot-reload",
+]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
+# wgpu GPU 光栅化后端（feature 门控，PC 默认关）：create_window_parts 据此转发 render-wgpu 的
+# 建窗工厂（WgpuRender + GpuPresent 共享 GpuContext）。与 tiny-skia 完全隔离：
+# 不 implied tiny-skia；光栅/出帧均在 GPU，依赖图内无 CPU 光栅。core 自身不再依赖 wgpu/pollster。
+render-wgpu = ["dep:huiyu-gui-render-wgpu"]
 # 原生文件对话框（rfd）
 sys-filedialog = ["dep:rfd"]
 # 系统剪贴板（arboard）
 sys-clipboard = ["dep:arboard"]
-# 音频播放（rodio）
-sys-audio = ["dep:rodio"]
+# 音频播放（rodio 输出 + rusty_aac 解码）
+sys-audio = ["dep:rodio", "dep:rusty_aac"]
+# 麦克风采集（cpal 输入流 + 电平/PCM 读取 + WAV 录音落盘）。关闭后 core 无内建采集后端，
+# `Microphone::supported()` 仅取决于平台能力槽是否注入（Web 恒可）。
+sys-microphone = ["dep:cpal"]
+# 摄像头录像（openh264 编码 + mp4 封装落盘）。关闭后 `Camera::start_record` 恒返回 false，
+# 预览/抓帧等采集能力不受影响。仅桌面三端有效（openh264 需 C 工具链）。
+sys-camera-record = ["dep:openh264", "dep:mp4", "dep:bytes"]
+# 网卡枚举（if-addrs 接口/地址/状态）。关闭后 `Network::list_interfaces()` 仅走平台能力槽
+# （原生端未注入时为空表，Web 端由 platform-web 注入）。
+sys-network = ["dep:if-addrs"]
+# USB 设备接入（nusb 枚举 + 描述符 + bulk/interrupt 读写，仅 Windows/macOS/Linux 有后端）。
+# 关闭后 `Usb` 只走平台能力槽（Web/Android/iOS 未注入：`supported()` 为 false）。
+sys-usb = ["dep:nusb"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
 # 系统 WebView（Html 组件）：core 仅定义 WebviewOps 能力槽与 Html 组件，不直接依赖
 # wry——真实 webview 实现由平台 backend（desktop/iOS 用 wry、web 用 iframe）注入。
 # 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
 sys-webview = []
-# GPU 呈现层（wgpu swapchain 替代 softbuffer，仅桌面目标生效；
-# 运行时建窗探测失败自动回退 SoftbufferSurface，见 window/wgpu_surface.rs）。
-# 纯 2D GPU 呈现，不含 3D 能力；3D 相关能力见下方 `3d` feature。
-gpu = ["dep:wgpu", "dep:pollster"]
-# 3D 渲染能力（Scene3D 组件 + render3d PBR 子系统 + present 3D 合成）：
-# 开启后**自动开启 gpu**（3D 需要 wgpu 呈现链）；不开启时无 Scene3D 组件，
-# DSL 中 Scene3D 标签按未知控件跳过。验证用：`--features 3d` 或 `--features gpu`+`3d`。
-3d = ["gpu", "dep:glam", "dep:gltf"]
+# HLS(M3U8) 远程点播：手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 +
+# MPEG-TS 解封装，复用既有 rusty_h264/rusty_aac 解码链。默认关（零回归）；
+# 依赖仅 std::net，wasm32 目标不可用（std::net 在 wasm32-unknown-unknown 调用即 panic），
+# 故仅桌面/Android 构建按需开启；视频解码仍需 sys-audio 才有声音（否则仅画面）。
+sys-hls = []
+# 3D 渲染能力（Scene3D 组件 + GpuPresent 3D 合成）：render3d PBR 子系统与视口收集器已
+# 外迁至 render-wgpu（本 feature 透传开启 `huiyu-gui-render-wgpu/3d` 并 re-export 为
+# `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
+# 验证用：`--features 3d`（自动开启 render-wgpu）。glam 供 Scene3D 组件轨道相机/实体变换。
+3d = ["render-wgpu", "huiyu-gui-render-wgpu/3d", "dep:glam"]

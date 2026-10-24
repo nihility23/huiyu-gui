@@ -1,4 +1,4 @@
-//! GPU Uniform Buffer 布局定义（feature "gpu" 门控）。
+//! GPU Uniform Buffer 布局定义（feature "3d" 门控）。
 //!
 //! 两组 uniform：
 //! - `SceneUniform`（group 0）：per-viewport，含 view_proj 矩阵、相机位置、方向光参数、环境光

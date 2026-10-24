@@ -6,7 +6,8 @@
 //! 转发给后端播放引擎 [`VideoEngine`]，进度/结束通过 `@time`/`@ended`
 //! 回调（由动画 tick 派发）暴露给 DSL 或 Rust 编排。
 //!
-//! 支持两种输入：MP4(H.264，含 AAC 音轨，音视频同步) 与裸 H.264 流(固定帧率)。
+//! 支持三种输入：MP4(H.264，含 AAC 音轨，音视频同步)、裸 H.264 流(固定帧率)、
+//! 以及 Matroska/WebM 容器内的 VP9/MJPEG（纯 Rust `rusty_vp9`/`rusty_jpeg`，默认构建即支持，无音轨）。
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
@@ -79,6 +80,23 @@ pub struct VideoTickInfo {
     pub position_secs: f64,
 }
 
+/// [`Video`] 的运行期播放态——供窗口缩放/热重载整树重建前采集、重建后回注。
+///
+/// 背景：Video 的播放引擎 [`VideoEngine`]、音频句柄 `player`、运行期 `src` 全部**存活于
+/// 本 widget 结构体内**。窗口最大化触发 `build_widgets_for_view_sync` 先 `clear()` 再从 DSL
+/// 整树重建——新实例的 `engine` 为 `None`、`src` 复位成 DSL 默认值（通常是并不存在的占位路径），
+/// 而旧引擎被 `drop` 时其工作线程退出、音频静音，表现为「放大窗口后音视频全无、画面黑屏」。
+/// 故须在重建前抓出实际加载源与播放位置/状态，重建后回注（与 `get_all_select_states`/
+/// `get_all_scroll_offsets` 等「clear 前抓取、重建后回注」机制同源同法）。
+pub struct VideoRuntimeState {
+    /// 运行期实际加载的源路径/URL（可能与 DSL 默认 src 不同：如用户选择的本地文件）
+    pub src: String,
+    /// 抓取瞬间是否处于播放态（回注后据此续播）
+    pub playing: bool,
+    /// 抓取瞬间的播放位置（秒，回注后据此 seek 续播）
+    pub position_secs: f64,
+}
+
 impl Video {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -122,6 +140,25 @@ impl Video {
         self.src = Some(path.to_string());
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // HLS 远程点播：`sys-hls` 开启且源为 http:// 或 .m3u8 时，交给工作线程内 fetch 取流
+            // （避免阻塞 UI 线程）；本地 .flv/.mp4 仍走下方 read_media_bytes + Load。
+            #[cfg(feature = "sys-hls")]
+            {
+                let lower = path.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.ends_with(".m3u8") {
+                    self.ensure_engine();
+                    if let Some(engine) = &self.engine {
+                        engine.send(VideoCmd::LoadUrl {
+                            url: path.to_string(),
+                            r#loop: self.loop_play,
+                            volume: self.volume,
+                            auto_play: self.autoplay,
+                            player: self.player.clone(),
+                        });
+                    }
+                    return;
+                }
+            }
             let bytes = match read_media_bytes(path) {
                 Some(b) => b,
                 None => {
@@ -146,7 +183,21 @@ impl Video {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = path;
+            // Web：委托浏览器原生 `<video>` 叠加层。`window_id` 平台侧忽略（叠加层按 handle
+            // 全局唯一定位），传 0 占位；坐标取组件当前逻辑矩形（与 sync_video_for_view 同源）。
+            // upsert 幂等：句柄不存在则取内嵌/动态字节建元素，已存在且 src 未变则仅校正 bounds。
+            crate::platform::video_upsert(
+                &self.handle,
+                0,
+                path,
+                self.x,
+                self.y,
+                self.width,
+                self.height,
+                self.autoplay,
+                self.loop_play,
+                self.volume,
+            );
         }
     }
 
@@ -165,6 +216,42 @@ impl Video {
         let ended_edge = ended && !self.last_ended;
         self.last_ended = ended;
         VideoTickInfo { frame_changed, ended_edge, position_secs: position }
+    }
+
+    /// 在整树重建（`clear()` 前）采集当前运行期播放态。未加载任何源时返回 `None`
+    /// （无需回注，保留由 DSL 默认 src 接管重建）。
+    ///
+    /// 原生目标从引擎共享态读出「是否播放中 + 当前位置」；wasm 无引擎（Web 走叠加层同步），
+    /// 仅记录 src、视为零位置暂停态（回注时据 src 重建叠加层，不依赖播放态）。
+    pub fn capture_runtime_state(&self) -> Option<VideoRuntimeState> {
+        let src = self.src.clone()?;
+        let (playing, position_secs) = match &self.engine {
+            Some(e) => {
+                let shared = e.shared();
+                let s = shared.lock().unwrap();
+                (s.playing && !s.ended, s.position_secs)
+            }
+            None => (false, 0.0),
+        };
+        Some(VideoRuntimeState { src, playing, position_secs })
+    }
+
+    /// 在整树重建后回注运行期播放态到新实例。
+    ///
+    /// 新实例的 `src` 已被 DSL 重建设成默认占位值；与抓到的实际源不同则 `load_src` 重载真实源
+    /// （复用重建时已创建的引擎工作线程 + 新建音频句柄），再按抓取位置 `seek` 续播、按抓取态
+    /// 决定是否 `play`。seek/play 均经命令队列排在 Load 之后，由工作线程顺序处理，无需等待解码就绪。
+    pub fn restore_runtime_state(&mut self, st: &VideoRuntimeState) {
+        // 与当前 src 不同才加载，避免对 DSL 已加载的同一源重复解封装
+        if self.src.as_deref() != Some(st.src.as_str()) {
+            self.load_src(&st.src);
+        }
+        if st.position_secs > 0.0 {
+            self.set_attr("seek", &st.position_secs.to_string());
+        }
+        if st.playing {
+            self.set_attr("play", "");
+        }
     }
 
     /// 根据 fit 计算实际绘制矩形
@@ -284,6 +371,8 @@ impl Widget for Video {
             "autoplay" => self.autoplay = parse_bool(value),
             "loop" => {
                 self.loop_play = parse_bool(value);
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_set_loop(&self.handle, 0, self.loop_play);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::SetLoop(self.loop_play));
                 }
@@ -291,6 +380,8 @@ impl Widget for Video {
             "volume" => {
                 if let Ok(v) = value.parse::<f32>() {
                     self.volume = v.clamp(0.0, 1.0);
+                    #[cfg(target_arch = "wasm32")]
+                    crate::platform::video_set_volume(&self.handle, 0, self.volume);
                     if let Some(e) = &self.engine {
                         e.send(VideoCmd::SetVolume(self.volume));
                     }
@@ -302,6 +393,8 @@ impl Widget for Video {
                 }
             }
             "play" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_play(&self.handle, 0);
                 if self.engine.is_none() {
                     if let Some(src) = self.src.clone() {
                         self.load_src(&src);
@@ -312,17 +405,23 @@ impl Widget for Video {
                 }
             }
             "pause" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_pause(&self.handle, 0);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::Pause);
                 }
             }
             "stop" => {
+                #[cfg(target_arch = "wasm32")]
+                crate::platform::video_stop(&self.handle, 0);
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::Stop);
                 }
             }
             "seek" => {
                 if let Ok(s) = value.parse::<f64>() {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::platform::video_seek(&self.handle, 0, s);
                     if let Some(e) = &self.engine {
                         e.send(VideoCmd::Seek(s));
                     }

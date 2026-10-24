@@ -31,5 +31,5 @@ VLayout {
         fit: contain
         background-color: #000000
     }
-    Label { text: "提示：点击「选择视频文件」选取本地 MP4(H.264)/H.264 裸流后自动播放；无文件时显示黑色背景" font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: "提示：点「选择视频文件」播本地 MP4/FLV/H.264；src 也可填远程 URL（Web 端 .m3u8/.flv 自动分派播放器库，原生 m3u8 需开 sys-hls）；无文件时黑底" font-size: 13px color: #909399 width: match_parent height: 24px }
 }

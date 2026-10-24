@@ -310,8 +310,9 @@ global_api::with_scene3d_by_id("main_scene", |s| {
 | `set_entity_attr_by_name(name, key, value)` | 命中单实体定向写属性（与 DSL 同 set_attr入口） |
 | `set_entity_attr_by_index(index, key, value)` | 按下标定向写属性 |
 
-定位入口三层同名转发：`WidgetRegistry::with_scene3d_by_id` (本视图) → `WidgetFactory::with_scene3d_by_id`
-(当前活动视图) → `global_api::with_scene3d_by_id` (跨视图扫首个命中)，均仅 `3d` feature 下存在。
+定位入口三层同名转发：`global_api::with_scene3d_by_id`（公开门面）→ `WidgetFactory::with_scene3d_by_id`
+（core 内部，遍历所有视图注册表、首个命中即返回）→ `WidgetRegistry::with_scene3d_by_id`（仅在单个视图注册表内查找）；
+均仅 `3d` feature 下存在，命中后自动标脏。
 
 ## 实体变换动画（M8·E1）
 
@@ -563,3 +564,10 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `tangents` / `pipeline` /
 `texture` / `gltf_loader` / `pick` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，
 合成接入位于 `huiyu-gui-core/src/window/wgpu_surface.rs`。
+
+## 相关组件
+
+- [Surface 渲染面板](surface.md)
+- [Canvas 画布](canvas.md)
+- [Image 图片](image.md)
+- [Camera 摄像头采集](camera.md)

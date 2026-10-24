@@ -1,7 +1,7 @@
-//! 3D 渲染核心数据结构（feature "gpu" 门控）。
+//! 3D 渲染核心数据结构（feature "3d" 门控）。
 //!
 //! 定义顶点格式、网格、PBR 材质、相机、光源与场景等类型，
-//! 供 Scene3D 组件与 WgpuSurface 统一渲染通路使用。
+//! 供 Scene3D 组件与 GpuPresent 统一渲染通路使用。
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -226,7 +226,7 @@ pub struct EnvSky {
 // ================= 3D 视口条目 =================
 
 /// Scene3D 组件在 render() 时向渲染上下文注册的 3D 视口条目。
-/// WgpuSurface.present() 收集这些条目进行独立 3D 渲染 pass。
+/// GpuPresent.present() 收集这些条目进行独立 3D 渲染 pass。
 pub struct Viewport3DEntry {
     /// 视口唯一标识（Scene3D 实例序号）：present 侧增量帧按此 id 将本帧新收集
     /// 合并进上帧缓存（同 id 覆盖、新 id 追加），避免部分重收集帧的 REFRESH
@@ -267,9 +267,9 @@ pub struct Entity3DData {
     /// 空串 = 未命名（事件 value 回退为实体下标字符串）。
     pub name: String,
     /// 网格类型名称（"cube"/"sphere"/"plane"/"cylinder"/"cone"/"torus"/"gltf"），
-    /// 由 WgpuSurface 在首次渲染时解析为 GPU mesh。
+    /// 由 GpuPresent 在首次渲染时解析为 GPU mesh。
     pub mesh_type: String,
-    /// 已注册的 GPU mesh ID（0 = 未注册，由 WgpuSurface 填充）。
+    /// 已注册的 GPU mesh ID（0 = 未注册，由 GpuPresent 填充）。
     pub mesh_id: u64,
     /// glTF 模型资源路径（mesh_type == "gltf" 时有效；CPU 网格由全局缓存供给）
     pub mesh_key: Option<String>,

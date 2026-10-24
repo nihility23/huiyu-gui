@@ -2,7 +2,7 @@
 
 ## 概述
 
-抽屉（Drawer）是从窗口边缘（左 / 右 / 上 / 下）滑出的面板，常用于筛选面板、详情面板、导航菜单等需要临时占用一侧空间的交互。Drawer 与 Dialog 同属 Overlay 浮层，放在 `Window` 下（而非 ScrollView 内），不随滚动偏移，也不参与主布局排布。
+抽屉（Drawer）是从窗口边缘（左 / 右 / 上 / 下）滑出的面板，常用于筛选面板、详情面板、导航菜单等需要临时占用一侧空间的交互。Drawer 与 Dialog 同属 Overlay 浮层，放在页面根（或 `Window`）下、而非 ScrollView 内，不随滚动偏移，也不参与主布局排布。
 
 面板由**全窗半透明遮罩 + 贴边面板 + 标题栏（含 ✕ 关闭按钮）+ 自定义内容区**合成；`placement` 决定贴边轴：左 / 右抽屉占满窗口高度（宽度由 `width` 控制，缺省 30%），上 / 下抽屉占满窗口宽度（高度由 `height` 控制，缺省 30%）。
 
@@ -38,7 +38,9 @@ async fn close_drawer(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/drawer_window.ui` + `src/view/drawer_window.rs`（启动中心「侧滑抽屉 Drawer」卡片进入）。
+完整示例见组件示例库「侧滑抽屉 Drawer」一页：页面片段 `assets/ac/drawer.ui`，抽屉本体声明在
+`assets/ac/all_components.ui` 的 shell 根部，回调在 `huiyu-gui-example/src/view/all_components.rs`。
+（Drawer 本体须放在 shell 根 / 页面根，不能放进 `content_slot` 这类会局部重建的插槽。）
 
 ## Drawer Attributes
 

@@ -81,20 +81,20 @@ Form {
 ```rust
 #[callback]
 async fn on_submit(&mut self) {
-    let ok = huiyu_gui_core::ui::widget_factory::WidgetFactory::validate_form_by_ui_name(&self.ui_name);
+    let ok = huiyu_gui_core::common::global_api::validate_form_by_ui_name(&self.ui_name);
     info!("表单校验结果: {}", ok);
 }
 
 #[callback]
 async fn on_reset(&mut self) {
     // 所有字段还原为初始值并清除错误
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::reset_form_fields_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::reset_form_fields_by_ui_name(&self.ui_name);
 }
 
 #[callback]
 async fn on_clear(&mut self) {
     // 仅清除错误提示，保留字段值
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::clear_form_validate_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::clear_form_validate_by_ui_name(&self.ui_name);
 }
 ```
 

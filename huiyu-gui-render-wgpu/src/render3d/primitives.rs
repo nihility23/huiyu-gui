@@ -1,4 +1,4 @@
-//! 程序化几何体生成（feature "gpu" 门控）。
+//! 程序化几何体生成（feature "3d" 门控）。
 //!
 //! 提供 cube / sphere / plane / cylinder / cone / torus / capsule 基础网格的
 //! 顶点和索引数据（M8·A1 图元扩充）。所有图元包围尺寸≈ 2，与相机默认取景适配。

@@ -218,8 +218,8 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 48 页）
-const PAGES: [&str; 48] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 49 页）
+const PAGES: [&str; 49] = [
     "ac/overview",
     "ac/button",
     "ac/label",
@@ -268,6 +268,7 @@ const PAGES: [&str; 48] = [
     "ac/behavior_animation",
     "ac/speed_dial",
     "ac/float_layout",
+    "ac/drawer",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -344,6 +345,12 @@ pub struct AllComponents {
     /// 仅选中「悬浮按钮 SpeedDial」分类页时为 true。显隐由框架在绑定重放中自动同步，
     /// 无需在 on_update 里每帧比对、也无需按名命令式调用 show/hide。
     pub speed_dial_shown: bool,
+    /// 侧滑抽屉内姓名输入（`{{drawer_name}}` 双向绑定回写）
+    pub drawer_name: String,
+    /// 侧滑抽屉内接收通知勾选（`{{drawer_enabled}}` 双向绑定回写）
+    pub drawer_enabled: bool,
+    /// 侧滑抽屉状态回显（`{{drawer_status}}` 绑定）
+    pub drawer_status: String,
     /// MenuBar 动态编辑演示计数（点「新建」次数）：作为代码注入子菜单项的编号
     pub menu_dyn_count: i32,
     /// ContextMenu 动态编辑演示计数（右键弹出次数）：作为代码注入菜单项的编号
@@ -433,6 +440,7 @@ impl AllComponents {
             ("assets/image/动画.png", "行为联动 BehaviorAnimation"),
             ("assets/image/徽标-copy.png", "悬浮按钮 SpeedDial"),
             ("assets/image/遮罩.png", "悬浮窗 FloatLayout"),
+            ("assets/image/遮罩.png", "侧滑抽屉 Drawer"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -599,6 +607,9 @@ impl AllComponents {
         self.menu_toolbar_status = "未触发".to_string();
         self.speed_dial_status = "未触发".to_string();
         self.speed_dial_shown = false;
+        self.drawer_name = String::new();
+        self.drawer_enabled = true;
+        self.drawer_status = "未打开（点「打开抽屉」）".to_string();
         self.menu_dyn_count = 0;
         self.ctx_dyn_count = 0;
         self.ctx_status = "尚未触发右键（在「标签 Label」页右键蓝色标签体验 @contextmenu）".to_string();
@@ -695,6 +706,10 @@ impl AllComponents {
             // 声明式绑定驱动：只改字段，随后的绑定重放会按状态跃变自动注册/注销三个 FAB 的常驻 Overlay
             // （UpdateRegion 消息在本回调返回后才处理，届时读到的是新值）。
             self.speed_dial_shown = PAGES.get(index).map(|p| *p == "ac/speed_dial").unwrap_or(false);
+            // Drawer 同为 shell 根浮层（遮罩覆盖全窗）：切页时一律收起并复位状态，
+            // 避免它继续遮住其它分类页。
+            global_api::hide_drawer_by_ui_name("ac/all_components");
+            self.drawer_status = "未打开（点「打开抽屉」）".to_string();
             global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
             // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
             global_api::with_list_by_id("ac_category_list", |list| {
@@ -1219,6 +1234,58 @@ impl AllComponents {
             huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
+    // ===== 侧滑抽屉 Drawer（浮层声明在 shell 根部） =====
+    /// 「打开抽屉」：经全局 API 显示 shell 根部的 Drawer（注册 Overlay 浮层）。
+    /// 该 API 忽略 ui_name、遍历各视图注册表取第一个 Drawer，故 Drawer 必须声明在
+    /// shell 根（不随 content_slot 局部重建被销毁），本回调直接透传即可。
+    #[callback]
+    async fn open_drawer(&mut self) {
+        global_api::show_drawer_by_ui_name("ac/all_components");
+        self.drawer_status = format!(
+            "已打开（姓名：{}，接收通知：{}）",
+            if self.drawer_name.is_empty() { "(空)" } else { &self.drawer_name },
+            self.drawer_enabled
+        );
+        debug!("[AllComponents] Drawer open");
+    }
+
+    /// 「编程关闭」：不经 ✕/遮罩/Esc，由 API 主动隐藏抽屉。
+    #[callback]
+    async fn close_drawer(&mut self) {
+        global_api::hide_drawer_by_ui_name("ac/all_components");
+        self.drawer_status = "已关闭（编程关闭）".to_string();
+        debug!("[AllComponents] Drawer hide via API");
+    }
+
+    /// Drawer @click：任何关闭途径都会额外派发 Click 事件，value 携带 "close"。
+    #[callback]
+    async fn on_drawer_action(&mut self, event: &Event) {
+        let r = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?");
+        debug!("[AllComponents] Drawer @click -> result={}", r);
+    }
+
+    /// Drawer @close：✕ / 点遮罩 / Esc / API 关闭时派发。
+    #[callback]
+    async fn on_drawer_close(&mut self) {
+        self.drawer_status = "已关闭（✕ / 遮罩 / Esc）".to_string();
+        debug!("[AllComponents] Drawer @close");
+    }
+
+    /// 抽屉内容子组件：内部 Button「面板内提交」@click（经事件 value 冒泡命中本回调）。
+    /// 读取抽屉内 `{{drawer_name}}` / `{{drawer_enabled}}` 双向绑定回写的模型值，演示内容子件交互闭环。
+    #[callback]
+    async fn on_drawer_submit(&mut self) {
+        debug!("[AllComponents] Drawer 内部提交 -> name={:?} enabled={}", self.drawer_name, self.drawer_enabled);
+        self.drawer_status = format!(
+            "已提交 · 姓名：{}  接收通知：{}",
+            if self.drawer_name.is_empty() { "(空)" } else { &self.drawer_name },
+            self.drawer_enabled
+        );
+        global_api::notification("Drawer 内部提交",
+            &format!("姓名: {}  通知: {}", if self.drawer_name.is_empty() { "(空)" } else { &self.drawer_name }, self.drawer_enabled),
+            huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
+    }
+
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
     #[callback]
     async fn show_file_dlg(&mut self) {
@@ -1305,16 +1372,23 @@ impl AllComponents {
         debug!("[AllComponents] Audio pause triggered");
     }
 
-    /// Video「选择视频文件」：调起操作系统原生文件选择器选取本地视频，选中后让片段内的
-    /// Video 组件加载并自动播放（经 [`WidgetFactory::video_load_and_play`] 穿透插槽 ScrollView
-    /// 内部缓存命中 update_region 片段创建的 Video）。
+    /// Video「选择视频文件」：调起文件选择器（桌面系统对话框 / Web 文件选择 API）选取本地视频，
+    /// 选中后让片段内的 Video 组件加载并自动播放（经 [`WidgetFactory::video_load_and_play`] 穿透
+    /// 插槽 ScrollView 内部缓存命中 update_region 片段创建的 Video）。
     #[callback]
     async fn video_pick_play(&mut self) {
         use huiyu_gui::core::common::global_api::FileDialogMode;
         let picked = global_api::open_native(
             &FileDialogMode::Open,
             "选择视频文件",
-            &[("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..])][..],
+            &[
+                ("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..]),
+                ("FLV (H.264/AAC)", &["flv"][..]),
+                ("WebM/MKV (VP9/MJPEG)", &["webm", "mkv"][..]),
+                // HLS 点播：仅远程 URL；原生端需 `sys-hls` feature，Web 端自动交宿主页 hls.js
+                //（无需 feature；本地 .m3u8 文件两端都不收）。
+                ("M3U8 (HLS 点播, 仅远程)", &["m3u8"][..]),
+            ][..],
         )
         .await;
         match picked {
@@ -1485,6 +1559,12 @@ impl AcSpeedDial {}
 pub struct AcFloatLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcFloatLayout {}
+
+/// 片段：侧滑抽屉 Drawer（抽屉本体声明在 shell 根部，片段只放说明与触发按钮）
+#[view("ac/drawer.ui")]
+pub struct AcDrawer;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcDrawer {}
 
 /// 片段：画布
 #[view("ac/canvas.ui")]
@@ -1805,7 +1885,7 @@ pub struct AcTreeSelect;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTreeSelect {}
 
-/// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features gpu，否则显示占位提示）
+/// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features 3d，否则显示占位提示）
 #[view("ac/scene3d.ui")]
 pub struct AcScene3D;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -1861,6 +1941,7 @@ mod tests {
             "ac/behavior_animation",
             "ac/speed_dial",
             "ac/float_layout",
+            "ac/drawer",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

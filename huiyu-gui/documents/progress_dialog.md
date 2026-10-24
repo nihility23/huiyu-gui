@@ -5,7 +5,7 @@
 进度对话框（ProgressDialog）是一个模态对话框，用于展示长时间操作的进度：包含标题栏、状态消息、进度条与百分比文本，并支持取消。进度以 `min_value ~ max_value` 区间衡量，实际显示为百分比。
 
 ::: tip DSL 支持
-ProgressDialog **是 DSL 组件**，可在 `.ui` 中以 `ProgressDialog` 标签声明（缺省尺寸宽 420、高 180）。声明后默认隐藏，由命令式 `WidgetFactory::show_progress_dialog_by_ui_name` 触发显示；运行中可经 `set_widget_attr` 推送 `progress` / `message` 更新进度，也可在 Rust 侧构造并在循环中 `set_progress`、调用 `render`。
+ProgressDialog **是 DSL 组件**，可在 `.ui` 中以 `ProgressDialog` 标签声明（缺省尺寸宽 420、高 180）。声明后默认隐藏，由命令式 `global_api::show_progress_dialog_by_ui_name` 触发显示；运行中可经 `set_widget_attr` 推送 `progress` / `message` 更新进度，也可在 Rust 侧构造并在循环中 `set_progress`、调用 `render`。
 :::
 
 ### DSL 用法
@@ -26,7 +26,7 @@ Window {
 ```rust
 #[callback]
 async fn start_task(&mut self) {
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::show_progress_dialog_by_ui_name(&self.ui_name);
+    huiyu_gui_core::common::global_api::show_progress_dialog_by_ui_name(&self.ui_name);
 }
 ```
 

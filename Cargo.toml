@@ -6,6 +6,7 @@ members = [
     "huiyu-gui-graphics",
     "huiyu-gui-macros",
     "huiyu-gui-render-tiny-skia",
+    "huiyu-gui-render-wgpu",
     "huiyu-gui-ui",
     "huiyu-gui-common",
     "huiyu-gui",
@@ -67,6 +68,7 @@ huiyu-gui-core = { path = "huiyu-gui-core" , version = "0.1.0"}
 huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
 huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
 huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
+huiyu-gui-render-wgpu = { path = "huiyu-gui-render-wgpu" , version = "0.1.0"}
 huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
 huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0.1.0" }
 huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.1.0" }
@@ -80,13 +82,13 @@ winit = { version = "0.30.13", features = ["android-native-activity"] }
 tiny-skia = "0.12.0"
 bytemuck = { version = "1.22.0", features = ["derive"] }
 kurbo = "0.11.1"
+# 2D 路径三角剖分（GPU 光栅后端 huiyu-gui-render-wgpu 用；kurbo 仅存几何不产三角形）。
+lyon = "1.0"
 softbuffer = "0.4.8"
 chrono = "0.4.41"
 image = "0.25"
-sxd-document = "0.3.2"
 lombok = "0.4.0"
 serde = { version = "1.0.219", features = ["derive"] }
-serde_json = "1.0.143"
 once_cell = "1.19.0"
 async-trait = "0.1.88"
 # 仅启用实际用到的子模块（sync/time/rt/macros），去除 full 携带的 net/io-signal/
@@ -98,8 +100,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 1.0+ 才支持 wasm32-unknown-unknown（0.2 在该目标直接 compile_error）；
 # 相应地 fn 形式的 ctor 必须显式写 `#[ctor(unsafe)]`（1.0 起强制）。
 ctor = "1.0"
-lazy_static = "1.5.0"
-rayon = "1.10.0"
 regex = "1.11.1"
 quote = "1.0.40"
 syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
@@ -112,17 +112,58 @@ swash = "=0.2.7"
 notify = "8.0.0"
 logos = "0.15"
 qrcode = { version = "0.14", default-features = false }
-rodio = "0.22"
-rust_h264 = "0.4"
+# 音频输出：只取 rodio 的 cpal 播放/混音/Player 能力，关 default-features 剔除其
+# 全部 symphonia 解码后端（mp3/flac/vorbis/wav/aac 等）——AAC 解码改由 rusty_aac 承担。
+# 必须显式回开 `playback`（=dep:cpal）：DeviceSinkBuilder/MixerDeviceSink 等输出 API 均在其门控下，
+# 关默认会连带关掉声音输出；Player/buffer/mixer/Source 则常驻不受影响。
+rodio = { version = "0.22", default-features = false, features = ["playback"] }
+# 纯 Rust AAC 解码（LC/Main/LTP/HE v1·v2 + AAC-LC 编码，零依赖、无 C/FFI，ISO 14496-26 一致性验证）。
+# 接管原由 symphonia 承担的 AAC 解码：喂 MP4 esds 的 AudioSpecificConfig + 裸 access unit 解出 f32 PCM，
+# 再交 rodio 输出。关 default-features 取纯标量构建（simd 为 x86 运行期检测，跨端/arm/wasm 无收益且增险），
+# 音频解码非热路径，标量足矣。
+rusty_aac = { version = "1", default-features = false }
+# H.264 解码（纯 Rust、forbid unsafe codec core，无 C；替旧 rust_h264 修 P/B 花屏）。
+# 关 default-features 仅取 std+asm：默认档含 `global-alloc`（装进程级 #[global_allocator]），
+# 那会静默替换整个 App 的分配器（旧 rust_h264 从无此副作用），故显式剔除；asm 在非 x86-64
+# 目标自动降级标量、wasm 安全。
+rusty_h264 = { version = "0.16", default-features = false, features = ["std", "asm"] }
+# MJPEG 逐帧 JPEG 解码（纯 Rust、无 C/FFI；jpeg-decoder 0.3.2 的 vendored 合并版）。
+# 接管原借道 oximedia MjpegDecoder 的 MJPEG 解码：MJPEG 为逐帧自包含 JPEG，与自写
+# `mkv_demux`（容器层抽帧）配套。默认 features=[std,simd]（无 global-alloc 副作用，与
+# rusty_h264 不同），AVX2/NEON 便携 SIMD 在非 x86-64（含 wasm32）自动降级标量。
+rusty_jpeg = "0.4"
+# VP9 解码（纯 Rust、无 C/FFI，与 rusty_h264/rusty_jpeg 同「rusty」家系）。接管原 oximedia 的
+# VP9 解码：对 315 条 libvpx 官方一致性向量比特精确。仅一个默认关闭的 prometheus-telemetry feature
+#（无 global-alloc 副作用，与 rusty_h264 不同）。与自写 `mkv_demux` 抽 V_VP9 轨配套。
+rusty_vp9 = "0.1"
 # 摄像头采集（纯 Rust 跨平台 webcam 库，Camera 组件后端）。
 # default-features 不含任何输入后端，需显式开 input-native（按目标平台选 MSMF/AVFoundation/V4L2）；
 # decoding 提供帧解码工具。
 nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
+# 摄像头录像（Camera 组件的 start_record/stop_record）：openh264 为 Cisco 官方 H.264 编码器
+# （C 源码随 crate 打包、经 cc 用本机工具链编译，故仅桌面三端引入）；mp4 为纯 Rust 封装器，
+# 负责把 AVCC 样本写成 avc1/mp4。框架自带 Video 组件（rusty_h264）可直接回放该产物。
+openh264 = "0.9"
+mp4 = "0.14"
+# mp4 的样本类型 `Mp4Sample.bytes` 用 `bytes::Bytes`（该 crate 不 re-export），故一并声明；
+# 版本与 mp4 内部依赖同为主版本 1，Cargo 合并为同一份产物。
+bytes = "1"
+# 麦克风采集（cpal 纯 Rust 跨平台音频 I/O，Microphone 组件后端）。版本与 rodio 0.22 内部的
+# cpal 依赖同为主版本 0.17，Cargo 会合并为同一份产物（不重复编译）；wasm 目标不引入——
+# Web 端由 platform-web 经 getUserMedia + AudioContext 注入能力槽实现。
+cpal = "0.17"
+# 网卡枚举（if-addrs：Windows 走 GetAdaptersAddresses，类 Unix 走 getifaddrs；
+# Linux/macOS/Android/iOS 全覆盖，Network 组件后端）。
+if-addrs = "0.15"
+# USB 设备接入（nusb：全 Rust、无 C/FFI；Windows 走 WinUSB、macOS 走 IOKit、
+# Linux 走 usbfs/udev，Usb 组件后端，`sys-usb` 门控且仅桌面目标引入）。
+# 内置 hotplug 走本框架自己的轮询线程，故只要基本枚举/传输能力。
+nusb = { version = "0.2", default-features = false }
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
-# GPU 呈现层（可选 feature "gpu"）：接管桌面窗口的 swapchain 提交，
-# 替代 softbuffer 的 GDI 整幅拷贝（softbuffer 实测 present p50≈100ms，预期降到个位 ms）。
-# 仅桌面目标编译（core 内 target-gated），默认关闭、零回归。
+# GPU 直出后端（可选 feature "render-wgpu"，用户侧经门面 feature "wgpu"）：WgpuRender GPU 光栅
+# + GpuPresent 直出 swapchain，替代 tiny-skia CPU 光栅软路径（桌面 opt-in、Web 默认）。
+# `wgpu`/`pollster` 声明为全 target 可选（桌面原生后端 / wasm WebGPU），默认关闭、零回归。
 wgpu = "30"
 # 同步驱动 request_adapter/request_device 的 async future（wgpu 原生后端首次 poll 即完成）。
 pollster = "0.4"
@@ -145,7 +186,7 @@ windows = { version = "0.62", features = [
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"
-# 3D 数学库（Scene3D 组件用，feature "gpu" 门控）：SIMD 加速 vec4/mat4/quat。
+# 3D 数学库（Scene3D 组件用，feature "3d" 门控）：SIMD 加速 vec4/mat4/quat。
 glam = "0.29"
 # glTF 2.0 解析（Scene3D·A2 模型加载，feature "3d" 门控）：纯 Rust，仅开 import
 # （解析 + 内嵌缓冲/base64 解码）+ utils（Primitive::reader 顶点数据读取 API），

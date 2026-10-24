@@ -92,3 +92,9 @@ InputNumber { value: 5 min: 0 max: 100 controls: false }
 | @focus | 点击文本区获得焦点时 | 无 value |
 | @blur | 文本区失去焦点时 | 无 value |
 | @confirm | 聚焦时按下回车键 | `event.value` = 当前文本 |
+
+## 相关组件
+
+- [Input 输入框](input.md)
+- [Form 表单](form.md)
+- [Slider 滑块](slider.md)

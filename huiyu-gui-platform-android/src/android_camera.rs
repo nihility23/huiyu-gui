@@ -37,9 +37,6 @@ use std::time::{Duration, Instant};
 
 use huiyu_gui_core::component::widget::camera::{Camera, CameraDevice};
 use huiyu_gui_core::platform::CameraOps;
-use jni::objects::JValue;
-
-use crate::android_platform::android_context;
 
 /// 本模块用到的 NDK 符号声明（结构体布局严格照抄 NDK r27 公开头文件）。
 mod ndk {
@@ -53,8 +50,6 @@ mod ndk {
     pub const FORMAT_RGBA_8888: c_int = 0x1;
     /// `ACameraDevice_request_template::TEMPLATE_PREVIEW`
     pub const TEMPLATE_PREVIEW: c_int = 1;
-    /// `PackageManager.PERMISSION_GRANTED`
-    pub const PERMISSION_GRANTED: c_int = 0;
 
     /// 不透明句柄类型：NDK 头里也是 `typedef struct X X;` 的前向声明，只取指针。
     #[repr(C)]
@@ -429,82 +424,12 @@ fn capture_thread(
 // 权限
 // ---------------------------------------------------------------------------
 
-/// `Context.checkSelfPermission(String)` → int（0=GRANTED）。线程安全，可从采集线程直调。
-fn permission_granted() -> bool {
-    let Some((vm, activity)) = android_context() else { return false };
-    let Ok(mut env) = vm.attach_current_thread() else { return false };
-    let Ok(name) = env.new_string("android.permission.CAMERA") else { return false };
-    matches!(
-        env.call_method(
-            &activity,
-            "checkSelfPermission",
-            "(Ljava/lang/String;)I",
-            &[JValue::Object(&name).into()]
-        )
-        .and_then(|v| v.i()),
-        Ok(v) if v == ndk::PERMISSION_GRANTED
-    )
-}
-
-/// 发起系统授权弹窗：`Activity.requestPermissions` 只能在主线程调（内部 FragmentManager
-/// `commitNow`），故经壳 Activity 的静态桥 `runOnUiThread` 投递（见 HuiyuActivity.java）。
-/// 权限名由本侧传入，Java 桥不硬编码，便于后续复用同一入口申请别的 dangerous 权限。
-fn request_permission() -> Result<(), String> {
-    let (vm, activity) = android_context().ok_or("未取得 Activity 上下文")?;
-    let mut env = vm.attach_current_thread().map_err(|e| format!("附加 JNI 线程失败：{e}"))?;
-    let name = env.new_string("android.permission.CAMERA").map_err(|e| e.to_string())?;
-    let array = env
-        .new_object_array(1, "java/lang/String", &name)
-        .map_err(|e| e.to_string())?;
-    let r = env.call_static_method(
-        "com/huiyu/gui/example/HuiyuActivity",
-        "requestCameraPermission",
-        "(Landroid/app/Activity;[Ljava/lang/String;)V",
-        &[
-            JValue::Object(&activity).into(),
-            JValue::Object(&array).into(),
-        ],
-    );
-    match r {
-        Ok(_) => {
-            // Java 桥内部已 try/catch，正常不会有挂起异常；留着兜底（如壳类缺失）
-            if env.exception_check().unwrap_or(true) {
-                env.exception_clear().ok();
-                return Err("系统拒绝弹出摄像头授权框（Activity 可能不在前台）".to_string());
-            }
-            Ok(())
-        }
-        Err(e) => {
-            env.exception_clear().ok();
-            Err(format!("申请摄像头权限失败：{e}"))
-        }
-    }
-}
-
-// 权限弹窗的请求码由壳 Activity 自身约定（HuiyuActivity.REQ_CAMERA）：NativeActivity 的
-// `onRequestPermissionsResult` 到不了 Rust，授权结果只靠下面 ensure_camera_permission 的轮询
-// `checkSelfPermission` 确认。
-
-/// 确保已授予 CAMERA 权限：已授予直接返回；否则弹窗并**轮询等待**（上限 30s）。
-/// 全程在采集线程内，UI 线程不受影响；`stop` 置位则立即放弃（用户已关闭/离开本页）。
-/// 返回 `Err(false)` 表示“真失败”（需报终态），`Err(true)` 表示“用户已取消”（静默）。
+/// 摄像头权限（CAMERA）统一走 [`crate::permissions`]：JNI 查询 + 弹框 + 轮询一套实现，
+/// 权限名参数化（与麦克风的 `RECORD_AUDIO` 共用）。
+///
+/// 调用方只关心语义：`Err((_, false))` = 真失败（需报终态），`Err((_, true))` = 用户已取消（静默）。
 fn ensure_camera_permission(stop: &AtomicBool) -> Result<(), (String, bool)> {
-    if permission_granted() {
-        return Ok(());
-    }
-    request_permission().map_err(|e| (e, false))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        if stop.load(Ordering::SeqCst) {
-            return Err(("已取消".to_string(), true));
-        }
-        if permission_granted() {
-            tracing::debug!("[AndroidCamera] CAMERA 权限已授予");
-            return Ok(());
-        }
-    }
-    Err(("摄像头权限未授予（授权框超时或被拒）".to_string(), false))
+    crate::permissions::ensure("android.permission.CAMERA", stop)
 }
 
 // ---------------------------------------------------------------------------

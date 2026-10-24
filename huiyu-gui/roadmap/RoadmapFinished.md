@@ -22,6 +22,7 @@
 | Chart 扩充（原 M5，三轮 11→15→19 种） | ✅ | area/donut/gauge/stacked-bar + heatmap/funnel/rose/waterfall + bubble/kline/stacked-area/percent-bar；chart.md、单测 6/6、示例 15 节 |
 | Html/WebView 完善（原 M7，#1–#12/#14） | ✅ | 原生侧→DSL 事件总线（load/navigate/titlechange/message/evalresult/historystate）、new-window 策略、导航历史、JS↔Rust IPC、滚动跟随、免重加载；文档 html.md |
 | wgpu 3D 渲染（原 M6）+ Scene3D 两档能力（M8 第一/二档） | ✅ | render3d+scene3d 单测 21/21（含 headless 离屏回读）、三 feature 配置 check 零警告、示例重烤注册 11/11；剩余扩展见 M8 |
+| Web 端视频流（URL 直通 + HLS / FLV） | ✅ 实测 | 本地 Blob / 远程 mp4 直通 / 远程 `.m3u8`→hls.js / `.flv`→mpegts.js（vendored `assets/js/vendor/`，不进 Cargo 依赖树；触发来源：用户诉求 2026-10）；三源浏览器实测播放、切页归零、重复点击与 resize 不打断；文档 `documents/video.md` |
 
 ---
 
@@ -215,3 +216,132 @@ below/under/back/bottom 解析、`collect_viewport` 将 z_below 带入全局收�
 再 take(10)→false、take(20)→true、take(999)→false）；f2_zorder 测试适配新签名（collect_viewport 携窗 id）；
 scene3d 全量 30/30、core 全量 94/94（+2 f5），三配置（`--features 3d` / `--features gpu` / 默认）+ desktop
 默认 + example `--features 3d`（完整 desktop+gpu+3d 二进制路径）check 零警告；双窗并发 3D 无串扰待实机确认）
+
+---
+
+## M11 · Tab 组件增强（P1）——已关闭
+
+> 触发来源：用户诉求（2026-10）。T1–T5 全部交付。
+> 依据：`huiyu-gui-core/src/component/widget/tab.rs` 源码 + `documents/tab.md` 全量属性/事件/API 登记
+> + `assets/ac/tab.ui` 示例页（tab-position left/bottom、TabTemplate 命名模板池、closable/addable）；
+> 四方位 × 两风格组合、× 删除与 + 追加的命中/绘制几何已收敛为单一来源。
+
+- **T1 标签项自定义模板（嵌入 DSL）**：`Tab { TabItemLayout {…} }` 采集为 `item_template`
+  （`set_item_template`），每个标签按模板子树渲染外观，标签测量/命中/横滚几何按模板实际尺寸折算，
+  取代逐属性配色枚举路线。
+- **T2 `tab-position: top | bottom`** / **T3 `tab-position: left | right`**：新增 `TabPosition` 四方位枚举，
+  `content_rect`/`strip_rect` 及命中坐标折算、溢出滚动、`+` 钉位均按主轴/交叉轴泛化——Top/Bottom 横向、
+  Left/Right 竖向堆叠（`tab-height` 在竖向下作条带宽度，溢出改竖滚）；Top 分支与历史几何逐位等价零回归。
+- **T4 命名内容模板池 + `type` 键 + data 驱动动态页**：`TabTemplate { name/type/key }` 入模板池
+  （`register_template`），`TabPage { type }` 构建/渲染时惰性解析引用；`add_page_with_type(title,type)`
+  与 `set_pages_from_data(Vec<TabDynamicPage>)`（据 `type_key` 取模板、`vars` 实例化 `{{field}}`）支持
+  静态/动态统一增删；修复 `create_widget` Tab 分支只取 `children.first()`——多子节点自动包进隐式 `VLayout`。
+- **T5 关闭按钮 × 缺陷修复**：× 的命中区与绘制位收敛为单一几何来源（`close_on_main_axis`/`vertical_close_x`/`slot_bounds`
+  供 `handle_mouse_pressed`、`update_strip_hover` 与渲染共用）；`remove_page_at` 删除后 `selected_index` 正确回退、
+  溢出偏移回收至新可滚范围、清空悬停态、内容缓存即时失效重建；四方位 × 均可删除对应页并派发 `@close`（携 `idx,title`）。
+
+---
+
+## M10 · 路径与滑动交互组件（P2）——已关闭
+
+> 触发来源：用户诉求（2026-10）。四个全新 DSL 组件全部交付。
+> 依据：`huiyu-gui-core/src/component/widget/{path_animation,path_layout,swipe_layout,behavior_animation}.rs`
+> + 共用基座 `path_geom.rs`（曲线采样/弧长参数化/路径分布纯函数 + 单测）；`create_widget` 工厂臂注册
+> （`widget_trait.rs` `"PathAnimation"`/`"PathLayout"`/`"SwipeLayout"`/`"BehaviorAnimation"`）+ ScrollView
+> 帧驱动/手势接线 + `documents/{path_animation,path_layout,swipe_layout,behavior_animation}.md` +
+> `assets/ac/*.ui` 示例页与 `all_components.rs` launcher 入口卡片。
+
+- **PathAnimation 路径动画**：组件沿声明式 SVG 风格路径（`M/L/C/Q/A`）按弧长均速/缓动推进、可选朝向沿切线；
+  进度由 tick 驱动（接入 PropertyAnimation 同族机制），贝塞尔/圆弧采样与弧长参数化为 `path_geom.rs` 纯函数。
+- **PathLayout 路径布局**：容器把子件按弧长沿路径均匀分布、位相可偏置、可选朝向跟随切线；分布为纯函数
+  （含封闭路径首尾不重叠），重排仅写 position。
+- **SwipeLayout 滑动操作容器**：列表项级水平滑出动作面板（前/后缘各挂一组按钮），拖拽跟手、松手回弹/吸附展开、
+  同时仅一项展开、点动作项触发回调后自动收起；垂直滚动嵌套时水平手势走 slop 阈值方向锁定。
+- **BehaviorAnimation 行为联动动画**：手势/滚动驱动的声明式属性联动——一个组件交互量（拖拽/滚动偏移）经
+  区间映射 + 缓动写回另一组件属性（位移/高度/透明度/任意 Custom 数值）；source 采集跨 ScrollView 嵌套边界解析，
+  target 穿透式写回，接入 `widget_trait`/`scrollview` 每帧轮询驱动链（顶栏折叠/下拉刷新缩放/视差等场景）。
+
+---
+
+## M13 · USB 设备接入（P2）——已关闭
+
+> 触发来源：用户诉求（2026-10）「增加类似 camera 的麦克风 / 网卡 / USB 组件，USB 先给方案计划，不落地」；
+> 后续追加（2026-10）「usb 方案也简单落地，因为实际可能用到地方不多」——v1 只交付桌面三平台。
+> 定位与 Camera / Microphone / Network 同构：**非 DSL 组件**（无 widget 实例、不参与布局与绘制），
+> `Usb` 静态门面 + `platform::UsbOps` 能力槽，按 `id` 管理句柄。
+
+**交付**
+
+- **U1 门面与能力槽**：`huiyu-gui-core/src/component/widget/usb.rs`——`UsbDeviceInfo`（vid/pid/序列号/
+  厂商/产品/总线/地址/设备类/接口表）、`list_devices()` / `open(id)` / `open_interface(id, n)` / `close(id)` /
+  `is_open(id)` / `error(id)` / `read(id, endpoint, max_len, timeout_ms)` / `write(id, endpoint, data)` /
+  `set_hotplug_listener()`；`platform::UsbOps` 能力槽 + `set_usb_ops` / `usb_ops_available`；
+  `global_api` 导出 10 个 `usb_*` 函数与三个类型。
+- **U2 桌面后端（nusb 0.2）**：`sys-usb` feature（core 默认开，门面 windows/linux/mac 各转发）；
+  枚举只读描述符；打开默认占用接口 0、另给 `open_interface`；bulk / interrupt 端点读写
+  （类型由接口描述符判定，IN/OUT 地址 bit7 校验）；热插拔用框架自有 2s 轮询线程（不启用 nusb hotplug），
+  注册时现存设备作为基线不发事件。
+- **示例与文档**：`assets/ac/usb.ui` + `huiyu-gui-example/src/view/usb.rs`（枚举 / 选中切换 / 打开关闭 /
+  热插拔监听 / 后台端点读写 + 帧 tick 回投）+ launcher 卡片；`documents/usb.md`（平台矩阵、API、数据结构、
+  端点语义、平台前置条件、v1 边界）。
+
+**明确不做（按原方案登记）**
+
+- U3 Web（WebUSB 需用户手势授权、`getDevices()` 只返回已授权设备）、U4 Android（`UsbManager` JNI +
+  授权 Intent）、U5 iOS（无通用 USB 主机 API）——三者未注入 `UsbOps` 时 `usb_supported()` 恒 `false`。
+- 驱动安装、内核驱动解绑、CDC-ACM 之上的串口协议解析、固件升级、断线自动重连。
+
+**验证**：`cargo check -p huiyu-gui-core`、`cargo check/test -p huiyu-gui-example --lib`
+（含 `usb_view_is_registered_and_window_root`）全绿；无后端分支单测
+（`open_unknown_device_reports_error`）覆盖「失败必须留下可读错误」。真机验收
+（在自定义 HID / CDC / U 盘上跑通枚举→打开→读一帧）需用户侧设备，未在本轮执行。
+
+---
+
+## M14 · 麦克风直播能力与网络详情（P1）——已关闭
+
+> 触发来源：用户诉求（2026-10）「microphone / network 还有啥建议；network 改网卡 IP、网关这类 API；
+> 音视频直播时开关麦克风」。A/B/C/D 组全部落地，E 组按登记不做。
+> 依据：`core/src/component/widget/microphone.rs`（A1/A2/A3/B1/B2/B3/D3）、`network.rs`（C1/C2/C3/D1/D2）、
+> `platform.rs`（`MicrophoneOps::open` 加 options 参数、权限预查与网络变化监听槽）、
+> `platform-web/src/web_microphone.rs`（getUserMedia 约束参数化 + 权限缓存）、
+> `platform-web/src/web_network.rs`（详情字段 + metered/saveData + 浏览器事件监听）、
+> `common/global_api.rs`（新增 14 个麦克风 + 7 个网络转发）、`camera.rs`（`timestamp_us`）；
+> 文档 `microphone.md` / `network.md`，示例 `ac/microphone.ui` / `ac/network.ui`。
+
+**两条前置结论**
+
+1. 网卡改 IP / 网关不进 `Network` 门面（需管理员/root、iOS 无公开 API、Android 10+ 对非系统应用封死静态 IP、
+   Web 不可能，与「只做看、不做管」定位冲突）；替代物是只读详情 + 快照缓存。
+2. 直播开关麦克风不能用 `open`/`close`（释放设备后重开要重新授权/协商，中间 200~700ms 空档且反复触发
+   系统「麦克风使用中」提示），改用软静音。
+
+**交付**
+
+- **A 采集面补齐（P0，纯 core，四端零平台代码）**：A1 `set_muted` / `is_muted` / `set_gain_db` 单点落在
+  `publish_pcm`（`level`/`peak` 仍反映原始电平、另给 `level_out`；静音段录音写 0、`recorded_frames` 照常累加）；
+  A2 推送式 PCM sink + `dropped_chunks`（有界队列 32 块 + 独立分发线程、消费慢丢最旧；sink 在释放 shared
+  锁之后调用）；A3 `MicrophoneChunk.timestamp_us` 与 `CameraFrame` 同约定（实例 t0 + 单调时钟）。
+- **B 参数化与设备切换（P1）**：B1 `open_with(&MicrophoneOptions)`（index/sample_rate/channels/AEC/NS/AGC/
+  buffer_frames；AEC/NS/AGC 仅 Web 生效，桌面无等价物）；B2 `switch_device`（保留 id 与 muted/gain，
+  无效 index 立即 false + 可读 error）；B3 `microphone_permission()` 四态（Web Permissions API /
+  Android `PermissionOps` / 桌面与 iOS 返回 `Prompt`）。
+- **C 网络只读详情与快照（P1）**：C1 `gateway`/`dns`/`is_dhcp`/`mtu`/`hw_addr`（Windows 单次 PowerShell
+  `Get-Net*` 按友好名匹配，Linux `/proc/net/route` + `/sys/class/net`；macOS/Android/iOS 暂 `None`）；
+  C2 `snapshot()` + 2s TTL 缓存（同一帧 N 次读只枚举一次）；C3 `is_metered` / `save_data`（`Option<bool>`，
+  仅 Web 点亮，取不到与「不计费」严格区分）。
+- **D 诊断与通知（P2）**：D1 `tcp_ping` / `dns_lookup`（后台线程）；D2 `set_change_listener`（Web 挂
+  `online`/`offline` + `connection.change`，原生 3s 轮询指纹）；D3 PCM 格式工具（i16→f32 / 下混 / 重采样）。
+
+**E 组登记不做**：网卡改 IP/网关/DNS（如将来做另立 `NetworkConfigOps`：系统工具 + 管理员预检 + 干跑 diff +
+应用后探活网关 + 失败自动回滚）、Wi-Fi 扫描、流量统计、桌面 AEC、视频编码/推流协议栈（框架只做采集面，
+编码与封装留应用层）。
+
+**验证**：`cargo check` 五配置通过（core / example / example wasm32 / platform-web wasm32 /
+platform-android aarch64）；单测 microphone 3 + network 3 + 示例页注册 2 全绿；C1 在 Windows 真机
+`WLAN 3` 的网关 / DNS / DHCP / MTU / MAC / 掩码（`/24`）与本机 `ipconfig /all` 逐项一致。
+
+**与原方案的偏离（已同步组件文档）**：C1 Windows 数据源改 PowerShell（不引 windows dependency/unsafe），
+附带修正 if-addrs 在 Windows 上 `name` / `friendly_name` 错位；A2 用有界队列替代无界通道；A3 用实例 t0 +
+单调时钟而非 cpal 时间戳；B3 桌面/iOS 返回 `Prompt`；C3 原生暂返回 `None`；D2 原生用轮询而非
+`NotifyIpInterfaceChange`。

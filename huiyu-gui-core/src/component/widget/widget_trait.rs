@@ -8452,6 +8452,78 @@ impl WidgetRegistry {
         count
     }
 
+    /// 采集所有 `Video` 的运行期播放态（顶层与 ScrollView 内部缓存），以 `(组件 id, 状态)` 返回，
+    /// 供整树重建（resize/热重载）前抓取、重建后回注。不回注则最大化后 Video 引擎（存活于 widget 内）
+    /// 随 `clear()` 销毁而音视频中断、画面黑屏（「放大窗口视频消失」问题根因）。
+    ///
+    /// Video 常位于 update_region 插槽的 ScrollView 内部缓存（不在顶层 widgets），故与
+    /// [`get_all_select_states`] 同源经 [`inner_widget_entries`] 一并下钻采集。
+    pub fn get_all_video_states(&self) -> Vec<(u64, crate::component::widget::video::VideoRuntimeState)> {
+        let mut out = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(v) = w.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                    if let Some(st) = v.capture_runtime_state() {
+                        out.push((*id, st));
+                    }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    for (iid, iwp) in scroll.inner_widget_entries() {
+                        if let Ok(iw) = iwp.lock() {
+                            if let Some(v) = iw.as_any().downcast_ref::<crate::component::widget::video::Video>() {
+                                if let Some(st) = v.capture_runtime_state() {
+                                    out.push((iid, st));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 重建后按组件 id 回注各 `Video` 运行期播放态（顶层优先，再下钻 ScrollView 内部缓存）。
+    pub fn restore_video_states(&mut self, states: &[(u64, crate::component::widget::video::VideoRuntimeState)]) {
+        for (widget_id, st) in states {
+            self.apply_video_state(*widget_id, st);
+        }
+    }
+
+    /// 按 id 将一份运行期态写入对应 `Video`：先查顶层，未命中再下钻 ScrollView 内部缓存
+    /// （与 [`set_select_selected_indices`] 同模式）。
+    fn apply_video_state(&mut self, widget_id: u64, st: &crate::component::widget::video::VideoRuntimeState) -> bool {
+        // 1. 顶层 widgets
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(v) = w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                    v.restore_runtime_state(st);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        // 2. 下钻 ScrollView 内部缓存（插槽片段的 Video 在此；内部子件不在脏区体系，需整帧重绘）
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(v) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::video::Video>() {
+                                v.restore_runtime_state(st);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
         let mut overlay_entry = None;

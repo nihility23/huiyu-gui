@@ -22,14 +22,14 @@ Canvas {
 
 ### 在 on_update 中绘制
 
-通过 `WidgetFactory::update_canvas_by_ui_name` 拿到画布闭包，先 `clear_shapes` 清空，再逐图绘制。
+通过 `global_api::update_canvas_by_ui_name` 拿到画布闭包，先 `clear_shapes` 清空，再逐图绘制。
 
 ```rust
 async fn on_update(&mut self) {
     self.canvas_frame = self.canvas_frame.wrapping_add(1);
     let frame = self.canvas_frame;
 
-    huiyu_gui_core::ui::widget_factory::WidgetFactory::update_canvas_by_ui_name(
+    huiyu_gui_core::common::global_api::update_canvas_by_ui_name(
         &self.ui_name,
         move |canvas| {
             canvas.clear_shapes();
@@ -71,7 +71,7 @@ Canvas/Surface 等**自绘组件**的内容不随数据绑定自动更新——�
 | 子范式 | 适用画布 | resize 检测信号 | 参照实现 |
 |--------|----------|-----------------|----------|
 | **R-1 画布尺寸检测** | 自适应 `match_parent`（画布尺寸随窗口变） | 比对 `canvas.width/height` 与上次 `painted_w/h` 快照 | `evenodd_mask` |
-| **R-2 窗口尺寸检测** | 固定尺寸（如 `width:420px`，画布尺寸不随窗口变） | 比对**窗口逻辑尺寸** `Application::get_current_view_size()` 与上次快照 | `all_components` |
+| **R-2 窗口尺寸检测** | 固定尺寸（如 `width:420px`，画布尺寸不随窗口变） | 比对**窗口逻辑尺寸** `global_api::get_current_view_size()` 与上次快照 | `all_components` |
 
 ::: warning 关键坑
 - 对**固定尺寸**画布误用 R-1：`canvas.width/height` 永不随窗口变化，检测**永不触发** → 最大化白屏。必须改用 R-2。
@@ -94,7 +94,7 @@ resize 检测）→ **跳过补绘、永久空白**（曾表现为「连点两�
 稳妥做法：补绘条件**不要只看点击时置的一次性 `dirty`**，而是再叠加一个**只读的实际内容探测**——按缓冲是否
 为空决定是否补绘，与消息数量 / 排序无关，天然自愈：
 
-- **Surface**：`Surface::has_content()`（前台缓冲非空）；跨视图只读探测用 `WidgetFactory::any_surface_blank()`（含
+- **Surface**：`Surface::has_content()`（前台缓冲非空）；跨视图只读探测用 `global_api::any_surface_blank()`（含
   插槽 ScrollView 内部的曲面），把它 `||` 进 `on_update` 的补绘条件即可。该探测**只读、不 `mark_dirty`**，可每渲染安全
   调用而不成「读→脏→重绘→再读」死循环（自绘组件固定尺寸时补绘必产内容，立即收敛）。
 - **Canvas**：同构隐患可用 `canvas.shape_count() == 0` 判断「重建后尚未烘焙图元」并按需补绘（参照曲面自愈思路）。
@@ -116,8 +116,8 @@ resize 检测）→ **跳过补绘、永久空白**（曾表现为「连点两�
 1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。
 2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，配合逐图元剔除跳过子区外图元。
 
-面向 Chart/Surface"局部变化"：`WidgetFactory::set_canvas_damage_rect(id, x, y, w, h)` 登记脏子区 + `request_redraw_dirty` 提交。
-需整体复原时先 `clear_damage_rects`（或 `WidgetFactory::clear_canvas_damage_rects`）复位为整画布绘制。
+面向 Chart/Surface"局部变化"：`global_api::set_canvas_damage_rect(id, x, y, w, h)` 登记脏子区 + `request_redraw_dirty` 提交。
+需整体复原时先 `clear_damage_rects`（或 `global_api::clear_canvas_damage_rects`）复位为整画布绘制。
 
 ### 6. 事件驱动重绘范式（鼠标交互 + 节流）
 
@@ -127,8 +127,11 @@ resize 检测）→ **跳过补绘、永久空白**（曾表现为「连点两�
 
 ### 7. 分发与只读查询范式
 
-- **命令式分发（会标脏）**：`WidgetFactory::update_all_canvases(|c| …)` 遍历全部画布、按 `c.id` 分发绘制，内部会 `mark_dirty`。仅用于"内容已变、需重画"。
-- **纯读取（不标脏）**：`WidgetFactory::read_canvas_by_id(id, |c| …)` 只读画布状态（如尺寸）。在 `on_update` 里读尺寸**必须**用它——误用 `update_all_canvases` 读尺寸会副作用标脏整块画布，引发连锁全量重绘卡顿。
+- **命令式分发（会标脏）**：`global_api::update_all_canvases(|c| …)` 遍历全部画布、按 `c.id` 分发绘制，内部会 `mark_dirty`。仅用于"内容已变、需重画"。
+- **分发变体选型**：`update_all_canvases_incremental`（增量、不强制整帧）；`update_canvases_in_view(view_id, …)` /
+  `update_canvases_in_view_incremental(view_id, …)`（限定视图，多窗口下避免误触其它窗口的画布）；返回值均为命中并标脏的画布数。
+- **纯读取（不标脏）**：`global_api::read_canvas_by_id(id, |c| …)` 只读画布状态（如尺寸）。在 `on_update` 里读尺寸**必须**用它——误用 `update_all_canvases` 读尺寸会副作用标脏整块画布，引发连锁全量重绘卡顿。
+- **限定视图读取**：`global_api::read_canvas_by_id_in_view(view_id, id, |c| …)`，多视图存在同名 `id` 时配合 `global_api::get_current_view_id()` 精确定位。
 - **队列管理（静态层 + 叠加层）**：`canvas.shape_count()` 取快照位 → 每帧 `canvas.truncate_shapes(mark)` 砍回静态层末尾再追加叠加层，静态层 `shapes` 完全复用、免重烘焙。（`n==0` 不重置 `painted_x/y`；回到初始态请用 `clear_shapes`。）
 
 ## Canvas Attributes

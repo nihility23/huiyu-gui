@@ -24,20 +24,33 @@ const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
 
-/// 条带 blit 滚动复用总开关（平台相关）。
+/// 条带 blit 滚动复用总开关（默认关闭，可用环境变量临时开启）。
 ///
 /// 开启后滚动只搬运已渲染像素、仅重绘新露出的窄条，避免每格滚轮都把整页内容（文本
 /// shaping / 表格 / 图片）重新光栅化。但条带复用的正确前提（平移区与补绘条带严格互补且都
 /// 落在物理像素网格、且父/子裁剪边界完全一致）在实践中难以保证，会残留未擦除的旧帧像素，
 /// 表现为滚动时内容「虚影/重影」（同一文本在旧位置与新位置各留一份、甚至叠字）。整数 DPI
-/// （100%/200%）与分数 DPI（125%/150%）均可复现，只是分数 DPI 下更严重。
+/// （100%/200%）与分数 DPI（125%/150%/2.625/2.75）均可复现，只是分数 DPI 下更严重。
 ///
-/// 因此仅在移动端（Android/iOS）启用——那里拖动整页重新光栅化极卡，必须复用像素（见提交
-/// 「修改android滚动条巨卡」）。桌面/Web 关闭：整页重绘开销可接受，从根上消除滚动虚影。
-#[cfg(any(target_os = "android", target_os = "ios"))]
-const ENABLE_SCROLL_BLIT: bool = true;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const ENABLE_SCROLL_BLIT: bool = false;
+/// 该缺陷一旦发生就无法自愈：被 blit 搬走却没被补绘条带覆盖的像素，其所在行不在本帧
+/// 任何补绘/铺底范围内，之后只会跟着后续平移继续搬运，于是每帧留下一层旧画面，累积成
+/// 一条竖直拖影（Android 触屏拖动时最明显：合并后的每帧滚动量大、位移还常带小数，
+/// 条带与平移区最容易错位一行）。桌面/Web 因总开关为 false 一直是整页重绘，故从未暴露。
+///
+/// 故默认在所有平台关闭，统一走「清空内容区 + 视口裁剪内整页重绘」的正确路径
+/// （文本位图有 text_bitmap_cache、图片有位图缓存，滚动帧的重绘成本可控）。
+/// 需要做性能对比时用 `HYGUI_SCROLL_BLIT=1` 临时打开该快路径。
+fn scroll_blit_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("HYGUI_SCROLL_BLIT") {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        ),
+        // 默认关闭：条带复用会残留旧帧像素（滚动残影），正确性优先于该快路径。
+        Err(_) => false,
+    })
+}
 
 /// 缓存的布局位置信息
 struct CachedLayout {
@@ -154,7 +167,7 @@ pub struct ScrollView {
     /// 拖拽候选（Splitter/Slider）缓存。拖拽处理需要每次鼠标移动都找出"正在拖拽的
     /// 组件"，而候选通常只有 0~2 个；缓存后无需遍历全部交互组件逐个 downcast。
     drag_candidates: RefCell<Option<Vec<WidgetPtr>>>,
-    /// 局部重绘：仅这些子组件需要重绘（非空时，内容区其余像素由上一帧平移复用），
+    /// 局部重绘：仅这些子组件需要重绘（非空时，内容区其余像素沿用上一帧），
     /// 避免点击/光标闪烁等小改动触发整页内容的全量光栅化。
     dirty_children: RefCell<Vec<WidgetPtr>>,
 
@@ -165,8 +178,9 @@ pub struct ScrollView {
     last_render_w: Cell<f32>,
     last_render_h: Cell<f32>,
     /// 当前 DPI 缩放因子（物理像素/逻辑像素），由 render 每帧从渲染器读取。
-    /// set_scroll_offset 据此把偏移吸附到物理像素网格，保证 blit 的整数位移与
-    /// 子组件按 (y - offset) * scale 的精确绘制严格对齐，消除分数 DPI 下的滚动接缝（条纹）。
+    /// set_scroll_offset 据此把偏移吸附到物理像素网格：条带 blit 开启时是整数位移与
+    /// 子组件按 (y - offset) * scale 精确对齐、消除分数 DPI 滚动接缝（条纹）的前提；
+    /// 默认关闭时也能避免文本落在半物理像素上而发虚。
     render_scale: Cell<f32>,
 
     /// 内容模板（来自 UI 文件中的子组件，会被包装成 VLayout 以复用布局机制）
@@ -5003,7 +5017,7 @@ impl Widget for ScrollView {
             tracing::debug!(
                 "[SV_SCROLL] sf={:.3} int_scale={} geom={} dy={:.2} pdy={} scroll={:.2} last={:.2} inner_w={:.1} h={:.1} blit={}",
                 self.render_scale.get(), int_scale, geom.is_some(), dy, pdy, self.scroll_offset, last_off,
-                inner_w, self.height, ENABLE_SCROLL_BLIT);
+                inner_w, self.height, scroll_blit_enabled());
         }
 
         // ============ 无变化早退：偏移未变且无脏子组件时跳过内容重绘 ============
@@ -5022,9 +5036,11 @@ impl Widget for ScrollView {
         // ============ 条带复用：滚动时复用已渲染像素，仅重绘新露出的窄条 ============
         // 判定条件：视口尺寸未变、滚动偏移发生（物理位移非 0）、且位移量小于视口高
         // （位移过大时平移复用收益低于全量重绘，直接走全量路径）。
-        // 条带边界落在物理像素网格上（geom 提供），故分数 DPI（手机）同样可用——这是 Android
-        // 拖动不再每帧整页重新光栅化的关键；渲染器未上报几何时退回整数 DPI 门控。
-        if !nested && ENABLE_SCROLL_BLIT && size_ok && pdy != 0 && pdx == 0 && dy.abs() < self.height
+        // 条带边界落在物理像素网格上（geom 提供），分数 DPI（手机）同样可用；
+        // 渲染器未上报几何时退回整数 DPI 门控。
+        // 注意：该路径默认关闭（见 scroll_blit_enabled 文档），会残留未擦除的旧帧像素而
+        // 形成滚动拖影；保留实现仅供 `HYGUI_SCROLL_BLIT=1` 做性能对比。
+        if !nested && scroll_blit_enabled() && size_ok && pdy != 0 && pdx == 0 && dy.abs() < self.height
             && (geom.is_some() || int_scale) {
             // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
             // 本组件的像素平移到位，在当前画面上继续自我平移即可）。

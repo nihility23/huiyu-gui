@@ -14,11 +14,16 @@ pub use huiyu_gui_core as core;
 /// GUI 核心库
 pub use huiyu_gui_graphics;
 pub use huiyu_gui_macros;
+// CPU 软渲后端仅在开启 `tiny-skia` 渲染器时存在（桌面/Android/iOS 默认）；web 走 GPU 直出时
+// 依赖图内无 render-tiny-skia，本重导出随之 cfg 掉（与 `wgpu` 互斥）。
+#[cfg(feature = "tiny-skia")]
 pub use huiyu_gui_render_tiny_skia;
 pub use huiyu_gui_ui;
 
 // 平台 backend 成员（事件循环接缝）按对应 feature 转接：应用侧经门面即可拿到
 // `run()`/`start()` 入口。各成员内部已按 target 短路，非匹配目标下为空壳。
+// web 两条渲染路径（GPU 直出 / 叠加 `tiny-skia` 的软渲回退）共用同一 platform_web 重导出，
+// 差异在 platform-web 自身的 wgpu/soft feature（handler 内 cfg 分支，soft 优先）。
 #[cfg(any(feature = "windows", feature = "linux", feature = "mac"))]
 pub use huiyu_gui_platform_desktop as platform_desktop;
 #[cfg(feature = "android")]

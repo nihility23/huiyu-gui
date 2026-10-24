@@ -184,7 +184,9 @@ platform::html_set_visible("demo_web", wid, false);
 - **JS → Rust 数据桥（`@message`）：已接线**。桌面 / iOS 后端在 `WebViewBuilder` 上挂了 `with_ipc_handler`（wry 会向页面注入 `window.ipc`）。页面内 `window.ipc.postMessage(msg)` 会经 `event_loop_proxy` 回投为 `UserEvent::HtmlEvent`，主线程按句柄命中 DSL 的 `@message` 回调。
 - **页面事件回投（`@load` / `@navigate` / `@titlechange` / `@evalresult`）**：后端分别挂 `with_on_page_load_handler` / `with_navigation_handler`（兼 `hosts` 白名单拦截）/ `with_document_title_changed_handler`，及 `evaluate_script_with_callback` 的结果回调；它们均经 `event_loop_proxy` 投递 `UserEvent::HtmlEvent(HtmlEventMsg)`，主线程 `user_event` 臂调 `WidgetFactory::dispatch_html_event(window_id, handle, kind)`：据 `window_id` 反查 `view_id`、据 `handle` 在顶层注册表定位组件数字 id，组装 `Event`（载荷同时写入 `item_data` 与 `value`）走 `trigger_event_with_callback` 命中对应 `@事件` 回调。
 
-> ⚠ **Web / Android 不触发事件回投**：Web 走 iframe 直接操作 DOM（无 wry 事件回调），Android 为 no-op 桩；事件通道仅桌面 / iOS（`sys-webview`）有效。Web 端 `target=_blank` 也由 iframe sandbox 的 `allow-popups` 自然开浏览器新标签，与桌面同窗拦截不同。
+> ⚠ **Web 不触发事件回投**：Web 走 iframe 直接操作 DOM（无 wry 事件回调），事件通道仅原生端（桌面 / iOS / Android，`sys-webview`）有效。Web 端 `target=_blank` 也由 iframe sandbox 的 `allow-popups` 自然开浏览器新标签，与桌面同窗拦截不同。
+>
+> Android 的事件通道与桌面同构：Java 桥 `HuiyuWebview` 在 `WebViewClient` / `WebChromeClient` 回调里调 `nEvent(key, kind, payload)`，由 `platform-android/src/webview.rs` 导出符号接住，投递 `UserEvent::HtmlEvent` 后走同一个 `dispatch_html_event`。
 
 ### 交互能力速查
 
@@ -194,8 +196,8 @@ platform::html_set_visible("demo_web", wid, false);
 | 宿主 → 网页 | 执行 JS **取回结果**（`html_evaluate_result` → `@evalresult`） | ✅ |
 | 布局 → 网页 | ScrollView 滚动时叠加层跟随平移（完全离屏自动隐藏，不可裁剪） | ✅（M7 #14） |
 | 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）按 `new-window` 策略拦截（same 同窗 / deny 忽略 / external 系统浏览器） | ✅ |
-| 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message`/`@historystate` 事件回投至 DSL 回调 | ✅（仅桌面/iOS） |
-| 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（仅桌面/iOS） |
+| 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message`/`@historystate` 事件回投至 DSL 回调 | ✅（桌面/iOS/Android） |
+| 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（桌面/iOS/Android） |
 | 网页 → 宿主 | 页面鼠标键盘交互 | 由网页自吞，不回调框架 |
 
 ## 各平台支持矩阵
@@ -205,10 +207,14 @@ platform::html_set_visible("demo_web", wid, false);
 | 桌面（Windows / macOS / Linux-X11） | wry child webview | ✅ | `sys-webview` 开启后生效；逻辑像素经窗口 `scale_factor` 换算物理像素定位 |
 | Web（wasm32） | 绝对定位 `<iframe>` | ✅ | 无需 feature；`url`→`src`、`html`→`srcdoc`；画布全屏 `fixed`，故逻辑坐标即视口 CSS 坐标 |
 | iOS | wry（WKWebView） | ⚠ | 与桌面同构实现；`sys-webview` 开启后生效。iOS 上 wry 的原生子窗口 / 边界能力弱于桌面，真机若不支持则记录 warn 并退化为占位色块 |
-| Android | no-op 桩 | ❌ | NativeActivity 无 Java View 宿主，wry 的 Android `WebView` 无法叠加。Html 退化为占位色块；真实嵌入需改用 tao / 自定义 Activity，属后续独立里程碑 |
+| Android | JNI 直嵌 `android.webkit.WebView` | ✅ | `sys-webview` 开启后生效，Java 桥 `HuiyuWebview`（壳模板 + example 已同步）把 WebView 挂到 NativeActivity 窗口的 content 父容器（`android.R.id.content`），SurfaceView 挖洞保证叠加在自绘画布之上；逻辑像素经窗口 `scale_factor` 换算物理像素，作为 FrameLayout 的尺寸/边距。需清单声明 `INTERNET` |
 
 ::: warning Android 说明
-Android 端 `install()` 注入的 `AndroidWebview` 各方法为空实现（`webview_available()` 为真但不做叠加），Html 仅显示占位底色。若需真正的网页嵌入，需要把应用宿主从 NativeActivity 换成可承载 Java `WebView` View 的自定义 Activity（配合 tao），这是与本组件解耦的后续里程碑。
+Android 不走 wry（其 Android 后端要求 `AppCompatActivity` 且单 Activity 单 WebView，与 NativeActivity + 自绘画布 + 多句柄叠加冲突），而是 JNI 直嵌框架自带 `android.webkit.WebView`，叠加语义与桌面一致（恒最上层、按矩形定位、自捕获触摸），同样受本章开头的叠加模型限制。三点实现约束：
+
+1. **桥类必须经 ClassLoader 加载**：JNI 调用跑在 winit 事件循环线程（android_native_app_glue 的 native 线程），`FindClass` 在那里只认 boot classloader，找不到应用 dex 里的 `HuiyuWebview`；故 Rust 侧取 Activity 的 `ClassLoader.loadClass` 后再调静态桥方法，**且桥类不是 Activity 类**（误用 `GetObjectClass(activity)` 会得到 `HuiyuActivity`，每次调用 `NoSuchMethodError`，表现为 Html 区域只剩占位底色 = 白屏）。
+2. **本地路径能力弱于桌面**：只支持 `file:///` 绝对路径（相对路径无法解析，Rust 侧 warn 后原样交给 WebView）；明文 `http://` 受系统 `usesCleartextTraffic` 限制（targetSdk ≥ 28 默认禁），外链请用 `https`。
+3. **真机验收**：见 Roadmap M6（Android 真嵌 WebView）。
 :::
 
 ## 相关组件

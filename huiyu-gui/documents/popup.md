@@ -69,7 +69,7 @@ Popup {
 
 | 方法 | 说明 |
 |------|------|
-| `WidgetFactory::show_popup_by_ui_name(ui_name)` | 按视图名找到其 Popup 并显示 |
+| `global_api::show_popup_by_ui_name(ui_name)` | 按视图名找到其 Popup 并显示 |
 | `registry.show_popup(widget_id)` | 按组件 ID 显示（回调中常用） |
 
 ## 相关组件

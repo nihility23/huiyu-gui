@@ -12,6 +12,9 @@
 
 use crate::app::app::Application;
 use crate::component::widget::camera::{Camera, CameraFrame};
+use crate::component::widget::microphone::Microphone;
+use crate::component::widget::network::Network;
+use crate::component::widget::usb::Usb;
 use crate::component::widget::canvas::Canvas;
 use crate::component::widget::common::MessageType;
 use crate::component::widget::context_menu::{ContextMenuItem, ContextMenu};
@@ -30,6 +33,16 @@ use std::sync::{Arc, Mutex};
 
 // 摄像头设备列表的返回项：随门面一同导出，调用方不必再深入 `component::widget::camera` 路径取类型。
 pub use crate::component::widget::camera::CameraDevice;
+// 麦克风/网卡门面的返回项同样随门面导出（见下方「麦克风/网卡」段）。
+pub use crate::component::widget::microphone::{
+    MicrophoneChunk, MicrophoneDevice, MicrophoneOptions, MicrophoneSink, PermissionState,
+};
+pub use crate::component::widget::network::{
+    NetworkAddress, NetworkChangeListener, NetworkConnectionType, NetworkInterfaceInfo,
+    NetworkSnapshot,
+};
+// USB 设备门面的返回项/回调类型同样随门面导出（见下方「USB 设备」段）。
+pub use crate::component::widget::usb::{UsbDeviceInfo, UsbHotplugEvent, UsbHotplugListener};
 // 文件对话框模式：随 [`open_native`] 门面一同导出，调用方无需再深入 `component::widget::file_dialog` 取类型。
 pub use crate::component::widget::file_dialog::FileDialogMode;
 
@@ -617,6 +630,373 @@ pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
 /// 摄像头当前帧序号（转发 [`Camera::frame_seq`]，0 表示尚无帧）。
 pub fn camera_frame_seq(id: &str) -> Option<u64> {
     Camera::frame_seq(id)
+}
+
+/// 当前平台是否具备摄像头**录像**后端（转发 [`Camera::record_supported`]）。
+/// 仅桌面三端 + `sys-camera-record` 为真；无后端时 [`camera_start_record`] 恒返回 `false`。
+pub fn camera_record_supported() -> bool {
+    Camera::record_supported()
+}
+
+/// 开始录像并落 H.264/MP4（转发 [`Camera::start_record`]）。
+///
+/// 要求该 id 已打开且已就绪（`camera_is_open`）；返回 `true` 只代表写盘线程已起、
+/// 文件已创建，编码进度看 [`camera_recorded_frames`]，错误看 [`camera_record_error`]。
+pub fn camera_start_record(id: &str, path: &str) -> bool {
+    Camera::start_record(id, path)
+}
+
+/// 停止录像并封盘，返回落盘路径（转发 [`Camera::stop_record`]）。未在录像时返回 `None`。
+/// 写盘线程还需几毫秒写 moov，紧接着就播放可能失败。
+pub fn camera_stop_record(id: &str) -> Option<String> {
+    Camera::stop_record(id)
+}
+
+/// 是否正在录像（转发 [`Camera::is_recording`]）。
+pub fn camera_is_recording(id: &str) -> bool {
+    Camera::is_recording(id)
+}
+
+/// 已写入 MP4 的帧数（录像进度；转发 [`Camera::recorded_frames`]）。
+pub fn camera_recorded_frames(id: &str) -> u64 {
+    Camera::recorded_frames(id)
+}
+
+/// 本次（或最近一次）录像的落盘路径（转发 [`Camera::record_path`]，停录后仍保留）。
+pub fn camera_record_path(id: &str) -> Option<String> {
+    Camera::record_path(id)
+}
+
+/// 最近一次录像错误（转发 [`Camera::record_error`]）。
+pub fn camera_record_error(id: &str) -> Option<String> {
+    Camera::record_error(id)
+}
+
+// ==================== Microphone 麦克风 ====================
+
+/// 打开麦克风并开始持续采集（转发 [`Microphone::open`]）。
+///
+/// **异步受理语义**：返回 `true` 只代表「请求已发出」（Web 还要弹授权、原生还要开流），
+/// **不代表已就绪**——真正的就绪/失败稍后由采集侧回报，框架会弹一条全局通知。
+/// 返回 `false` 才表示彻底不可用（无后端），原因见 [`microphone_error`]。
+/// `sample_rate` 为期望采样率，`0` = 用系统默认。
+pub fn microphone_open(id: &str, index: usize, sample_rate: u32) -> bool {
+    Microphone::open(id, index, sample_rate)
+}
+
+/// 当前平台是否具备可用的麦克风采集后端（转发 [`Microphone::supported`]）。
+pub fn microphone_supported() -> bool {
+    Microphone::supported()
+}
+
+/// 枚举系统上的麦克风输入设备（转发 [`Microphone::list_devices`]）。
+///
+/// 原生端当场枚举全量返回（不会弹授权框）；Web 因 `enumerateDevices` 只能异步，
+/// 本函数立即返回后端缓存并在后台刷新，**首次调用很可能为空表**。
+pub fn microphone_list_devices() -> Vec<MicrophoneDevice> {
+    Microphone::list_devices()
+}
+
+/// 关闭麦克风并释放设备（转发 [`Microphone::close`]，同时结束录音）。返回是否实际关闭了一个实例。
+pub fn microphone_close(id: &str) -> bool {
+    Microphone::close(id)
+}
+
+/// 麦克风是否处于打开（已就绪）状态（转发 [`Microphone::is_open`]）。
+pub fn microphone_is_open(id: &str) -> bool {
+    Microphone::is_open(id)
+}
+
+/// 麦克风最近一次错误信息（转发 [`Microphone::error`]）。
+pub fn microphone_error(id: &str) -> Option<String> {
+    Microphone::error(id)
+}
+
+/// 最近一块的 RMS 电平，归一化 0.0~1.0（转发 [`Microphone::level`]）。
+pub fn microphone_level(id: &str) -> f32 {
+    Microphone::level(id)
+}
+
+/// 最近一块的峰值，归一化 0.0~1.0（转发 [`Microphone::peak`]）。
+pub fn microphone_peak(id: &str) -> f32 {
+    Microphone::peak(id)
+}
+
+/// 最近一块的 RMS 电平（dBFS，-120 为静音下限；转发 [`Microphone::level_db`]）。
+pub fn microphone_level_db(id: &str) -> f32 {
+    Microphone::level_db(id)
+}
+
+/// 实际采样率（Hz；0 表示尚未就绪；转发 [`Microphone::sample_rate`]）。
+pub fn microphone_sample_rate(id: &str) -> u32 {
+    Microphone::sample_rate(id)
+}
+
+/// 实际声道数（0 表示尚未就绪；转发 [`Microphone::channels`]）。
+pub fn microphone_channels(id: &str) -> u16 {
+    Microphone::channels(id)
+}
+
+/// 当前 PCM 块序号（0 表示尚无数据；转发 [`Microphone::seq`]）。
+pub fn microphone_seq(id: &str) -> u64 {
+    Microphone::seq(id)
+}
+
+/// 抓取最近一块 PCM（转发 [`Microphone::capture`]，克隆廉价：Arc 像素）。
+pub fn microphone_capture(id: &str) -> Option<MicrophoneChunk> {
+    Microphone::capture(id)
+}
+
+/// 只读访问最近一块 PCM（转发 [`Microphone::read_pcm`]），避免拷贝采样点。
+pub fn microphone_read_pcm<R>(id: &str, f: impl FnOnce(&MicrophoneChunk) -> R) -> Option<R> {
+    Microphone::read_pcm(id, f)
+}
+
+/// 开始录音并落 WAV（转发 [`Microphone::start_record`]）。Web 端 `path` 仅作下载文件名。
+pub fn microphone_start_record(id: &str, path: &str) -> bool {
+    Microphone::start_record(id, path)
+}
+
+/// 停止录音并收尾 WAV（转发 [`Microphone::stop_record`]）。未在录音时返回 `None`。
+pub fn microphone_stop_record(id: &str) -> Option<String> {
+    Microphone::stop_record(id)
+}
+
+/// 是否正在录音（转发 [`Microphone::is_recording`]）。
+pub fn microphone_is_recording(id: &str) -> bool {
+    Microphone::is_recording(id)
+}
+
+/// 已写入的采样帧数（录音进度；转发 [`Microphone::recorded_frames`]）。
+pub fn microphone_recorded_frames(id: &str) -> u64 {
+    Microphone::recorded_frames(id)
+}
+
+/// 本次（或最近一次）录音的保存目标：原生为路径，Web 为下载文件名（转发 [`Microphone::record_path`]）。
+/// 停止录音后仍保留，供 UI 常驻展示。
+pub fn microphone_record_path(id: &str) -> Option<String> {
+    Microphone::record_path(id)
+}
+
+/// 用完整参数打开麦克风（转发 [`Microphone::open_with`]）。
+pub fn microphone_open_with(id: &str, options: &MicrophoneOptions) -> bool {
+    Microphone::open_with(id, options)
+}
+
+/// 切换到另一个采集设备，保留静音/增益/消费者（转发 [`Microphone::switch_device`]）。
+pub fn microphone_switch_device(id: &str, index: usize) -> bool {
+    Microphone::switch_device(id, index)
+}
+
+/// 预查询麦克风运行期权限（转发 [`Microphone::permission`]）。
+pub fn microphone_permission() -> PermissionState {
+    Microphone::permission()
+}
+
+/// 软静音开关（转发 [`Microphone::set_muted`]）。
+pub fn microphone_set_muted(id: &str, muted: bool) -> bool {
+    Microphone::set_muted(id, muted)
+}
+
+/// 是否处于软静音（转发 [`Microphone::is_muted`]）。
+pub fn microphone_is_muted(id: &str) -> bool {
+    Microphone::is_muted(id)
+}
+
+/// 设置软件增益 dB（转发 [`Microphone::set_gain_db`]）。
+pub fn microphone_set_gain_db(id: &str, db: f32) -> bool {
+    Microphone::set_gain_db(id, db)
+}
+
+/// 当前软件增益 dB（转发 [`Microphone::gain_db`]）。
+pub fn microphone_gain_db(id: &str) -> f32 {
+    Microphone::gain_db(id)
+}
+
+/// 实际送出（静音/增益后）的 RMS 电平（转发 [`Microphone::level_out`]）。
+pub fn microphone_level_out(id: &str) -> f32 {
+    Microphone::level_out(id)
+}
+
+/// 实际送出的峰值（转发 [`Microphone::peak_out`]）。
+pub fn microphone_peak_out(id: &str) -> f32 {
+    Microphone::peak_out(id)
+}
+
+/// 设置推送式 PCM 消费者（转发 [`Microphone::set_sink`]）。
+pub fn microphone_set_sink(id: &str, sink: Option<MicrophoneSink>) -> bool {
+    Microphone::set_sink(id, sink)
+}
+
+/// 推送消费因过慢而丢掉的块数（转发 [`Microphone::dropped_chunks`]）。
+pub fn microphone_dropped_chunks(id: &str) -> u64 {
+    Microphone::dropped_chunks(id)
+}
+
+/// 线性插值重采样（转发 [`Microphone::resample_i16`]）。
+pub fn microphone_resample_i16(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+    Microphone::resample_i16(input, from_rate, to_rate)
+}
+
+/// 把任意 16bit PCM 打包成 WAV（转发 [`Microphone::encode_wav`]）。
+pub fn microphone_encode_wav(pcm: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
+    Microphone::encode_wav(pcm, sample_rate, channels)
+}
+
+// ==================== Network 网卡 ====================
+
+/// 当前平台是否具备网卡枚举能力（转发 [`Network::supported`]）。
+pub fn network_supported() -> bool {
+    Network::supported()
+}
+
+/// 枚举本机全部网络接口（转发 [`Network::list_interfaces`]）。
+///
+/// 原生端一次性读取系统接口表（含回环接口），Web 端只能返回一条「浏览器视角」的虚拟接口。
+pub fn network_list_interfaces() -> Vec<NetworkInterfaceInfo> {
+    Network::list_interfaces()
+}
+
+/// 当前是否联网（转发 [`Network::is_online`]）。
+pub fn network_is_online() -> bool {
+    Network::is_online()
+}
+
+/// 当前连接类型（转发 [`Network::connection_type`]）。
+pub fn network_connection_type() -> NetworkConnectionType {
+    Network::connection_type()
+}
+
+/// 本机首选 IP（转发 [`Network::primary_ip`]）。
+pub fn network_primary_ip() -> Option<std::net::IpAddr> {
+    Network::primary_ip()
+}
+
+/// 一次性网络快照（接口 + 在线 + 连接类型 + 计费/省流量；转发 [`Network::snapshot`]）。
+pub fn network_snapshot() -> NetworkSnapshot {
+    Network::snapshot()
+}
+
+/// 强制刷新网络快照（转发 [`Network::refresh`]）。
+pub fn network_refresh() -> NetworkSnapshot {
+    Network::refresh()
+}
+
+/// 是否计费网络（转发 [`Network::metered`]）。
+pub fn network_metered() -> Option<bool> {
+    Network::metered()
+}
+
+/// 是否开启省流量模式（转发 [`Network::save_data`]）。
+pub fn network_save_data() -> Option<bool> {
+    Network::save_data()
+}
+
+/// TCP 连接探测（转发 [`Network::tcp_ping`]；阻塞，勿在 UI 回调直接调）。
+pub fn network_tcp_ping(host: &str, port: u16, timeout_ms: u32) -> Option<u32> {
+    Network::tcp_ping(host, port, timeout_ms)
+}
+
+/// DNS 解析（转发 [`Network::dns_lookup`]；阻塞，勿在 UI 回调直接调）。
+pub fn network_dns_lookup(host: &str) -> Vec<std::net::IpAddr> {
+    Network::dns_lookup(host)
+}
+
+/// 注册网络变化回调（转发 [`Network::set_change_listener`]）。
+pub fn network_set_change_listener(listener: Option<NetworkChangeListener>) -> bool {
+    Network::set_change_listener(listener)
+}
+
+// ==================== USB 设备 ====================
+
+/// 当前平台是否具备 USB 后端（转发 [`Usb::supported`]）。
+///
+/// v1 仅桌面（Windows/macOS/Linux）内建 nusb 后端为真；Web/Android/iOS 未注入
+/// [`UsbOps`](crate::platform::UsbOps) 能力槽时为假。
+pub fn usb_supported() -> bool {
+    Usb::supported()
+}
+
+/// 枚举系统上的 USB 设备（转发 [`Usb::list_devices`]；只读描述符，不打开设备）。
+///
+/// 无后端或枚举失败时返回空表。返回项的 `id` 是后续 `usb_open` / 读写的句柄键。
+pub fn usb_list_devices() -> Vec<UsbDeviceInfo> {
+    Usb::list_devices()
+}
+
+/// 打开 USB 设备并占用接口 0（转发 [`Usb::open`]）。
+///
+/// 失败返回 `false`，原因见 [`usb_error`]；重复打开是幂等的。
+pub fn usb_open(id: &str) -> bool {
+    Usb::open(id)
+}
+
+/// 打开 USB 设备并占用指定接口（复合设备用；转发 [`Usb::open_interface`]）。
+pub fn usb_open_interface(id: &str, interface: u8) -> bool {
+    Usb::open_interface(id, interface)
+}
+
+/// 关闭 USB 句柄并释放接口（转发 [`Usb::close`]）；返回是否确实关闭。
+pub fn usb_close(id: &str) -> bool {
+    Usb::close(id)
+}
+
+/// USB 句柄是否处于打开状态（转发 [`Usb::is_open`]）。
+pub fn usb_is_open(id: &str) -> bool {
+    Usb::is_open(id)
+}
+
+/// USB 句柄最近一次失败原因（转发 [`Usb::error`]；成功打开/关闭会清除）。
+pub fn usb_error(id: &str) -> Option<String> {
+    Usb::error(id)
+}
+
+/// 从 IN 端点读一次（转发 [`Usb::read`]；**阻塞**，最长 `timeout_ms`）。
+///
+/// 返回 `None` = 失败（原因见 [`usb_error`]）；`Some(空表)` = 超时无数据。
+pub fn usb_read(id: &str, endpoint: u8, max_len: usize, timeout_ms: u32) -> Option<Vec<u8>> {
+    Usb::read(id, endpoint, max_len, timeout_ms)
+}
+
+/// 向 OUT 端点写一次（转发 [`Usb::write`]；**阻塞**到完成或报错）。
+pub fn usb_write(id: &str, endpoint: u8, data: &[u8]) -> bool {
+    Usb::write(id, endpoint, data)
+}
+
+/// 注册 USB 热插拔回调（转发 [`Usb::set_hotplug_listener`]）。
+///
+/// 桌面端为轮询线程（2 秒一轮，回调在后台线程执行、不得阻塞）；无后端时返回 `false`。
+pub fn usb_set_hotplug_listener(listener: Option<UsbHotplugListener>) -> bool {
+    Usb::set_hotplug_listener(listener)
+}
+
+// ==================== 运行期权限（仅 Android） ====================
+//
+// 桌面/iOS/Web 没有「运行期危险权限」概念（安装即生效 / 浏览器自己弹框），
+// 这几项在那些平台返回「不可用」而不是「被拒绝」——调用方应先看 permission_available()。
+
+/// 当前平台是否具备运行期权限桥（转发 [`crate::platform::permission_available`]）。
+///
+/// 仅 Android 为真（`CAMERA` / `RECORD_AUDIO` 等 dangerous 权限必须运行期弹框）；
+/// 桌面/iOS/Web 恒假，页面据此展示平台差异说明而非「权限被拒」。
+pub fn permission_available() -> bool {
+    crate::platform::permission_available()
+}
+
+/// 查询某项运行期权限是否已授予（转发 [`crate::platform::permission_is_granted`]）。
+///
+/// 权限名用平台原生写法（Android：`android.permission.CAMERA`）。无权限桥的平台恒 `false`；
+/// Android 上 `INTERNET` 这类普通权限安装即授予，查询返回 `true` 且**无法**再弹框。
+pub fn permission_is_granted(permission: &str) -> bool {
+    crate::platform::permission_is_granted(permission)
+}
+
+/// 发起系统授权弹窗（转发 [`crate::platform::permission_request`]）。
+///
+/// **不阻塞**：立即返回、不在 UI 回调里等用户点授权框；结果由调用方轮询
+/// [`permission_is_granted`] 确认（示例页在帧 tick 里刷新状态）。无权限桥的平台返回 `Err`。
+pub fn permission_request(permission: &str) -> Result<(), String> {
+    crate::platform::permission_request(permission)
 }
 
 // ==================== 文件选择（原生面板） ====================

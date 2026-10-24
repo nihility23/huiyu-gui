@@ -4,7 +4,8 @@
 //! Android 的编排脚本与一份最小 Gradle 壳工程模板均以 `include_str!` 内嵌，Gradle Wrapper
 //! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入目标 `android/`；Web 宿主页
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
-//! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）。
+//! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
+//! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
 //! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；仓根按运行期解析。
 //!
 //! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
@@ -19,6 +20,8 @@
 //! cargo hygui init | windows | linux | mac | web | android | all [crate]
 //! cargo hygui android --fast         # release-fast 提速档（thin LTO）
 //! cargo hygui android --aab          # AAB（Play 上架格式）
+//! cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（清单占位符注入）
+//! cargo hygui android --permissions camera,microphone   # 壳工程清单只声明这些权限
 //! cargo hygui web --debug            # 调试产物（默认 release）
 //! ```
 
@@ -31,7 +34,8 @@ use std::process::Command;
 /// 使 `cargo install` 到别处的二进制不依赖仓内 `scripts/` 文件。保持纯 ASCII。
 const ANDROID_SCRIPT: &str = include_str!("../assets/build_android.ps1");
 
-/// 内嵌的 Gradle 壳工程模板（NativeActivity 子类 HuiyuActivity：带 dex 以承载 SAF 回投）。每项为 (相对路径, 内容)。
+/// 内嵌的 Gradle 壳工程模板（NativeActivity 子类 HuiyuActivity：带 dex 以承载 SAF 回投；
+/// HuiyuWebview：Html 组件的 WebView JNI 桥）。每项为 (相对路径, 内容)。
 /// 目标 crate 缺 `android/` 目录时，用它在写出前替换 `{{CRATE}}`/`{{CRATE_UNDER}}`/`{{PKG}}` 生成。
 /// 注：Java 源文件路径与类名是固定字面量（JNI 符号名由 platform-android 硬编码），不随包名变化。
 const ANDROID_TEMPLATE: &[(&str, &str)] = &[
@@ -46,6 +50,10 @@ const ANDROID_TEMPLATE: &[(&str, &str)] = &[
     (
         "app/src/main/java/com/huiyu/gui/example/HuiyuActivity.java",
         include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuActivity.java"),
+    ),
+    (
+        "app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java",
+        include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java"),
     ),
 ];
 
@@ -83,6 +91,20 @@ const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
 /// release 构建 web 后落临时文件交 `node` 执行；缺 node 只提示、不影响打包成功。
 const WEB_PRECOMPRESS: &str = include_str!("../assets/web-template/precompress.cjs");
 
+/// Web 端播放器库与适配层（`assets/web-template/vendor/` → 产物 `assets/js/vendor/`）。
+/// 仅 Web 平台使用：原生端（桌面/Android/iOS）走纯 Rust 解码器，不引用这些文件，
+/// 也不进 Cargo 依赖树。宿主页用普通 script 同步加载它们，Rust 侧只经
+/// `window.__hyguiVideo` 按 URL 后缀分派（.m3u8 → hls.js，.flv → mpegts.js）。
+/// 许可/NOTICE 一并写出：Apache-2.0 分发要求随产物带许可原文。
+const WEB_VENDOR_FILES: &[(&str, &[u8])] = &[
+    ("hls.light.min.js", include_bytes!("../assets/web-template/vendor/hls.light.min.js")),
+    ("mpegts.js", include_bytes!("../assets/web-template/vendor/mpegts.js")),
+    ("hyvideo.js", include_bytes!("../assets/web-template/vendor/hyvideo.js")),
+    ("LICENSE-hls.txt", include_bytes!("../assets/web-template/vendor/LICENSE-hls.txt")),
+    ("LICENSE-mpegts.txt", include_bytes!("../assets/web-template/vendor/LICENSE-mpegts.txt")),
+    ("NOTICE.txt", include_bytes!("../assets/web-template/vendor/NOTICE.txt")),
+];
+
 /// Web 需外置（不内嵌进 wasm）的字体扩展名（小写）。
 /// ⚠ 与 `rust-template/build.rs` 的 `is_font_ext` 同源判据：那边 Web 不内嵌的，这边就必须
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
@@ -110,9 +132,45 @@ struct Opts {
     aab: bool,
     /// 仅 android(release)：不自动生成签名配置（自带 keystore.properties、或故意出未签名包时用）。
     no_sign: bool,
+    /// 仅 android：壳工程 Activity 的屏幕方向（`android:screenOrientation`，经 `-PscreenOrientation`
+    /// 注入清单占位符 `${screenOrientation}`）。空串 = 不传该属性，沿用壳工程既有值
+    /// （模板缺省 `unspecified`，即随系统旋转设置）。
+    orientation: String,
+    /// 仅 android：壳工程清单要声明的权限组（`network` / `camera` / `microphone`）。
+    /// 打包前重写清单中 `hygui:permissions` 标记之间的 `<uses-permission>` 块；
+    /// `None` = 不动壳工程清单（沿用其既有声明，模板默认三组全开）。
+    permissions: Option<Vec<String>>,
     /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取 workspace 根目录名（见 resolve_pkg）。
     pkg: String,
 }
+
+/// `--orientation` 的合法取值：`AndroidManifest` 的 `android:screenOrientation` 枚举。
+/// 在此白名单校验，避免拼错后拖到 gradle 清单合并阶段才报晦涩错误。
+const ORIENTATIONS: &[&str] = &[
+    "unspecified",
+    "portrait",
+    "landscape",
+    "sensor",
+    "fullSensor",
+    "nosensor",
+    "sensorPortrait",
+    "sensorLandscape",
+    "reversePortrait",
+    "reverseLandscape",
+    "user",
+    "userPortrait",
+    "userLandscape",
+    "fullUser",
+    "locked",
+];
+
+/// `--permissions` 的合法权限组：每组对应壳工程清单里的 `<uses-permission>`（及配套 `uses-feature`）。
+/// 顺序即重写清单时的输出顺序（固定的，使同一取值集合产出逐字节相同的清单）。
+const PERMISSION_GROUPS: &[&str] = &["network", "camera", "microphone"];
+
+/// 清单里被 `--permissions` 托管的权限块的起止标记（起始标记只需前缀匹配，可带注释尾巴）。
+const PERMISSION_BLOCK_BEGIN: &str = "<!-- hygui:permissions:begin";
+const PERMISSION_BLOCK_END: &str = "<!-- hygui:permissions:end -->";
 
 /// 平台打包步骤函数指针（steps 表统一持有不同的 build_* 函数）。
 type StepFn = fn(&Path, &Opts) -> Result<(), String>;
@@ -250,6 +308,9 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
         cmd.arg("--dev");
     }
     run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")?;
+    // 播放器库/适配层紧跟 wasm-pack 写出：保证 debug/release 产物都自带，且不被其输出目录处理影响。
+    write_web_vendor(&web_root)?;
+    println!("   播放器库: hls.js + mpegts.js + 适配层 → assets/js/vendor/");
     // release 产物：生成 brotli+gzip 旁挂供静态服务器直传（首屏下载量大幅降低）。debug 跳过（求快）。
     if !o.debug {
         precompress_web(&web_root);
@@ -304,6 +365,22 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         );
         scaffold_android(root, &o.pkg)?;
     }
+    // 权限声明按打包参数重写清单（必须在 gradle 之前）：只改标记块，其余清单内容原样保留。
+    if let Some(groups) = &o.permissions {
+        match apply_manifest_permissions(&android_dir, groups)? {
+            true => println!(
+                "   清单权限 <- {}",
+                if groups.is_empty() { "none".to_string() } else { groups.join(",") }
+            ),
+            false => {
+                println!(
+                    "   警告: {}/android/app/src/main/AndroidManifest.xml 缺少 hygui:permissions 标记，",
+                    o.pkg
+                );
+                println!("         --permissions 未生效（老壳工程需自补标记行，见 ReadMe §10.3）");
+            }
+        }
+    }
     // 统一注入内嵌 Gradle Wrapper（钉定版本），使打包不依赖本机安装的 gradle。
     ensure_gradle_wrapper(root, &o.pkg)?;
     // release 签名身份同为工具托管生成物（debug 走 SDK 的 debug keystore，无需生成）。
@@ -336,6 +413,17 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     if o.aab {
         cmd.arg("-Aab");
     }
+    if !o.orientation.is_empty() {
+        // 方向经 gradle 属性 -> 清单占位符落地；老壳工程可能还没有占位符（模板加入前生成的）。
+        if !manifest_has_orientation_placeholder(&android_dir) {
+            println!(
+                "   警告: {}/android/app/src/main/AndroidManifest.xml 缺少 ${{screenOrientation}} 占位符，",
+                o.pkg
+            );
+            println!("         --orientation 不会生效（老壳工程需自补，见 ReadMe §10.3）");
+        }
+        cmd.arg("-Orientation").arg(&o.orientation);
+    }
     run(&mut cmd, "build_android.ps1（NDK 交叉编译 → jniLibs → gradle）")?;
     if !o.debug {
         // 提示需与实际签名状态一致（AGP 只看 android/keystore.properties 是否存在）。
@@ -362,6 +450,117 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 壳工程清单是否已接入方向占位符。模板新版本才有；老壳未补时 `--orientation` 会被静默忽略，
+/// 故打包前先探一次并明确告警（清单合并阶段不会因“属性没被引用”报错）。
+fn manifest_has_orientation_placeholder(android_dir: &Path) -> bool {
+    let manifest = android_dir
+        .join("app")
+        .join("src")
+        .join("main")
+        .join("AndroidManifest.xml");
+    fs::read_to_string(&manifest)
+        .map(|t| t.contains("${screenOrientation}"))
+        .unwrap_or(false)
+}
+
+/// 解析 `--permissions` 的逗号分隔取值，归一化为权限组列表（按 [`PERMISSION_GROUPS`] 固定排序、去重）。
+///
+/// `all` 展开为三组全开；`none`（或空串）得空表 = 清单不声明任何权限；其余同义词
+/// （`internet` / `cam` / `mic` ...）落到对应组上。未知取值直接报错，避免拼错后静默少声明权限。
+fn parse_permission_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut want: Vec<&str> = Vec::new();
+    for token in raw.split(',') {
+        let t = token.trim().to_ascii_lowercase();
+        let group = match t.as_str() {
+            "" => continue,
+            "all" => {
+                want.extend(PERMISSION_GROUPS.iter().copied());
+                continue;
+            }
+            "none" | "no" | "off" => continue,
+            "network" | "internet" => "network",
+            "camera" | "cam" => "camera",
+            "microphone" | "mic" | "record-audio" | "record_audio" => "microphone",
+            other => {
+                return Err(format!(
+                    "未知的 --permissions 取值 `{other}`；可选: all | none | {}",
+                    PERMISSION_GROUPS.join(" | ")
+                ))
+            }
+        };
+        if !want.contains(&group) {
+            want.push(group);
+        }
+    }
+    Ok(PERMISSION_GROUPS
+        .iter()
+        .filter(|g| want.contains(g))
+        .map(|g| g.to_string())
+        .collect())
+}
+
+/// 某权限组在清单里的声明行（含配套 `uses-feature required=false`：缺了会让无摄像头/麦克风的
+/// 设备装不上，与模板原意一致）。
+fn permission_manifest_lines(group: &str) -> &'static [&'static str] {
+    match group {
+        "network" => &["<uses-permission android:name=\"android.permission.INTERNET\" />"],
+        "camera" => &[
+            "<uses-permission android:name=\"android.permission.CAMERA\" />",
+            "<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
+        ],
+        "microphone" => &[
+            "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
+            "<uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />",
+        ],
+        _ => &[],
+    }
+}
+
+/// 按 `--permissions` 重写壳工程清单里被标记包裹的 `<uses-permission>` 块。
+///
+/// 返回 `Ok(false)` 表示清单里没有标记行（模板加入前生成的老壳工程 / 人为定制）：此时**不改清单**，
+/// 由调用方提示用户自补（与 `--orientation` 的占位符探测同策略）。内容未变则不重写，保留文件 mtime。
+fn apply_manifest_permissions(android_dir: &Path, groups: &[String]) -> Result<bool, String> {
+    let manifest = android_dir
+        .join("app")
+        .join("src")
+        .join("main")
+        .join("AndroidManifest.xml");
+    let text = fs::read_to_string(&manifest)
+        .map_err(|e| format!("读取清单 {} 失败: {e}", manifest.display()))?;
+    let Some(begin) = text.find(PERMISSION_BLOCK_BEGIN) else { return Ok(false) };
+    let Some(begin_nl) = text[begin..].find('\n') else { return Ok(false) };
+    let body_start = begin + begin_nl + 1;
+    let Some(end_rel) = text[body_start..].find(PERMISSION_BLOCK_END) else { return Ok(false) };
+    let end_hit = body_start + end_rel;
+    // end 标记行的前导缩进属「标记行」而非块内容：回退到该行行首，否则重写会把缩进吃掉。
+    let body_end = text[body_start..end_hit]
+        .rfind('\n')
+        .map(|i| body_start + i + 1)
+        .unwrap_or(end_hit);
+    // 保持壳工程原有换行风格（Windows 上脚手架出来的是 CRLF）。
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    // 块内容 = 各组的声明行（4 空格缩进），不额外插注释：模板默认块与 `--permissions all` 的
+    // 生成结果必须逐字相同，否则每个新工程第一次打包都会无谓改写清单（见同名单测）。
+    let mut block = String::new();
+    for group in groups {
+        for line in permission_manifest_lines(group) {
+            block.push_str("    ");
+            block.push_str(line);
+            block.push_str(nl);
+        }
+    }
+    if text[body_start..body_end] == block {
+        return Ok(true);
+    }
+    let mut out = String::with_capacity(text.len() + block.len());
+    out.push_str(&text[..body_start]);
+    out.push_str(&block);
+    out.push_str(&text[body_end..]);
+    fs::write(&manifest, out).map_err(|e| format!("写回清单 {} 失败: {e}", manifest.display()))?;
+    Ok(true)
 }
 
 /// iOS：调用仓内 `scripts/ios/build_ios_windows.ps1`（非 Mac 侧类型检查 + 生成 Mac 一键包）。
@@ -641,6 +840,24 @@ fn write_web_host(web_root: &Path, pkg: &str) -> Result<(), String> {
     fs::create_dir_all(web_root).map_err(|e| format!("创建 web 输出目录 {} 失败: {e}", web_root.display()))?;
     let index = web_root.join("index.html");
     fs::write(&index, filled.as_bytes()).map_err(|e| format!("写入 web 宿主页 {} 失败: {e}", index.display()))?;
+    Ok(())
+}
+
+/// 把 Web 端播放器库（hls.js / mpegts.js）与适配层写出到 `<web_root>/assets/js/vendor/`。
+/// 宿主页 index.html 以普通 script 同步加载这三个文件，保证 wasm 初始化时
+/// `window.__hyguiVideo` 已就绪；Rust 侧仅通过该对象分派，不感知库 API。
+fn write_web_vendor(web_root: &Path) -> Result<(), String> {
+    let dir = web_root.join("assets").join("js").join("vendor");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建播放器库目录 {} 失败: {e}", dir.display()))?;
+    for (name, bytes) in WEB_VENDOR_FILES {
+        let path = dir.join(name);
+        // 内容由 include_bytes 钉定：大小一致视为已就位，跳过重写（大文件产物每次构建不必重拷）。
+        if fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64) {
+            continue;
+        }
+        fs::write(&path, bytes)
+            .map_err(|e| format!("写入播放器库 {} 失败: {e}", path.display()))?;
+    }
     Ok(())
 }
 
@@ -967,6 +1184,8 @@ fn parse_args() -> Result<Opts, String> {
         fast: false,
         aab: false,
         no_sign: false,
+        orientation: String::new(),
+        permissions: None,
         pkg: String::new(),
     };
     let mut got_platform = false;
@@ -976,7 +1195,8 @@ fn parse_args() -> Result<Opts, String> {
     if args.peek().map(String::as_str) == Some("hygui") {
         args.next();
     }
-    for arg in args {
+    // while-let 而非 for：`--orientation` 的取值是紧随其后的独立参数，需在同一迭代里再取一次。
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "windows" | "win" => {
                 opts.platform = Platform::Windows;
@@ -1024,6 +1244,28 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--aab" => opts.aab = true,
             "--no-sign" => opts.no_sign = true,
+            "--orientation" | "--screen-orientation" => {
+                opts.orientation = args
+                    .next()
+                    .ok_or_else(|| format!("`{arg}` 需跟随一个取值；可选: {}", ORIENTATIONS.join(" | ")))?;
+            }
+            // 等号写法（--orientation=landscape）；取值同样进白名单校验。
+            _ if arg.starts_with("--orientation=") => {
+                opts.orientation = arg["--orientation=".len()..].to_string();
+            }
+            "--permissions" => {
+                let raw = args.next().ok_or_else(|| {
+                    format!(
+                        "`{arg}` 需跟随一个取值（逗号分隔）；可选: all | none | {}",
+                        PERMISSION_GROUPS.join(" | ")
+                    )
+                })?;
+                opts.permissions = Some(parse_permission_list(&raw)?);
+            }
+            // 等号写法（--permissions=camera,mic）。
+            _ if arg.starts_with("--permissions=") => {
+                opts.permissions = Some(parse_permission_list(&arg["--permissions=".len()..])?);
+            }
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
@@ -1044,6 +1286,21 @@ fn parse_args() -> Result<Opts, String> {
     if !got_platform {
         return Err("缺少平台参数".into());
     }
+    if !opts.orientation.is_empty() {
+        if !matches!(opts.platform, Platform::Android | Platform::All) {
+            return Err("--orientation 只适用于 android（或 all 的 android 段）".into());
+        }
+        if !ORIENTATIONS.contains(&opts.orientation.as_str()) {
+            return Err(format!(
+                "未知的 --orientation 取值 `{}`；可选: {}",
+                opts.orientation,
+                ORIENTATIONS.join(" | ")
+            ));
+        }
+    }
+    if opts.permissions.is_some() && !matches!(opts.platform, Platform::Android | Platform::All) {
+        return Err("--permissions 只适用于 android（或 all 的 android 段）".into());
+    }
     Ok(opts)
 }
 
@@ -1061,13 +1318,21 @@ fn usage() {
     println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
     println!("        --aab       仅 android：出 Play 上架格式 AAB");
     println!("        --no-sign   仅 android(release)：不自动生成签名配置（改用自备 keystore.properties 或未签名）");
+    println!("        --orientation <v>  仅 android：锁定屏幕方向（清单枚举值，缺省 unspecified 随系统自动旋转）");
+    println!("                    可选: unspecified | portrait | landscape | sensor | fullSensor | nosensor |");
+    println!("                          sensorPortrait | sensorLandscape | reversePortrait | reverseLandscape |");
+    println!("                          user | userPortrait | userLandscape | fullUser | locked");
+    println!("        --permissions <p>  仅 android：壳工程清单只声明这些权限（逗号分隔；缺省沿用壳工程既有声明）");
+    println!("                    可选: all | none | network | camera | microphone（别名 internet/cam/mic）");
     println!();
     println!("示例:");
     println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
     println!("  cargo hygui windows              # 本机 exe（跨系统平台会拦截提示）");
-    println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js，serve 根即此目录）");
+    println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js + assets/js/vendor，serve 根即此目录）");
     println!("  cargo hygui android --debug      # debug APK（自动签名可直接安装）");
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
+    println!("  cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（同一壳工程随参数切换方向）");
+    println!("  cargo hygui android --permissions camera,microphone  # 只声明摄像头+麦克风（不声明网络）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");
     println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
@@ -1080,4 +1345,91 @@ fn usage() {
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
     println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
     println!("  local.properties 缺失时 SDK 回退读 ANDROID_HOME / ANDROID_SDK_ROOT（NDK 版本经 -PndkVersion 传 gradle）");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_list_is_normalized_and_ordered() {
+        assert_eq!(
+            parse_permission_list("mic,cam").unwrap(),
+            vec!["camera", "microphone"]
+        );
+        assert_eq!(
+            parse_permission_list("all").unwrap(),
+            vec!["network", "camera", "microphone"]
+        );
+        assert!(parse_permission_list("none").unwrap().is_empty());
+        assert!(parse_permission_list("microphone,microphone").unwrap().len() == 1);
+        assert!(parse_permission_list("wifi").is_err());
+    }
+
+    #[test]
+    fn manifest_permission_block_is_rewritten_between_markers() {
+        let dir = env::temp_dir().join(format!("hygui-perm-test-{}", std::process::id()));
+        let main_dir = dir.join("app").join("src").join("main");
+        fs::create_dir_all(&main_dir).unwrap();
+        let manifest = main_dir.join("AndroidManifest.xml");
+        fs::write(
+            &manifest,
+            "<?xml version=\"1.0\"?>\r\n<manifest>\r\n    <!-- hygui:permissions:begin -->\r\n    <uses-permission android:name=\"android.permission.INTERNET\" />\r\n    <!-- hygui:permissions:end -->\r\n    <application />\r\n</manifest>\r\n",
+        )
+        .unwrap();
+
+        let camera = vec!["camera".to_string()];
+        assert!(apply_manifest_permissions(&dir, &camera).unwrap());
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(text.contains("android.permission.CAMERA"));
+        assert!(!text.contains("android.permission.INTERNET"));
+        // 标记之外的清单内容原样保留，且 CRLF 不被换成 LF
+        assert!(text.contains("    <application />\r\n"));
+        assert_eq!(text.matches("\r\n").count(), text.matches('\n').count());
+
+        // 同一集合二次应用：内容不变（幂等）
+        assert!(apply_manifest_permissions(&dir, &camera).unwrap());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), text);
+
+        // 空集 = 声明区清空，但仍保留标记与其余内容
+        assert!(apply_manifest_permissions(&dir, &[]).unwrap());
+        let stripped = fs::read_to_string(&manifest).unwrap();
+        assert!(!stripped.contains("uses-permission"));
+        assert!(stripped.contains("hygui:permissions:begin"));
+
+        // 无标记的老壳工程：不动文件，返回 false
+        let bare = dir.join("bare");
+        let bare_main = bare.join("app").join("src").join("main");
+        fs::create_dir_all(&bare_main).unwrap();
+        let bare_manifest = bare_main.join("AndroidManifest.xml");
+        fs::write(&bare_manifest, "<manifest/>").unwrap();
+        assert!(!apply_manifest_permissions(&bare, &camera).unwrap());
+        assert_eq!(fs::read_to_string(&bare_manifest).unwrap(), "<manifest/>");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn template_manifest_matches_generated_all_block() {
+        // 内嵌模板的标记块必须与 `--permissions all` 的生成结果逐字一致：否则每个新工程
+        // 第一次打包都会被无谓改写（内容虽等价，却在 git 里留噪音，也说明模板与生成函数漂移）。
+        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join("android-template")
+            .join("app")
+            .join("src")
+            .join("main")
+            .join("AndroidManifest.xml");
+        let dir = env::temp_dir().join(format!("hygui-perm-tpl-{}", std::process::id()));
+        let main_dir = dir.join("app").join("src").join("main");
+        fs::create_dir_all(&main_dir).unwrap();
+        let manifest = main_dir.join("AndroidManifest.xml");
+        fs::copy(&template, &manifest).unwrap();
+        let before = fs::read_to_string(&manifest).unwrap();
+
+        assert!(apply_manifest_permissions(&dir, &parse_permission_list("all").unwrap()).unwrap());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
+
+        fs::remove_dir_all(&dir).ok();
+    }
 }

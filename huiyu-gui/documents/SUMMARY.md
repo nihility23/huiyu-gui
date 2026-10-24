@@ -8,6 +8,7 @@
 # 总览与通用
 
 - [组件工厂 widget_factory](widget_factory.md)
+- [运行期权限 permissions](permissions.md)
 - [include 引入](include.md)
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
@@ -100,6 +101,9 @@
 - [视频 video](video.md)
 - [Html 网页](html.md)
 - [摄像头采集 camera](camera.md)
+- [麦克风采集 microphone](microphone.md)
+- [网卡与网络状态 network](network.md)
+- [USB 设备 usb](usb.md)
 
 # 三维渲染
 

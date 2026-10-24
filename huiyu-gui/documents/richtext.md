@@ -55,7 +55,7 @@ RichEditor {
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| name / id | 组件名，供 `WidgetFactory::richtext_*` 按名命中 | string | — | 空 |
+| name / id | 组件名，供 `global_api::richtext_*` 按名命中 | string | — | 空 |
 | placeholder | 空内容时的占位提示 | string | — | — |
 | value | 初始纯文本（`\n` 换行） | string | — | 空 |
 | rows | 显示行数（设置后按行高自动计算高度，配合 `height: 0 + weight` 时可被布局覆盖） | number | — | — |
@@ -152,33 +152,32 @@ RichEditor {
 - `@change`：只在**失焦**且内容相对聚焦时发生变化时触发一次。
 :::
 
-## 命令式 API（WidgetFactory）
+## 命令式 API（`global_api` 门面）
 
-图片内联等能力需要由 View 主动改写编辑器内容。`WidgetFactory` 提供按 `name` 命中 `RichEditor` 的辅助方法：
+图片内联等能力需要由 View 主动改写编辑器内容。`global_api` 提供按 `name` 命中 `RichEditor` 的辅助方法：
 
 | 方法 | 说明 |
 |------|------|
-| `WidgetFactory::richtext_insert_image(name, path) -> bool` | 向 `name` 对应的编辑器在光标处内联插入图片；命中并插入返回 `true`，内部自动标脏重绘 |
-| `WidgetFactory::richtext_get_plain(name) -> Option<String>` | 只读取编辑器当前纯文本（用于统计字数等），不标脏；未找到返回 `None` |
-| `WidgetFactory::richtext_hit_by_name(name, f) -> bool` | 以 `|rich| { … }` 闭包对命中的编辑器做任意命令式改写并标脏重绘 |
+| `global_api::richtext_insert_image(name, path) -> bool` | 向 `name` 对应的编辑器在光标处内联插入图片；命中并插入返回 `true`，内部自动标脏重绘 |
+| `global_api::richtext_get_plain(name) -> Option<String>` | 只读取编辑器当前纯文本（用于统计字数等），不标脏；未找到返回 `None` |
+| `global_api::richtext_hit_by_name(name, f) -> bool` | 以 `|rich| { … }` 闭包对命中的编辑器做任意命令式改写并标脏重绘 |
 
 ## 完整示例（图片选择）
 
 ```rust
 #[callback]
 async fn on_pick_image(&mut self, event: &huiyu_gui_core::event::Event) {
-    use huiyu_gui_core::component::widget::file_dialog::{FileDialogMode, open_native};
-    use huiyu_gui_core::ui::widget_factory::WidgetFactory;
+    use huiyu_gui_core::common::global_api::{self, FileDialogMode};
 
     // @image 的 event.value 携带编辑器 name
     let editor = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("editor").to_string();
-    if let Some(path) = open_native(
+    if let Some(path) = global_api::open_native(
         &FileDialogMode::Open, "选择图片",
         &[("图片", &["png", "jpg", "jpeg", "bmp", "gif"][..])][..],
     ).await {
-        WidgetFactory::richtext_insert_image(&editor, &path);
+        global_api::richtext_insert_image(&editor, &path);
     }
-    huiyu_gui_core::app::app::Application::get_instance().request_redraw();
+    huiyu_gui_core::common::global_api::get_instance().request_redraw();
 }
 ```
 

@@ -1,7 +1,7 @@
 # huiyu-gui Android build pipeline. Now EMBEDDED into the huiyu-gui-build crate
 # (include_str!) and materialized to a temp file at runtime, so a `cargo install`ed
 # binary no longer depends on an in-repo scripts/ file. Primary entry is:
-#   cargo hygui android [crate] [--debug|--fast|--aab]
+#   cargo hygui android [crate] [--debug|--fast|--aab] [--orientation <dir>]
 # which invokes this script with -RepoRoot <workspace-root> -Crate <crate>.
 #
 # Flow: cargo cross-compiles the cdylib .so -> copy into shell-project jniLibs -> gradle packaging.
@@ -14,6 +14,7 @@
 #   ...\build_android.ps1 -RepoRoot <r> -Crate my_app                             # build a different crate (shell project under my_app\android)
 #   ...\build_android.ps1 -RepoRoot <r> -Release -Fast                            # release-fast profile (thin LTO; faster to build, bigger .so)
 #   ...\build_android.ps1 -RepoRoot <r> -NdkHome D:\other\ndk                     # explicit NDK (default: $env:ANDROID_NDK_HOME)
+#   ...\build_android.ps1 -RepoRoot <r> -Orientation landscape                    # lock the Activity orientation
 #
 # Prereqs: rustup target aarch64-linux-android installed. A pinned Gradle wrapper is injected into the
 #   shell project by huiyu-gui-build, so a machine-installed gradle is NOT required (gradlew.bat / ./gradlew
@@ -25,6 +26,8 @@
 #   ANDROID_NDK_HOME/-NdkHome or was resolved under the SDK, so no manual JAVA_HOME is ever required.
 #   The discovered NDK version is handed to gradle as -PndkVersion so scaffolded shell projects get AGP strip
 #   without hardcoding a version (template reads project.ndkVersion when the property is present).
+#   -Orientation is handed over as -PscreenOrientation; the shell manifest reads it through the
+#   ${screenOrientation} placeholder (absent/unset means the template default 'unspecified').
 # NOTE: keep this file ASCII-only. Windows PowerShell 5.1 reads BOM-less files as ANSI (GBK on zh-CN
 # hosts); non-ASCII bytes break parsing in ways that silently change/kill the script.
 param(
@@ -33,7 +36,8 @@ param(
     [string]$NdkHome = $env:ANDROID_NDK_HOME,
     [switch]$Release,
     [switch]$Fast,
-    [switch]$Aab
+    [switch]$Aab,
+    [string]$Orientation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -321,6 +325,10 @@ try {
     # Daemon stays enabled (default) so consecutive invocations skip JVM startup.
     $gradleArgs += @('--parallel', '--build-cache')
     if ($ndkVersion) { $gradleArgs += "-PndkVersion=$ndkVersion"; Write-Host "==> AGP ndkVersion <- $ndkVersion" }
+    # Screen orientation: the shell manifest declares android:screenOrientation="${screenOrientation}" and
+    # app/build.gradle maps the placeholder from -PscreenOrientation (default 'unspecified', i.e. follow
+    # the system). Passed only when requested, so a plain run keeps the shell's own default.
+    if ($Orientation) { $gradleArgs += "-PscreenOrientation=$Orientation"; Write-Host "==> screenOrientation <- $Orientation" }
     Write-Host "==> $gradle $($gradleArgs -join ' ')"
     & $gradle @gradleArgs
     if ($LASTEXITCODE -ne 0) { throw "gradle $task failed (exit $LASTEXITCODE)" }

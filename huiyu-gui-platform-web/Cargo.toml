@@ -24,15 +24,14 @@ repository = {workspace = true}
 # 注：本成员仅在 wasm32 目标有实际意义；非 wasm 目标下 lib.rs 整体不编译（内容按
 #   target 门控为空壳），故 workspace 根 host 构建不受影响——该 cfg 仅存在于 lib.rs。
 [dependencies]
-# core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
-# 需 default-features=false，不能走 workspace 继承（继承时禁止覆盖 default-features）。
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
+# core 以最小特性集引入（不 bake 渲染后端）；由本成员下方 `wgpu`/`soft` feature 转接择一装配。
+# Web 默认走 wgpu GPU 直出（M8：异步 device + WebGPU canvas）；需 default-features=false，
+# 不能走 workspace 继承（继承时禁止覆盖 default-features）。
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = [] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
-huiyu-gui-render-tiny-skia = { workspace = true }
 huiyu-gui-ui = { workspace = true }
 winit = { workspace = true }
-softbuffer = { workspace = true }
 tracing = { workspace = true }
 
 # wasm 专属依赖：LocalSet/Runtime/spawn 驱动 WindowMap RwLock 与 mpsc 通道（与 core
@@ -41,6 +40,11 @@ tracing = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { version = "0.10", features = ["macros", "sync", "time", "rt"] }
 console_error_panic_hook = "0.1"
+# GPU 直出（feature `wgpu` 开启）：handler 由 canvas 构造 `wgpu::SurfaceTarget::Canvas` 传 render-wgpu 建窗工厂。
+wgpu = { workspace = true, optional = true }
+# 呈现层/建窗工厂已外迁 render-wgpu：handler 直调其 `window_parts::create_gpu_window_parts_wasm`
+# （经 core 的 `render-wgpu` 透传已入依赖图，此处声明为可直引的可选依赖）。
+huiyu-gui-render-wgpu = { workspace = true, optional = true }
 # 平台能力槽后端（web_platform.rs）：剪贴板/文件选择需 JS 互操作栈。
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = "0.4"
@@ -76,4 +80,27 @@ web-sys = { version = "0.3", features = [
     "MediaStream",
     "MediaStreamTrack",
     "MediaStreamConstraints",
+    # WebMicrophone（web_microphone.rs）：getUserMedia 取音频流 + ScriptProcessor 回调读 PCM。
+    # ScriptProcessor 已废弃但四端浏览器仍可用，理由见模块文档（无需额外 worklet 资产）。
+    "AudioContext",
+    "BaseAudioContext",
+    "AudioNode",
+    "AudioParam",
+    "AudioBuffer",
+    "AudioDestinationNode",
+    "GainNode",
+    "MediaStreamAudioSourceNode",
+    "ScriptProcessorNode",
+    "AudioProcessingEvent",
+    # 录音下载：Blob → objectURL → 隐藏 <a download> 触发保存。
+    "HtmlAnchorElement",
 ] }
+
+[features]
+# 默认 GPU 直出（M8 已切）：`wgpu`/`soft` 对应 handler 内两条 cfg 路径，**soft 优先**
+#（双开时走软渲分支，GPU 路径 cfg 掉；门面 `web`+`tiny-skia` 组合即经此切回退）。
+default = ["wgpu"]
+# GPU 直出：开 core `render-wgpu`（WgpuRender + GpuPresent 异步 WebGPU）+ 本成员 wgpu dep（handler 造 SurfaceTarget）。
+wgpu = ["huiyu-gui-core/render-wgpu", "dep:huiyu-gui-render-wgpu", "dep:wgpu"]
+# CPU 软渲回退（保留旧 WebCanvasSurface + present_rgba 逐脏矩形上传）：需显式 default-features=false + soft。
+soft = ["huiyu-gui-core/tiny-skia"]

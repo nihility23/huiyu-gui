@@ -1,0 +1,131 @@
+# 麦克风采集示例（Microphone 非 DSL 组件 + Progress 电平表 + WAV 录音 + 直播控制）
+# 从启动中心卡片进入：Microphone 按平台分叉采集（桌面/Android/iOS 内建 cpal，
+# Web 走 getUserMedia + WebAudio ScriptProcessor），open 是异步受理——返回 true 只代表
+# 请求已发出（Web 要弹授权、原生要开流），就绪/失败由采集侧弹全局通知播报。
+# 本页挂 FrameAnimation（30fps）驱动 on_frame_tick 轮询共享态，节流后把电平/峰值经
+# {{}} 绑定回推到 Progress 与文本；录音落盘由独立写盘线程完成（Web 端为 Blob 下载）。
+# 根为 VLayout（非 Window）：从启动中心原地进入，顶栏「← 返回首页」原地回到启动中心。
+# 交互逻辑见 view/microphone.rs（MicrophoneView）。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：标题 + 平台能力 =====
+    HLayout {
+        width: match_parent
+        height: 64px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+
+        Label { text: "Microphone · 麦克风采集与录音" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        Label { text: {{support_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 主体：左（设备与采集）/ 右（实时电平与录音）=====
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 16px
+        padding: 16px
+
+        # 左卡片：设备枚举 + 打开/关闭 + 采集状态
+        VLayout {
+            width: 0 height: match_parent weight: 1 space: 12px
+            background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+            Label { text: "设备与采集" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+            Label { text: {{devices_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+            HLayout {
+                width: match_parent
+                height: 38px
+                space: 10px
+                v-align: center
+                Button { text: "刷新设备" width: 100px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "refresh_devices" }
+                Button { text: "打开麦克风" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "open_microphone" }
+                Button { text: "关闭" width: 76px height: 34px font-size: 13px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "close_microphone" }
+                Button { text: "切换设备" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #b1b3b8 } @click: "switch_device" }
+            }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+            Label { text: "采集状态（采样率 / 声道 / 已收块数）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+            Label { text: {{capture_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+            # 直播控制：A1 软静音/增益（设备保持打开）、A2 推送 sink、B3 权限预查
+            Label { text: "直播控制（软静音 / 增益 / 推送 sink）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+            HLayout {
+                width: match_parent
+                height: 38px
+                space: 10px
+                v-align: center
+                Button { text: "静音 / 取消" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "toggle_mute" }
+                Button { text: "增益 +6dB" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "gain_up" }
+                Button { text: "增益 -6dB" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #b1b3b8 } @click: "gain_down" }
+                Button { text: "归零" width: 68px height: 34px font-size: 13px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #7a7e85 } @click: "gain_reset" }
+            }
+            Label { text: {{live_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+            BoxLayout { width: match_parent height: 0 weight: 1 }
+        }
+
+        # 右卡片：实时电平 + WAV 录音（FrameAnimation 挂在卡片末尾）
+        VLayout {
+            width: 0 height: match_parent weight: 1 space: 12px
+            background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+            Label { text: "实时电平" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+            Label { text: "RMS（归一化 0~100%）" font-size: 12px color: #909399 width: match_parent height: 20px }
+            Progress { width: match_parent height: 22px value: {{level_percent}} min: 0 max: 100 show-percentage: true }
+            Label { text: "峰值（归一化 0~100%）" font-size: 12px color: #909399 width: match_parent height: 20px }
+            Progress { width: match_parent height: 22px value: {{peak_percent}} min: 0 max: 100 status: warning show-percentage: true }
+            Label { text: {{level_text}} font-size: 13px color: #606266 width: match_parent height: 24px }
+            Label { text: "送出电平（静音/增益后，0~100%）" font-size: 12px color: #909399 width: match_parent height: 20px }
+            Progress { width: match_parent height: 22px value: {{out_percent}} min: 0 max: 100 status: success show-percentage: true }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+            Label { text: "WAV 录音（RIFF/PCM16）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+            HLayout {
+                width: match_parent
+                height: 38px
+                space: 10px
+                v-align: center
+                Button { text: "开始录音" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "start_record" }
+                Button { text: "停止录音" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #7a7e85 } @click: "stop_record" }
+            }
+            Label { text: {{record_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+            BoxLayout { width: match_parent height: 0 weight: 1 }
+            FrameAnimation {
+                running: true
+                @triggered: "on_frame_tick"
+            }
+        }
+    }
+
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 底部状态条 =====
+    HLayout {
+        width: match_parent
+        height: 64px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: {{status_label}} font-size: 14px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+    }
+}
+
