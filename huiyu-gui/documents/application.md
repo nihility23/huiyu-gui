@@ -40,17 +40,22 @@ app.run();   // 阻塞直到所有窗口关闭
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `navigate_to_view` | `pub fn navigate_to_view(&self, ui_name: &str)` | **常规导航入口**：按**目标视图的根标签**自动分派——根为 `Window` → **新建一个顶层窗口**承载；根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。 |
+| `navigate_to_view` | `pub fn navigate_to_view(&self, ui_name: &str)` | **常规导航入口**：按**目标视图的根标签**自动分派——根为 `Window` → **新建一个顶层窗口**承载；根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。**Android 例外**：单窗口平台，一律原地替换（见下方平台差异）。 |
 | `navigate_to_view_in_place` | `pub fn navigate_to_view_in_place(&self, ui_name: &str)` | 对上述规则的**显式豁免**：**始终在当前窗口内原地替换**，即使目标是 `Window` 根视图也不新建窗口（`Window` 作透明容器）。仅在确需复用同一窗口时使用。 |
 
-> 平台差异：「新建一个顶层窗口」由各平台自己解释。桌面/Android/iOS 是真实系统窗口；
+> 平台差异：「新建一个顶层窗口」由各平台自己解释。桌面/iOS 是真实系统窗口；
 > **Web 是一个新的浏览器标签页**（一个标签页即一个顶层窗口）：core 先问 [`WindowOps`](../../huiyu-gui-core/src/platform.rs) 能力槽能否接管，
 > `huiyu-gui-platform-web` 的实现开 `window.open("<本页地址>?view=<ui_name>", "_blank")`，新标签页启动时读该 `?view=`
 > 参数覆盖编译期 `start_view`、首帧即渲染目标视图。代价：新标签页是**全新实例**，不共享当前页的模型状态；
 > 弹窗被浏览器拦截时降级为当前页跳转（不静默丢点击）。页内再 append 一个 `<canvas>` 并不是「另一个窗口」（
 > 会与铺满视口的原画布重叠），故 Web 不走 `CreateWindowForView` 建窗路径。
+>
+> **Android 只有一个窗口**：Activity 只提供一个 NativeWindow，winit 的 Android 后端不支持第二次
+> `create_window`。core 的 `platform::supports_multi_window()` 在 Android 返回 `false`，因此
+> `navigate_to_view` 对 `Window` 根视图也走**原地替换**——根是否为 `Window` 对 Android 没有区别，
+> 只保证目标界面在当前界面显示出来（`Window` 作透明容器，仅渲染其内部主体）。
 
-> 语义约定：`Window` 根代表一个独立顶层窗口（Web 下即一个标签页），因此 `navigate_to_view("xxx")` 跳到 `Window` 根界面会**另开新窗**；
+> 语义约定：`Window` 根代表一个独立顶层窗口（Web 下即一个标签页），因此 `navigate_to_view("xxx")` 跳到 `Window` 根界面会**另开新窗**（Android 例外：原地替换）；
 > 想要单窗口内翻页，把子页的根写成 `VLayout`/`HLayout` 等布局标签即可。
 > 新开窗口只增加窗口、不会关闭发起导航的窗口；原地替换会 leave/注销旧视图。
 >
@@ -59,7 +64,7 @@ app.run();   // 阻塞直到所有窗口关闭
 > 会在每次返回时多弹一个窗口。反之，独立的 `Window` 根演示页不必提供返回按钮，关掉自己的窗口即回到发起导航的窗口。
 
 ```rust
-Application::get_instance().navigate_to_view("ac/camera");            // Window 根 → 新开窗口（Web：新标签页）
+Application::get_instance().navigate_to_view("ac/camera");            // Window 根 → 新开窗口（Web：新标签页；Android：原地替换）
 Application::get_instance().navigate_to_view("ac/all_components");     // VLayout 根 → 当前窗口替换
 Application::get_instance().navigate_to_view_in_place("ac/launcher"); // 强制复用当前窗口
 ```

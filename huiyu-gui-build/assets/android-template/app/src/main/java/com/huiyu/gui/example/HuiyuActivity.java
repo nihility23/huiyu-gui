@@ -48,8 +48,9 @@ public class HuiyuActivity extends NativeActivity {
     /** 选择面板模式：保存。 */
     private static final int MODE_SAVE = 2;
 
-    /** 当前在途面板模式（同一时刻仅一个面板，onActivityResult 据此解析负载）。 */
-    private static int sMode = MODE_OPEN;
+    /** 当前在途面板模式（同一时刻仅一个面板，onActivityResult 据此解析负载）。
+     *  volatile：由 Rust 线程写入（openDocument）、UI 线程读取（onActivityResult），需保证可见性。 */
+    private static volatile int sMode = MODE_OPEN;
 
     /**
      * 由 Rust 经 JNI 静态调用（可能来自非 UI 线程）：切到主线程按 {@code mode} 拉起 SAF 面板。
@@ -89,7 +90,7 @@ public class HuiyuActivity extends NativeActivity {
                     activity.startActivityForResult(intent, REQ_PICK);
                 } catch (Throwable t) {
                     // 无法拉起（非前台/无 Activity）：以取消回投，避免 Rust 侧 future 挂起
-                    nDeliver(3, null, null, null);
+                    safeDeliver(3, null, null, null);
                 }
             }
         });
@@ -146,6 +147,19 @@ public class HuiyuActivity extends NativeActivity {
     private static native void nDeliver(int kind, String[] names, byte[][] datas, String extra);
 
     /**
+     * 回投的安全包装：{@link #nDeliver} 是 native 方法，壳与 .so 版本不匹配（符号未导出）
+     * 时会抛 {@link UnsatisfiedLinkError}；异常若从 onActivityResult / openDocument 递出，
+     * 会直接终止进程（表现为点开文件就闪退）。这里吞掉异常——牺牲一次回投（Rust 侧按取消
+     * 结束）换取不崩溃。
+     */
+    private static void safeDeliver(int kind, String[] names, byte[][] datas, String extra) {
+        try {
+            nDeliver(kind, names, datas, extra);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
      * 由 Rust 经 JNI 静态调用：把 {@code data} 写入 {@code uri} 指向的文档（保存面板产出的可写 uri）。
      * 成功返回 true；异常（无权限/IO）返回 false，由 Rust 侧回报。
      */
@@ -175,18 +189,18 @@ public class HuiyuActivity extends NativeActivity {
                     } catch (Throwable ignored) {
                     }
                 }
-                nDeliver(tree != null ? 1 : 3, null, null, tree != null ? tree.toString() : null);
+                safeDeliver(tree != null ? 1 : 3, null, null, tree != null ? tree.toString() : null);
                 return;
             }
             if (sMode == MODE_SAVE) {
                 Uri save = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
-                nDeliver(save != null ? 2 : 3, null, null, save != null ? save.toString() : null);
+                safeDeliver(save != null ? 2 : 3, null, null, save != null ? save.toString() : null);
                 return;
             }
             // 打开模式：收集单/多 URIs，逐个读字节 + 取显示名
             java.util.ArrayList<Uri> uris = collectUris(resultCode, data);
             if (uris.isEmpty()) {
-                nDeliver(3, null, null, null);
+                safeDeliver(3, null, null, null);
                 return;
             }
             String[] names = new String[uris.size()];
@@ -200,7 +214,7 @@ public class HuiyuActivity extends NativeActivity {
                     datas[i] = new byte[0];
                 }
             }
-            nDeliver(0, names, datas, null);
+            safeDeliver(0, names, datas, null);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);

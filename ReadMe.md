@@ -239,9 +239,9 @@ Web 建窗由 `platform-web` 在异步任务里 await
 ### 3.5 分端渲染路径总览（光栅 + 呈现层）
 
 光栅有两档后端（tiny-skia CPU / wgpu GPU，feature 互斥）；呈现层由 `PresentSurface` trait
-抽象（`Window.surface: Box<dyn PresentSurface>`）。**桌面/Android** 经 `create_window_parts()`
-工厂装配；**Web/iOS** 需要平台专属句柄（`<canvas>` / `CAMetalLayer`），由各自 platform
-成员在建窗时直接注入：
+抽象（`Window.surface: Box<dyn PresentSurface>`）。**桌面**经 `create_window_parts()` 工厂装配；
+**Android/Web/iOS** 需要平台专属句柄（`ANativeWindow` / `<canvas>` / `CAMetalLayer`），
+由各自 platform 成员在建窗时直接注入：
 
 ```mermaid
 flowchart TD
@@ -251,7 +251,7 @@ flowchart TD
     RSEL -->|"开（Web 默认开，桌面 opt-in）"| WGPR["WgpuRender GPU 光栅化<br/>离屏 → 持久 framebuffer 帧纹理"]
     TINY --> SEL{"呈现表面选择（PresentSurface）"}
     SEL -->|"桌面 win/mac/linux 默认"| SB1["SoftbufferSurface（core）<br/>GDI / CoreGraphics / X11 CPU 拷贝"]
-    SEL -->|"Android"| SB2["SoftbufferSurface（core）<br/>ANativeWindow 队列 buffer 提交"]
+    SEL -->|"Android"| SB2["AndroidSurface（platform-android）<br/>present_rgba 零拷贝 + ANativeWindow 直写"]
     SEL -->|"iOS"| METAL["MetalSurface（platform-ios）<br/>CAMetalLayer drawable memcpy 后 present"]
     SEL -->|"Web soft"| WCV["WebCanvasSurface（platform-web）<br/>present_rgba 零拷贝 + 逐脏矩形 putImageData"]
     WGPR --> GPS["GpuPresent（render-wgpu）<br/>帧纹理 copy/blit 到 swapchain<br/>3d：同 pass 合成 Scene3D 离屏视口"]
@@ -261,7 +261,7 @@ flowchart TD
 |------|------|----------|----------|------|
 | 桌面（默认） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
 | 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
-| Android | tiny-skia CPU | `SoftbufferSurface`（core） | `ANativeWindow` 队列 buffer | 无 GPU 路径 |
+| Android | tiny-skia CPU | `AndroidSurface`（platform-android） | 锁 `ANativeWindow` 缓冲后整幅 memcpy 写像素，guard 析构即 `unlockAndPost` | 无 GPU 路径；`present_rgba` 零拷贝取帧，省掉 softbuffer android 后端每帧的整幅转换 + 全幅分配 + 逐字节重排 |
 | Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
 | Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
 | iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化拿不到脏区收益 |
@@ -280,6 +280,7 @@ flowchart TD
 > `SoftbufferSurface` / `create_present_surface` / `create_window_parts`（薄壳）见
 > `huiyu-gui-core/src/window/window.rs`；`WgpuRender` / `GpuPresent` / `window_parts` / `render3d`
 > 全部在 `huiyu-gui-render-wgpu/src/`；`MetalSurface` 见 `huiyu-gui-platform-ios/src/metal_surface.rs`；
+> `AndroidSurface` 见 `huiyu-gui-platform-android/src/surface.rs`；
 > `WebCanvasSurface` 见 `huiyu-gui-platform-web/src/web_surface.rs`。
 
 ### 3.6 2D 图层模型与渲染管线
@@ -340,9 +341,9 @@ mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同�
 外扩、并与裁剪窗求交）。`full_damage` 原子标记覆盖首帧、resize、`clear()`、主题底色变化
 等整屏场景。呈现路径有四条取帧形态：`render_to_buffer`（写 softbuffer `&[u32]`，逐像素 RGBA8→0RGB 重排）、
 `render_to_rgba`（写 wgpu staging `Vec<u8>`，无重排）、`present_rgba`（**零拷贝**：把 tiny-skia 的
-pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 用，省掉一份全幅 RGBA 后备与每帧整幅
-memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识 RGBA 内部缓冲的
-渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
+pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 与 Android `AndroidSurface` 用，省掉一份全幅
+RGBA 后备与每帧整幅 memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识
+RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
 但**目前尚未收敛到同一函数**：`present_rgba` 走 `flush_layers()` + `take_frame_damage()`（后者把
 三态归一成 `FrameDamage::{Skip,Full,Rects}` 并统一把矩形裁到画布内），其余两条仍在函数体内联
 同一套图元 dispatch 与判定——**新增图元变体时这几处必须同步改**（漏一处则该路径不画该图元）。
@@ -358,6 +359,12 @@ memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实�
 > 内容未定义，无法只更新脏区，故它走 `render_to_buffer` + **始终整幅** `replaceRegion` 上传；
 > 仅靠 `Some(空)` 跳过无变化的帧（否则空闲时白耗 GPU 并闪烁）。要拿脏区需改用
 > 持久纹理 + 局部上传，属独立优化。
+>
+> **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
+> `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
+> 停在旧帧；故它走 `present_rgba` 但**始终整幅**写入，仅用 `Some(空)` 跳过无变化的帧。相较旧路径
+> （softbuffer android 后端 `age()` 恒 0 → 每帧强制整幅 + `vec![0; w*h]` 重建缓冲 + 逐字节重排，
+> 1080×2400 桌面基准实测约 5.4ms/帧固定成本），省掉两次整幅遍历与一次全幅分配，滚动帧的固定税降到一次 memcpy。
 >
 > `present_rgba` 交出的像素切片**只在回调期间有效**（即渲染器的 pixmap 本体，下一帧会改写它），
 > 呈现层不得跨帧持有，必须当场写进自己的缓冲（Web 侧就是当场写进常驻 `ImageData`）。
@@ -469,6 +476,10 @@ impl ZooModel {
 > [application.md](huiyu-gui/documents/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
 > （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
 > 而来源视图同样不被 leave/销毁。
+> **Android 单窗口**：winit 的 Android 后端只有一个由 Activity 提供的窗口，core 依
+> [`platform::supports_multi_window()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/platform.rs)
+> 把该分支降为**原地替换**——根是否为 `Window` 没有区别，目标界面直接在当前界面显示（来源视图照常
+> leave/注销）。
 
 ---
 
@@ -1428,7 +1439,7 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 |--------|-------------|------|
 | windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
 | web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
-| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
+| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>]`（目标 crate 缺 `android/` 时先用内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `huiyu-gui-example/android/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
 
@@ -1440,6 +1451,7 @@ cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto
 cargo hygui android                # release APK（缺 keystore.properties 时自动生成开发用签名身份并签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
 cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
 cargo hygui android --aab          # release AAB（Play 上架格式）
+cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
 ```
 
@@ -1461,6 +1473,13 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
   对桌面与 android 生效（web 走 wasm-pack 自身档位、不传该 profile，故 web 始终吃满 release 档的 fat LTO），
   正式发版仍用不带 `--fast` 的默认 release；
+- **屏幕方向 `--orientation`**（仅 android）：把 `android:screenOrientation` 交给打包参数决定——工具以
+  `-PscreenOrientation=<值>` 传给 gradle，壳工程 `app/build.gradle` 把它映射成清单占位符
+  `${screenOrientation}`，`AndroidManifest.xml` 的 `<activity>` 引用该占位符。不传 = 模板里的
+  `unspecified`（随系统/自动旋转，与既有行为一致）；`landscape`/`portrait` 锁死方向，`sensor`/
+  `fullSensor` 允许双向旋转，`locked` 锁当前方向；取值按清单枚举做白名单校验（拼错直接报参数错误、
+  退出码 2，不会拖到 gradle 清单合并阶段才炸）。该属性**要求壳工程已接入占位符**：内嵌模板已带，
+  老壳（本轮之前生成、或人为定制过的）需按 §10.3 自补；工具检测到缺占位符会打印警告，不静默失效；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
@@ -1700,8 +1719,21 @@ gradle assembleDebug --no-daemon
 SAF 文件选择回投；`meta-data` 的 `android.app.lib_name` = crate 名下划线形式 `huiyu_gui_example`）。
 该类的包名与类名是**固定字面量**——`huiyu-gui-platform-android` 导出的 JNI 符号
 `Java_com_huiyu_gui_example_HuiyuActivity_nDeliver` 由它派生，与 gradle 的 namespace/applicationId 无关。
-`app/build.gradle` 声明 `abiFilters 'arm64-v8a'` 与 `compileOptions` 1.8；`ndkVersion`（供 AGP 对 jniLibs 的
-Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndkVersion')) ndkVersion = project.ndkVersion`，
+Rust 侧调该类的静态桥（`openDocument`/`writeDocument`/`requestCameraPermission`）一律经
+`JNIEnv::get_object_class(activity)` 取**Activity 运行时类**再 `call_static_method`，不得写字符串类名：
+本 .so 由 NativeActivity 直接 `dlopen`、无 `JNI_OnLoad`，而 native 线程（`huiyu-ui-loop`、摄像头采集线程）
+上的 `FindClass` 只认 boot classloader，写类名会 `ClassNotFoundException`（表现：面板不弹；
+残留异常还会让该线程下一次 JNI 入口 abort，即「点上传直接闪退」）。
+Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activity.getApplication()` 初始化它，
+拿到的是 **Application**（能当 Context 用于剪贴板，但上述桥方法的形参是 Activity，传错类型同样被 ART 拒绝）。
+故 `huiyu-gui-platform-android` 在 `run()` 启动时用 `AndroidApp::activity_as_ptr()` 复制一份**自有**
+全局引用（`install_activity`），`android_context()` 统一返回它。
+`app/build.gradle` 声明 `abiFilters 'arm64-v8a'` 与 `compileOptions` 1.8；`defaultConfig` 里还有一行清单占位符
+`manifestPlaceholders = [screenOrientation: (project.findProperty('screenOrientation') ?: 'unspecified')]`，
+对应 `AndroidManifest.xml` 的 `<activity android:screenOrientation="${screenOrientation}">`——值由
+`cargo hygui android --orientation <值>` 经 `-PscreenOrientation` 注入（见 §10.0.1；不传即 `unspecified`）。
+`ndkVersion`（供 AGP 对 jniLibs 的 Rust `.so` 做 strip）不硬编码版本，而是
+`if (project.hasProperty('ndkVersion')) ndkVersion = project.ndkVersion`，
 由 `cargo hygui android` 传入实测发现的 NDK 版本（`-PndkVersion`）；老壳若硬编码 `ndkVersion` 会忽略该属性。
 
 也可以不碰壳工程先验证链接：`cargo install cargo-ndk` 后
@@ -1729,6 +1761,12 @@ Rust `.so` 做 strip）不硬编码版本，而是 `if (project.hasProperty('ndk
 - **正式发布前请换自有密钥**（工具生成的是开发用身份，口令由时间/进程号/线程号经哈希扩散得出）：删掉 `~/.huiyu-android/`
   与 `<crate>/android/keystore.properties`，用自有 keystore 重写该文件（口令没有真正入库，但也不该共享）。换密钥后
   旧包无法升级安装，需先 `adb uninstall <package>`。
+- 屏幕方向（横竖屏控制）由**打包参数**决定，壳工程本身不硬编码：`cargo hygui android --orientation <值>`，
+  取值即清单枚举——`unspecified`（缺省，随系统与自动旋转）/`portrait`/`landscape`（锁死）/`sensor`、
+  `fullSensor`（可双向旋转）/`reverseLandscape` 等反向值/`locked`（锁当前）/`nosensor`。清单里的
+  `configChanges` 已含 `orientation`，故用 `sensor` 旋转时**不会重建 Activity**（Rust 呈现面只做 resize）；
+  但 Android 12L+ 在分屏/大屏上会忽略应用的方向请求（本壳 `targetSdk 34`，属该策略）。同一份壳工程
+  可反复用不同参数出包，无需改文件。
 - `android/`（壳工程）与 `build.rs` / `app.manifest` 均为工具生成物、已被 example 的 `.gitignore` 忽略，因此
   **`git clean -xdf` 会把它们连 `local.properties` / `keystore.properties` 一起删掉**：重跑 `cargo hygui init`（或直接打包）
   可恢复壳工程与签名配置（身份不变），唯独 **`local.properties` 的 `sdk.dir` 需自补**（或设 `ANDROID_HOME` /

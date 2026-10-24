@@ -1047,17 +1047,22 @@ impl Application {
     /// - 根为 `Window` → 按窗口配置新建一个顶层窗口承载该视图（多窗口导航）；
     /// - 根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。
     ///
-    /// 平台差异：「顶层窗口」的具体形态由各平台自己解释——桌面/Android/iOS 是真实系统窗口，
+    /// 平台差异：「顶层窗口」的具体形态由各平台自己解释——桌面/iOS 是真实系统窗口，
     /// Web 是**一个新的浏览器标签页**（经 [`WindowOps`](crate::platform::WindowOps) 能力槽，
-    /// 新页把视图名带在 URL `?view=` 上、首帧即渲染它）。要强制复用当前页面/窗口，用
-    /// [`Application::navigate_to_view_in_place`]。
+    /// 新页把视图名带在 URL `?view=` 上、首帧即渲染它）。**Android 单窗口**：
+    /// [`supports_multi_window`](crate::platform::supports_multi_window) 为假，上述第一条
+    /// 规则不成立——`Window` 根视图与普通视图一样在**当前界面原地替换**，即「根是不是
+    /// `Window`」对 Android 没有区别，只保证目标界面显示出来。
+    ///
+    /// 要强制复用当前页面/窗口，用 [`Application::navigate_to_view_in_place`]。
     pub fn navigate_to_view(&self, ui_name: &str) {
         if let Some(sender) = Self::get_ui_sender() {
-            let is_window_root = WidgetFactory::check_ui_is_window_root(ui_name);
+            let new_window = WidgetFactory::check_ui_is_window_root(ui_name)
+                && crate::platform::supports_multi_window();
             let _ = sender.send(UiMessage::NavigateToView {
                 window_id: 0,
                 ui_name: ui_name.to_string(),
-                new_window: is_window_root,
+                new_window,
             });
         }
     }

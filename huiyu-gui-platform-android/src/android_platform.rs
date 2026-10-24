@@ -18,6 +18,7 @@
 //! `com.huiyu.gui.example.HuiyuActivity` → `Java_com_huiyu_gui_example_HuiyuActivity_nDeliver`。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
@@ -26,6 +27,7 @@ use huiyu_gui_core::platform::{BoxFuture, ClipboardOps, FilePickerOps};
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::JNIEnv;
+use tracing::{debug, warn};
 
 /// SAF 面板回投结果（按模式区分负载；与 `nDeliver` 的 kind 一一对应）。
 enum PickResult {
@@ -93,17 +95,88 @@ fn ext_to_mime(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// 取 (JavaVM, 当前 Activity JObject)（ndk-context 在 NativeActivity 启动后恒可用）。
+/// 壳 Activity 的 JNI 全局引用（`NewGlobalRef` 产出的原始 jobject；进程内不释放）。
+///
+/// 为什么不用 `ndk_context::android_context().context()` 当 Activity：**它不是 Activity**。
+/// android-activity 0.6 用 `activity.getApplication()` 的结果初始化 ndk-context（见其
+/// `init.rs` 的 `initialize_android_context`），拿到的是 `android.app.Application`。
+/// Application 当 `Context` 用没问题（剪贴板 `getSystemService`、`checkSelfPermission`），
+/// 但壳桥 `openDocument(Activity, …)` / `requestCameraPermission(Activity, …)` /
+/// `writeDocument(Activity, …)` 的形参类型是 **Activity**，传 Application 会被 ART 判为参数
+/// 类型不符（`IllegalArgumentException`），面板依旧不弹——这也是「点上传没反应」的第二层原因。
+/// Activity 只能从 `AndroidApp::activity_as_ptr()` 另取（启动时见 [`install_activity`]）。
+static ACTIVITY: AtomicUsize = AtomicUsize::new(0);
+
+/// 启动时（`android_main` 线程，JNI 已 attach）把 `AndroidApp` 手里的 Activity 复制成
+/// **自有**全局引用存入静态槽，供 [`android_context`] 之后从任意 native 线程使用。
+///
+/// `AndroidApp::activity_as_ptr()` 返回的是「我们不拥有」的全局引用（android-activity 持有，
+/// 其文档明确要求不得接管/删除），故必须 `new_global_ref` 另建一份再 `into_raw` 存原始指针。
+pub(crate) fn install_activity(app: &winit::platform::android::activity::AndroidApp) {
+    let raw = app.activity_as_ptr();
+    if raw.is_null() {
+        warn!("[android] AndroidApp::activity_as_ptr 为空，SAF/摄像头/WebView 桥将不可用");
+        return;
+    }
+    let ctx = ndk_context::android_context();
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else {
+        warn!("[android] install_activity: 取 JavaVM 失败");
+        return;
+    };
+    let Ok(env) = vm.attach_current_thread() else {
+        warn!("[android] install_activity: JNI attach 失败");
+        return;
+    };
+    let activity = unsafe { JObject::from_raw(raw.cast()) };
+    match env.new_global_ref(&activity) {
+        Ok(g) => {
+            // GlobalRef 没有 into_raw（只在 Drop 里 DeleteGlobalRef）：先取原始指针，再
+            // forget 掉壳——全局引用随进程存活，不交还给 Drop 删除。
+            let raw = g.as_obj().as_raw() as usize;
+            std::mem::forget(g);
+            let prev = ACTIVITY.swap(raw, Ordering::SeqCst);
+            if prev != 0 {
+                // android_main 重入（Activity 销毁重建）：新引用已生效，旧引用随进程存活（可忽略）。
+                debug!("[android] install_activity: 替换旧的 Activity 全局引用");
+            }
+        }
+        Err(e) => warn!("[android] install_activity: 创建 Activity 全局引用失败：{e}"),
+    }
+}
+
+/// 取 (JavaVM, 当前 Activity JObject)。
+///
+/// Activity 优先取 [`install_activity`] 存入的全局引用（原生线程上有效、且类型真是 Activity）；
+/// 未安装时退回 ndk-context 的 Context（实为 Application，仅供剪贴板等 Context 级调用）。
 pub(crate) fn android_context() -> Option<(jni::JavaVM, JObject<'static>)> {
     let ctx = ndk_context::android_context();
-    unsafe {
-        let vm = jni::JavaVM::from_raw(ctx.vm().cast()).ok()?;
-        let activity = JObject::from_raw(ctx.context() as jni::sys::jobject);
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+    let raw = ACTIVITY.load(Ordering::SeqCst);
+    if raw == 0 {
+        debug!("[android] Activity 全局引用未安装，退回 ndk-context 的 Context（Activity 形参桥调用会失败）");
+        let activity = unsafe { JObject::from_raw(ctx.context() as jni::sys::jobject) };
         if activity.is_null() {
             return None;
         }
-        Some((vm, activity))
+        return Some((vm, activity));
     }
+    // SAFETY: `raw` 是本模块 new_global_ref 产出的全局引用，永不删除；全局引用本身即保证
+    // 底层对象不被 GC 回收，故可安全地以 JObject 视图借出（JObject 析构不 DeleteLocalRef）。
+    let activity = unsafe { JObject::from_raw(raw as jni::sys::jobject) };
+    Some((vm, activity))
+}
+
+/// 取 Activity 的**运行时类**引用（`GetObjectClass`）。
+///
+/// 为什么不用字符串类名调 `call_static_method("com/huiyu/gui/example/HuiyuActivity", …)`：
+/// 那条路径内部走 JNI `FindClass`，而 `FindClass` 在**非 Java 创建的 native 线程**
+/// （本项目的 `huiyu-ui-loop` 消息循环线程、摄像头采集线程）里只认 **boot classloader**，
+/// 找不到应用 dex 里的壳类 → `ClassNotFoundException`，方法根本不执行（SAF 面板不弹）。
+/// 且本 .so 由 NativeActivity 直接 `dlopen`（不经 `System.loadLibrary`/`JNI_OnLoad`），
+/// ART 不会为它记录应用 classloader 作为兜底，所以字符串类名在这里必然失败。
+/// 从 Activity 实例取类则天然是应用类，且与调用线程无关。
+pub(crate) fn activity_class<'e>(env: &mut JNIEnv<'e>, activity: &JObject<'_>) -> Option<JClass<'e>> {
+    env.get_object_class(activity).ok().filter(|c| !c.is_null())
 }
 
 /// 取 ClipboardManager（context.getSystemService("clipboard")）。
@@ -192,14 +265,17 @@ impl ClipboardOps for AndroidClipboard {
 ///
 /// `mode` 0=打开/1=目录/2=保存；`mime_csv` 逗号分隔 MIME（可空）；`multiple` 打开多选；
 /// `arg` 保存建议文件名。先挂好回投 sender 再调用；面板结果（含取消）经壳 Activity 的 `nDeliver` 回投。
-fn launch_saf_panel(mode: i32, mime_csv: &str, multiple: bool, arg: &str) -> Result<(), ()> {
-    let (vm, activity) = android_context().ok_or(())?;
-    let mut env = vm.attach_current_thread().map_err(|_| ())?;
-    let mime_j = env.new_string(mime_csv).map_err(|_| ())?;
-    let arg_j = env.new_string(arg).map_err(|_| ())?;
+fn launch_saf_panel(mode: i32, mime_csv: &str, multiple: bool, arg: &str) -> Result<(), String> {
+    let (vm, activity) = android_context().ok_or_else(|| "ndk-context 无 Activity".to_string())?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| format!("JNI attach 失败：{e}"))?;
+    let class = activity_class(&mut env, &activity).ok_or_else(|| "取 Activity 运行时类失败".to_string())?;
+    let mime_j = env.new_string(mime_csv).map_err(|e| e.to_string())?;
+    let arg_j = env.new_string(arg).map_err(|e| e.to_string())?;
     // 壳 Activity 的静态桥方法：内部 runOnUiThread + startActivityForResult
-    env.call_static_method(
-        "com/huiyu/gui/example/HuiyuActivity",
+    let r = env.call_static_method(
+        class,
         "openDocument",
         "(Landroid/app/Activity;Ljava/lang/String;ZILjava/lang/String;)V",
         &[
@@ -209,9 +285,15 @@ fn launch_saf_panel(mode: i32, mime_csv: &str, multiple: bool, arg: &str) -> Res
             JValue::Int(mode).into(),
             JValue::Object(&arg_j).into(),
         ],
-    )
-    .map(|_| ())
-    .map_err(|_| ())
+    );
+    // 无论成败都要清掉挂起异常：本线程（UI 消息循环）之后还要继续跑 JNI，
+    // 挂着的 ClassNotFoundException/NoSuchMethodError 会让下一次 JNI 入口直接
+    // 触发 ART abort（native 异常未被检查），表现就是整个进程闪退。
+    if env.exception_check().unwrap_or(false) {
+        env.exception_clear().ok();
+        return Err("Java 侧抛出异常（见 logcat 的 HuiyuActivity 相关堆栈）".to_string());
+    }
+    r.map(|_| ()).map_err(|e| format!("调用 openDocument 失败：{e}"))
 }
 
 /// Android 文件选择（SAF，打开/目录/保存三模式）。
@@ -222,9 +304,15 @@ impl FilePickerOps for AndroidPicker {
         let mime_csv = exts_to_mime_csv(filters);
         // 先挂回投通道再拉起面板（onResult 可能在 await 恢复前到达）
         let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
-        *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
-        if launch_saf_panel(0, &mime_csv, multiple, "").is_err() {
-            // 拉起失败：无人回投，直接以取消结束（sender 留槽中自然废弃）
+        if let Ok(mut slot) = pick_slot().lock() {
+            *slot = Some(tx);
+        }
+        if let Err(e) = launch_saf_panel(0, &mime_csv, multiple, "") {
+            // 拉起失败：无人回投，取回 sender 并以取消结束（清掉槽位，免得后续点击被幂等守卫挡住）
+            warn!("[AndroidPicker] 拉起打开面板失败：{e}");
+            if let Ok(mut slot) = pick_slot().lock() {
+                let _ = slot.take();
+            }
             return Box::pin(async move { Vec::new() });
         }
         // future 体内不再持有 JNIEnv/JObject（原生 BoxFuture 需 Send）
@@ -249,8 +337,14 @@ impl FilePickerOps for AndroidPicker {
 
     fn pick_directory(&self, _title: &str) -> BoxFuture<Option<String>> {
         let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
-        *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
-        if launch_saf_panel(1, "", false, "").is_err() {
+        if let Ok(mut slot) = pick_slot().lock() {
+            *slot = Some(tx);
+        }
+        if let Err(e) = launch_saf_panel(1, "", false, "") {
+            warn!("[AndroidPicker] 拉起目录面板失败：{e}");
+            if let Ok(mut slot) = pick_slot().lock() {
+                let _ = slot.take();
+            }
             return Box::pin(async move { None });
         }
         Box::pin(async move {
@@ -264,8 +358,14 @@ impl FilePickerOps for AndroidPicker {
     fn pick_save(&self, _title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
         let mime_csv = exts_to_mime_csv(filters);
         let (tx, rx) = tokio::sync::oneshot::channel::<PickResult>();
-        *pick_slot().lock().expect("android pick slot poisoned") = Some(tx);
-        if launch_saf_panel(2, &mime_csv, false, default_name).is_err() {
+        if let Ok(mut slot) = pick_slot().lock() {
+            *slot = Some(tx);
+        }
+        if let Err(e) = launch_saf_panel(2, &mime_csv, false, default_name) {
+            warn!("[AndroidPicker] 拉起保存面板失败：{e}");
+            if let Ok(mut slot) = pick_slot().lock() {
+                let _ = slot.take();
+            }
             return Box::pin(async move { None });
         }
         Box::pin(async move {
@@ -305,10 +405,11 @@ impl FilePickerOps for AndroidPicker {
 fn write_document_blocking(uri: &str, bytes: &[u8]) -> bool {
     let Some((vm, activity)) = android_context() else { return false };
     let Ok(mut env) = vm.attach_current_thread() else { return false };
+    let Some(class) = activity_class(&mut env, &activity) else { return false };
     let Ok(uri_j) = env.new_string(uri) else { return false };
     let Ok(data_j) = env.byte_array_from_slice(bytes) else { return false };
-    env.call_static_method(
-        "com/huiyu/gui/example/HuiyuActivity",
+    let r = env.call_static_method(
+        class,
         "writeDocument",
         "(Landroid/app/Activity;Ljava/lang/String;[B)Z",
         &[
@@ -316,9 +417,13 @@ fn write_document_blocking(uri: &str, bytes: &[u8]) -> bool {
             JValue::Object(&uri_j).into(),
             JValue::Object(&data_j).into(),
         ],
-    )
-    .and_then(|v| v.z())
-    .unwrap_or(false)
+    );
+    // 同 launch_saf_panel：失败先清异常，避免污染调用线程的后续 JNI
+    if env.exception_check().unwrap_or(false) {
+        env.exception_clear().ok();
+        return false;
+    }
+    r.and_then(|v| v.z()).unwrap_or(false)
 }
 
 /// 从一个可能为 null 的 JString 取 Rust String（null → None）。
@@ -383,8 +488,12 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
             .unwrap_or(PickResult::Cancelled),
         _ => PickResult::Cancelled,
     };
-    if let Some(tx) = pick_slot().lock().expect("android pick slot poisoned").take() {
-        let _ = tx.send(result);
+    // FFI 边界（extern "system"）绝不能 panic：锁中毒时丢弃本次回投即可，
+    // 否则 panic 跨 FFI 展开会直接 abort 整个进程（表现为闪退）。
+    if let Ok(mut slot) = pick_slot().lock() {
+        if let Some(tx) = slot.take() {
+            let _ = tx.send(result);
+        }
     }
 }
 

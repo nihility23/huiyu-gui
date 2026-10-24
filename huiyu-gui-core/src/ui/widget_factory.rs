@@ -2785,8 +2785,9 @@ impl WidgetFactory {
     /// 导航到指定视图（`new_window` 由调用方给出，与目标根类型取交集后定下路径）。
     ///
     /// - `new_window == true` 且目标视图根为 `Window`：按窗口配置**新建一个顶层窗口**（多窗口导航）。
-    ///   `Application::navigate_to_view` 正是把 `new_window` 置为「根是否 `Window`」，因此对外语义即
-    ///   「跳转的界面是 `Window` 根 → 新开窗口」。
+    ///   `Application::navigate_to_view` 正是把 `new_window` 置为「根是否 `Window` 且平台支持
+    ///   多窗口」，因此对外语义即「跳转的界面是 `Window` 根 → 新开窗口」（Android 单窗口
+    ///   恒为原地替换，见 `platform::supports_multi_window`）。
     /// - 其余情况（包括 `new_window == false` 指向 `Window` 根视图）：在**当前窗口内原地替换内容**。
     ///   `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
     ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图也能正确按其内部主体布局渲染。

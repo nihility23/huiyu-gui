@@ -135,7 +135,7 @@ WidgetFactory::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 |------|------|------|
 | `reload_view` | `pub async fn reload_view(view_id: ViewId) -> bool` | 热重载视图：调 `View::reload_ui()` 重读 `.ui` → 解析 → 布局 → 重建（内部 `build_widgets_for_view_sync`）。返回是否成功。 |
 | `reload_view_sync` | `pub fn reload_view_sync(view_id: ViewId) -> bool` | 同步版热重载（用当前 tokio `Handle::block_on` 锁模型）。 |
-| `navigate_to_view` | `pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)>` | 底层导航：`new_window && Window 根` 新建窗口；否则当前窗口原地替换（触发 `on_leave` / `on_create`）。返回 `(新视图 id, 是否新窗口)`。 |
+| `navigate_to_view` | `pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)>` | 底层导航：`new_window && Window 根` 新建窗口；否则当前窗口原地替换（触发 `on_leave` / `on_create`）。返回 `(新视图 id, 是否新窗口)`。门面 `Application::navigate_to_view` 在 Android（单窗口）恒传 `new_window=false`。 |
 | `update_region` | `pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool` | 局部刷新：命中 `id == slot` 节点，用 `content_ui` 替换其子树，仅重建并重绘该区域。 |
 | `on_dirty_update` | `pub async fn on_dirty_update(view_id: ViewId)` | 增量重绘后回调模型 `on_update`。 |
 | `on_view_leave` | `pub async fn on_view_leave(view_id: ViewId)` | 触发模型 `on_leave`（导航离开前）。 |

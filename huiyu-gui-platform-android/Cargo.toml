@@ -8,7 +8,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "HuiYu GUI Android 平台 backend：winit 阻塞事件循环接缝（with_android_app）+ 原生 tokio Executor"
+description = "HuiYu GUI Android 平台 backend：winit 阻塞事件循环接缝（with_android_app）+ 原生 tokio Executor + ANativeWindow 直写呈现面"
 readme = {workspace = true}
 keywords = {workspace = true}
 license = { workspace = true }
@@ -48,3 +48,8 @@ tracing = { workspace = true }
 jni = "0.21"
 ndk-context = "0.1"
 tracing-subscriber = { workspace = true }
+# surface.rs 直写窗口后备缓冲用：NativeWindow::lock / set_buffers_geometry。
+# 与 softbuffer 的 android 后端取自同一 crate（0.9，已在依赖树内），不新增编译单元。
+ndk = "0.9"
+# surface.rs 从 winit 窗口句柄取 ANativeWindow 指针（与 winit 0.30 的 window_handle() 同源）。
+raw-window-handle = { workspace = true }

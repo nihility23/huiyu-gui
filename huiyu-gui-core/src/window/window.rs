@@ -16,7 +16,9 @@ type WindowItem = Arc<WinitWindow>;
 /// `crate::window::window::PresentSurface` 旧路径可用。
 pub use huiyu_gui_graphics::PresentSurface;
 
-/// softbuffer 呈现表面（桌面 / Android / Web）。iOS 目标下不编译（无 softbuffer 后端）。
+/// softbuffer 呈现表面（桌面 / Web）。iOS 目标下不编译（无 softbuffer 后端）；
+/// Android 也不用它——由 `huiyu-gui-platform-android` 的 `AndroidSurface` 直写
+/// `ANativeWindow` 缓冲（其 android 后端每帧强制整幅 + 全幅分配 + 逐字节重排，见该模块注释）。
 #[cfg(not(target_os = "ios"))]
 pub struct SoftbufferSurface {
     surface: softbuffer::Surface<WindowItem, WindowItem>,
@@ -85,9 +87,9 @@ impl PresentSurface for SoftbufferSurface {
 
 /// 创建窗口的呈现表面（各平台建窗处的唯一入口）。
 ///
-/// 无 feature `render-wgpu` 时（桌面默认 tiny-skia / Android / Web 软渲）恒为
-/// [`SoftbufferSurface`]（softbuffer 直接写窗口后备缓冲）；iOS 不走此入口（由
-/// platform-ios 提供 Metal 实现）。
+/// 无 feature `render-wgpu` 时（桌面默认 tiny-skia / Web 软渲）恒为
+/// [`SoftbufferSurface`]（softbuffer 直接写窗口后备缓冲）；iOS 与 Android 不走此入口
+/// （前者由 platform-ios 提供 Metal 实现，后者由 platform-android 提供 `AndroidSurface`）。
 ///
 /// feature `render-wgpu`（GPU 光栅 + GPU 直出，桌面）：呈现面与渲染器**必须共享同一
 /// [`GpuContext`](huiyu_gui_render_wgpu::GpuContext)**（跨 device 纹理 copy 非法），故不在此

@@ -13,7 +13,8 @@
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
-//! → 在当前启动窗口内原地替换内容。
+//! → 在当前启动窗口内原地替换内容。Android 单窗口（winit 后端只支持一个窗口）：`Window` 根
+//! 同样原地替换——根是否为 `Window` 没有区别，只要目标界面在当前界面显示出来。
 //!
 //! 方向上不一样：组件总览 `ac/all_components` 的「返回首页」（ac/launcher 根为 `Window`）属于**在当前窗口内返回**，
 //! 走 `navigate_to_view_in_place`，不因为目标是 `Window` 根而再弹一个启动中心窗口；
@@ -24,7 +25,8 @@ use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::theme::set_theme_by_name;
 use huiyu_gui::huiyu_gui_macros::view;
 
-/// 进入目标 home 页：目标根为 `Window` 则新开窗口，否则在当前窗口内原地替换。
+/// 进入目标 home 页：目标根为 `Window` 则新开窗口，否则在当前窗口内原地替换
+///（Android 单窗口恒为原地替换，不区分根类型）。
 fn enter(ui_name: &str) {
     debug!("launcher enter: {}", ui_name);
     global_api::get_instance().navigate_to_view(ui_name);
@@ -57,13 +59,14 @@ impl Launcher {
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。
+    ///（Android 单窗口不建新窗、且无系统窗口装饰，本例仅桌面有意义。）
     #[callback] pub async fn goto_borderless_window(&mut self) {
         debug!("launcher open new window: ac/borderless_window");
         global_api::get_instance().navigate_to_view("ac/borderless_window");
     }
 
     /// 侧滑抽屉演示：Drawer 为应用内 Overlay 浮层，不依赖系统窗口能力；
-    /// 本页根为 Window，按统一规则经 `navigate_to_view` 新开窗口展示。
+    /// 本页根为 Window，按统一规则经 `navigate_to_view` 新开窗口展示（Android：原地替换）。
     #[callback] pub async fn goto_drawer_window(&mut self) { enter("ac/drawer_window"); }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)

@@ -34,10 +34,12 @@ use jni::objects::{JObject, JValue};
 use tracing::warn;
 use winit::event_loop::EventLoopProxy;
 
-use crate::android_platform::android_context;
+use crate::android_platform::{activity_class, android_context};
 
-/// Java 桥类 FQN（模板固定字面量，与 `HuiyuActivity` 同款约束，第三方勿改）。
-const BRIDGE_CLASS: &str = "com/huiyu/gui/example/HuiyuWebview";
+// Java 桥类 FQN（模板固定字面量，与 `HuiyuActivity` 同款约束，第三方勿改）：
+// 它仍决定 `nEvent` 的 JNI 导出符号名，但**不再用于 FindClass**——桥方法改由
+// `activity_class` 取 Activity 运行时类后调用（native 线程的 FindClass 只认 boot
+// classloader，找不到应用兜类，详见 android_platform::activity_class）。
 
 /// winit 事件循环代理槽：`install` 存入，供 Java UI 线程的 `nEvent` 回投取用
 /// （不借道 `global_api::get_instance()`——那是对 `Application` 的跨线程 `&mut` 解引用，
@@ -212,8 +214,14 @@ fn jstr<'e>(env: &mut jni::JNIEnv<'e>, s: &str) -> JObject<'e> {
         .unwrap_or_else(|_| JObject::null())
 }
 
-/// 打开桥调用通道：取 (JNIEnv, Activity) 并执行 `f`；上下文缺失/attach 失败仅告警丢弃。
-fn with_bridge(method: &str, f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'static>) -> jni::errors::Result<()>) {
+/// 打开桥调用通道：取 (JNIEnv, Activity, Activity 运行时类) 并执行 `f`；上下文缺失/attach 失败仅告警丢弃。
+///
+/// 闭包第三参是 `JClass` 而不是 `BRIDGE_CLASS` 字符串：字符串类名走 `FindClass`，在
+/// native 事件线程只认 boot classloader，找不到应用桥类（详见 `activity_class`）。
+fn with_bridge(
+    method: &str,
+    f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'static>, &jni::objects::JClass<'_>) -> jni::errors::Result<()>,
+) {
     let Some((vm, activity)) = android_context() else {
         warn!("HtmlOp: ndk-context 无 Activity，丢弃 {method}");
         return;
@@ -222,8 +230,16 @@ fn with_bridge(method: &str, f: impl FnOnce(&mut jni::JNIEnv<'_>, &JObject<'stat
         warn!("HtmlOp: JNI attach 失败，丢弃 {method}");
         return;
     };
-    if let Err(e) = f(&mut env, &activity) {
+    let Some(class) = activity_class(&mut env, &activity) else {
+        warn!("HtmlOp: 取 Activity 运行时类失败，丢弃 {method}");
+        return;
+    };
+    if let Err(e) = f(&mut env, &activity, &class) {
         warn!("HtmlOp: 桥调用 {method} 失败：{e}");
+    }
+    // 清掉挂起异常，避免污染事件线程的后续 JNI（否则下一次 JNI 入口可能直接 abort）
+    if env.exception_check().unwrap_or(false) {
+        env.exception_clear().ok();
     }
 }
 
@@ -251,7 +267,7 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
                 HtmlContent::Html(s) => (false, s.clone()),
             };
             let key = bridge_key(&handle, window_id);
-            with_bridge("upsert", |env, activity| {
+            with_bridge("upsert", |env, activity, class| {
                 let (jk, jc, jn, jh) = (
                     jstr(env, &key),
                     jstr(env, &payload),
@@ -259,7 +275,7 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
                     jstr(env, &hosts),
                 );
                 env.call_static_method(
-                    BRIDGE_CLASS,
+                    class,
                     "upsert",
                     "(Landroid/app/Activity;Ljava/lang/String;ZLjava/lang/String;IIIILjava/lang/String;Ljava/lang/String;)V",
                     &[
@@ -282,10 +298,10 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
             let Some(scale) = scale_of(app, window_id) else { return };
             let (px, py, pw, ph) = to_px(x, y, w, h, scale);
             let key = bridge_key(&handle, window_id);
-            with_bridge("setBounds", |env, activity| {
+            with_bridge("setBounds", |env, activity, class| {
                 let jk = jstr(env, &key);
                 env.call_static_method(
-                    BRIDGE_CLASS,
+                    class,
                     "setBounds",
                     "(Landroid/app/Activity;Ljava/lang/String;IIII)V",
                     &[
@@ -302,10 +318,10 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
         }
         HtmlCommand::SetVisible { handle, window_id, visible } => {
             let key = bridge_key(&handle, window_id);
-            with_bridge("setVisible", |env, activity| {
+            with_bridge("setVisible", |env, activity, class| {
                 let jk = jstr(env, &key);
                 env.call_static_method(
-                    BRIDGE_CLASS,
+                    class,
                     "setVisible",
                     "(Landroid/app/Activity;Ljava/lang/String;Z)V",
                     &[JValue::Object(activity), JValue::Object(&jk), JValue::Bool(visible as u8)],
@@ -322,10 +338,10 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
         HtmlCommand::Navigate { handle, window_id, url } => {
             let key = bridge_key(&handle, window_id);
             let url = to_android_url(&url);
-            with_bridge("navigateTo", |env, activity| {
+            with_bridge("navigateTo", |env, activity, class| {
                 let (jk, ju) = (jstr(env, &key), jstr(env, &url));
                 env.call_static_method(
-                    BRIDGE_CLASS,
+                    class,
                     "navigateTo",
                     "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V",
                     &[JValue::Object(activity), JValue::Object(&jk), JValue::Object(&ju)],
@@ -343,10 +359,10 @@ pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
 
 /// evaluate / evaluateResult 共用（两参 (key, js)，仅 Java 方法名不同）。
 fn eval_impl(key: String, js: String, method: &'static str) {
-    with_bridge(method, |env, activity| {
+    with_bridge(method, |env, activity, class| {
         let (jk, jj) = (jstr(env, &key), jstr(env, &js));
         env.call_static_method(
-            BRIDGE_CLASS,
+            class,
             method,
             "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V",
             &[JValue::Object(activity), JValue::Object(&jk), JValue::Object(&jj)],
@@ -358,10 +374,10 @@ fn eval_impl(key: String, js: String, method: &'static str) {
 /// 仅 (activity, key) 两参的桥方法（goBack/goForward/reload/queryHistory/close）。
 fn key_only(method: &'static str, handle: &str, window_id: u64) {
     let key = bridge_key(handle, window_id);
-    with_bridge(method, |env, activity| {
+    with_bridge(method, |env, activity, class| {
         let jk = jstr(env, &key);
         env.call_static_method(
-            BRIDGE_CLASS,
+            class,
             method,
             "(Landroid/app/Activity;Ljava/lang/String;)V",
             &[JValue::Object(activity), JValue::Object(&jk)],
@@ -373,10 +389,10 @@ fn key_only(method: &'static str, handle: &str, window_id: u64) {
 /// 窗口关闭清场（`NativeApp::window_event` 的 CloseRequested 调用）：按 key 前缀销毁该窗全部 WebView。
 pub fn close_window(window_id: u64) {
     let prefix = format!("{window_id}|");
-    with_bridge("closeWindow", |env, activity| {
+    with_bridge("closeWindow", |env, activity, class| {
         let jk = jstr(env, &prefix);
         env.call_static_method(
-            BRIDGE_CLASS,
+            class,
             "closeWindow",
             "(Landroid/app/Activity;Ljava/lang/String;)V",
             &[JValue::Object(activity), JValue::Object(&jk)],
@@ -429,7 +445,9 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuWebview_nEvent(
             return;
         }
     };
-    let Some(proxy) = proxy_slot().lock().expect("android webview proxy slot poisoned").clone() else {
+    // FFI 边界（extern "system"）绝不能 panic：锁中毒时丢弃本次回投即可，否则 panic
+    // 跨 FFI 展开会 abort 整个进程（表现为闪退）。
+    let Some(proxy) = proxy_slot().lock().ok().and_then(|slot| slot.clone()) else {
         return; // 泵未就绪的极早期回投：静默丢弃
     };
     let _ = proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg {

@@ -11,6 +11,8 @@
 //!   回调体一致。修改任一侧时请对照另一侧。
 
 use crate::executor::Executor;
+// 原生呈现面：直锁 ANativeWindow 写像素，替代 core 的 SoftbufferSurface（见 surface 模块注释）。
+use crate::surface::AndroidSurface;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
 use huiyu_gui_core::common::global::Mouse;
@@ -19,9 +21,8 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时经 core `create_render` 工厂装配渲染器（android 默认 tiny-skia），再对返回的
-// `Box<dyn Render>` 调 `set_scale_factor`（trait 方法），故需 `Render` 在 scope。
-use huiyu_gui_graphics::render::Render;
+// 建窗时经 core `create_render` 工厂装配渲染器（android 默认 tiny-skia）。返回的已是
+// `Box<dyn Render>` 胖指针，`set_scale_factor` 等 trait 方法经 vtable 直接可调，无需引入 trait。
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -220,7 +221,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
+            let surface = AndroidSurface::new(arc_win.clone());
             
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
@@ -880,7 +881,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    let surface = huiyu_gui_core::window::window::SoftbufferSurface::new(arc_win.clone()).unwrap();
+                    let surface = AndroidSurface::new(arc_win.clone());
                     
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     

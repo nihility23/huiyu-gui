@@ -39,7 +39,7 @@ use huiyu_gui_core::component::widget::camera::{Camera, CameraDevice};
 use huiyu_gui_core::platform::CameraOps;
 use jni::objects::JValue;
 
-use crate::android_platform::android_context;
+use crate::android_platform::{activity_class, android_context};
 
 /// 本模块用到的 NDK 符号声明（结构体布局严格照抄 NDK r27 公开头文件）。
 mod ndk {
@@ -452,12 +452,15 @@ fn permission_granted() -> bool {
 fn request_permission() -> Result<(), String> {
     let (vm, activity) = android_context().ok_or("未取得 Activity 上下文")?;
     let mut env = vm.attach_current_thread().map_err(|e| format!("附加 JNI 线程失败：{e}"))?;
+    // 取 Activity 的运行时类（而非字符串类名）：采集线程是 native 线程，
+    // FindClass 只认 boot classloader，找不到应用壳类（详见 android_platform::activity_class）。
+    let class = activity_class(&mut env, &activity).ok_or("取 Activity 运行时类失败")?;
     let name = env.new_string("android.permission.CAMERA").map_err(|e| e.to_string())?;
     let array = env
         .new_object_array(1, "java/lang/String", &name)
         .map_err(|e| e.to_string())?;
     let r = env.call_static_method(
-        "com/huiyu/gui/example/HuiyuActivity",
+        class,
         "requestCameraPermission",
         "(Landroid/app/Activity;[Ljava/lang/String;)V",
         &[

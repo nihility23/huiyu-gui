@@ -192,6 +192,8 @@ pub trait BrowserOps: Send + Sync {
 ///
 /// 与 [`BrowserOps`] 同款：方法**同步、发射后不管**。未注入（桌面/Android/iOS）时
 /// [`open_view_window`] 恒返回 `false`，即保持原有的平台内建建窗路径，零回归。
+/// Android 例外：单窗口平台，`Window` 根导航已按 [`supports_multi_window`] 在
+/// [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view) 降为原地替换，不会走到系统建窗。
 pub trait WindowOps: Send + Sync {
     /// 请求以「本平台的一个独立顶层窗口」承载 `ui_name`（Web = 另开一个标签页，让其首帧即渲染该视图）。
     ///
@@ -297,6 +299,18 @@ pub fn open_view_window(ui_name: &str) -> bool {
         Some(ops) => ops.open_view_window(ui_name),
         None => false,
     }
+}
+
+/// 本平台是否支持「由框架再开一个系统顶层窗口」。
+///
+/// [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view) 命中
+/// `Window` 根视图时据此决定「新开窗口」还是「原地替换」：
+/// - 桌面 / Web / iOS：支持（Web 经 [`WindowOps`] 另开浏览器标签页，语义等价）；
+/// - **Android：否**——Activity 只提供一个 NativeWindow，winit 的 Android 后端不支持第二次
+///   `create_window`。故 `Window` 根视图与普通视图一样在当前界面原地显示，
+///   「根是不是 `Window`」对 Android 没有区别。
+pub fn supports_multi_window() -> bool {
+    !cfg!(target_os = "android")
 }
 
 fn camera_ops() -> Option<Arc<dyn CameraOps>> {

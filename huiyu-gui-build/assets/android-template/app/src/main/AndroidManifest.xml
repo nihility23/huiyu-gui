@@ -22,9 +22,16 @@
         android:label="{{CRATE}}"
         android:allowBackup="false">
 
+        <!-- Screen orientation comes from a manifest placeholder. huiyu-gui-build forwards the
+             packaging option (cargo hygui android, orientation value) as a gradle property, and
+             app/build.gradle maps it to ${screenOrientation} below. Without the option the value
+             stays 'unspecified', i.e. the pre-existing behavior: follow the system auto-rotate
+             setting. configChanges already lists orientation, so rotating does NOT recreate the
+             Activity (the Rust surface only re-sizes). -->
         <activity
             android:name="com.huiyu.gui.example.HuiyuActivity"
             android:exported="true"
+            android:screenOrientation="${screenOrientation}"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density">
             <meta-data
                 android:name="android.app.lib_name"

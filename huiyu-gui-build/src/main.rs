@@ -20,6 +20,7 @@
 //! cargo hygui init | windows | linux | mac | web | android | all [crate]
 //! cargo hygui android --fast         # release-fast 提速档（thin LTO）
 //! cargo hygui android --aab          # AAB（Play 上架格式）
+//! cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（清单占位符注入）
 //! cargo hygui web --debug            # 调试产物（默认 release）
 //! ```
 
@@ -130,9 +131,33 @@ struct Opts {
     aab: bool,
     /// 仅 android(release)：不自动生成签名配置（自带 keystore.properties、或故意出未签名包时用）。
     no_sign: bool,
+    /// 仅 android：壳工程 Activity 的屏幕方向（`android:screenOrientation`，经 `-PscreenOrientation`
+    /// 注入清单占位符 `${screenOrientation}`）。空串 = 不传该属性，沿用壳工程既有值
+    /// （模板缺省 `unspecified`，即随系统旋转设置）。
+    orientation: String,
     /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取 workspace 根目录名（见 resolve_pkg）。
     pkg: String,
 }
+
+/// `--orientation` 的合法取值：`AndroidManifest` 的 `android:screenOrientation` 枚举。
+/// 在此白名单校验，避免拼错后拖到 gradle 清单合并阶段才报晦涩错误。
+const ORIENTATIONS: &[&str] = &[
+    "unspecified",
+    "portrait",
+    "landscape",
+    "sensor",
+    "fullSensor",
+    "nosensor",
+    "sensorPortrait",
+    "sensorLandscape",
+    "reversePortrait",
+    "reverseLandscape",
+    "user",
+    "userPortrait",
+    "userLandscape",
+    "fullUser",
+    "locked",
+];
 
 /// 平台打包步骤函数指针（steps 表统一持有不同的 build_* 函数）。
 type StepFn = fn(&Path, &Opts) -> Result<(), String>;
@@ -359,6 +384,17 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     if o.aab {
         cmd.arg("-Aab");
     }
+    if !o.orientation.is_empty() {
+        // 方向经 gradle 属性 -> 清单占位符落地；老壳工程可能还没有占位符（模板加入前生成的）。
+        if !manifest_has_orientation_placeholder(&android_dir) {
+            println!(
+                "   警告: {}/android/app/src/main/AndroidManifest.xml 缺少 ${{screenOrientation}} 占位符，",
+                o.pkg
+            );
+            println!("         --orientation 不会生效（老壳工程需自补，见 ReadMe §10.3）");
+        }
+        cmd.arg("-Orientation").arg(&o.orientation);
+    }
     run(&mut cmd, "build_android.ps1（NDK 交叉编译 → jniLibs → gradle）")?;
     if !o.debug {
         // 提示需与实际签名状态一致（AGP 只看 android/keystore.properties 是否存在）。
@@ -385,6 +421,19 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 壳工程清单是否已接入方向占位符。模板新版本才有；老壳未补时 `--orientation` 会被静默忽略，
+/// 故打包前先探一次并明确告警（清单合并阶段不会因“属性没被引用”报错）。
+fn manifest_has_orientation_placeholder(android_dir: &Path) -> bool {
+    let manifest = android_dir
+        .join("app")
+        .join("src")
+        .join("main")
+        .join("AndroidManifest.xml");
+    fs::read_to_string(&manifest)
+        .map(|t| t.contains("${screenOrientation}"))
+        .unwrap_or(false)
 }
 
 /// iOS：调用仓内 `scripts/ios/build_ios_windows.ps1`（非 Mac 侧类型检查 + 生成 Mac 一键包）。
@@ -1008,6 +1057,7 @@ fn parse_args() -> Result<Opts, String> {
         fast: false,
         aab: false,
         no_sign: false,
+        orientation: String::new(),
         pkg: String::new(),
     };
     let mut got_platform = false;
@@ -1017,7 +1067,8 @@ fn parse_args() -> Result<Opts, String> {
     if args.peek().map(String::as_str) == Some("hygui") {
         args.next();
     }
-    for arg in args {
+    // while-let 而非 for：`--orientation` 的取值是紧随其后的独立参数，需在同一迭代里再取一次。
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "windows" | "win" => {
                 opts.platform = Platform::Windows;
@@ -1065,6 +1116,15 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--aab" => opts.aab = true,
             "--no-sign" => opts.no_sign = true,
+            "--orientation" | "--screen-orientation" => {
+                opts.orientation = args
+                    .next()
+                    .ok_or_else(|| format!("`{arg}` 需跟随一个取值；可选: {}", ORIENTATIONS.join(" | ")))?;
+            }
+            // 等号写法（--orientation=landscape）；取值同样进白名单校验。
+            _ if arg.starts_with("--orientation=") => {
+                opts.orientation = arg["--orientation=".len()..].to_string();
+            }
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
@@ -1085,6 +1145,18 @@ fn parse_args() -> Result<Opts, String> {
     if !got_platform {
         return Err("缺少平台参数".into());
     }
+    if !opts.orientation.is_empty() {
+        if !matches!(opts.platform, Platform::Android | Platform::All) {
+            return Err("--orientation 只适用于 android（或 all 的 android 段）".into());
+        }
+        if !ORIENTATIONS.contains(&opts.orientation.as_str()) {
+            return Err(format!(
+                "未知的 --orientation 取值 `{}`；可选: {}",
+                opts.orientation,
+                ORIENTATIONS.join(" | ")
+            ));
+        }
+    }
     Ok(opts)
 }
 
@@ -1102,6 +1174,10 @@ fn usage() {
     println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
     println!("        --aab       仅 android：出 Play 上架格式 AAB");
     println!("        --no-sign   仅 android(release)：不自动生成签名配置（改用自备 keystore.properties 或未签名）");
+    println!("        --orientation <v>  仅 android：锁定屏幕方向（清单枚举值，缺省 unspecified 随系统自动旋转）");
+    println!("                    可选: unspecified | portrait | landscape | sensor | fullSensor | nosensor |");
+    println!("                          sensorPortrait | sensorLandscape | reversePortrait | reverseLandscape |");
+    println!("                          user | userPortrait | userLandscape | fullUser | locked");
     println!();
     println!("示例:");
     println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
@@ -1109,6 +1185,7 @@ fn usage() {
     println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js + assets/js/vendor，serve 根即此目录）");
     println!("  cargo hygui android --debug      # debug APK（自动签名可直接安装）");
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
+    println!("  cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（同一壳工程随参数切换方向）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");
     println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
