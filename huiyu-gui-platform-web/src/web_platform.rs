@@ -809,12 +809,51 @@ impl WebviewOps for WebWebview {
 // 原生 <video> 叠加层（Video 组件 Web 后端）
 // ---------------------------------------------------------------------------
 
-/// 已挂载的 `<video>` 及其 objectURL（close 时 revoke 防泄漏）。
-/// `src_path` 记录当前已加载的资源路径，供 `upsert` 判定 src 是否变更（变更则换源）。
+/// 已挂载的 `<video>`、当前源形态与已加载的 src（`upsert` 据此判定是否换源）。
 struct VideoEntry {
     el: HtmlVideoElement,
-    object_url: String,
+    /// 当前源的持有方式：close/换源时据此决定 revoke objectURL 或 detach 播放器库实例。
+    source: Option<VideoSource>,
     src_path: String,
+}
+
+/// 源在元素上的挂载方式（与资源获取路径一一对应）。
+enum VideoSource {
+    /// 本地/内嵌资源：取字节建 Blob 与 objectURL（释放时需 revoke，否则字节常驻内存）。
+    ObjectUrl(String),
+    /// 远程 URL 直接交给 `<video>`：浏览器自己拉流（mp4/webm 等，或 Safari 的原生 HLS）。
+    DirectUrl,
+    /// 由宿主页播放器库接管（HLS/FLV）：释放前必须先调用适配层 detach 销毁实例。
+    PlayerLib(&'static str),
+}
+
+/// 源分类：决定“本地 Blob / URL 直通 / 播放器库分派”。
+enum SrcKind {
+    /// 本地或动态表资源（含 `picked://`）：取字节 → Blob → objectURL 直给 `<video>`。
+    Local,
+    /// 远程普通容器（mp4/webm/…）：URL 直通，浏览器原生拉流解码。
+    RemoteDirect,
+    /// 远程 HLS 播放列表（.m3u8）：hls.js，不支持 MSE 时回退浏览器原生（Safari/iOS）。
+    RemoteHls,
+    /// 远程 FLV：mpegts.js（浏览器不能直接解 FLV）。
+    RemoteFlv,
+}
+
+/// 按前缀与后缀分类源；后缀判定忽略查询串与 fragment（CDN 签名 URL 常带 `?token=…`，
+/// FLV 直播约定用 `#live` 片段）。
+fn classify_src(src_path: &str) -> SrcKind {
+    let lower = src_path.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return SrcKind::Local;
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or("");
+    if path.ends_with(".m3u8") {
+        SrcKind::RemoteHls
+    } else if path.ends_with(".flv") {
+        SrcKind::RemoteFlv
+    } else {
+        SrcKind::RemoteDirect
+    }
 }
 
 thread_local! {
@@ -883,12 +922,106 @@ fn video_object_url(src_path: &str) -> Option<String> {
     }
 }
 
+/// 取宿主页注入的播放器适配层 `window.__hyguiVideo`（index.html 加载 vendor/*.js 后定义）。
+/// 缺失（旧产物/自定义宿主页）返回 None，调用方按“无库降级”处理。
+fn video_adapter() -> Option<Object> {
+    let window: JsValue = web_sys::window()?.into();
+    let v = Reflect::get(&window, &JsValue::from_str("__hyguiVideo")).ok()?;
+    if v.is_undefined() || v.is_null() {
+        None
+    } else {
+        v.dyn_into::<Object>().ok()
+    }
+}
+
+/// 调适配层 `attach(el, url, kind)`，返回后端名（'hls.js' / 'mpegts.js' / 'native' / 'unsupported'）。
+fn adapter_attach(el: &HtmlVideoElement, url: &str, kind: &str) -> Option<String> {
+    let adapter = video_adapter()?;
+    let f = Reflect::get(&adapter, &JsValue::from_str("attach"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    let args = Array::new();
+    args.push(&el.clone().into());
+    args.push(&JsValue::from_str(url));
+    args.push(&JsValue::from_str(kind));
+    f.apply(&adapter, &args).ok()?.as_string()
+}
+
+/// 调适配层 `detach(el)`：销毁该元素上的 hls.js/mpegts.js 实例（幂等，无实例为空操作）。
+fn adapter_detach(el: &HtmlVideoElement) {
+    let Some(adapter) = video_adapter() else { return };
+    let Ok(f) = Reflect::get(&adapter, &JsValue::from_str("detach"))
+        .and_then(|v| v.dyn_into::<js_sys::Function>())
+    else {
+        return;
+    };
+    let args = Array::new();
+    args.push(&el.clone().into());
+    let _ = f.apply(&adapter, &args);
+}
+
+/// 把 `src_path` 挂到 `<video>` 上（首次创建与换源共用）：
+/// - 本地：取字节 → Blob → objectURL；
+/// - 远程普通容器：URL 直通；
+/// - 远程 .m3u8 / .flv：经适配层分派 hls.js / mpegts.js（库缺失时 HLS 回退原生、FLV 报错）。
+/// 返回源的持有方式；失败返回 None（内部已 warn，元素保持无源状态）。
+fn attach_video_source(el: &HtmlVideoElement, src_path: &str) -> Option<VideoSource> {
+    match classify_src(src_path) {
+        SrcKind::Local => {
+            let url = video_object_url(src_path)?;
+            el.set_src(&url);
+            el.load();
+            Some(VideoSource::ObjectUrl(url))
+        }
+        SrcKind::RemoteDirect => {
+            el.set_src(src_path);
+            el.load();
+            Some(VideoSource::DirectUrl)
+        }
+        SrcKind::RemoteHls => match adapter_attach(el, src_path, "hls") {
+            Some(backend) if backend == "hls.js" => Some(VideoSource::PlayerLib("hls.js")),
+            // 'native'：适配层已把 URL 交给元素（Safari/iOS 原生 HLS），按直通持有。
+            Some(_) => Some(VideoSource::DirectUrl),
+            None => {
+                tracing::warn!(
+                    "WebVideo: 宿主页缺少播放器适配层（assets/js/vendor/hyvideo.js），HLS 交浏览器原生处理"
+                );
+                el.set_src(src_path);
+                el.load();
+                Some(VideoSource::DirectUrl)
+            }
+        },
+        SrcKind::RemoteFlv => match adapter_attach(el, src_path, "flv") {
+            Some(backend) if backend == "mpegts.js" => Some(VideoSource::PlayerLib("mpegts.js")),
+            _ => {
+                tracing::warn!("WebVideo: FLV 源需要 mpegts.js（宿主页未加载适配层或浏览器不支持 MSE）");
+                None
+            }
+        },
+    }
+}
+
+/// 释放元素的源：objectURL 需 revoke；播放器库接管时先 detach（销毁实例、停拉流）。
+fn release_video_source(el: &HtmlVideoElement, source: Option<VideoSource>) {
+    match source {
+        Some(VideoSource::ObjectUrl(url)) => {
+            let _ = Url::revoke_object_url(&url);
+        }
+        Some(VideoSource::PlayerLib(_)) => adapter_detach(el),
+        Some(VideoSource::DirectUrl) | None => {}
+    }
+}
+
 /// Video 组件 Web 后端：以绝对定位的浏览器原生 `<video>` 叠加在满屏画布之上，覆盖 Video 组件的
-/// 逻辑矩形。视频字节由 `.ui` 声明的资源路径经全局资源提供者（wasm 内嵌字节表）取出，转
-/// `Blob → objectURL` 交给元素；解码/渲染/音频全部交浏览器原生实现（GPU 合成），彻底规避
-/// wasm32 单线程世界无法 `std::thread::spawn`/`sleep` 跑纯 Rust 解码线程的限制。
+/// 逻辑矩形。解码/渲染/音频全部交浏览器实现（GPU 合成），彻底规避 wasm32 单线程世界无法
+/// `std::thread::spawn`/`sleep` 跑纯 Rust 解码线程的限制。源按类型分三种挂载方式：
+/// - 本地/内嵌资源：经全局资源提供者取字节 → `Blob → objectURL`；
+/// - 远程普通容器（mp4/webm/…）：URL 直通，浏览器自行拉流；
+/// - 远程 HLS(.m3u8) / FLV(.flv)：交给宿主页适配层分派 hls.js / mpegts.js（均基于 MSE 解码），
+///   库缺失时 HLS 回退浏览器原生（Safari/iOS），FLV 告警降级。
 ///
-/// 方法语义与 [`WebWebview`] 对齐：`upsert` 幂等（首次创建取字节，之后仅校正 bounds，避免重复
+/// 方法语义与 [`WebWebview`] 对齐：`upsert` 幂等（首次创建取字节/挂源，之后仅校正 bounds，避免重复
 /// 下载/重建 objectURL），`set_bounds`/`set_visible` 直接改 CSS，播放控制直调媒体元素方法。
 /// 已知限制：有声 `autoplay` 可能被浏览器自动播放策略拦截（需用户手势），此时首帧为黑——属平台
 /// 侧策略，非框架缺陷；`@time`/`@ended` 回传在 Web 端暂不接（与 Html `@evalresult` 同源缺口）。
@@ -903,31 +1036,27 @@ impl VideoOps for WebVideo {
         VIDEOS.with(|cell| {
             let mut map = cell.borrow_mut();
             // 已创建：校正位置尺寸；src 未变则就此返回（幂等，避免 resize/重建树重复下载与打断播放）；
-            // src 变更则换源（revoke 旧 objectURL → 取新字节重建 → set_src + load）。
+            // src 变更则换源：先释放旧源（revoke objectURL / detach 播放器库），再挂新源。
             if let Some(entry) = map.get_mut(handle) {
                 apply_video_bounds(&entry.el, x, y, w, h);
                 if entry.src_path == src_path {
                     return;
                 }
-                if let Some(new_url) = video_object_url(src_path) {
-                    let _ = Url::revoke_object_url(&entry.object_url);
-                    entry.el.set_src(&new_url);
-                    entry.el.load();
-                    entry.object_url = new_url;
-                    entry.src_path = src_path.to_string();
-                    if autoplay {
-                        let _ = entry.el.play();
-                    }
-                } else {
-                    tracing::warn!("WebVideo: 换源加载失败 '{}'，保留旧叠加层", src_path);
+                release_video_source(&entry.el, entry.source.take());
+                let source = attach_video_source(&entry.el, src_path);
+                if source.is_none() {
+                    tracing::warn!("WebVideo: 换源失败 '{}'，叠加层已清空待下一次赋值", src_path);
+                }
+                entry.source = source;
+                entry.src_path = src_path.to_string();
+                if autoplay {
+                    let _ = entry.el.play();
                 }
                 return;
             }
-            // 首次创建：取字节 → Blob → objectURL（一次性，之后不重复下载）。
-            let Some(object_url) = video_object_url(src_path) else { return };
+            // 首次创建：先就绪元素属性/定位并挂进 body，再挂源（播放器库需要元素可访问）。
             let Ok(el) = document.create_element("video") else { return };
             let Ok(video) = el.dyn_into::<HtmlVideoElement>() else { return };
-            video.set_src(&object_url);
             video.set_autoplay(autoplay);
             video.set_loop(r#loop);
             video.set_volume(volume.clamp(0.0, 1.0) as f64);
@@ -938,11 +1067,16 @@ impl VideoOps for WebVideo {
             if let Some(body) = document.body() {
                 let _ = body.append_child(&video);
             }
+            let Some(source) = attach_video_source(&video, src_path) else {
+                // 本地资源缺失或 FLV 无库：不保留空元素（与「创建失败直接返回」原语义一致）。
+                video.remove();
+                return;
+            };
             // 显式 play()：部分浏览器对 set_autoplay 时序敏感，补一次触发（被拦截则忽略）。
             if autoplay {
                 let _ = video.play();
             }
-            map.insert(handle.to_string(), VideoEntry { el: video, object_url, src_path: src_path.to_string() });
+            map.insert(handle.to_string(), VideoEntry { el: video, source: Some(source), src_path: src_path.to_string() });
         });
     }
 
@@ -1017,11 +1151,13 @@ impl VideoOps for WebVideo {
                 // 必须先 pause 再摘 DOM：从文档移除 <video> 并不会停止播放，元素被 GC 前音频
                 // 仍会继续出声（切页后“视频还在响”的直接原因）。
                 let _ = entry.el.pause();
+                // 播放器库实例先销毁：hls.js/mpegts.js 各自持有拉流与 MediaSource，需显式 dispose，
+                // 否则切页后仍在后台拉流（比“还在响”更隐蔽的泄漏）。
+                release_video_source(&entry.el, entry.source);
                 // 清空 src 并 load()：进入 empty state，终止进行中的解码/网络请求，释放管线资源。
                 let _ = entry.el.remove_attribute("src");
                 entry.el.load();
                 entry.el.remove();
-                let _ = Url::revoke_object_url(&entry.object_url);
             }
         });
     }

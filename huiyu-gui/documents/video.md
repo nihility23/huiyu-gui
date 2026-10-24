@@ -20,6 +20,21 @@ H.264 解码用 [`rust_h264`](https://crates.io/crates/rust_h264)，MP4 解封�
 
 - **Matroska/WebM（`.mkv`/`.webm`，VP9 视频）**：免专利解码，一期仅画面无音轨，支持从头重解式 seek。
 
+### Web(wasm32) 平台
+
+浏览器不能跑 Rust 解码线程，Web 端的 Video 由平台后端在页面里叠加一个原生 `<video>`，解码/渲染/音频
+全交浏览器；源按类型分三种挂载方式：
+
+| src 形式 | 挂载方式 | 说明 |
+|----------|----------|------|
+| 本地/内嵌资源路径 | `Blob → objectURL` | 与桌面同一份资源链（内嵌表 / 预取表 / `picked://`） |
+| 远程 `http(s)://` 容器 | URL 直通 | 浏览器自行拉流，需目标允许 CORS；https 页面不能拉 http（混合内容） |
+| 远程 `.m3u8` | hls.js（宿主页 vendored） | 不支持 MSE 的浏览器回退原生 HLS（Safari/iOS） |
+| 远程 `.flv` | mpegts.js（宿主页 vendored） | 浏览器不能直接解 FLV；直播源在 URL 末尾加 `#live` 走直播模式 |
+
+HLS/FLV 的支持文件由 `huiyu-gui-build` 写进 Web 产物（`assets/js/vendor/`，不参与 Cargo 依赖、
+原生端构建不引用）；宿主页未加载这些文件时，HLS 降级为原生播放、FLV 报错不再创建叠加层。
+
 ## 代码演示
 
 ### 基础用法（自动播放、循环）
@@ -97,6 +112,11 @@ WidgetFactory::video_command("pause");
 - 当前 MP4 解封装仅覆盖常见的非分片（faststart 与否均可）普通文件，不含分片 MP4(fmp4)、加密轨。
 - `oximedia` feature（默认关闭）为可选的 royalty-free 视频路径，一期仅支持 VP9（AV1/MJPEG 待上游成熟）；
   需 H.264/AAC 请使用上方现有路径，二者互不影响。关闭时加载 `.mkv`/`.webm` 会提示需启用该 feature。
+- Web 端额外限制：有声 `autoplay` 可能被浏览器策略拦截（需用户手势，表现是首帧黑）；
+  `@time`/`@ended` 暂不回传（与 Html `@evalresult` 同源缺口）；切页/关闭叠加层时会先销毁
+  hls.js/mpegts.js 实例并释放 objectURL，不会后台继续拉流或出声。仅**远程** `.m3u8`/`.flv` 会分派
+  到播放器库；本地 `.flv`/`.m3u8` 仍按 Blob 直给 `<video>`，浏览器无法解码（这两个格式请用远程 URL
+  或原生端，原生端 `.flv`/`.m3u8` 由 Rust 解码器直接支持）。
 
 ## 相关组件
 

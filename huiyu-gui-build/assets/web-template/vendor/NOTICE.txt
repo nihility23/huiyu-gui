@@ -1,0 +1,28 @@
+Web 端播放器库（构建资产，非 Rust 依赖）
+
+本目录只随 Web 产物分发（huiyu-gui-build 构建时写到 target/web/<crate>/assets/js/vendor/），
+不参与 Cargo 依赖树，桌面/Android/iOS 原生端完全不使用这些文件。
+
+| 文件                | 来源                           | 版本  | 许可       | 用途              |
+| ------------------- | ------------------------------ | ----- | ---------- | ----------------- |
+| hls.light.min.js    | npm 包 hls.js 的 dist          | 1.7.3 | Apache-2.0 | HLS(.m3u8) 播放   |
+| mpegts.js           | npm 包 mpegts.js 的 dist       | 1.8.2 | Apache-2.0 | FLV 播放（MSE）   |
+| hyvideo.js          | 本项目手写适配层               | -     | 随项目     | 上面的分派/生命周期 |
+
+说明：
+- hls.js 取 light 构建（去掉字幕/DRM/备用音轨等分支，体积约为完整版 62%），
+  仍支持 TS/fMP4 的 VOD 与直播播放；全局名 `Hls`。
+- mpegts.js 的 dist 仅提供未加 .min 后缀的压缩产物；全局名 `mpegts`。
+- 许可全文见同目录 LICENSE-hls.txt / LICENSE-mpegts.txt。
+
+更新步骤（Windows PowerShell）：
+  cd target
+  npm pack hls.js --pack-destination target\npm-vendor
+  npm pack mpegts.js --pack-destination target\npm-vendor
+  解包后拷贝 package/dist/hls.light.min.js 与 package/dist/mpegts.js 覆盖本目录，
+  同步更新上表版本号。
+
+运行期契约（见 hyvideo.js 头注释）：
+  window.__hyguiVideo.attach(el, url, 'hls' | 'flv') -> 'hls.js' | 'mpegts.js' | 'native' | 'unsupported'
+  window.__hyguiVideo.detach(el)
+  FLV 直播源在 URL 末尾带 `#live`（fragment 不发送到服务端）。

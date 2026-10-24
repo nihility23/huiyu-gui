@@ -38,6 +38,14 @@
     页面本身无需手写 canvas：winit 以 with_append(true) 自动创建并挂载；
     #[wasm_bindgen(start)] 在 init() 实例化模块时自动执行 Web 入口（装配资源 + spawn_app）。
 -->
+<!-- Web 端播放器库与适配层（由 huiyu-gui-build 写出到 assets/js/vendor/）：普通 script 同步加载，
+     保证 wasm 初始化时 window.__hyguiVideo 已就绪。Rust 侧按 URL 后缀分派：
+       .m3u8 → hls.js（不支持 MSE 时回退浏览器原生 HLS，Safari/iOS）
+       .flv  → mpegts.js（缺库时置诊断属性并告警，不影响其余功能）
+     这些文件不参与 Cargo 依赖，原生端构建/产物不引用它们。 -->
+<script src="./assets/js/vendor/hls.light.min.js"></script>
+<script src="./assets/js/vendor/mpegts.js"></script>
+<script src="./assets/js/vendor/hyvideo.js"></script>
 <script type="module">
     // 诊断：把 Rust panic 原文（wasm-bindgen 经 console.error 输出）与未捕获异常写进 DOM；
     // 正常信息只进 console，不打断页面布局。

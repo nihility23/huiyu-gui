@@ -83,6 +83,20 @@ const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
 /// release 构建 web 后落临时文件交 `node` 执行；缺 node 只提示、不影响打包成功。
 const WEB_PRECOMPRESS: &str = include_str!("../assets/web-template/precompress.cjs");
 
+/// Web 端播放器库与适配层（`assets/web-template/vendor/` → 产物 `assets/js/vendor/`）。
+/// 仅 Web 平台使用：原生端（桌面/Android/iOS）走纯 Rust 解码器，不引用这些文件，
+/// 也不进 Cargo 依赖树。宿主页用普通 script 同步加载它们，Rust 侧只经
+/// `window.__hyguiVideo` 按 URL 后缀分派（.m3u8 → hls.js，.flv → mpegts.js）。
+/// 许可/NOTICE 一并写出：Apache-2.0 分发要求随产物带许可原文。
+const WEB_VENDOR_FILES: &[(&str, &[u8])] = &[
+    ("hls.light.min.js", include_bytes!("../assets/web-template/vendor/hls.light.min.js")),
+    ("mpegts.js", include_bytes!("../assets/web-template/vendor/mpegts.js")),
+    ("hyvideo.js", include_bytes!("../assets/web-template/vendor/hyvideo.js")),
+    ("LICENSE-hls.txt", include_bytes!("../assets/web-template/vendor/LICENSE-hls.txt")),
+    ("LICENSE-mpegts.txt", include_bytes!("../assets/web-template/vendor/LICENSE-mpegts.txt")),
+    ("NOTICE.txt", include_bytes!("../assets/web-template/vendor/NOTICE.txt")),
+];
+
 /// Web 需外置（不内嵌进 wasm）的字体扩展名（小写）。
 /// ⚠ 与 `rust-template/build.rs` 的 `is_font_ext` 同源判据：那边 Web 不内嵌的，这边就必须
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
@@ -250,6 +264,9 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
         cmd.arg("--dev");
     }
     run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")?;
+    // 播放器库/适配层紧跟 wasm-pack 写出：保证 debug/release 产物都自带，且不被其输出目录处理影响。
+    write_web_vendor(&web_root)?;
+    println!("   播放器库: hls.js + mpegts.js + 适配层 → assets/js/vendor/");
     // release 产物：生成 brotli+gzip 旁挂供静态服务器直传（首屏下载量大幅降低）。debug 跳过（求快）。
     if !o.debug {
         precompress_web(&web_root);
@@ -641,6 +658,24 @@ fn write_web_host(web_root: &Path, pkg: &str) -> Result<(), String> {
     fs::create_dir_all(web_root).map_err(|e| format!("创建 web 输出目录 {} 失败: {e}", web_root.display()))?;
     let index = web_root.join("index.html");
     fs::write(&index, filled.as_bytes()).map_err(|e| format!("写入 web 宿主页 {} 失败: {e}", index.display()))?;
+    Ok(())
+}
+
+/// 把 Web 端播放器库（hls.js / mpegts.js）与适配层写出到 `<web_root>/assets/js/vendor/`。
+/// 宿主页 index.html 以普通 script 同步加载这三个文件，保证 wasm 初始化时
+/// `window.__hyguiVideo` 已就绪；Rust 侧仅通过该对象分派，不感知库 API。
+fn write_web_vendor(web_root: &Path) -> Result<(), String> {
+    let dir = web_root.join("assets").join("js").join("vendor");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建播放器库目录 {} 失败: {e}", dir.display()))?;
+    for (name, bytes) in WEB_VENDOR_FILES {
+        let path = dir.join(name);
+        // 内容由 include_bytes 钉定：大小一致视为已就位，跳过重写（大文件产物每次构建不必重拷）。
+        if fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64) {
+            continue;
+        }
+        fs::write(&path, bytes)
+            .map_err(|e| format!("写入播放器库 {} 失败: {e}", path.display()))?;
+    }
     Ok(())
 }
 
