@@ -15,9 +15,7 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-kurbo = { workspace = true }
 winit = { workspace = true }
-bytemuck = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
@@ -38,7 +36,10 @@ notify = { workspace = true, optional = true }
 image = { workspace = true }
 qrcode = { workspace = true }
 rodio = { workspace = true, optional = true }
-rust_h264 = { workspace = true }
+rusty_aac = { workspace = true, optional = true }
+rusty_h264 = { workspace = true }
+rusty_jpeg = { workspace = true }
+rusty_vp9 = { workspace = true }
 arboard = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
 
@@ -77,14 +78,19 @@ render-wgpu = ["dep:huiyu-gui-render-wgpu"]
 sys-filedialog = ["dep:rfd"]
 # 系统剪贴板（arboard）
 sys-clipboard = ["dep:arboard"]
-# 音频播放（rodio）
-sys-audio = ["dep:rodio"]
+# 音频播放（rodio 输出 + rusty_aac 解码）
+sys-audio = ["dep:rodio", "dep:rusty_aac"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
 # 系统 WebView（Html 组件）：core 仅定义 WebviewOps 能力槽与 Html 组件，不直接依赖
 # wry——真实 webview 实现由平台 backend（desktop/iOS 用 wry、web 用 iframe）注入。
 # 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
 sys-webview = []
+# HLS(M3U8) 远程点播：手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 +
+# MPEG-TS 解封装，复用既有 rusty_h264/rusty_aac 解码链。默认关（零回归）；
+# 依赖仅 std::net，wasm32 目标不可用（std::net 在 wasm32-unknown-unknown 调用即 panic），
+# 故仅桌面/Android 构建按需开启；视频解码仍需 sys-audio 才有声音（否则仅画面）。
+sys-hls = []
 # 3D 渲染能力（Scene3D 组件 + GpuPresent 3D 合成）：render3d PBR 子系统与视口收集器已
 # 外迁至 render-wgpu（本 feature 透传开启 `huiyu-gui-render-wgpu/3d` 并 re-export 为
 # `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。

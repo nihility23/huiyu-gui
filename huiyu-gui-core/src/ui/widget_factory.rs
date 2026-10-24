@@ -1990,6 +1990,10 @@ impl WidgetFactory {
             // SpeedDial 运行期显隐与拖拽后坐标同理需在重建前抓出：新实例复位为 DSL 默认
             // （visible:false + 声明坐标），不回注则窗口最大化/缩放重建后悬浮按钮偶发消失
             let speed_dial_states = widget_registry.get_all_speed_dial_states();
+            // Video 的播放引擎/音频句柄/运行期 src 存活于 widget 结构体内，clear() 会销毁旧引擎
+            // （工作线程退出 + 音频静音）、新实例 src 复位为 DSL 占位默认值 → 黑屏无声。须在重建前
+            // 抓出实际加载源与播放位置/态，重建后回注（与上述各态回注同源）。
+            let video_states = widget_registry.get_all_video_states();
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
             widget_registry.clear();
@@ -2163,6 +2167,10 @@ impl WidgetFactory {
             widget_registry.restore_speed_dial_states(&speed_dial_states);
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
+
+            // 回注 Video 运行期播放态：必须在整树重建（新实例已按 DSL 默认 src 建好）之后，
+            // 据抓取的实际源重载真流 + seek 续播 + 恢复播放态，杜绝最大化后视频黑屏/音频中断。
+            widget_registry.restore_video_states(&video_states);
 
             // 整树重建后所有控件实例均为全新对象（Label::prev_bg_w 等增量防残影状态被清零），
             // 而持久 pixmap 仍是重建前旧画面。上面重放绑定经 set_widget_attr 只把控件标为「脏」，

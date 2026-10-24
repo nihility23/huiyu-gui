@@ -15,22 +15,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// 解码后的音频流（后端中立句柄）。
+/// sys-audio 下为**已解码进内存的 PCM 缓冲**（rodio `SamplesBuffer`），可直接 append 进 Player；
+/// 未启用后端时为惰性占位。AAC 解码由 rusty_aac 承担（不再借道 symphonia）。
 pub struct AudioDecoder {
     #[cfg(feature = "sys-audio")]
-    inner: rodio::Decoder<std::io::Cursor<Vec<u8>>>,
+    inner: rodio::buffer::SamplesBuffer,
     #[cfg(not(feature = "sys-audio"))]
     #[allow(dead_code)]
     _priv: (),
 }
 
 impl AudioDecoder {
-    /// 从字节解码一路音频；未启用后端或解码失败均返回 `Err`。
+    /// 从字节解码一路音频（**仅 AAC**：MP4 容器内的 mp4a 轨，或裸 ADTS `.aac`）；
+    /// 未启用后端 / 格式不支持 / 解码失败均返回 `Err`（上层降级为无声画面）。
     pub fn new(data: Vec<u8>) -> Result<Self, String> {
         #[cfg(feature = "sys-audio")]
         {
-            rodio::Decoder::new(std::io::Cursor::new(data))
-                .map(|inner| Self { inner })
-                .map_err(|e| e.to_string())
+            let (channels, sample_rate, samples) = decode_aac_to_pcm(&data)?;
+            let ch = std::num::NonZeroU16::new(channels).ok_or("非法声道数 0")?;
+            let sr = std::num::NonZeroU32::new(sample_rate).ok_or("非法采样率 0")?;
+            Ok(Self {
+                inner: rodio::buffer::SamplesBuffer::new(ch, sr, samples),
+            })
         }
         #[cfg(not(feature = "sys-audio"))]
         {
@@ -51,6 +57,77 @@ impl AudioDecoder {
             None
         }
     }
+}
+
+/// 用 rusty_aac 把 MP4 / FLV / 裸 ADTS 的 AAC 码流解码为交织 f32 PCM（[-1,1]）。
+/// 返回 `(声道数, 采样率, 样本)`。MP4/FLV 经自写解封装抽 esds/flv 的 AudioSpecificConfig
+/// 逐 AU 解码（二者音频 AU 皆为无 ADTS 的裸 access unit）；裸 ADTS 由 `AacDecoder` 从帧头自学配置后逐帧解。单包失败跳过（解码器仍可继续）。
+#[cfg(feature = "sys-audio")]
+fn decode_aac_to_pcm(data: &[u8]) -> Result<(u16, u32, Vec<f32>), String> {
+    use rusty_aac::AacDecoder;
+    let is_flv = data.len() >= 3 && &data[0..3] == b"FLV";
+    let is_mp4 = data.len() > 12 && &data[4..8] == b"ftyp";
+    let mut pcm: Vec<f32> = Vec::new();
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+
+    if is_flv {
+        // FLV：经 flv_demux 抽 esds 等价的 AudioSpecificConfig + 裸 AAC AU 序列。
+        let track = crate::component::widget::flv_demux::demux(data)
+            .map_err(|e| format!("FLV 音轨解封装失败: {e}"))?;
+        let asc = track.asc.ok_or("FLV 无 AAC 音频配置(ASC)")?;
+        let mut dec = AacDecoder::with_config_bytes(&asc)
+            .map_err(|e| format!("AudioSpecificConfig 解析失败: {e}"))?;
+        for au in &track.audio {
+            if let Ok(frame) = dec.decode(&au.data, Some(au.pts)) {
+                channels = frame.channels;
+                sample_rate = frame.sample_rate;
+                pcm.extend_from_slice(&frame.samples);
+            }
+        }
+    } else if is_mp4 {
+        let track = crate::component::widget::mp4_demux::demux_audio(data)
+            .map_err(|e| format!("MP4 音轨解封装失败: {e}"))?;
+        let mut dec = AacDecoder::with_config_bytes(&track.asc)
+            .map_err(|e| format!("AudioSpecificConfig 解析失败: {e}"))?;
+        for au in &track.samples {
+            let start = au.offset as usize;
+            let end = start + au.size as usize;
+            if end > data.len() {
+                continue;
+            }
+            if let Ok(frame) = dec.decode(&data[start..end], Some(au.pts)) {
+                channels = frame.channels;
+                sample_rate = frame.sample_rate;
+                pcm.extend_from_slice(&frame.samples);
+            }
+        }
+    } else if rusty_aac::is_adts(data) {
+        // 裸 ADTS：逐帧按 frameLength（字节3 低2位<<11 | 字节4<<3 | 字节5>>5）切片喂入。
+        let mut dec = AacDecoder::new();
+        let mut pos = 0usize;
+        while pos + 7 <= data.len() && rusty_aac::is_adts(&data[pos..]) {
+            let flen = (((data[pos + 3] & 0x03) as usize) << 11)
+                | ((data[pos + 4] as usize) << 3)
+                | ((data[pos + 5] as usize) >> 5);
+            if flen == 0 || pos + flen > data.len() {
+                break;
+            }
+            if let Ok(frame) = dec.decode(&data[pos..pos + flen], None) {
+                channels = frame.channels;
+                sample_rate = frame.sample_rate;
+                pcm.extend_from_slice(&frame.samples);
+            }
+            pos += flen;
+        }
+    } else {
+        return Err("当前音频解码仅支持 AAC（MP4 内 mp4a 轨、FLV 内 AAC 轨或裸 ADTS .aac）".to_string());
+    }
+
+    if pcm.is_empty() || channels == 0 || sample_rate == 0 {
+        return Err("未解码出有效音频样本（可能非 AAC 轨或码流损坏）".to_string());
+    }
+    Ok((channels, sample_rate, pcm))
 }
 
 /// 可跨线程共享的播放句柄（后端中立）。
@@ -246,5 +323,26 @@ impl AudioHost {
         {
             Err("当前构建未启用音频支持（sys-audio）".to_string())
         }
+    }
+}
+
+#[cfg(all(test, feature = "sys-audio"))]
+mod tests {
+    use super::decode_aac_to_pcm;
+
+    /// 端到端验证：把 assets/video/oceans.mp4 的 AAC 音轨完整解码为 PCM。
+    /// 该流音/视频各约 46.5s；rusty_aac 必须解出全时长（此前 symphonia 会中途提前终止致音频消失）。
+    #[test]
+    fn decode_oceans_aac_full_length() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/video/oceans.mp4");
+        let data = std::fs::read(path).expect("读取 oceans.mp4 失败");
+        let (ch, rate, samples) = decode_aac_to_pcm(&data).expect("AAC 解码失败");
+        let frames = samples.len() / ch as usize;
+        let secs = frames as f64 / rate as f64;
+        eprintln!("AAC 解码: channels={ch} rate={rate} frames={frames} 时长={secs:.2}s");
+        assert!(ch >= 1 && ch <= 8, "声道数异常: {ch}");
+        assert!(rate >= 8000 && rate <= 96000, "采样率异常: {rate}");
+        // 源音轨 ~46.6s：至少应解出绝大部分（阈值 40s，容错边缘丢帧）
+        assert!(secs > 40.0, "解码时长过短({secs:.2}s)，疑似提前终止");
     }
 }

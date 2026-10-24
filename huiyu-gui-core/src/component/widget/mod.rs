@@ -75,6 +75,21 @@ pub mod html;
 // 阶段 2「媒体/tick 分发的平台化重构」一并落地（届时把分发点收敛为可 cfg 的门控辅助函数）。
 pub mod audio_host;
 pub mod mp4_demux;
+// 纯 Rust Matroska/WebM EBML 抽取器，取单条视频轨（V_VP9 / V_MJPEG）逐帧块（绕开上游
+// oximedia-container 的 map_codec_id 缺映射）。常驻编译：VP9 经 rusty_vp9、MJPEG 经 rusty_jpeg 逐帧解码。
+pub mod mkv_demux;
+// 纯 Rust FLV(Flash Video) 解封装器：抽单条 H.264(AVC) 视频轨 + 一路 AAC 音频轨，
+// 视频 AVCC 载荷/音频 ASC+裸 AU 皆与 MP4 同构，直接复用既有 rusty_h264/rusty_aac 解码链。
+pub mod flv_demux;
+// HLS(M3U8) 远程点播子系统（feature `sys-hls` 门控，默认关，零回归）：
+// 手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 + MPEG-TS 解封装(Annex-B H.264 + ADTS AAC)，
+// 复用同款 rusty_h264/rusty_aac 解码链。依赖仅 std::net，故 wasm 目标不启用（std::net 在 wasm32 不可用）。
+#[cfg(feature = "sys-hls")]
+pub mod hls_http;
+#[cfg(feature = "sys-hls")]
+pub mod hls_playlist;
+#[cfg(feature = "sys-hls")]
+pub mod ts_demux;
 pub mod video_player;
 pub mod video;
 pub mod audio;

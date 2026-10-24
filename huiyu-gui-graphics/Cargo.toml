@@ -17,4 +17,3 @@ repository = {workspace = true}
 [dependencies]
 huiyu-gui-ui = { workspace = true }
 serde = { workspace = true }
-softbuffer = { workspace = true }

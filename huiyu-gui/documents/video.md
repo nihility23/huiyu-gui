@@ -5,6 +5,8 @@
 视频（Video）组件用于播放视频画面。**纯 Rust 实现，不依赖任何 C 库**：
 H.264 解码用 [`rust_h264`](https://crates.io/crates/rust_h264)，MP4 解封装为本框架内
 手写的纯 Rust 解析器，音频输出用 [`rodio`](https://crates.io/crates/rodio)（内部 symphonia/cpal，均为纯 Rust）。
+启用 `oximedia` feature 时，royalty-free 视频路径由 [`OxiMedia`](https://crates.io/crates/oximedia-codec)
+（clean-room 纯 Rust，`#![forbid(unsafe_code)]`）解封装+解码。
 
 组件**不含任何控制条**（无播放/暂停/进度条 UI），仅渲染画面区域。播放控制全部通过
 `set_attr`（或 DSL 属性）触发，进度与结束通过 `@time`/`@ended` 回调暴露给上层编排。
@@ -13,6 +15,10 @@ H.264 解码用 [`rust_h264`](https://crates.io/crates/rust_h264)，MP4 解封�
 
 - **MP4（H.264/AVC，含 AAC 音轨）**：读取真实 PTS 与关键帧表，音视频同步播放，支持 seek；
 - **裸 H.264 流**（`.h264`/`.264`/`.avc`，Annex-B）：无容器无音轨，按固定帧率（`fps`）播放。
+
+启用 `oximedia` feature 后额外支持 royalty-free 输入（仅桌面端，Web 走原生 `<video>` 本就支持 webm）：
+
+- **Matroska/WebM（`.mkv`/`.webm`，VP9 视频）**：免专利解码，一期仅画面无音轨，支持从头重解式 seek。
 
 ## 代码演示
 
@@ -89,6 +95,8 @@ WidgetFactory::video_command("pause");
 - 无音频设备或音频解码失败时，视频仍可**静音播放画面**（按墙钟节奏同步）。
 - 解码在独立工作线程进行，UI 线程仅取最新一帧绘制，不阻塞界面。
 - 当前 MP4 解封装仅覆盖常见的非分片（faststart 与否均可）普通文件，不含分片 MP4(fmp4)、加密轨。
+- `oximedia` feature（默认关闭）为可选的 royalty-free 视频路径，一期仅支持 VP9（AV1/MJPEG 待上游成熟）；
+  需 H.264/AAC 请使用上方现有路径，二者互不影响。关闭时加载 `.mkv`/`.webm` 会提示需启用该 feature。
 
 ## 相关组件
 

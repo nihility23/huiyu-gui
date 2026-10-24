@@ -102,6 +102,36 @@ fn web_render_scale(dpr: f32) -> f32 {
     }
 }
 
+/// 建窗首帧尺寸对齐（Web）：浏览器首帧布局常尚未完成，`create_window_wasm` 里 `inner_size()`
+/// 返回 0，部件树遂按兜底的 config 逻辑尺寸（如 1080×720）构建；而 ResizeObserver 抛出的
+/// **首个** `Resized` 事件几乎必在窗口 `insert` 进 `windows` 表之前到达，被 `Resized` 分支的
+/// `ws.get(&wid)==None` 直接丢弃（见本文件 `WindowEvent::Resized` 处理）。结果：首帧停在偏小的
+/// 兜底尺寸、渲染缓冲却已随 `draw()` 内的 `resize_surface` 长到真实视口大小，二者失配 →
+/// 内容只占左上、右下露主题底色空带，且**不自愈**，直到用户手动 resize 才纠正。
+///
+/// 故窗口入表后主动按当前真实 `inner_size()` 走一次与 `Resized` 完全等价的
+/// [`handle_window_resize`](Application::handle_window_resize)（逻辑尺寸换算、scale_factor 取值
+/// 皆对齐 Resized 分支），保证首帧即铺满真实视口。逻辑尺寸与建树时一致则整体跳过，不多做一次
+/// 昂贵的整树重建（桌面/正常时序下浏览器布局已就绪即命中此早退，零回归）。
+async fn reconcile_initial_size(
+    windows: &huiyu_gui_core::app::app::WindowMap,
+    win: &Arc<WinitWindow>,
+    window_id: u64,
+    built_w: u32,
+    built_h: u32,
+    scale_factor: f32,
+) {
+    let physical = win.inner_size();
+    if physical.width == 0 || physical.height == 0 {
+        return;
+    }
+    let logical = physical.to_logical::<f32>(win.scale_factor());
+    if (logical.width as u32) == built_w && (logical.height as u32) == built_h {
+        return;
+    }
+    Application::handle_window_resize(windows, window_id, logical.width, logical.height, scale_factor).await;
+}
+
 /// Web ApplicationHandler 壳：仅持有非阻塞执行器；应用状态全在 core 单例。
 pub(crate) struct WebApp {
     pub(crate) executor: Executor,
@@ -292,6 +322,9 @@ impl WebApp {
                     let mut ws = windows.write().await;
                     ws.insert(window_id, win.clone());
                 }
+                // 入表后按当前真实 inner_size 对齐一次（修复首帧停在兜底尺寸、右下露主题底色
+                // 空带且不自愈；正常时序下尺寸已一致则函数内早退，零开销）。见函数注释。
+                reconcile_initial_size(&windows, &arc_win2, window_id, lw, lh, scale_factor).await;
                 if visible {
                     arc_win2.set_visible(true);
                     {
@@ -354,6 +387,9 @@ impl WebApp {
                     let mut ws = windows.write().await;
                     ws.insert(window_id, win.clone());
                 }
+                // 入表后按当前真实 inner_size 对齐一次（修复首帧停在兜底尺寸、右下露主题底色
+                // 空带且不自愈；正常时序下尺寸已一致则函数内早退，零开销）。见函数注释。
+                reconcile_initial_size(&windows, &arc_win2, window_id, lw, lh, scale_factor).await;
                 if visible {
                     arc_win2.set_visible(true);
                     {

@@ -1314,7 +1314,13 @@ impl AllComponents {
         let picked = global_api::open_native(
             &FileDialogMode::Open,
             "选择视频文件",
-            &[("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..])][..],
+            &[
+                ("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..]),
+                ("FLV (H.264/AAC)", &["flv"][..]),
+                ("WebM/MKV (VP9/MJPEG)", &["webm", "mkv"][..]),
+                // HLS 点播：需 `sys-hls`(feature) 且为 http:// 明文 VOD（本地 .m3u8 会诚实报错，仅支持远程）。
+                ("M3U8 (HLS 点播, 需 http)", &["m3u8"][..]),
+            ][..],
         )
         .await;
         match picked {

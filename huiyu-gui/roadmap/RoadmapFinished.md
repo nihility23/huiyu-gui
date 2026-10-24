@@ -215,3 +215,47 @@ below/under/back/bottom 解析、`collect_viewport` 将 z_below 带入全局收�
 再 take(10)→false、take(20)→true、take(999)→false）；f2_zorder 测试适配新签名（collect_viewport 携窗 id）；
 scene3d 全量 30/30、core 全量 94/94（+2 f5），三配置（`--features 3d` / `--features gpu` / 默认）+ desktop
 默认 + example `--features 3d`（完整 desktop+gpu+3d 二进制路径）check 零警告；双窗并发 3D 无串扰待实机确认）
+
+---
+
+## M11 · Tab 组件增强（P1）——已关闭
+
+> 触发来源：用户诉求（2026-10）。T1–T5 全部交付。
+> 依据：`huiyu-gui-core/src/component/widget/tab.rs` 源码 + `documents/tab.md` 全量属性/事件/API 登记
+> + `assets/ac/tab.ui` 示例页（tab-position left/bottom、TabTemplate 命名模板池、closable/addable）；
+> 四方位 × 两风格组合、× 删除与 + 追加的命中/绘制几何已收敛为单一来源。
+
+- **T1 标签项自定义模板（嵌入 DSL）**：`Tab { TabItemLayout {…} }` 采集为 `item_template`
+  （`set_item_template`），每个标签按模板子树渲染外观，标签测量/命中/横滚几何按模板实际尺寸折算，
+  取代逐属性配色枚举路线。
+- **T2 `tab-position: top | bottom`** / **T3 `tab-position: left | right`**：新增 `TabPosition` 四方位枚举，
+  `content_rect`/`strip_rect` 及命中坐标折算、溢出滚动、`+` 钉位均按主轴/交叉轴泛化——Top/Bottom 横向、
+  Left/Right 竖向堆叠（`tab-height` 在竖向下作条带宽度，溢出改竖滚）；Top 分支与历史几何逐位等价零回归。
+- **T4 命名内容模板池 + `type` 键 + data 驱动动态页**：`TabTemplate { name/type/key }` 入模板池
+  （`register_template`），`TabPage { type }` 构建/渲染时惰性解析引用；`add_page_with_type(title,type)`
+  与 `set_pages_from_data(Vec<TabDynamicPage>)`（据 `type_key` 取模板、`vars` 实例化 `{{field}}`）支持
+  静态/动态统一增删；修复 `create_widget` Tab 分支只取 `children.first()`——多子节点自动包进隐式 `VLayout`。
+- **T5 关闭按钮 × 缺陷修复**：× 的命中区与绘制位收敛为单一几何来源（`close_on_main_axis`/`vertical_close_x`/`slot_bounds`
+  供 `handle_mouse_pressed`、`update_strip_hover` 与渲染共用）；`remove_page_at` 删除后 `selected_index` 正确回退、
+  溢出偏移回收至新可滚范围、清空悬停态、内容缓存即时失效重建；四方位 × 均可删除对应页并派发 `@close`（携 `idx,title`）。
+
+---
+
+## M10 · 路径与滑动交互组件（P2）——已关闭
+
+> 触发来源：用户诉求（2026-10）。四个全新 DSL 组件全部交付。
+> 依据：`huiyu-gui-core/src/component/widget/{path_animation,path_layout,swipe_layout,behavior_animation}.rs`
+> + 共用基座 `path_geom.rs`（曲线采样/弧长参数化/路径分布纯函数 + 单测）；`create_widget` 工厂臂注册
+> （`widget_trait.rs` `"PathAnimation"`/`"PathLayout"`/`"SwipeLayout"`/`"BehaviorAnimation"`）+ ScrollView
+> 帧驱动/手势接线 + `documents/{path_animation,path_layout,swipe_layout,behavior_animation}.md` +
+> `assets/ac/*.ui` 示例页与 `all_components.rs` launcher 入口卡片。
+
+- **PathAnimation 路径动画**：组件沿声明式 SVG 风格路径（`M/L/C/Q/A`）按弧长均速/缓动推进、可选朝向沿切线；
+  进度由 tick 驱动（接入 PropertyAnimation 同族机制），贝塞尔/圆弧采样与弧长参数化为 `path_geom.rs` 纯函数。
+- **PathLayout 路径布局**：容器把子件按弧长沿路径均匀分布、位相可偏置、可选朝向跟随切线；分布为纯函数
+  （含封闭路径首尾不重叠），重排仅写 position。
+- **SwipeLayout 滑动操作容器**：列表项级水平滑出动作面板（前/后缘各挂一组按钮），拖拽跟手、松手回弹/吸附展开、
+  同时仅一项展开、点动作项触发回调后自动收起；垂直滚动嵌套时水平手势走 slop 阈值方向锁定。
+- **BehaviorAnimation 行为联动动画**：手势/滚动驱动的声明式属性联动——一个组件交互量（拖拽/滚动偏移）经
+  区间映射 + 缓动写回另一组件属性（位移/高度/透明度/任意 Custom 数值）；source 采集跨 ScrollView 嵌套边界解析，
+  target 穿透式写回，接入 `widget_trait`/`scrollview` 每帧轮询驱动链（顶栏折叠/下拉刷新缩放/视差等场景）。

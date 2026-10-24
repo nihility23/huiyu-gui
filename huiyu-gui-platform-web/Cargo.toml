@@ -32,7 +32,6 @@ huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
 winit = { workspace = true }
-softbuffer = { workspace = true }
 tracing = { workspace = true }
 
 # wasm 专属依赖：LocalSet/Runtime/spawn 驱动 WindowMap RwLock 与 mpsc 通道（与 core

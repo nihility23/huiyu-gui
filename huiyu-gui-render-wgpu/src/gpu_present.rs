@@ -9,8 +9,10 @@
 //! ——二者由 [`create_gpu_window_parts`](crate::window_parts::create_gpu_window_parts) 协同
 //! 创建（adapter 以窗口 surface 兼容为准，surface/config 在此建）。
 //!
-//! 纯 2D（不开 `3d`）：据渲染器脏区做全幅 / 局部 `copy_texture_to_texture`（`as_any_mut` downcast
-//! 取 WgpuRender 帧纹理，该 downcast 完全在 `render-wgpu` feature 内、feature-local）。
+//! 纯 2D（不开 `3d`）：每帧把渲染器持久 framebuffer **整幅** `copy_texture_to_texture` 到 swapchain
+//! （`as_any_mut` downcast 取 WgpuRender 帧纹理，该 downcast 完全在 `render-wgpu` feature 内、feature-local）。
+//! 之所以不做逐脏矩形局拷：WebGPU/原生 swapchain 每次 acquire 的 backbuffer 内容未定义（不保留上一帧），
+//! 只搬增量脏区会让其余区域露出未定义黑（「鼠标悬停黑屏」根因）；增量优化只发生在渲染器侧重栅格。
 //!
 //! 3D（开 `3d`）：present 改为**单一 swapchain render pass** 全帧合成——
 //! `Clear → composite(below 3D) → 2D blit（采样 framebuffer、预乘混合保 punch 洞）→ composite(above 3D)`。
@@ -23,8 +25,6 @@ use std::borrow::Cow;
 #[cfg(feature = "3d")]
 use std::sync::Arc;
 
-#[cfg(not(feature = "3d"))]
-use huiyu_gui_graphics::render::DamageRect;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::render::PresentSurface;
 
@@ -69,6 +69,12 @@ pub struct GpuPresent {
     config: wgpu::SurfaceConfiguration,
     width: u32,
     height: u32,
+    /// swapchain 刚重配（`resize`）后待强制提交的标志：新 backbuffer 内容未定义（上屏为黑），
+    /// 即便渲染器报「无增量脏区」也必须走一次 present（而非跳过）把完整 framebuffer 整幅上屏。
+    /// 与软渲 `WebCanvasSurface` 的 `!presented → force_full_damage` 守卫同源；首帧/每次 resize 置
+    /// true，成功提交后置 false。（2D 路径本就每提交必整幅 copy，本标志仅额外保证「重配后不因
+    /// 无脏区而跳过」；跳过会把全黑新 backbuffer 直接留在屏上。）
+    needs_full_present: bool,
     // —— 3D 合成资源（仅 `3d` feature；尺寸无关的 blit 管线 + 与 WgpuRender 同 device 的 render3d 上下文）——
     /// 2D blit 管线：采样 framebuffer、预乘混合写入 swapchain。
     #[cfg(feature = "3d")]
@@ -124,6 +130,7 @@ impl GpuPresent {
             config,
             width,
             height,
+            needs_full_present: true,
             #[cfg(feature = "3d")]
             blit_pipeline,
             #[cfg(feature = "3d")]
@@ -266,6 +273,8 @@ impl PresentSurface for GpuPresent {
         self.config.width = width;
         self.config.height = height;
         self.reconfigure();
+        // swapchain 重配后 backbuffer 内容未定义：标记下一帧强制整幅提交（见 needs_full_present）。
+        self.needs_full_present = true;
     }
 
     fn present(&mut self, render: &mut dyn Render) {
@@ -273,16 +282,19 @@ impl PresentSurface for GpuPresent {
         // framebuffer 纹理句柄）。该 downcast 完全在 `render-wgpu` feature 内、feature-local。
         let Some(w) = render.as_any_mut().downcast_mut::<WgpuRender>() else { return };
 
-        // —— 纯 2D（不开 3d）：全幅 / 逐脏矩形 copy_texture_to_texture，保留脏区优化 ——
+        // —— 纯 2D（不开 3d）：整幅 copy_texture_to_texture（framebuffer 恒含完整当前帧）——
         #[cfg(not(feature = "3d"))]
         {
-            // `take_present_damage` 归一本帧提交脏区：`Some(空)`=无变化（跳过提交）、
-            // `None`=全幅、`Some(rects)`=逐矩形局部 copy。
+            // `take_present_damage` 归一本帧脏区：`Some(空)`=无变化（可跳过提交）、其余=本帧需提交。
             let src = w.frame_texture();
-            let rects: Option<Vec<DamageRect>> = match w.take_present_damage() {
-                Some(v) if v.is_empty() => return, // 画面无变化：不取帧、不提交（免无效全屏拷贝）。
-                other => other,
-            };
+            // 呈现层守卫：swapchain 刚重配（resize）后本帧必须提交（新 backbuffer 内容未定义），
+            // 即便渲染器报「无增量脏区」也不能跳过——否则全黑 backbuffer 直接上屏。
+            let force_full = self.needs_full_present;
+            match w.take_present_damage() {
+                // 画面无变化且非强制：跳过提交（浏览器保持上一帧已合成画面，无需重发）。
+                Some(v) if v.is_empty() && !force_full => return,
+                _ => {}
+            }
 
             let Some(frame) = self.acquire_frame() else { return };
 
@@ -292,64 +304,35 @@ impl PresentSurface for GpuPresent {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("gpu-present-blit"),
                 });
-            // 源（framebuffer，格式=ctx.format、单采样）→ 目标（swapchain 帧纹理，同格式）。
-            match rects {
-                // 全幅：整幅 copy（首帧/resize/清屏/脏区过多）。
-                None => encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &src,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &frame.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: self.width,
-                        height: self.height,
-                        depth_or_array_layers: 1,
-                    },
-                ),
-                // 局部：逐脏矩形 copy（源/目标同坐标、同尺寸），仅搬运变化区。
-                Some(rs) => {
-                    for r in rs {
-                        // 裁到 swapchain 尺寸：防瞬态尺寸失配时 copy 越界触发验证错（硬 panic）。
-                        let x = r.x.min(self.width);
-                        let y = r.y.min(self.height);
-                        let width = r.width.min(self.width - x);
-                        let height = r.height.min(self.height - y);
-                        if width == 0 || height == 0 {
-                            continue;
-                        }
-                        let origin = wgpu::Origin3d { x, y, z: 0 };
-                        encoder.copy_texture_to_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &src,
-                                mip_level: 0,
-                                origin,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &frame.texture,
-                                mip_level: 0,
-                                origin,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            wgpu::Extent3d {
-                                width,
-                                height,
-                                depth_or_array_layers: 1,
-                            },
-                        );
-                    }
-                }
-            }
+            // 整幅 copy 持久 framebuffer（格式=ctx.format、单采样，始终含完整当前帧）→ swapchain 帧纹理。
+            // 关键：WebGPU（及原生）swapchain 每次 acquire 的 backbuffer 内容**未定义**（Chrome/Dawn
+            // 常为黑），不承诺保留上一帧。故只要本帧要提交就必须整幅拷贝，**不能**只搬增量脏矩形——
+            // 否则 hover 只脏一小块时 backbuffer 其余保持未定义黑，表现为「鼠标滑动/悬停黑屏」。
+            // 增量优化发生在渲染器侧（只重栅格脏区进 framebuffer）；framebuffer→swapchain 的整幅
+            // copy 是一次廉价 GPU 纹理拷贝，与 3D 路径每帧全幅 blit 同构。
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &src,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &frame.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: self.width,
+                    height: self.height,
+                    depth_or_array_layers: 1,
+                },
+            );
             self.ctx.queue.submit(std::iter::once(encoder.finish()));
             self.ctx.queue.present(frame);
+            // 本帧已整幅提交：清强制标志。
+            self.needs_full_present = false;
         }
 
         // —— 3D（开 `3d`）：单 swapchain render pass 全帧合成（2D blit 采样 framebuffer + 3D 离屏合成）——
@@ -370,7 +353,9 @@ impl PresentSurface for GpuPresent {
                 None => true,
             };
             // 2D 无变化且本帧无新视口推入 → 整帧跳过（屏幕保持上一帧，3D 亦保持上一帧合成结果）。
-            if !base_dirty && drained_empty {
+            // 但 swapchain 刚重配（needs_full_present）时不得跳过：新 backbuffer 未定义，
+            // 必须走一次完整的 Clear + 全幅 blit 重建画面。
+            if !base_dirty && drained_empty && !self.needs_full_present {
                 return;
             }
             // 视口缓存维护：本帧有新视口刷新缓存；空收集且本帧跑过**整树渲染** → 清缓存（Scene3D
@@ -470,6 +455,8 @@ impl PresentSurface for GpuPresent {
             }
             self.ctx.queue.submit(std::iter::once(encoder.finish()));
             self.ctx.queue.present(frame);
+            // 本帧已 Clear + 全幅 blit 重建 swapchain：清强制标志。
+            self.needs_full_present = false;
         }
     }
 }

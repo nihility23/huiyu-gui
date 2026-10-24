@@ -35,6 +35,9 @@ path = "src/main.rs"
 # wgpu GPU 光栅后端（与 tiny-skia 互斥隔离）：验证用 `cargo run -p huiyu-gui-example --features wgpu`。
 # M1 骨架：开时窗口仅铺主题底色（图元逐里程碑补齐）。
 wgpu = ["huiyu-gui/wgpu"]
+# HLS(M3U8) 远程点播（默认关）：验证用 `cargo run -p huiyu-gui-example --features hls`。
+# 开启后 Video 组件的 src 为 http:// 或 .m3u8 时走工作线程内取流+解封装（仅 VOD、仅明文 http）。
+hls = ["huiyu-gui/hls"]
 
 # 三端共用的基础依赖：框架侧仅引用门面 huiyu-gui（子 crate 由其重导出，含 #[view] 宏生成路径
 # 所依赖的 core/common，见下各平台块）；tracing 为外部通用库。

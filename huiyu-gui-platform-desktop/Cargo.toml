@@ -25,11 +25,8 @@ repository = {workspace = true}
 # 需 default-features=false，不能走 workspace 继承（继承时禁止覆盖 default-features）。
 huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["tiny-skia"] }
 huiyu-gui-common = { workspace = true }
-huiyu-gui-graphics = { workspace = true }
-huiyu-gui-render-tiny-skia = { workspace = true }
 huiyu-gui-ui = { workspace = true }
 winit = { workspace = true }
-softbuffer = { workspace = true }
 # 原生 Executor 需多线程 Runtime；workspace 基线故意不含 rt-multi-thread，此处叠加。
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = { workspace = true }

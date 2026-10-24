@@ -15,7 +15,6 @@ license = { workspace = true }
 repository = {workspace = true}
 
 [dependencies]
-serde = { workspace = true }
 chrono = { workspace = true }
 
 # wasm 下 std::time::SystemTime 调用即 panic，用 web-time 同型替代（原生不受影响）。

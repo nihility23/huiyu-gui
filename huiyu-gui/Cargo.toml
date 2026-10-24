@@ -95,6 +95,10 @@ wgpu = ["huiyu-gui-core/render-wgpu"]
 # 受限平台按需能力透传（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
 # audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。
 audio = ["huiyu-gui-core/sys-audio"]
+# HLS(M3U8) 远程点播（默认关）：透传 core 的 `sys-hls`（手写 HTTP/1.1 明文 + m3u8 解析 +
+# MPEG-TS 解封装，仅 std::net）。仅桌面/Android 原生目标有意义（wasm32 无 std::net，且内建引擎不能 spawn）；
+# 验证用：`cargo run -p huiyu-gui-example --features hls`。
+hls = ["huiyu-gui-core/sys-hls"]
 # 3D 渲染能力（Scene3D 组件留 core + render3d PBR 子系统/视口收集器/3D 合成均属 render-wgpu crate）：
 # 开启后**自动开启 render-wgpu**（3D 合成在 GpuPresent 内采样 WgpuRender 帧纹理完成）；
 # 不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
