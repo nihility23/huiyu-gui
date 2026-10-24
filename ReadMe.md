@@ -1645,7 +1645,9 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
 4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
    `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定；自写宿主页还需保留
    `window.hyguiGetAsset(path)`（同步返回 `Uint8Array`，未预取到返回 `null`）与 init() 前完成预取的时序，
-   否则字体取不到。
+   否则字体取不到。可选但建议同时提供 `window.hyguiReleaseAsset(path)`（删表项）：Rust 侧首次取走
+   字体字节后会调它释放 JS 堆里那份约 19MB 的 `Uint8Array`（memo 供多窗口复用）；缺失时功能不受影响，
+   只是内存回收不成立。
 5. **wasm 优化的三处杠杆**（缺一处都会白干，配置已在仓内落位）：
 
    | 杠杆 | 落点 | 现值 |
@@ -1698,6 +1700,27 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    - 远程流受 CORS / 混合内容约束（https 页面不能拉 http），有声自动播放需用户手势；本地
      `.flv` / `.m3u8` 仍按 Blob 直给 `<video>`、浏览器无法解码。详见
      [video.md](huiyu-gui/documents/video.md)。
+10. **传输层压缩（强烈建议，零代码改动）**：外置字体与 wasm 都是高压缩比资源，实测
+    `assets/fonts/msyh.ttc` 18.79MB → brotli q5 10.81MB（57.5%）/ gzip9 11.87MB（63.2%），
+    wasm 7.93MB → br q5 3.29MB（41.5%）；两者都开时首屏传输 26.7MB → **14.1MB**。
+    浏览器按 `Accept-Encoding` 透明解压，宿主页与 Rust 侧均无需改动。
+    - **首选：直传预压缩旁挂**——release 构建（`cargo hygui web`，非 `--dev`）会自动用内嵌
+      Node 脚本（brotli q11 + gzip）为 `.wasm` / 字体生成 `.br` / `.gz` 旁挂文件；服务器开启
+      静态预压缩直传即可（nginx `gzip_static on` + `brotli_static on`、Caddy `encode`，
+      CDN/Netlify/Vercel 多数自动识别）。`HYGUI_NO_PRECOMPRESS=1` 可跳过预压缩。
+    - **次选：运行期压缩**——未预压缩（debug 构建）时开服务器 gzip/brotli（nginx `gzip on` +
+      `gzip_types` 含 `application/wasm` 与字体 MIME），浏览器同样透明解压；
+      `scripts/web-probe/serve.js --compress` 即这种对照。
+    - 验证（与不带 `Accept-Encoding` 的数字对比即为实际降幅）：
+      ```bash
+      curl -sI -H 'Accept-Encoding: br' http://localhost:8080/assets/fonts/msyh.ttc | grep -i content-encoding
+      curl -s -o /dev/null -w '%{size_download}\n' -H 'Accept-Encoding: br' http://localhost:8080/assets/fonts/msyh.ttc
+      ```
+    - **字体格式约束**：fontdb / ttf-parser **不认 woff2**，外置方案只能用 `.ttf/.otf/.ttc`
+      （清单由打包工具按字体扩展名扫描生成）。若做子集化，必须覆盖示例页全部中文 +
+      Emoji/拉丁回退所需字形，缺字风险只能靠全量目视把关（打包工具不校验字形覆盖）。
+      「字体未就绪时先用系统后备、加载完再切换」需把 shaping 改异步或加兜底路径，**明确不做**
+      （见路线图 M12·W2）；缺失字体的正确行为仍是宿主页硬报错且不启动 wasm。
 
 ### 10.3 Android
 

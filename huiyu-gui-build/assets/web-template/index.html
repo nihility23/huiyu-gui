@@ -65,8 +65,12 @@
     // Rust 侧 PrefetchAssetProvider 经 Reflect 查该函数（不存在时优雅退化为只用内嵌表）。
     // 必须同步：wasm 的 start 入口在模块实例化时同步执行，首个渲染器构造即要字体字节，
     // 异步取不到会直接 panic（cosmic-text: no default font found）。
+    // 取完即释（M12·W1）：Rust 首次取走字节后调 hyguiReleaseAsset(path) 删掉表项，
+    // 约 19MB 的字体 Uint8Array 不再永久驻留 JS 堆（Rust 侧另有 memo 供多窗口复用）；
+    // 自写宿主页不实现 release 也不影响正确性，只是会多驻留一份字体字节。
     window.__hyguiAssets = {};
     window.hyguiGetAsset = (p) => window.__hyguiAssets[p] || null;
+    window.hyguiReleaseAsset = (p) => { delete window.__hyguiAssets[p]; };
 
     async function prefetchAssets() {
         // 清单每次构建重写，用 no-cache 复核，避免陈旧清单指向已删的字体；
@@ -76,6 +80,15 @@
             throw new Error('读取资源清单 assets/hygui-assets.json 失败 HTTP ' + resp.status);
         }
         const list = await resp.json();
+        if (list.length === 0) {
+            // 空清单 = 部署漏拷字体（Web 字体不内嵌）。wasm 侧装配资源表后还会打一条
+            // 含候选路径的诊断（M12·W3）；这里先给出可见告警，避免只看到 shaping panic。
+            const msg = '字体资源缺失：assets/hygui-assets.json 清单为空（0 项）。\n'
+                + '候选路径 assets/fonts/msyh.ttc；请用 `cargo hygui web` 打包，并把 '
+                + 'target/web/{{CRATE}}/ 整个目录作为静态服务根分发。';
+            console.error(msg);
+            report(msg);
+        }
         await Promise.all(list.map(async (p) => {
             const r = await fetch('./' + p);
             if (!r.ok) {

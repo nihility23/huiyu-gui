@@ -50,6 +50,9 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
+    # 字体资源预检诊断（web_asset.rs，M12·W3）：直接写浏览器 console。
+    # wasm 入口未装 tracing subscriber，tracing::error! 在 Web 上是空操作。
+    "console",
     "Window",
     "Location",
     "History",

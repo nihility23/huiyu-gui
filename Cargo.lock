@@ -2294,6 +2294,7 @@ version = "0.1.0"
 dependencies = [
  "huiyu-gui-ui",
  "serde",
+ "tracing",
 ]
 
 [[package]]

@@ -17,3 +17,5 @@ repository = {workspace = true}
 [dependencies]
 huiyu-gui-ui = { workspace = true }
 serde = { workspace = true }
+# M12·W4：present_rgba 默认实现的一次性告警（新增 Render 实现未覆写时给出提示）。
+tracing = { workspace = true }

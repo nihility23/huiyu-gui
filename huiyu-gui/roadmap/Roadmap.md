@@ -80,7 +80,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > `p50 4.7–10.1ms / p95 14.6–19.3ms`）提示**单帧已超 60fps 预算**，但该数字含事件+渲染+present，
 > 且无法区分空闲帧——故 W1/W5 排序仍需一次**可见前台浏览器**跑（用户侧执行探针页即可）。
 
-- [ ] W1 字体字节多份驻留（外置方案的净增内存代价）：**根因** = `platform-web/src/web_asset.rs`
+- [~] W1 字体字节多份驻留（外置方案的净增内存代价）：**根因** = `platform-web/src/web_asset.rs`
       的 `PrefetchAssetProvider::load` 每次命中预取表都 `Uint8Array::to_vec()`（拷 18.8MB），而宿主侧
       `window.__hyguiAssets` 那份**无释放通道、永久驻留**；fontdb 经 `load_font_data(Vec<u8>)` 又自持一份，
       且每新建一个窗口就多一个 `TinySkiaRender::new()` → 多一套 `FontSystem` + 多一次读取。
@@ -93,7 +93,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       风险面大，先不纳入）。
       验收 = 浏览器 Memory 面板可见字体 ArrayBuffer 在 init 后被回收；双窗口场景 Rust 侧字体拷贝次数=1
       （临时计数日志或单测断言）；三配置 check 全绿
-- [ ] W2 字体明文分发且阻塞 `init()`：**根因** = `stage_web_fonts` 原样 `fs::copy`（`assets/fonts/msyh.ttc`
+      **交付（2026-10-24，代码/探针已完成，Memory 面板复验待用户侧）**：宿主页补 `hyguiReleaseAsset`；
+      `PrefetchAssetProvider::load` 取数后立即 release，并把字节写入进程内 memo（实际实现为
+      `Mutex<HashMap<path, Vec<u8>>>` 而非单条 `OnceLock`——同页可能要取多个资产），后续窗口/渲染器
+      直接命中 memo，不再二次取数；新增 `js_fetch_count()` 探针供双窗口断言；方案③（共享 FontSystem）不做。
+- [~] W2 字体明文分发且阻塞 `init()`：**根因** = `stage_web_fonts` 原样 `fs::copy`（`assets/fonts/msyh.ttc`
       19,704,352B 未压缩），宿主页虽与 wasm 下载**并行**发起 fetch，但必须 `await` 完才 `init()`，
       首屏时间取决于「最慢那份」。**实测压缩收益**（本机 brotli/gzip 直接压产物）：
       `msyh.ttc` 18.79MB → br q5 10.81MB（57.5%）/ br q9 10.02MB（53.3%）/ gzip9 11.87MB（63.2%）；
@@ -105,7 +109,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       后备」需把 shaping 改异步或留兜底，改动面过大，**明确本期不做**、只登记。
       验收 = `curl -H 'Accept-Encoding: br'` 对比传输体积；ReadMe §10.2 有压缩与格式约束一节；
       若做子集，示例页中文/Emoji/箭头不缺字
-- [ ] W3 空清单缺字体的报错点离根因太远：**根因** = `assets/` 无字体时 `stage_web_fonts` 写 `[]`，
+      **交付（2026-10-24，文档已完成，curl 实测待用户侧）**：ReadMe §10.2 新增第 10 条
+      「传输层压缩（强烈建议，零代码改动）」——实测数字、release 自动预压缩旁挂（brotli q11 + gzip，
+      `HYGUI_NO_PRECOMPRESS` 可跳过）、nginx/Caddy 配置、curl 验证命令，以及字体格式约束
+      （fontdb/ttf-parser 不认 woff2，只能 ttf/otf/ttc）与「字体未就绪后备明确不做」。
+- [~] W3 空清单缺字体的报错点离根因太远：**根因** = `assets/` 无字体时 `stage_web_fonts` 写 `[]`，
       宿主页「预取 0 项」照常 `init()` → `load_msyh_font` 全部候选 miss → 空 fontdb → 文本 shaping 处
       `expect("no default font found")` panic（与 cosmic-text 按 `Style` 硬过滤字面同一族坑），
       报错落在渲染层、排查者看不到「清单里没字体」这一真实原因。桌面/Android 不受影响。
@@ -113,13 +121,19 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       的诊断（先于 panic），宿主页 `list.length === 0` 时给可见告警；不改「字体缺失必须失败」这一语义
       （空 fontdb 下任何文字都画不出，静默降级只会更糟）。
       验收 = 删掉 `assets/fonts/` 后起页面，**首条** DOM 报错即指出字体资源缺失及缺失路径，而非 cosmic-text panic 栈
-- [ ] W4 `Render::present_rgba` 默认实现的全幅分配：**根因** = 目前仅 tiny-skia 覆写了该方法；trait 默认实现
+      **交付（2026-10-24，代码已完成，删字体实测待用户侧）**：`install_prefetched_assets` 末尾调
+      `preflight_fonts()`——复用 `FONT_CANDIDATE_PATHS`（与 `load_msyh_font` 同源）比对清单，缺失即用
+      `web_sys::console::error_1` 打印清单内容/候选路径/打包指引（wasm 无 tracing subscriber，必须走 console）；
+      宿主页 `list.length === 0` 时 `console.error` + `report()` 可见告警。
+- [~] W4 `Render::present_rgba` 默认实现的全幅分配：**根因** = 目前仅 tiny-skia 覆写了该方法；trait 默认实现
       每次调用 `vec![0u8; w*h*4]`（1080p 约 8MB）再走 `render_to_buffer_rgba` 整幅拷贝。桌面 GPU 走
       `render_to_rgba` 不受影响，但**任何新增 `Render` 实现都会静默吃到这笔开销**（无提示、无断言）。
       **方案** = 采最小侵入：保留默认实现（兼容第三方渲染器），加一次性 `tracing::warn!`
       「未覆写 present_rgba：Web 呈现路径存在一次全幅分配+拷贝」；不在 trait 里挂内部状态（会破对象安全）。
       验收 = 三配置 check 全绿 + 桌面软渲/GPU 两条路径回归无变化；告警只在未覆写的实现上出现一次
-- [ ] W5 clip 遮罩的剩余成本：**根因** = 本轮只消掉「切换 clip 时全屏 memset」（`Mask` 只有 `clear()`、
+      **交付（2026-10-24，已完成）**：默认实现内函数级 `static AtomicBool` 一次性 `tracing::warn!`（含尺寸），
+      不挂 trait 内部状态、不破对象安全；tiny-skia 覆写路径完全不受影响。
+- [~] W5 clip 遮罩的剩余成本：**根因** = 本轮只消掉「切换 clip 时全屏 memset」（`Mask` 只有 `clear()`、
       无 `clear_rect`，故改按 `ClipMaskCache.filled` 逐行 `fill(0)`）；但 `fill_path` 的**整幅遮罩重新光栅化**
       成本仍在，且遮罩必须与 pixmap 同尺寸（tiny-skia 硬约束，做不了局部小遮罩）、缓存**只有单槽**——
       页内 ScrollView / Table / Tab 多个不同视口交替裁剪时仍被打穿，每次打穿付一次全屏 fill。
@@ -127,10 +141,22 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       ③ 无裁剪窗口的常见情形走免遮罩直绘分支。
       验收 = 多视口示例页（表格 + 滚动列表 + 标签页）的 Performance profile 中遮罩相关耗时可量化下降；
       补纯函数级单测钉住「区域清理不残留旧遮罩」（防增量残影回归）
+      **交付（2026-10-24，代码/单测已完成，Performance 复验待用户侧）**：`clip_mask` 改
+      `Mutex<Vec<ClipMaskCache>>` 的 3 槽 LRU（命中零重建；未命中且满槽时只清最旧槽的 `filled` 区再重填）；
+      全幅 clip 走免遮罩直绘；`clip_mask_stats()` 暴露命中/未命中，每 600 次访问打一条命中率 DEBUG；
+      resize 清空缓存。单测 6 项：区域外扩/清理/防残影 3 项 + 真实 `draw_path` 端到端像素回归 3 项
+      （交替 clip 命中、槽驱逐后重建正确、全幅 clip 不触碰缓存）。
 
 **建议交付序**：先拿浏览器 Performance + Memory 基线（无数据则 W1/W2/W5 无法排序）→
 W3（纯诊断、成本最低且直击部署踩坑）→ W1（内存）→ W5（耗时，依赖插桩）→ W2（压缩为主、改动近零）→
 W4（防御性告警，顺手）。
+
+**交付进展（2026-10-24）**：W1–W5 代码、文档与单测已全部落地，三配置 check 全绿
+（host `--workspace --all-targets`、wasm32 example + platform-web(soft)、aarch64-linux-android）；
+`huiyu-gui-render-tiny-skia` 单测 16/16、`huiyu-gui-example` 16/16 通过。
+**尚待用户侧运行时验收**（取得数据后方可整体关闭并归档）：① 可见前台浏览器跑
+`scripts/web-probe/probe.html`，给出 W1 内存与 W5 遮罩耗时前后对比；② 删 `assets/fonts/` 起页面，
+核对首条报错即字体缺失；③ `curl` 对比 br/gzip 传输体积。
 
 **验收总则**：沿用项目惯例——三配置 check 全绿 + 单测/headless 可验项走单测；
 耗时与内存类收益须给出前后 DevTools 数据对比（不得只以「代码上应该更快」结案）；
