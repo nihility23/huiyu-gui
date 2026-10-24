@@ -1921,6 +1921,11 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 - **M12 · Web 字体外置与呈现层遗留成本（P2）**：字体字节多份驻留、明文分发阻塞首屏、
   缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
   26.7MB→7.9MB（本轮已交付）带出的五项代价，均非阻塞、待浏览器基线数据后排序
+- **M13 · USB 设备接入（P2，仅方案）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽
+  （桌面 `nusb` / Web WebUSB / Android `UsbManager` JNI），v1 = 枚举 + 描述符 + 批量/中断传输
+- **M14 · 麦克风直播能力与网络详情（P1）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
+  `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
+  网卡改 IP 与推流协议栈明确不做（A 组三项纯 core，四端零平台代码）
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
