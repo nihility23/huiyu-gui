@@ -9,6 +9,8 @@ pub mod launcher;
 pub mod evenodd_mask;
 pub mod mouse_area_demo;
 pub mod camera;
+pub mod microphone;
+pub mod network;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;

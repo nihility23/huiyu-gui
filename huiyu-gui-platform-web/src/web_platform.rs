@@ -70,8 +70,9 @@ impl ClipboardOps for WebClipboard {
     }
 }
 
-/// `pick_save` 拿到的 `FileSystemFileHandle` 暂存表：`save://<token>` → handle，供 `write_file` 取回。
-/// wasm 单线程世界，`JsValue`（`!Send`）按线程持有即可，无跨线程访问。
+// `pick_save` 拿到的 `FileSystemFileHandle` 暂存表：`save://<token>` → handle，供 `write_file` 取回。
+// wasm 单线程世界，`JsValue`（`!Send`）按线程持有即可，无跨线程访问。
+// 注：宏调用前不能挂 `///`（rustdoc 不为其生成文档，会报 unused_doc_comments）。
 thread_local! {
     static SAVE_HANDLES: RefCell<HashMap<String, JsValue>> = RefCell::new(HashMap::new());
 }
@@ -527,7 +528,7 @@ async fn read_file_to_dynamic_asset(file: &web_sys::File) -> Option<String> {
     Some(key)
 }
 
-/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口/摄像头并注入 core 能力槽（`start()` 调用一次）。
+/// 构造 Web 剪贴板/选择器/WebView/视频/浏览器/顶层窗口/摄像头/麦克风/网卡并注入 core 能力槽（`start()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(WebClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(WebPicker));
@@ -536,6 +537,8 @@ pub fn install() {
     huiyu_gui_core::platform::set_browser_ops(Arc::new(WebBrowser));
     huiyu_gui_core::platform::set_window_ops(Arc::new(WebWindow));
     huiyu_gui_core::platform::set_camera_ops(Arc::new(super::web_camera::WebCamera));
+    huiyu_gui_core::platform::set_microphone_ops(Arc::new(super::web_microphone::WebMicrophone));
+    huiyu_gui_core::platform::set_network_ops(Arc::new(super::web_network::WebNetwork));
 }
 
 // ---------------------------------------------------------------------------

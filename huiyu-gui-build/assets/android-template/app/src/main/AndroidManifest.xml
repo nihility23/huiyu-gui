@@ -14,6 +14,14 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- Microphone component: captured by cpal's AAudio backend (pure native, no Java AudioRecord).
+         RECORD_AUDIO is a *dangerous* runtime permission: the grant dialog goes through
+         HuiyuActivity.requestRuntimePermissions, and the capture thread polls checkSelfPermission
+         (see permissions.rs in huiyu-gui-platform-android). required=false keeps the APK
+         installable on devices with no microphone (Microphone::open then reports an error). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
     <!-- Shell WITH dex code: the Rust cdylib entry is still loaded by lib_name meta-data (crate
          name, hyphens become underscores), while HuiyuActivity (fixed FQN, see
          app/src/main/java/...) carries the SAF file-picker callback, so hasCode must NOT be

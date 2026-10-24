@@ -20,9 +20,8 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时 render 经 core `create_render` 工厂返回 `Box<dyn Render>` 后直接调用 `set_scale_factor`
-// （trait 方法），需 `Render` 在 scope；`win.render`（dyn Render 字段）调用则不需。故显式导入。
-use huiyu_gui_graphics::render::Render;
+// 建窗时 render 经 core `create_render` 工厂返回 `Box<dyn Render>`：对 trait object 调用
+// `set_scale_factor` 由 vtable 解析，**无需**把 `Render` 导入 scope（导入反而触发 unused 警告）。
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;

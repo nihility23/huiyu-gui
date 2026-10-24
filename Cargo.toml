@@ -140,6 +140,13 @@ rusty_vp9 = "0.1"
 # default-features 不含任何输入后端，需显式开 input-native（按目标平台选 MSMF/AVFoundation/V4L2）；
 # decoding 提供帧解码工具。
 nokhwa = { version = "0.10", default-features = false, features = ["input-native", "decoding"] }
+# 麦克风采集（cpal 纯 Rust 跨平台音频 I/O，Microphone 组件后端）。版本与 rodio 0.22 内部的
+# cpal 依赖同为主版本 0.17，Cargo 会合并为同一份产物（不重复编译）；wasm 目标不引入——
+# Web 端由 platform-web 经 getUserMedia + AudioContext 注入能力槽实现。
+cpal = "0.17"
+# 网卡枚举（if-addrs：Windows 走 GetAdaptersAddresses，类 Unix 走 getifaddrs；
+# Linux/macOS/Android/iOS 全覆盖，Network 组件后端）。
+if-addrs = "0.15"
 arboard = { version = "3.4", default-features = false }
 rfd = "0.15"
 # GPU 直出后端（可选 feature "render-wgpu"，用户侧经门面 feature "wgpu"）：WgpuRender GPU 光栅

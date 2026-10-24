@@ -32,7 +32,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
 - 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
-- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布 + 滚动像素复用（2D
+- 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布（2D
   图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
   桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
 
@@ -126,6 +126,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
 | 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
 | 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
+| 麦克风采集 | [microphone.md](huiyu-gui/documents/microphone.md) | `global_api::microphone_*` 门面（原生 cpal / Web `getUserMedia`，`open` 为异步受理；设备枚举 + 实时电平/PCM + WAV 录音） |
+| 网卡与网络状态 | [network.md](huiyu-gui/documents/network.md) | `global_api::network_*` 门面（原生 if-addrs 接口枚举；Web 为浏览器视角虚拟接口 + `navigator.onLine`） |
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
@@ -324,16 +326,19 @@ mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同�
 尺寸，典型 2MB memset），而是只清上一轮 `fill_path` 真正写脏的那块（缓存里的 `filled` 区域，
 遮罩只有这一处写入入口，故非零区必落在旧 clip 矩形内）——代价与裁剪窗面积成正比而非与全屏
 成正比（页内多个不同视口——ScrollView + Table + Tab 等——交替裁剪时每帧固定耗时的主因）。
-滚动条带的裁剪边界按**物理像素**对齐后反除回逻辑浮点，避免半像素接缝条纹。
+滚动位移在分数缩放下按**物理像素**吸附（`(offset·sf).round()/sf`），避免半像素错位导致的
+文字模糊与接缝条纹。
 
-#### 持久画布与滚动原地平移
+#### 持久画布与滚动重绘
 
 `pixmap` 跨帧**不清空、无双缓冲交换**（换缓冲方案会让未重绘组件隔帧回退、且每帧多一次
-整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走 `blit_scroll()`：
-直接在 pixmap 上把可视区按位移**逐行 memmove 原地平移**（按位移方向反向行序拷贝防
-覆盖），源区与目标区都登记为脏，随后只补绘新露出的条带；嵌套 ScrollView 与顶层共用该
-逻辑（父先平移，子在当前画面上自我平移）。resize 重建缓冲当帧标记 `frame_reusable = false`
-强制全量提交，之后恢复增量。
+整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走「清空内容区 +
+视口裁剪内整页重绘」，**不复用**上一帧像素。早期为移动端性能启用的 `blit_scroll()` 条带
+复用（在 pixmap 上把可视区逐行 memmove 平移，随后只补绘新露出的窄条）会残留未被补绘
+条带覆盖的旧帧像素，且这类像素之后只会跟着平移继续搬运、无法自愈，叠加后形成竖直拖影
+（Android 触屏拖动最明显），故已在所有平台**默认关闭**，仅保留环境变量
+`HYGUI_SCROLL_BLIT=1` 供性能对比时临时开启。resize 重建缓冲当帧标记
+`frame_reusable = false` 强制全量提交，之后恢复增量。
 
 #### 脏区记账与提交决策
 

@@ -38,8 +38,8 @@ public class HuiyuActivity extends NativeActivity {
     /** startActivityForResult 请求码（与 Rust 侧协议对应，仅内部使用）。 */
     private static final int REQ_PICK = 0x4842;
 
-    /** requestPermissions 请求码（Camera 授权，结果不回投 Rust，见 {@link #requestCameraPermission}）。 */
-    private static final int REQ_CAMERA = 0x4843;
+    /** requestPermissions 请求码（运行期权限授权，结果不回投 Rust，见 {@link #requestRuntimePermissions}）。 */
+    private static final int REQ_PERM = 0x4844;
 
     /** 选择面板模式：打开（文件）。 */
     private static final int MODE_OPEN = 0;
@@ -117,22 +117,32 @@ public class HuiyuActivity extends NativeActivity {
     }
 
     /**
-     * 由 Rust 采集线程经 JNI 静态调用：切到主线程弹出运行期授权框。
+     * 由 Rust 采集线程经 JNI 静态调用：切到主线程弹出运行期授权框（Camera 专用入口，保留兼容）。
+     *
+     * @deprecated 新代码请用 {@link #requestRuntimePermissions}（同一实现，权限名参数化）。
+     */
+    @Deprecated
+    public static void requestCameraPermission(final Activity activity, final String[] permissions) {
+        requestRuntimePermissions(activity, permissions);
+    }
+
+    /**
+     * 通用运行期权限申请桥（由 Rust 经 JNI 静态调用）：切到主线程弹出授权框。
      *
      * <p>{@code Activity.requestPermissions} 内部是 FragmentManager 事务（{@code commitNow}），
      * <b>只能在主线程调用</b>，而本项目在 Android 上只有 NativeActivity + 一个后台 UI 消息
-     * 循环线程，摄像头 open 又在采集专用线程里等权限，故经本桥 {@code runOnUiThread} 投递。
-     * 授权结果无需回投：NativeActivity 不会把 {@code onRequestPermissionsResult} 转发到
-     * native，Rust 侧改为轮询 {@code checkSelfPermission} 确认（见
-     * huiyu-gui-platform-android/src/android_camera.rs）；此处就地吞掉异常（Activity 非前台/
-     * 已销毁），由 Rust 侧轮询超时给出终态提示，不致于让 native 调用栈带着挂起异常返回。
+     * 循环线程，采集（Camera2 / AAudio）又在专用线程里等权限，故经本桥 {@code runOnUiThread} 投递。
+     * 权限名由调用方传入（CAMERA / RECORD_AUDIO …）；授权结果无需回投：NativeActivity 不会把
+     * {@code onRequestPermissionsResult} 转发到 native，Rust 侧改为轮询 {@code checkSelfPermission}
+     * 确认（见 huiyu-gui-platform-android/src/permissions.rs）；此处就地吞掉异常（Activity 非前台/
+     * 已销毁），由 Rust 侧轮询超时给出终态提示。
      */
-    public static void requestCameraPermission(final Activity activity, final String[] permissions) {
+    public static void requestRuntimePermissions(final Activity activity, final String[] permissions) {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    activity.requestPermissions(permissions, REQ_CAMERA);
+                    activity.requestPermissions(permissions, REQ_PERM);
                 } catch (Throwable ignored) {
                     // 非前台/已销毁：Rust 侧轮询超时后会报“权限未授予”
                 }

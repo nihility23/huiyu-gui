@@ -55,6 +55,8 @@ windows = [
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-network",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
@@ -63,6 +65,8 @@ linux = [
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-network",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
@@ -71,6 +75,8 @@ mac = [
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
     "huiyu-gui-core/sys-audio",
+    "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-network",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
@@ -81,8 +87,16 @@ mac = [
 # handler 走 WebCanvasSurface 逐脏矩形 canvas 上传）；代价是 web feature 连带开启的
 # render-wgpu 仍在依赖图内（产物由链接期 dead-strip 收敛）。
 web = ["dep:huiyu-gui-platform-web", "dep:wasm-bindgen", "huiyu-gui-core/render-wgpu", "huiyu-gui-platform-web/wgpu"]
-android = ["tiny-skia", "dep:huiyu-gui-platform-android", "dep:android-activity"]
-ios = ["tiny-skia", "dep:huiyu-gui-platform-ios"]
+android = [
+    "tiny-skia",
+    "huiyu-gui-core/sys-microphone",
+    "huiyu-gui-core/sys-network",
+    "dep:huiyu-gui-platform-android",
+    "dep:android-activity",
+]
+# iOS 同 Android：设备采集/枚举走 core 内建后端（cpal / if-addrs 均支持该目标），
+# 只额外需要壳工程的权限声明（NSMicrophoneUsageDescription）。
+ios = ["tiny-skia", "huiyu-gui-core/sys-microphone", "huiyu-gui-core/sys-network", "dep:huiyu-gui-platform-ios"]
 # 渲染器选择（桌面与 `wgpu` 互斥）：装配 CPU 软渲（core tiny-skia feature + 重导出的 render-tiny-skia crate）。
 # 由桌面/Android/iOS 平台 feature 默认引入；另经 `?/soft` 转发 platform-web（仅当其已被 `web` 启用）：
 # web+tiny-skia 双开即切 Web 软渲回退（platform-web 内 soft 优先于 wgpu，core create_render 同序 tiny-skia 优先）。

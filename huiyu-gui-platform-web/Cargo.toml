@@ -80,6 +80,20 @@ web-sys = { version = "0.3", features = [
     "MediaStream",
     "MediaStreamTrack",
     "MediaStreamConstraints",
+    # WebMicrophone（web_microphone.rs）：getUserMedia 取音频流 + ScriptProcessor 回调读 PCM。
+    # ScriptProcessor 已废弃但四端浏览器仍可用，理由见模块文档（无需额外 worklet 资产）。
+    "AudioContext",
+    "BaseAudioContext",
+    "AudioNode",
+    "AudioParam",
+    "AudioBuffer",
+    "AudioDestinationNode",
+    "GainNode",
+    "MediaStreamAudioSourceNode",
+    "ScriptProcessorNode",
+    "AudioProcessingEvent",
+    # 录音下载：Blob → objectURL → 隐藏 <a download> 触发保存。
+    "HtmlAnchorElement",
 ] }
 
 [features]

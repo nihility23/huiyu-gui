@@ -96,6 +96,12 @@ pub mod audio;
 // 摄像头采集门面（非 DSL 组件）：无 widget 实例，按逻辑 id 全局管理 nokhwa 采集线程，
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;
+// 麦克风采集门面（非 DSL 组件）：与 camera 同构（静态 API + 全局注册表 + 异步受理），
+// 原生端 cpal 输流采集（features `sys-microphone`），Web 端走能力槽注入。
+pub mod microphone;
+// 网卡枚举门面（非 DSL 组件）：原生端 if-addrs 枚举接口/地址/状态（features `sys-network`），
+// Web 端走能力槽（浏览器只给在线状态与连接类型，无法枚举真实网卡）。
+pub mod network;
 
 // Scene3D 三维场景组件：组件类型仅 gpu feature 下存在（非 gpu 无此组件）；
 // 模块本身无条件编译（视口收集器/全树帧标志等辅助项供 widget_factory 使用）。

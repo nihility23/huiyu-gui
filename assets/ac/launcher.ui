@@ -242,6 +242,44 @@ Window {
                         }
                     }
                 }
+
+                # 行 3（麦克风采集 / 网卡信息 + 3 个占位格，保持卡片宽度与前两行一致）
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 20px
+
+                    # 卡片：麦克风采集（Microphone 非 DSL 组件 + Progress 电平表 + WAV 录音）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #e9f9f3 border-radius: 10px h-align: center v-align: center
+                            Label { text: "麦" font-size: 20px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
+                        Label { text: "麦克风采集" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "goto_microphone" }
+                        }
+                    }
+
+                    # 卡片：网卡与网络状态（Network 非 DSL 组件）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #eef1ff border-radius: 10px h-align: center v-align: center
+                            Label { text: "卡" font-size: 20px font-weight: bold color: #6a5acd width: wrap_content height: wrap_content } }
+                        Label { text: "网卡与网络状态" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "goto_network" }
+                        }
+                    }
+
+                    # 占位格：本行只放两张卡片，用等宽空容器补齐，避免卡片被拉伸变宽
+                    BoxLayout { width: 0 height: match_parent weight: 1 }
+                    BoxLayout { width: 0 height: match_parent weight: 1 }
+                    BoxLayout { width: 0 height: match_parent weight: 1 }
+                }
             }
         }
     }

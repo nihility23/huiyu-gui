@@ -497,10 +497,13 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
     }
 }
 
-/// 构造 Android 剪贴板/选择器并注入 core 能力槽（`run()` 调用一次）。
+/// 构造 Android 剪贴板/选择器/权限桥并注入 core 能力槽（`run()` 调用一次）。
 pub fn install() {
     huiyu_gui_core::platform::set_clipboard_ops(Arc::new(AndroidClipboard));
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(AndroidPicker));
+    // 运行期权限桥（JNI checkSelfPermission + 壳 Activity `requestRuntimePermissions` 弹框）：
+    // 供 core 内建的麦克风采集线程（RECORD_AUDIO）与本成员摄像头（CAMERA）共用。
+    huiyu_gui_core::platform::set_permission_ops(Arc::new(crate::permissions::AndroidPermissions));
     // Camera 组件：NDK Camera2 采集后端（纯 FFI，无 Java 桥类）；open 只受理请求并在采集
     // 线程里等权限/建会话，终态与帧回报走 Camera::report_opened / report_error / publish。
     huiyu_gui_core::platform::set_camera_ops(Arc::new(crate::android_camera::AndroidCamera));

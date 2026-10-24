@@ -12,6 +12,8 @@
 
 use crate::app::app::Application;
 use crate::component::widget::camera::{Camera, CameraFrame};
+use crate::component::widget::microphone::Microphone;
+use crate::component::widget::network::Network;
 use crate::component::widget::canvas::Canvas;
 use crate::component::widget::common::MessageType;
 use crate::component::widget::context_menu::{ContextMenuItem, ContextMenu};
@@ -30,6 +32,9 @@ use std::sync::{Arc, Mutex};
 
 // 摄像头设备列表的返回项：随门面一同导出，调用方不必再深入 `component::widget::camera` 路径取类型。
 pub use crate::component::widget::camera::CameraDevice;
+// 麦克风/网卡门面的返回项同样随门面导出（见下方「麦克风/网卡」段）。
+pub use crate::component::widget::microphone::{MicrophoneChunk, MicrophoneDevice};
+pub use crate::component::widget::network::{NetworkAddress, NetworkConnectionType, NetworkInterfaceInfo};
 // 文件对话框模式：随 [`open_native`] 门面一同导出，调用方无需再深入 `component::widget::file_dialog` 取类型。
 pub use crate::component::widget::file_dialog::FileDialogMode;
 
@@ -617,6 +622,135 @@ pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
 /// 摄像头当前帧序号（转发 [`Camera::frame_seq`]，0 表示尚无帧）。
 pub fn camera_frame_seq(id: &str) -> Option<u64> {
     Camera::frame_seq(id)
+}
+
+// ==================== Microphone 麦克风 ====================
+
+/// 打开麦克风并开始持续采集（转发 [`Microphone::open`]）。
+///
+/// **异步受理语义**：返回 `true` 只代表「请求已发出」（Web 还要弹授权、原生还要开流），
+/// **不代表已就绪**——真正的就绪/失败稍后由采集侧回报，框架会弹一条全局通知。
+/// 返回 `false` 才表示彻底不可用（无后端），原因见 [`microphone_error`]。
+/// `sample_rate` 为期望采样率，`0` = 用系统默认。
+pub fn microphone_open(id: &str, index: usize, sample_rate: u32) -> bool {
+    Microphone::open(id, index, sample_rate)
+}
+
+/// 当前平台是否具备可用的麦克风采集后端（转发 [`Microphone::supported`]）。
+pub fn microphone_supported() -> bool {
+    Microphone::supported()
+}
+
+/// 枚举系统上的麦克风输入设备（转发 [`Microphone::list_devices`]）。
+///
+/// 原生端当场枚举全量返回（不会弹授权框）；Web 因 `enumerateDevices` 只能异步，
+/// 本函数立即返回后端缓存并在后台刷新，**首次调用很可能为空表**。
+pub fn microphone_list_devices() -> Vec<MicrophoneDevice> {
+    Microphone::list_devices()
+}
+
+/// 关闭麦克风并释放设备（转发 [`Microphone::close`]，同时结束录音）。返回是否实际关闭了一个实例。
+pub fn microphone_close(id: &str) -> bool {
+    Microphone::close(id)
+}
+
+/// 麦克风是否处于打开（已就绪）状态（转发 [`Microphone::is_open`]）。
+pub fn microphone_is_open(id: &str) -> bool {
+    Microphone::is_open(id)
+}
+
+/// 麦克风最近一次错误信息（转发 [`Microphone::error`]）。
+pub fn microphone_error(id: &str) -> Option<String> {
+    Microphone::error(id)
+}
+
+/// 最近一块的 RMS 电平，归一化 0.0~1.0（转发 [`Microphone::level`]）。
+pub fn microphone_level(id: &str) -> f32 {
+    Microphone::level(id)
+}
+
+/// 最近一块的峰值，归一化 0.0~1.0（转发 [`Microphone::peak`]）。
+pub fn microphone_peak(id: &str) -> f32 {
+    Microphone::peak(id)
+}
+
+/// 最近一块的 RMS 电平（dBFS，-120 为静音下限；转发 [`Microphone::level_db`]）。
+pub fn microphone_level_db(id: &str) -> f32 {
+    Microphone::level_db(id)
+}
+
+/// 实际采样率（Hz；0 表示尚未就绪；转发 [`Microphone::sample_rate`]）。
+pub fn microphone_sample_rate(id: &str) -> u32 {
+    Microphone::sample_rate(id)
+}
+
+/// 实际声道数（0 表示尚未就绪；转发 [`Microphone::channels`]）。
+pub fn microphone_channels(id: &str) -> u16 {
+    Microphone::channels(id)
+}
+
+/// 当前 PCM 块序号（0 表示尚无数据；转发 [`Microphone::seq`]）。
+pub fn microphone_seq(id: &str) -> u64 {
+    Microphone::seq(id)
+}
+
+/// 抓取最近一块 PCM（转发 [`Microphone::capture`]，克隆廉价：Arc 像素）。
+pub fn microphone_capture(id: &str) -> Option<MicrophoneChunk> {
+    Microphone::capture(id)
+}
+
+/// 只读访问最近一块 PCM（转发 [`Microphone::read_pcm`]），避免拷贝采样点。
+pub fn microphone_read_pcm<R>(id: &str, f: impl FnOnce(&MicrophoneChunk) -> R) -> Option<R> {
+    Microphone::read_pcm(id, f)
+}
+
+/// 开始录音并落 WAV（转发 [`Microphone::start_record`]）。Web 端 `path` 仅作下载文件名。
+pub fn microphone_start_record(id: &str, path: &str) -> bool {
+    Microphone::start_record(id, path)
+}
+
+/// 停止录音并收尾 WAV（转发 [`Microphone::stop_record`]）。未在录音时返回 `None`。
+pub fn microphone_stop_record(id: &str) -> Option<String> {
+    Microphone::stop_record(id)
+}
+
+/// 是否正在录音（转发 [`Microphone::is_recording`]）。
+pub fn microphone_is_recording(id: &str) -> bool {
+    Microphone::is_recording(id)
+}
+
+/// 已写入的采样帧数（录音进度；转发 [`Microphone::recorded_frames`]）。
+pub fn microphone_recorded_frames(id: &str) -> u64 {
+    Microphone::recorded_frames(id)
+}
+
+// ==================== Network 网卡 ====================
+
+/// 当前平台是否具备网卡枚举能力（转发 [`Network::supported`]）。
+pub fn network_supported() -> bool {
+    Network::supported()
+}
+
+/// 枚举本机全部网络接口（转发 [`Network::list_interfaces`]）。
+///
+/// 原生端一次性读取系统接口表（含回环接口），Web 端只能返回一条「浏览器视角」的虚拟接口。
+pub fn network_list_interfaces() -> Vec<NetworkInterfaceInfo> {
+    Network::list_interfaces()
+}
+
+/// 当前是否联网（转发 [`Network::is_online`]）。
+pub fn network_is_online() -> bool {
+    Network::is_online()
+}
+
+/// 当前连接类型（转发 [`Network::connection_type`]）。
+pub fn network_connection_type() -> NetworkConnectionType {
+    Network::connection_type()
+}
+
+/// 本机首选 IP（转发 [`Network::primary_ip`]）。
+pub fn network_primary_ip() -> Option<std::net::IpAddr> {
+    Network::primary_ip()
 }
 
 // ==================== 文件选择（原生面板） ====================

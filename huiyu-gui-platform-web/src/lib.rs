@@ -32,6 +32,10 @@ mod web_asset;
 #[cfg(target_arch = "wasm32")]
 mod web_camera;
 #[cfg(target_arch = "wasm32")]
+mod web_microphone;
+#[cfg(target_arch = "wasm32")]
+mod web_network;
+#[cfg(target_arch = "wasm32")]
 mod web_platform;
 // WebCanvasSurface（canvas2D + present_rgba 逐脏矩形上传）仅供软渲回退（feature `soft`，或未开 `wgpu`）；
 // 仅开 GPU 直出（`wgpu` 且无 `soft`，走 render-wgpu GpuPresent/WebGPU）时本模块随之 cfg 掉以免 dead_code。

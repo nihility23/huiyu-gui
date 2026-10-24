@@ -10,6 +10,8 @@
 //! - `ac/launcher` → 摄像头预览   `ac/camera`              （Window 根，Camera + Surface 示例）
 //! - `ac/launcher` → 网页嵌入     `ac/html`                （Window 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （Window 根，RichEditor 示例）
+//! - `ac/launcher` → 麦克风采集   `ac/microphone`          （Window 根，Microphone + Progress 电平表 + WAV 录音）
+//! - `ac/launcher` → 网卡信息     `ac/network`             （Window 根，Network 接口枚举与地址/状态）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -56,6 +58,8 @@ impl Launcher {
     #[callback] pub async fn goto_html(&mut self) { enter("ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
+    #[callback] pub async fn goto_microphone(&mut self) { enter("ac/microphone"); }
+    #[callback] pub async fn goto_network(&mut self) { enter("ac/network"); }
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。

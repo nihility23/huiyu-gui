@@ -54,6 +54,15 @@ nokhwa = { workspace = true }
 # 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
 
+# 原生（非 wasm）通用设备后端：
+# - cpal：麦克风输入采集（Microphone 组件，`sys-microphone` 门控）；
+# - if-addrs：网卡接口/地址枚举（Network 组件，`sys-network` 门控）。
+# Web 端两者都改由 huiyu-gui-platform-web 注入能力槽（getUserMedia / navigator.onLine），
+# 故 wasm32 目标不引入这两个 crate（cpal 在 wasm 还需另开 webaudio 特性，与本槽模型重复）。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = { workspace = true, optional = true }
+if-addrs = { workspace = true, optional = true }
+
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
 # 其余 wasm 专属依赖（wasm-bindgen/web-sys/js-sys 等）已随事件循环接缝移入
@@ -67,7 +76,15 @@ web-time = "1.1"
 # 默认全开：桌面构建行为与改造前完全一致；
 # sys-*/hot-reload 为平台强相关能力，Web/Android 构建时按需关闭。
 # 注：本阶段仅建立 feature 骨架，源码层 `#[cfg(feature)]` 门控随阶段 1 事件循环重构一并落地。
-default = ["tiny-skia", "sys-filedialog", "sys-clipboard", "sys-audio", "hot-reload"]
+default = [
+    "tiny-skia",
+    "sys-filedialog",
+    "sys-clipboard",
+    "sys-audio",
+    "sys-microphone",
+    "sys-network",
+    "hot-reload",
+]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
 # wgpu GPU 光栅化后端（feature 门控，PC 默认关）：create_window_parts 据此转发 render-wgpu 的
@@ -80,6 +97,12 @@ sys-filedialog = ["dep:rfd"]
 sys-clipboard = ["dep:arboard"]
 # 音频播放（rodio 输出 + rusty_aac 解码）
 sys-audio = ["dep:rodio", "dep:rusty_aac"]
+# 麦克风采集（cpal 输入流 + 电平/PCM 读取 + WAV 录音落盘）。关闭后 core 无内建采集后端，
+# `Microphone::supported()` 仅取决于平台能力槽是否注入（Web 恒可）。
+sys-microphone = ["dep:cpal"]
+# 网卡枚举（if-addrs 接口/地址/状态）。关闭后 `Network::list_interfaces()` 仅走平台能力槽
+# （原生端未注入时为空表，Web 端由 platform-web 注入）。
+sys-network = ["dep:if-addrs"]
 # 资源热重载文件监听（notify）
 hot-reload = ["dep:notify"]
 # 系统 WebView（Html 组件）：core 仅定义 WebviewOps 能力槽与 Html 组件，不直接依赖

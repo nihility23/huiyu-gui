@@ -12,6 +12,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩编译/真机验收；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（仅剩 G2/G4 两项即可关闭里程碑，收尾在即）
 > → **M12 Web 呈现层遗留成本**（非阻塞内存/传输开销，其中 W3 诊断近零成本可先行）
+> → **M13 USB 设备接入**（本轮只交付方案，待排期；先做 U1 契约骨架）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
 
 ---
@@ -130,6 +131,57 @@ W4（防御性告警，顺手）。
 **验收总则**：沿用项目惯例——三配置 check 全绿 + 单测/headless 可验项走单测；
 耗时与内存类收益须给出前后 DevTools 数据对比（不得只以「代码上应该更快」结案）；
 涉及产物布局/宿主页契约的改动同步 ReadMe §10.2 与 `huiyu-gui-build/assets/web-template/index.html`。
+
+---
+
+## M13 · USB 设备接入（仅方案，P2）
+
+> 触发来源：用户诉求（2026-10）「增加类似 camera 的麦克风 / 网卡 / USB 组件，USB 先给方案计划，不落地」。
+> **本轮只交付本方案，不写任何实现代码**；同批的麦克风与网卡已落地（见 `documents/microphone.md`、
+> `documents/network.md`），USB 定位与它们同构：**非 DSL 组件**（无 widget 实例、不参与布局与绘制），
+> `Usb` 静态门面 + `platform::UsbOps` 能力槽（桌面内建、Web/Android 注入），按 `id` 管理句柄，
+> **open 异步受理 → 平台侧 report_opened / report_error → close 只置停止标志、绝不 join**。
+
+**现状与硬约束**
+
+- 项目铁律「纯 Rust、原生端严禁 C/FFI」直接排除 `rusb`（libusb C 绑定）与分发 libusb 动态库；
+  桌面侧应选纯 Rust 的 `nusb`（Linux usbfs/udev、macOS IOKit、Windows WinUSB，全 Rust、无 C 依赖）。
+- 四端能力差距是**平台政策**而非实现难度：iOS 无通用 USB 主机 API（仅 MFi / ExternalAccessory 特定设备）；
+  Web 的 WebUSB 只能由**用户手势**选设备（无法静默枚举全表）；Android 必须走 `UsbManager`（JNI）+ 授权 Intent。
+- 故 v1 范围锁定为「**枚举 + 描述符 + 批量/中断传输**」，明确**不含**：驱动安装、内核 HID 独占、
+  CDC-ACM 之上的串口协议解析、固件升级与热插拔自动重连策略。
+
+**分档方案（建议交付序 U1 → U2 → U3 → U4；U5 只登记）**
+
+- [ ] U1 门面与能力槽骨架（零平台代码，先立契约）：`UsbDeviceInfo`（vid/pid/序列号/厂商/产品/总线地址/设备类）、
+      `list_devices()`、`is_supported()`、`open(id)` / `close(id)`、批量端点读写、`hotplug` 事件回调；
+      状态与错误读取沿用 `error(id)` + `is_open(id)`。
+      验收 = 三目标 check 全绿；无后端时 `open` 返回 `false` 且 `error` 给出原因；`Usb` 不出现在 `create_widget`
+- [ ] U2 桌面后端（`nusb`）：枚举 + 热插拔监听 + bulk/interrupt 端点读写。平台前置需写入文档：
+      Windows 目标设备须绑定 WinUSB（Zadig 或设备侧 MS OS 描述符），Linux 需 udev 规则放行非 root，
+      macOS 沙箱需 `com.apple.security.device.usb` 授权。
+      验收 = 在自定义 HID / CDC / U 盘上跑通「枚举 → 打开 → 读一帧 → 关闭」；未绑定 WinUSB 的设备给出可读错误而非 panic
+- [ ] U3 Web 后端（WebUSB）：`navigator.usb.requestDevice()` 必须用户手势触发 → 只能「用户选哪台才有哪台」，
+      与桌面「列出全部」语义不同，须在示例页与文档显式标注；`getDevices()` 仅返回此前已授权设备；
+      要求安全上下文（HTTPS / localhost）。
+      验收 = Chrome/Edge 上可选中设备并读到描述符；Firefox/Safari 上 `is_supported()` 为 false
+- [ ] U4 Android 后端（JNI）：`UsbManager` 枚举 + `ACTION_USB_PERMISSION` 授权广播 + `openDevice` →
+      `ParcelFileDescriptor` 传输（壳 Activity 静态桥形式，与相机/RECORD_AUDIO 权限桥同一模式）；
+      manifest 补 `android.hardware.usb.host`（required=false）与 device_filter。
+      验收 = OTG 真机上枚举到设备、授权后能读一帧；未接设备时页面给出空态而非报错
+- [ ] U5 iOS：**明确不做**（无通用 USB 主机访问；MFi / ExternalAccessory 需苹果认证的特定硬件与协议），
+      仅在文档登记「iOS 上 `is_supported()` 恒 `false`」，避免示例页误导
+
+**与既有组件的差异（实施前必须对齐）**
+
+- Camera / Microphone 是「持续采流」，USB 是「命令 + 请求/响应」：v1 **不设固定采集线程**，读写由调用方在回调里发起；
+  若出现长时收包需求，再引入可选的接收线程（沿用 Report / publish 模式）。
+- WebUSB 的「手势选设备」无法用 `list_devices()` 抽象：v1 直接暴露 `usb_request_device()` 语义；
+  `list_devices()` 在 Web 上只返回**已授权**设备。
+
+**验收总则**：各档以「目标平台真实设备上跑通枚举 + 一次批量传输」为硬验收，check 全绿只是前置；
+文档需单列《USB 平台差异与用户授权》一节（Web 手势选设备、Windows WinUSB 绑定、Linux udev、
+Android 授权 Intent、iOS 不支持）。
 
 ---
 

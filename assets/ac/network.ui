@@ -1,0 +1,102 @@
+# 网卡信息示例（Network 非 DSL 组件）
+# 从启动中心卡片进入：Network 在原生端由 if-addrs 一次性读取系统接口表（毫秒级），
+# Web 端浏览器不暴露网卡，只能给出虚拟接口 + navigator.onLine / connection.type。
+# 本页只在进入与点击「重新枚举」时读取一次（不挂 FrameAnimation），避免无谓系统调用。
+# 根为 Window，经 launcher 的 navigate_to_view 新开窗口进入。
+# 交互逻辑见 view/network.rs（NetworkView）。
+Window {
+    title: "Huiyu GUI - 网卡与网络状态"
+    width: 1080px
+    height: 720px
+    min-width: 860px
+    min-height: 600px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶部栏：标题 + 接口数量 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "Network · 网卡与网络状态" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{count_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 主体：概要三卡 + 接口清单 =====
+        VLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 16px
+            padding: 16px
+
+            # 概要：在线状态 / 连接类型 / 首选 IP
+            HLayout {
+                width: match_parent
+                height: 96px
+                space: 16px
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "在线状态" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{online_text}} font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+                }
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "连接类型（启发式）" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{type_text}} font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+                }
+                VLayout {
+                    width: 0 height: match_parent weight: 1 space: 8px
+                    background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                    Label { text: "本机首选 IP" font-size: 12px color: #909399 width: match_parent height: 20px }
+                    Label { text: {{ip_text}} font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+                }
+            }
+
+            # 接口清单
+            VLayout {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 10px
+                background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                HLayout {
+                    width: match_parent
+                    height: 36px
+                    space: 12px
+                    v-align: center
+                    Label { text: "网络接口清单（含回环）" font-size: 16px font-weight: bold color: #1f2329 width: 0 height: 26px weight: 1 }
+                    Button { text: "重新枚举" width: 104px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "refresh_network" }
+                }
+                Label { text: {{interfaces_text}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                BoxLayout { width: match_parent height: 0 weight: 1 }
+            }
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部状态条 =====
+        HLayout {
+            width: match_parent
+            height: 64px
+            space: 14px
+            padding-left: 24px
+            padding-right: 24px
+            v-align: center
+            background-color: #ffffff
+            Label { text: {{status_label}} font-size: 14px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+        }
+    }
+}

@@ -20,11 +20,18 @@
 
 use crate::app::app::Application;
 use crate::component::widget::camera::CameraDevice;
+use crate::component::widget::microphone::MicrophoneDevice;
+use crate::component::widget::network::{NetworkConnectionType, NetworkInterfaceInfo};
 use crate::event::UiMessage;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+// 运行期权限轮询（仅原生端使用；wasm 无阻塞线程，不参编译）。
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicBool;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
 // wasm 下本模块的 `tokio::` 路径重定向到 `tokio_with_wasm`（spawn 直连 JS 事件循环，
 // 与 `app` 模块同款约定）；原生目标下为真实 tokio（多线程 Runtime 上下文内 spawn）。
@@ -232,6 +239,66 @@ pub trait CameraOps: Send + Sync {
     fn list_devices(&self) -> Vec<CameraDevice>;
 }
 
+/// 麦克风采集能力抽象（`Microphone` 门面在 Web 端的后端）。
+///
+/// 桌面/Android/iOS 由 core 内建的 cpal 采集线程承担（`sys-microphone` 门控），**不注入**本槽；
+/// Web 端没有可阻塞线程也没有 cpal 输入后端，由 `huiyu-gui-platform-web` 注入：
+/// `getUserMedia` 取流 → `AudioContext` + `MediaStreamAudioSourceNode` + `ScriptProcessor` 在
+/// 音频回调里把单声道 PCM 交给 [`Microphone::publish_pcm`](crate::component::widget::microphone::Microphone::publish_pcm)。
+///
+/// ⚠ **打开同样是异步受理**：`open` 返回 `true` 只表示请求已发出（浏览器还要弹授权框），
+/// 终态由实现方回报 [`Microphone::report_opened`](crate::component::widget::microphone::Microphone::report_opened) /
+/// [`Microphone::report_error`](crate::component::widget::microphone::Microphone::report_error)。
+/// 故 UI 侧的电平/PCM/录音逻辑平台无关，不必感知后端是谁。
+pub trait MicrophoneOps: Send + Sync {
+    /// 受理一次打开请求。返回 `false` 表示连请求都发不出去（无 mediaDevices、非安全上下文、
+    /// 参数非法），core 据此立即把该实例标记为失败；返回 `true` 表示已发起，终态稍后经 report_* 回报。
+    fn open(&self, id: &str, index: usize, sample_rate: u32) -> bool;
+
+    /// 停止采集并释放设备。**绝不得阻塞**调用线程（Web 即浏览器主线程）。
+    fn close(&self, id: &str);
+
+    /// 枚举麦克风设备。Web 的 `enumerateDevices` 只能异步，故实现侧「返回上次缓存 + 后台刷新」，
+    /// 首次调用返回空表是正常的。
+    fn list_devices(&self) -> Vec<MicrophoneDevice>;
+
+    /// 把一段 WAV 字节交给平台保存（Web 触发浏览器下载）。原生端由 core 直接写文件，
+    /// 不会调到本方法，故默认实现返回 `false`。
+    fn save_recording(&self, _name: &str, _bytes: &[u8]) -> bool {
+        false
+    }
+}
+
+/// 网卡（网络接口）枚举能力抽象（`Network` 门面在 Web 端的后端）。
+///
+/// 桌面/Android/iOS 由 core 内建的 if-addrs 承担（`sys-network` 门控）；浏览器沙箱**不暴露**
+/// 网卡清单，故 Web 注入的实现只能返回“浏览器视角”的虚拟接口（在线状态 + 连接类型）。
+pub trait NetworkOps: Send + Sync {
+    /// 枚举本机网络接口。同样不得长时阻塞调用线程；无能力/失败返回空表。
+    fn list_interfaces(&self) -> Vec<NetworkInterfaceInfo>;
+
+    /// 当前是否联网（Web = `navigator.onLine`；原生不使用本槽）。
+    fn is_online(&self) -> bool;
+
+    /// 当前连接类型（Web = `navigator.connection.type`；不可用时回退 `Unknown`）。
+    fn connection_type(&self) -> NetworkConnectionType;
+}
+
+/// 运行期权限申请能力抽象（**仅 Android 注入**）。
+///
+/// Android 的 `CAMERA` / `RECORD_AUDIO` 等 dangerous 权限必须在运行期弹框授予，查询与弹框
+/// 都要经 JNI 回到 Java 侧（见 `huiyu-gui-platform-android` 的 permissions 模块）。桌面/iOS/Web
+/// 不注入本槽：[`ensure_permission`] 在无槽时直接视为「无需运行期权限」返回 `Ok`——这些平台的
+/// 权限由安装包声明或浏览器授权框承担，不走本接口。
+pub trait PermissionOps: Send + Sync {
+    /// 查询某项系统权限是否已授予（Android = `Context.checkSelfPermission`，线程安全）。
+    fn is_granted(&self, permission: &str) -> bool;
+
+    /// 发起系统授权弹窗。**不得阻塞**（Android 内部经壳 Activity 的 `runOnUiThread` 投递）；
+    /// 结果不由返回值表达，由调用方轮询 [`PermissionOps::is_granted`] 确认。
+    fn request(&self, permission: &str) -> Result<(), String>;
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -241,12 +308,15 @@ struct Slots {
     browser: Option<Arc<dyn BrowserOps>>,
     window: Option<Arc<dyn WindowOps>>,
     camera: Option<Arc<dyn CameraOps>>,
+    microphone: Option<Arc<dyn MicrophoneOps>>,
+    network: Option<Arc<dyn NetworkOps>>,
+    permission: Option<Arc<dyn PermissionOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, permission: None }))
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -349,6 +419,132 @@ pub fn list_camera_devices() -> Vec<CameraDevice> {
         Some(ops) => ops.list_devices(),
         None => Vec::new(),
     }
+}
+
+fn microphone_ops() -> Option<Arc<dyn MicrophoneOps>> {
+    slots().lock().expect("platform slots lock poisoned").microphone.clone()
+}
+
+/// 注入麦克风采集实现（仅 Web backend 调用；桌面/Android/iOS 走 core 内建 cpal，不注入）。
+pub fn set_microphone_ops(ops: Arc<dyn MicrophoneOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.microphone = Some(ops);
+}
+
+/// 是否存在已注入的麦克风后端（用于区分「有后端但没权限」与「本平台真不支持」）。
+pub fn microphone_ops_available() -> bool {
+    microphone_ops().is_some()
+}
+
+/// 把一次麦克风打开请求转交平台后端；未注入时返回 `false`（调用方按「不支持」处置）。
+pub fn open_microphone_view(id: &str, index: usize, sample_rate: u32) -> bool {
+    match microphone_ops() {
+        Some(ops) => ops.open(id, index, sample_rate),
+        None => false,
+    }
+}
+
+/// 把一次麦克风关闭请求转交平台后端；未注入时为安全 no-op。
+pub fn close_microphone_view(id: &str) {
+    if let Some(ops) = microphone_ops() {
+        ops.close(id);
+    }
+}
+
+/// 把一次麦克风设备枚举请求转交平台后端；未注入时返回空表。
+pub fn list_microphone_devices() -> Vec<MicrophoneDevice> {
+    match microphone_ops() {
+        Some(ops) => ops.list_devices(),
+        None => Vec::new(),
+    }
+}
+
+/// 把录音 WAV 字节交给平台保存（Web 下载）；未注入或后端不支持时返回 `false`。
+pub fn save_microphone_recording(name: &str, bytes: &[u8]) -> bool {
+    match microphone_ops() {
+        Some(ops) => ops.save_recording(name, bytes),
+        None => false,
+    }
+}
+
+fn network_ops() -> Option<Arc<dyn NetworkOps>> {
+    slots().lock().expect("platform slots lock poisoned").network.clone()
+}
+
+/// 注入网卡枚举实现（仅 Web backend 调用；桌面/Android/iOS 走 core 内建 if-addrs，不注入）。
+pub fn set_network_ops(ops: Arc<dyn NetworkOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.network = Some(ops);
+}
+
+/// 是否存在已注入的网卡后端。
+pub fn network_ops_available() -> bool {
+    network_ops().is_some()
+}
+
+/// 把一次网卡枚举请求转交平台后端；未注入时返回空表。
+pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
+    match network_ops() {
+        Some(ops) => ops.list_interfaces(),
+        None => Vec::new(),
+    }
+}
+
+/// 当前是否联网（Web 槽）；未注入时返回 `false`（原生侧直接看接口状态，不走此路径）。
+pub fn network_is_online() -> bool {
+    match network_ops() {
+        Some(ops) => ops.is_online(),
+        None => false,
+    }
+}
+
+/// 当前连接类型（Web 槽）；未注入时返回 [`NetworkConnectionType::Unknown`]。
+pub fn network_connection_type() -> NetworkConnectionType {
+    match network_ops() {
+        Some(ops) => ops.connection_type(),
+        None => NetworkConnectionType::Unknown,
+    }
+}
+
+// 权限桥只在原生目标的采集线程上使用（Web 无此路径），与 `ensure_permission` 同门控，
+// 否则 wasm 构建会留下一个未使用的私有函数警告。
+#[cfg(not(target_arch = "wasm32"))]
+fn permission_ops() -> Option<Arc<dyn PermissionOps>> {
+    slots().lock().expect("platform slots lock poisoned").permission.clone()
+}
+
+/// 注入运行期权限桥（仅 Android backend 调用；其余平台无需运行期权限，不注入）。
+pub fn set_permission_ops(ops: Arc<dyn PermissionOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.permission = Some(ops);
+}
+
+/// 确保某项运行期权限已授予：已授予立即返回；否则弹框并轮询等待（上限 30s）。
+///
+/// `stop` 置位立即放弃（用户已关闭/离开页面），此时返回 `Err((_, true))`；真失败返回
+/// `Err((原因, false))`。未注入权限桥的平台（桌面/iOS/Web）直接 `Ok(())`。
+///
+/// ⚠ 只可在**采集专用线程**调用：内部会 `sleep` 轮询最多 30s（等待用户点授权框），
+/// 放到 UI 消息循环线程会直接冻结整个界面。Android 的麦克风/摄像头开流前各调一次。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ensure_permission(permission: &str, stop: &AtomicBool) -> Result<(), (String, bool)> {
+    let Some(ops) = permission_ops() else { return Ok(()) };
+    if ops.is_granted(permission) {
+        return Ok(());
+    }
+    ops.request(permission).map_err(|e| (e, false))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        if stop.load(Ordering::SeqCst) {
+            return Err(("已取消".to_string(), true));
+        }
+        if ops.is_granted(permission) {
+            tracing::debug!("[Permission] '{permission}' 已授予");
+            return Ok(());
+        }
+    }
+    Err((format!("权限 {permission} 未授予（授权框超时或被拒）"), false))
 }
 
 fn browser_ops() -> Option<Arc<dyn BrowserOps>> {
