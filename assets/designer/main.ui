@@ -1,0 +1,179 @@
+# Huiyu Designer · 设备调试工作台（M9·F 先行批次，S1 设备发现 + S3 实时 logcat）
+# 根为 Window 作启动页（app_main! start_view = "designer/main"）。
+# 设备每 2s 自动轮询；所有 adb 阻塞调用在后台线程，帧 tick（FrameAnimation）取回结果刷新绑定字段。
+# 交互逻辑见 huiyu-gui-designer/src/view/workbench.rs（WorkbenchView）。
+Window {
+    title: "Huiyu Designer · 设备工作台"
+    width: 1280px
+    height: 840px
+    min-width: 1020px
+    min-height: 680px
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #f0f2f5
+
+        # ===== 顶栏：标题 + 设备数 + adb 定位状态 + 立即刷新 =====
+        HLayout {
+            width: match_parent
+            height: 56px
+            space: 14px
+            padding-left: 20px
+            padding-right: 20px
+            v-align: center
+            background-color: #ffffff
+            Label { text: "Huiyu Designer" font-size: 19px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{count_text}} font-size: 13px color: #409EFF width: wrap_content height: wrap_content }
+            Label { text: {{adb_status}} font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+            Button { text: "立即刷新" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "refresh_devices" }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 向导区：无线配对 / 连接 / adb 路径手填 =====
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            padding: 12px
+            background-color: #ffffff
+            HLayout {
+                width: match_parent
+                height: 36px
+                space: 10px
+                v-align: center
+                Label { text: "无线配对:" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+                Input { placeholder: "IP:配对端口（手机弹窗上的，每次打开会变）" width: 300px height: 34px font-size: 13px @confirm: "cb_pair_addr" }
+                Input { placeholder: "6 位配对码" width: 120px height: 34px font-size: 13px @confirm: "cb_pair_code" }
+                Button { text: "执行配对" width: 96px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "do_pair" }
+                Label { text: "连接:" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+                Input { placeholder: "IP:连接端口（主页面端口，非弹窗端口）" width: 300px height: 34px font-size: 13px @confirm: "cb_conn_addr" }
+                Button { text: "连接" width: 72px height: 34px font-size: 13px color: #ffffff background-color: #6a5acd border-width: 0 border-radius: 6px :hover { background-color: #8577e0 } @click: "do_connect" }
+            }
+            HLayout {
+                width: match_parent
+                height: 36px
+                space: 10px
+                v-align: center
+                Label { text: "adb 路径:" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+                Input { placeholder: "留空 = 自动探测（ANDROID_HOME / LOCALAPPDATA / 各盘 Android\Sdk）；填绝对路径可手填覆盖" width: 520px height: 34px font-size: 13px @confirm: "cb_adb_path" }
+                Button { text: "应用路径" width: 96px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "apply_adb_path" }
+            }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 主体：左设备卡片 + 右 logcat 终端 =====
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 14px
+            padding: 14px
+
+            # ---- 左列：设备列表与选中操作 ----
+            VLayout {
+                width: 400px
+                height: match_parent
+                space: 10px
+                background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 16px
+                HLayout {
+                    width: match_parent
+                    height: 36px
+                    space: 8px
+                    v-align: center
+                    Label { text: "设备列表（▶ = 选中）" font-size: 15px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                    Button { text: "上一台" width: 76px height: 32px font-size: 12px color: #606266 background-color: #f4f4f5 border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF border-color: #409EFF } @click: "prev_device" }
+                    Button { text: "下一台" width: 76px height: 32px font-size: 12px color: #606266 background-color: #f4f4f5 border: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF border-color: #409EFF } @click: "next_device" }
+                }
+                Label { text: {{devices_text}} font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
+
+                Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+                Label { text: "选中设备操作" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 8px
+                    v-align: center
+                    Button { text: "开始采集日志" width: 116px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "start_log" }
+                    Button { text: "停止采集" width: 90px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "stop_log" }
+                }
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 8px
+                    v-align: center
+                    Input { placeholder: "包名（默认 com.huiyu.gui.example）" width: 210px height: 34px font-size: 12px @confirm: "cb_pkg" }
+                    Button { text: "卸载应用" width: 96px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "uninstall_app" }
+                }
+
+                BoxLayout { width: match_parent height: 0 weight: 1 }
+
+                # 帧 tick：取回设备表脏标记 / logcat 新行 / 后台任务结果（不发任何系统调用）
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
+            }
+
+            # ---- 右列：logcat 面板（深色终端底） ----
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 8px
+                background-color: #1e2430 border: 1px solid #161b24 border-radius: 12px padding: 14px
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 8px
+                    v-align: center
+                    Label { text: "tag:" font-size: 12px color: #8a94a6 width: wrap_content height: wrap_content }
+                    Input { placeholder: "HuiyuGui（空 = 全量）" width: 170px height: 32px font-size: 12px @confirm: "cb_log_tag" }
+                    Label { text: "级别:" font-size: 12px color: #8a94a6 width: wrap_content height: wrap_content }
+                    Input { placeholder: "all/V/W/E" width: 80px height: 32px font-size: 12px @confirm: "cb_level" }
+                    Label { text: "关键字:" font-size: 12px color: #8a94a6 width: wrap_content height: wrap_content }
+                    Input { placeholder: "子串匹配，回车生效" width: 200px height: 32px font-size: 12px @confirm: "cb_keyword" }
+                }
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 8px
+                    v-align: center
+                    Label { text: {{log_status}} font-size: 12px color: #7fd08a width: 0 height: wrap_content weight: 1 }
+                    Button { text: {{pause_text}} width: 84px height: 32px font-size: 12px color: #e5e9f0 background-color: #3a4356 border-width: 0 border-radius: 6px :hover { background-color: #4a5568 } @click: "toggle_pause" }
+                    Button { text: "清空" width: 64px height: 32px font-size: 12px color: #e5e9f0 background-color: #3a4356 border-width: 0 border-radius: 6px :hover { background-color: #4a5568 } @click: "clear_log" }
+                    Button { text: "保存" width: 64px height: 32px font-size: 12px color: #e5e9f0 background-color: #3a4356 border-width: 0 border-radius: 6px :hover { background-color: #4a5568 } @click: "save_log" }
+                }
+                ScrollView {
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    background-color: #161b24 border-radius: 8px padding: 10px
+                    VLayout {
+                        width: match_parent
+                        height: wrap_content
+                        space: 0
+                        Label { text: {{log_text}} font-size: 12px color: #c9d6e8 width: match_parent height: wrap_content multiline: true }
+                    }
+                }
+            }
+        }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+        # ===== 底部状态条 =====
+        HLayout {
+            width: match_parent
+            height: 44px
+            space: 14px
+            padding-left: 20px
+            padding-right: 20px
+            v-align: center
+            background-color: #ffffff
+            Label { text: {{status_label}} font-size: 13px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+        }
+    }
+}

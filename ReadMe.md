@@ -2002,7 +2002,9 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
   剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
 - **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
-  无损往返与代码生成、工程化接入四大域 14 子项
+  无损往返与代码生成、工程化接入四大域 14 子项；另含 **F 设备调试工作台**先行批次
+  （类 HBuilder 真机调试：新 crate `huiyu-gui-designer`，设备自动发现/配对向导与实时 logcat
+  已交付，一键打包安装启动/截屏预览/只读预览待推）
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
