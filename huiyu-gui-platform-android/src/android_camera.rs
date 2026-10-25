@@ -51,6 +51,15 @@ mod ndk {
     /// `ACameraDevice_request_template::TEMPLATE_PREVIEW`
     pub const TEMPLATE_PREVIEW: c_int = 1;
 
+    /// `ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS`（NdkCameraMetadataTags.h）：
+    /// SCALER 段（section 枚举索引 13）内偏移 10 → `(13 << 16) | 10 = 0x000D000A`。
+    /// 数据为 `int32[n*4]` 元组，每 4 个一组：`(format, width, height, inputFlag)`。
+    pub const TAG_SCALER_STREAM_CONFIGURATIONS: u32 = 0x000D_000A;
+    /// `ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT`（inputFlag==0 才是输出流）
+    pub const STREAM_CONFIG_OUTPUT: i32 = 0;
+    /// `ACAMERA_TYPE_INT32`（NdkCameraMetadata.h）：stream-configurations 的条目类型
+    pub const TYPE_INT32: u8 = 1;
+
     /// 不透明句柄类型：NDK 头里也是 `typedef struct X X;` 的前向声明，只取指针。
     #[repr(C)]
     pub struct ACameraManager {
@@ -93,6 +102,23 @@ mod ndk {
     pub struct AImage {
         _unused: [u8; 0],
     }
+    /// `ACameraMetadata`（NdkCameraMetadata.h）：不透明句柄，getCameraCharacteristics 返回它。
+    #[repr(C)]
+    pub struct ACameraMetadata {
+        _unused: [u8; 0],
+    }
+
+    /// `ACameraMetadata_const_entry`（NdkCameraMetadata.h）：静态元数据条目查询结果。
+    /// C 布局 `{uint32 tag; uint8 type; uint32 count; union{..指针..} data;}`——`repr(C)`
+    /// 下 Rust 依同样的对齐规则排布（tag@0 type@4 count@8 data@16），与 C 逐字节一致；
+    /// data 是指针联合体，本模块只读 int32 数组，故按 `*const i32` 取。
+    #[repr(C)]
+    pub struct ACameraMetadataConstEntry {
+        pub tag: u32,
+        pub entry_type: u8,
+        pub count: u32,
+        pub data_i32: *const i32,
+    }
 
     /// `ACameraIdList`（NdkCameraDevice.h）：平台持有的 id 字符串数组，用完必须交回。
     #[repr(C)]
@@ -128,6 +154,17 @@ mod ndk {
             out: *mut *mut ACameraIdList,
         ) -> Status;
         pub fn ACameraManager_deleteCameraIdList(list: *mut ACameraIdList);
+        pub fn ACameraManager_getCameraCharacteristics(
+            manager: *mut ACameraManager,
+            camera_id: *const c_char,
+            out: *mut *mut ACameraMetadata,
+        ) -> Status;
+        pub fn ACameraMetadata_getConstEntry(
+            metadata: *const ACameraMetadata,
+            tag: u32,
+            entry: *mut ACameraMetadataConstEntry,
+        ) -> Status;
+        pub fn ACameraMetadata_free(metadata: *mut ACameraMetadata);
         pub fn ACameraManager_openCamera(
             manager: *mut ACameraManager,
             camera_id: *const c_char,
@@ -442,6 +479,69 @@ enum SessionError {
     Failed(String),
 }
 
+/// 查询设备支持的 RGBA_8888 输出尺寸，选「面积最接近期望值」的一档。
+///
+/// 关键：AImageReader 的 (尺寸, 格式) 组合必须在设备
+/// `ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS` 声明的列表内（该 tag 为
+/// `int32[n*4]` 元组，每 4 个一组 `(format, width, height, inputFlag)`），否则
+/// `ACameraDevice_createCaptureSession` 会直接拒绝——即「建立采集会话失败」的根因。
+/// 查询失败（拿不到 characteristics / 无该 tag / 无任何 RGBA 输出档）时返回 `None`，
+/// 由调用方回退到硬编码候选尺寸。
+fn pick_rgba_size(
+    manager: *mut ndk::ACameraManager,
+    camera_id: &std::ffi::CStr,
+    want_w: i32,
+    want_h: i32,
+) -> Option<(i32, i32)> {
+    let mut metadata: *mut ndk::ACameraMetadata = std::ptr::null_mut();
+    let st = unsafe {
+        ndk::ACameraManager_getCameraCharacteristics(manager, camera_id.as_ptr(), &mut metadata)
+    };
+    if st != ndk::OK || metadata.is_null() {
+        return None;
+    }
+    let mut entry = ndk::ACameraMetadataConstEntry {
+        tag: 0,
+        entry_type: 0,
+        count: 0,
+        data_i32: std::ptr::null(),
+    };
+    let gst = unsafe {
+        ndk::ACameraMetadata_getConstEntry(metadata, ndk::TAG_SCALER_STREAM_CONFIGURATIONS, &mut entry)
+    };
+    let picked = if gst != ndk::OK
+        || entry.entry_type != ndk::TYPE_INT32
+        || entry.data_i32.is_null()
+        || (entry.count as usize) < 4
+    {
+        None
+    } else {
+        // stream-configurations 以 4 个 int32 为一组：(format, width, height, inputFlag)
+        let groups = (entry.count as usize) / 4;
+        let want_area = (want_w as i64) * (want_h as i64);
+        let mut best: Option<(i32, i32, i64)> = None;
+        for i in 0..groups {
+            let base = i * 4;
+            let format = unsafe { *entry.data_i32.add(base) };
+            let w = unsafe { *entry.data_i32.add(base + 1) };
+            let h = unsafe { *entry.data_i32.add(base + 2) };
+            let input = unsafe { *entry.data_i32.add(base + 3) };
+            // 只认「RGBA_8888 + 输出流（inputFlag==0）+ 有效尺寸」
+            if format != ndk::FORMAT_RGBA_8888 || input != ndk::STREAM_CONFIG_OUTPUT || w <= 0 || h <= 0 {
+                continue;
+            }
+            let diff = ((w as i64 * h as i64) - want_area).abs();
+            if best.is_none() || diff < best.unwrap().2 {
+                best = Some((w, h, diff));
+            }
+        }
+        best.map(|(w, h, _)| (w, h))
+    };
+    // characteristics 由本函数取出，用完必须交回（无对应的 deleteCameraCharacteristics，用 free）
+    unsafe { ndk::ACameraMetadata_free(metadata) };
+    picked
+}
+
 /// 分辨率候选：期望值优先，再退到 VGA。去重后返回，避免同一尺寸白试两遍。
 fn candidate_sizes(width: u32, height: u32) -> Vec<(i32, i32)> {
     let mut v: Vec<(i32, i32)> = Vec::new();
@@ -556,6 +656,16 @@ fn open_session_inner(
         std::thread::sleep(Duration::from_millis(120));
     };
     s.device = dev;
+
+    // —— 2.5 分辨率自适应：查询设备真正支持的 RGBA 输出档，把期望尺寸就近吸附到受支持值。
+    // 直接 shadow width/height，下游 AImageReader_new 与失败信息都用校正后的尺寸。
+    let (width, height) = match pick_rgba_size(s.manager, &cstring, width, height) {
+        Some(sz) if sz != (width, height) => {
+            tracing::debug!("[AndroidCamera] '{id}' 请求分辨率 {width}x{height} 不被支持，改用设备支持的 {}x{}", sz.0, sz.1);
+            sz
+        }
+        _ => (width, height),
+    };
 
     // —— 3. RGBA 输出缓冲：maxImages=4 给平台一点排队余量，也让 acquireLatest 有意义
     if cancelled() {
