@@ -36,6 +36,16 @@ import java.io.OutputStream;
  */
 public class HuiyuActivity extends NativeActivity {
 
+    static {
+        // 关键：本类是 NativeActivity，lib_name 机制由 native 层 dlopen 加载 Rust 库，
+        // 不会把库注册进当前 ClassLoader 的已加载表；ART 解析 Java native 方法
+        // （{@link #nDeliver}、HuiyuIme.nText 等 Java→Rust 回投符号）只查该表，部分 ROM
+        // 直接报 UnsatisfiedLinkError（OPPO 真机实证；模拟器 ART 宽容故能成）。这里显式
+        // loadLibrary 把同一 .so 注册进 ClassLoader：重复 dlopen 返回同一句柄，开销为零，
+        // 且早于 super.onCreate 完成，不影响 NativeActivity 自身的入口查找。
+        System.loadLibrary("huiyu_gui_example");
+    }
+
     /** startActivityForResult 请求码（与 Rust 侧协议对应，仅内部使用）。 */
     private static final int REQ_PICK = 0x4842;
 
