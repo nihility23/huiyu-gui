@@ -80,12 +80,59 @@ if ([string]::IsNullOrWhiteSpace($SdkDir)) {
     if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $SdkDir = $env:ANDROID_HOME }
     elseif (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) { $SdkDir = $env:ANDROID_SDK_ROOT }
 }
-if ([string]::IsNullOrWhiteSpace($NdkHome) -and $SdkDir) {
-    # sdkmanager installs NDK under <sdk>\ndk\<version>; pick the newest so a fresh shell still builds.
-    $ndkRoot = Join-Path $SdkDir 'ndk'
+# Last-resort discovery for plain terminals (no env vars, no local.properties) and for machines
+# where the first-known SDK holds no NDK: probe every SDK-shaped dir in the common install
+# locations (Android Studio default %LOCALAPPDATA%\Android\Sdk, plus <X>\Android\Sdk at drive
+# roots and %ProgramFiles%\Android\Sdk). A candidate counts as an SDK when platform-tools or an
+# ndk lives in it; candidates WITH a complete NDK win so a second SDK rescues a first one that
+# lacks the NDK (e.g. an SDK-only Android Studio install next to a full tools SDK).
+function Resolve-NdkUnderSdk {
+    param([string]$Sdk)
+    if ([string]::IsNullOrWhiteSpace($Sdk) -or -not (Test-Path $Sdk)) { return $null }
+    $ndkRoot = Join-Path $Sdk 'ndk'
     if (Test-Path $ndkRoot) {
-        $NdkHome = (Get-ChildItem $ndkRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+        # Newest COMPLETE version folder (a cancelled sdkmanager install can leave one without toolchains).
+        $hit = Get-ChildItem $ndkRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path (Join-Path $_.FullName 'toolchains\llvm\prebuilt') } |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if ($hit) { return $hit.FullName }
+    }
+    # Legacy layout: a single unversioned NDK at <sdk>\ndk-bundle.
+    if (Test-Path (Join-Path $Sdk 'ndk-bundle\toolchains\llvm\prebuilt')) { return (Join-Path $Sdk 'ndk-bundle') }
+    return $null
+}
+$sdkCandidates = @()
+if ($env:LOCALAPPDATA) { $sdkCandidates += (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
+if ($env:ProgramFiles) { $sdkCandidates += (Join-Path $env:ProgramFiles 'Android\Sdk') }
+foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+    if ($d.Root) { $sdkCandidates += (Join-Path $d.Root 'Android\Sdk') }
+}
+$sdkCandidates = $sdkCandidates | Where-Object { $_ } | Select-Object -Unique
+# An explicit ANDROID_NDK_HOME that does not point at a real NDK root (stale export, moved or
+# half-deleted folder) must not block auto-discovery; validate the layout marker first.
+if (-not [string]::IsNullOrWhiteSpace($NdkHome) -and -not (Test-Path (Join-Path $NdkHome 'toolchains\llvm\prebuilt'))) {
+    Write-Warning "ANDROID_NDK_HOME '$NdkHome' is not an NDK root (no toolchains\llvm\prebuilt); ignoring it and auto-discovering"
+    $NdkHome = $null
+}
+if ([string]::IsNullOrWhiteSpace($NdkHome)) {
+    # Prefer the resolved SDK (local.properties / env); then any candidate that has an NDK.
+    $hit = Resolve-NdkUnderSdk $SdkDir
+    if (-not $hit) {
+        foreach ($c in $sdkCandidates) {
+            $hit = Resolve-NdkUnderSdk $c
+            if ($hit) { $SdkDir = $c; break }
+        }
+    }
+    if ($hit) {
+        $NdkHome = $hit
         Write-Host "NDK auto-discovered from '$NdkHome'"
+    } elseif ([string]::IsNullOrWhiteSpace($SdkDir)) {
+        # No NDK anywhere; still adopt a platform-tools-shaped SDK so the JDK/tools-root search and
+        # the error message below have a concrete dir to name.
+        foreach ($c in $sdkCandidates) {
+            if (Test-Path (Join-Path $c 'platform-tools\adb.exe')) { $SdkDir = $c; break }
+        }
+        if ($SdkDir) { Write-Host "SDK auto-discovered from '$SdkDir' (no NDK inside; set ANDROID_HOME to override)" }
     }
 }
 
@@ -225,7 +272,20 @@ if ($NdkHome -and $SdkDir -and $NdkHome.StartsWith($SdkDir, [StringComparison]::
     if ($ndkRel -match '^ndk[\\/](.+)$') { $ndkVersion = $Matches[1] }
 }
 if ([string]::IsNullOrWhiteSpace($NdkHome)) {
-    Write-Error "NDK not found: set ANDROID_NDK_HOME (or -NdkHome), or keep sdk.dir in local.properties, or set ANDROID_HOME / ANDROID_SDK_ROOT so it resolves under <sdk>\ndk."
+    $why = if ($SdkDir) {
+        "No usable NDK found under the SDK at '$SdkDir' (checked <sdk>\ndk\* and <sdk>\ndk-bundle)."
+    } else {
+        'No Android SDK was discovered (checked local.properties sdk.dir, ANDROID_HOME / ANDROID_SDK_ROOT and common install locations).'
+    }
+    $msg = "NDK not found. $why`r`n`r`n" +
+        "Install the Android NDK, then rerun this build:`r`n" +
+        "  (a) Android Studio: SDK Manager > SDK Tools > tick 'NDK (Side by side)' > Apply.`r`n" +
+        "  (b) Command line:   <sdk>\cmdline-tools\latest\bin\sdkmanager.bat `"ndk;27.2.12479018`"`r`n" +
+        "  (c) Manual:         download from https://developer.android.com/ndk/downloads, unzip and`r`n" +
+        "                      set ANDROID_NDK_HOME to the android-ndk-rXX root (or pass -NdkHome).`r`n" +
+        "If no SDK is installed at all, install one first (Android Studio or cmdline-tools), or point`r`n" +
+        "ANDROID_HOME / local.properties sdk.dir at an existing SDK directory."
+    Write-Error $msg
 }
 # NDK prebuilt folder name for the current host platform
 $hostTag = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {

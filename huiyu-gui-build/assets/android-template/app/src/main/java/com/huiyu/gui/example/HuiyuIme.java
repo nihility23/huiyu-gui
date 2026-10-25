@@ -77,6 +77,7 @@ public class HuiyuIme {
                     et.setInputType(inputTypeFor(mode));
                     et.setImeOptions(imeOptionsFor(mode));
                     boolean focused = et.requestFocus();
+                    boolean toggled = false;
                     InputMethodManager imm = (InputMethodManager)
                             activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                     boolean ok = imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
@@ -84,13 +85,17 @@ public class HuiyuIme {
                         ok = imm.showSoftInput(et, InputMethodManager.SHOW_FORCED);
                         if (!ok) {
                             // toggleSoftInput 为全局操作：键盘已开时再调会收起——而前两次
-                            // show 均失败说明此刻未开，toggle 只会弹不会误收。
-                            ok = imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                            // show 均失败说明此刻未开，toggle 只会弹不会误收。该重载返回 void，
+                            // 无布尔结果可查收；报告记 toggled，真机弹没弹由日志/用户侧确认。
+                            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                            ok = true;
+                            toggled = true;
                         }
                     }
-                    String report = ok
+                    String report = ok && !toggled
                             ? "mode=" + mode + ":ok"
-                            : "mode=" + mode + ":fail:focused=" + focused;
+                            : (ok ? "mode=" + mode + ":toggled:focused=" + focused
+                                  : "mode=" + mode + ":fail:focused=" + focused);
                     Log.i("HuiyuGui", "HuiyuIme.show " + report);
                     safeText(KIND_IME_REPORT, report);
                 } catch (Throwable t) {
@@ -105,16 +110,26 @@ public class HuiyuIme {
     /** 收起软键盘并释放代理焦点。 */
     public static void hide(final Activity activity) {
         if (activity == null || proxy == null) {
+            Log.i("HuiyuGui", "HuiyuIme.hide 跳过：activity/proxy 未就绪");
             return;
         }
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    InputMethodManager imm = (InputMethodManager)
+                            activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    boolean ok = false;
                     if (proxy.getWindowToken() != null) {
-                        InputMethodManager imm = (InputMethodManager)
-                                activity.getSystemService(Context.INPUT_METHOD_SERVICE);
-                        imm.hideSoftInputFromWindow(proxy.getWindowToken(), 0);
+                        ok = imm.hideSoftInputFromWindow(proxy.getWindowToken(), 0);
+                    }
+                    if (!ok && activity.getWindow().getDecorView().getWindowToken() != null) {
+                        // 代理 token 失效（IME 换过目标窗口）时用窗口级 token 兜底收起
+                        ok = imm.hideSoftInputFromWindow(
+                                activity.getWindow().getDecorView().getWindowToken(), 0);
+                        Log.i("HuiyuGui", "HuiyuIme.hide 代理token未生效，decor token 兜底 ok=" + ok);
+                    } else {
+                        Log.i("HuiyuGui", "HuiyuIme.hide ok=" + ok);
                     }
                     proxy.clearFocus();
                 } catch (Throwable t) {

@@ -40,6 +40,19 @@ const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 /// android_ime::apply_mode 弹/收键盘（见该模块注释）。初值 0 = 键盘收起态。
 static LAST_IME_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// ime_mode 跃迁检测 → 经 HuiyuIme 桥弹/收键盘（幂等：mode==last 直接跳过）。
+/// 两个调用点共用：`UserEvent::ImePoll`（core 写信号后主动发的事件，事件处理路径不依赖
+/// looper 空闲，ColorOS 等常驻消息 ROM 下唯一可靠触发点）与 `about_to_wait`（兜底，
+/// 覆盖未经 ImePoll 的信号变化）。apply_mode 内部 JNI + Java 侧自切 UI 线程，线程安全。
+fn poll_ime_transition() {
+    let mode = Application::get_ime_mode();
+    let last = LAST_IME_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode != last {
+        LAST_IME_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+        crate::android_ime::apply_mode(mode);
+    }
+}
+
 /// Android ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct NativeApp {
     pub(crate) executor: Executor,
@@ -340,8 +353,12 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
-            // 软键盘唤醒空操作：作用已在唤醒事件循环本身（随后 about_to_wait 检测 ime_mode 跃迁）。
-            UserEvent::ImePoll => {}
+            // 软键盘跃迁：core 写完 ime_mode 信号后发来。必须在此直接处理而非只当唤醒空操作：
+            // about_to_wait 只在 looper 真空闲时回调，ColorOS 等系统向主 looper 常驻注入消息时
+            // 永不空闲，轮询死锁（实证：真机跃迁日志有、show/hide 无；AOSP 模拟器正常）。
+            UserEvent::ImePoll => {
+                poll_ime_transition();
+            }
             // Html 组件 webview 指令：本回调运行于 winit 主循环线程（android_native_app_glue 线程，
             // 非 Java UI 线程），据命令调 Java 桥 HuiyuWebview；桥内 runOnUiThread 落 UI 线程操作
             // 真实 WebView（桌面同位置直接操作主线程持有的 wry::WebView，Android 句柄全在 Java 侧）。
@@ -846,17 +863,11 @@ impl ApplicationHandler<UserEvent> for NativeApp {
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let app = huiyu_gui_core::common::global_api::get_instance();
-        // 软键盘跃迁轮询：点击后 core（huiyu-ui-loop 线程）把聚焦输入的键盘类型写入
-        // ime_mode 原子信号，本线程（即 Java UI 线程，ControlFlow::Wait 下事件排空后
-        // 必达一次空闲）检测变化后经 HuiyuIme 桥弹/收键盘。不在事件回调里做：点
-        // 输入框的 MousePressed 经 ui_sender 异步排队，回调时刻信号尚未更新。
+        // 软键盘跃迁兜底轮询：主路径已在 UserEvent::ImePoll 事件处理里直接检测（不依赖 looper
+        // 空闲）；此处保留一份幂等兜底，覆盖 ROM 上 ImePoll 之外可能的信号变化。
         {
-            let mode = Application::get_ime_mode();
-            let last = LAST_IME_MODE.load(std::sync::atomic::Ordering::Relaxed);
-            if mode != last {
-                LAST_IME_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
-                crate::android_ime::apply_mode(mode);
-            }
+            // 兜底轮询（主路径在 ImePoll 事件处理，见 poll_ime_transition 注释）。
+            poll_ime_transition();
         }
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();

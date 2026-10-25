@@ -1888,6 +1888,8 @@ impl WidgetRegistry {
         // 要等到下一次触摸才弹/收（即「点 TextArea 获取焦点不出键盘」的根因）。其它平台零开销。
         #[cfg(target_os = "android")]
         if prev != mode {
+            // 取证面包屑：弹/收每一次跃迁都留痕，与壳 HuiyuIme.show/hide 日志对账断链位置。
+            tracing::debug!("ime_mode 跃迁 {prev} -> {mode}");
             if let Some(proxy) = app.event_loop_proxy.as_ref() {
                 let _ = proxy.send_event(huiyu_gui_core::app::app::UserEvent::ImePoll);
             }
