@@ -5837,8 +5837,8 @@ impl WidgetRegistry {
                     if strip_consumed_wheel {
                         // 已被标签条消费，外层不滚动（也不进滚动条热区判定）
                     } else if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
-                        // 触控板横向手势先推内部表格的自带横向滚动条（与纵向滚动互不排斥、互不覆盖）
-                        scroll.forward_wheel_x(x, y, delta_x);
+                        // 横向手势（触屏左右滑 / 触控板）：转发内层 Table 横滚，内层未消费则滚自身横向滚动条
+                        scroll.handle_wheel_x(x, y, delta_x);
                         // 优先转发给内部可滚动组件，否则自身滚动（handle_content_wheel 约定正值=向下）
                         scroll.handle_content_wheel(x, y, -delta_y);
                         self.dirty_widgets.insert(*id);

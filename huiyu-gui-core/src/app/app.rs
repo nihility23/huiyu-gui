@@ -129,6 +129,10 @@ pub struct Application {
     /// 本次触摸手势已投递的 Moved 采样点数，手势起始时清零。供平台 backend 使用
     /// （Android 据此仅在手势头几个采样点必发 MouseMoveEvent，其后按需发送）
     pub touch_move_count: u32,
+    /// 触摸手势方向锁（0=未判定, 1=纵向锁定, 2=横向锁定）。供触屏 backend 使用：
+    /// 整个手势一旦主轴越过判向死区后锁定方向（抑制手指斜拖时的双轴抖动串滚），
+    /// 抬起/取消/新按下时清零。
+    pub touch_axis_lock: u8,
     /// 起始视图名称，在应用启动时加载。供平台 backend 使用（backend 在启动时 take）
     pub start_view_name: Option<String>,
     /// 主视图 ID，对应起始窗口的视图标识。供平台 backend 使用
@@ -184,6 +188,7 @@ impl Application {
             touch_start: None,
             touch_prev: None,
             touch_move_count: 0,
+            touch_axis_lock: 0,
             start_view_name: None,
             main_view_id: None,
             window_definitions: Vec::new(),

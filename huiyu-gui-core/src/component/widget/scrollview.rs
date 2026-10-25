@@ -1392,6 +1392,11 @@ impl ScrollView {
     /// 处理滚轮，优先转发给内部 List/Tree/Table/TextArea，否则自身滚动
     /// delta 为已由上层缩放好的滚动量
     pub fn handle_content_wheel(&mut self, mx: f32, my: f32, delta: f32) -> bool {
+        // 自身纵向滑块正被拖拽：平台触屏合成滚轮与滑块拖拽 1:1 落位会叠加导致「拖滑块 2 倍速」，
+        // 故拖拽期间吞弃纵向滚轮增量（触屏必须在容器内部门控，在平台层抑制会让内部 Table/TextArea 滚动失效）。
+        if self.is_thumb_dragging {
+            return true;
+        }
         self.prepare_layout();
         if self.forward_wheel_to_inner(mx, my, delta) {
             return true;
@@ -1551,7 +1556,7 @@ impl ScrollView {
             // 嵌套 ScrollView：继续下钻到内层容器里的表格
             if let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                 inner.viewport_width = 0.0;
-                let scrolled = inner.forward_wheel_x(mx, adjusted_y, delta_x);
+                let scrolled = inner.handle_wheel_x(mx, adjusted_y, delta_x);
                 if scrolled {
                     self.mark_child_dirty(&widget_ptr);
                 }
@@ -1566,6 +1571,31 @@ impl ScrollView {
             }
         }
         false
+    }
+
+    /// 横向滚轮入口（触屏左右滑动 / 触控板横向手势）：先转发内层 Table/嵌套容器的自带横滚，
+    /// 内层未消费则滚动本容器自身的叠加式横向滚动条（与纵向 handle_content_wheel 同构）。
+    /// delta_x 沿用下游约定「正值向右推（增大 scroll_offset_x）」。
+    /// 自身横向滑块正被拖拽时吞弃滚轮增量（避免拖滑块时触屏合成滚轮叠加造成 2× 滚动）。
+    pub fn handle_wheel_x(&mut self, mx: f32, my: f32, delta_x: f32) -> bool {
+        if delta_x.abs() < 0.5 {
+            return false;
+        }
+        if self.is_thumb_dragging_x {
+            return true;
+        }
+        self.prepare_layout();
+        // 先转发内层（嵌套 ScrollView/Table）
+        if self.forward_wheel_x(mx, my, delta_x) {
+            return true;
+        }
+        // 内层未消费：本容器内容超宽时滚动自身
+        if !self.is_hscrollbar_visible() {
+            return false;
+        }
+        let old = self.scroll_offset_x;
+        self.set_scroll_offset_x(self.scroll_offset_x + delta_x * self.scroll_speed);
+        (self.scroll_offset_x - old).abs() >= 0.01
     }
 
     /// 内部 Table/TextArea/RichEditor 是否正在拖拽其自带滚动条或 resize 手柄：供 registry 在按下后将本 ScrollView
