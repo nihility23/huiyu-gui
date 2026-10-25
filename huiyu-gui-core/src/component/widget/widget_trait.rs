@@ -1883,13 +1883,16 @@ impl WidgetRegistry {
         }
         let app = huiyu_gui_core::common::global_api::get_instance();
         let prev = app.ime_mode.swap(mode, std::sync::atomic::Ordering::Relaxed);
-        // Android 专属唤醒：本函数跑在 huiyu-ui-loop 线程，而跃迁轮询在休眠中的 winit 主线程
-        // `about_to_wait`。信号变化时必须投递一个空操作 UserEvent 把事件循环叫醒，否则键盘
-        // 要等到下一次触摸才弹/收（即「点 TextArea 获取焦点不出键盘」的根因）。其它平台零开销。
+        // Android 专属唤醒：本函数跑在 huiyu-ui-loop 线程，跃迁处理在 winit 主线程的
+        // UserEvent::ImePoll 事件臂。每次点击聚焦输入（mode>0）都要投递，而非仅跃迁时：
+        // 用户用返回键/下拉手势收起键盘面板时焦点未丢、信号不跃迁，再点输入框若无本次
+        // 投递则无人重弹（真机复现：收起后再点时而不出）。mode==0 不发（无焦点无需弹）。
         #[cfg(target_os = "android")]
-        if prev != mode {
-            // 取证面包屑：弹/收每一次跃迁都留痕，与壳 HuiyuIme.show/hide 日志对账断链位置。
-            tracing::debug!("ime_mode 跃迁 {prev} -> {mode}");
+        if prev != mode || mode > 0 {
+            if prev != mode {
+                // 取证面包屑：弹/收每一次跃迁都留痕，与壳 HuiyuIme.show/hide 日志对账断链位置。
+                tracing::debug!("ime_mode 跃迁 {prev} -> {mode}");
+            }
             if let Some(proxy) = app.event_loop_proxy.as_ref() {
                 let _ = proxy.send_event(huiyu_gui_core::app::app::UserEvent::ImePoll);
             }
