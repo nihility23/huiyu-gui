@@ -1671,7 +1671,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
 7. `wasm-opt` 依赖 wasm-pack 自带的新版 binaryen（本机实测 0.13.1 / binaryen 117，默认已认 bulk-memory）。
    旧版校验器不认 bulk-memory 时曾只能设 `wasm-opt = false`，现已无需回退；若 web 打包报 wasm-opt 校验
    失败，先 `cargo install -f wasm-pack` 升级工具链，实在不行才把该项临时改回 `false`。
-8. **性能基线探针**（`scripts/web-probe/`，给路线图 M12 这类需真实运行时数据的项用）：
+8. **性能基线探针**（`scripts/web-probe/`，给路线图里需真实运行时数据的项用，如已关闭的 M12）：
 
    ```bash
    node scripts/web-probe/serve.js                 # 不压缩：现状基线（默认 8090）
@@ -1720,7 +1720,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
       （清单由打包工具按字体扩展名扫描生成）。若做子集化，必须覆盖示例页全部中文 +
       Emoji/拉丁回退所需字形，缺字风险只能靠全量目视把关（打包工具不校验字形覆盖）。
       「字体未就绪时先用系统后备、加载完再切换」需把 shaping 改异步或加兜底路径，**明确不做**
-      （见路线图 M12·W2）；缺失字体的正确行为仍是宿主页硬报错且不启动 wasm。
+      （见归档 M12·W2）；缺失字体的正确行为仍是宿主页硬报错且不启动 wasm。
 
 ### 10.3 Android
 
@@ -1944,7 +1944,8 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 - **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
   —— 已全部处理完毕，归档于 RoadmapFinished「已完成基线」表
 - **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
-- **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案实现已交付，待编译验证与真机验收）
+- **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案已交付，aarch64 编译
+  与**桌面 Html 回归已取证**；真机安装受本机缺 `x86_64-linux-android` 目标 / `cargo-ndk` / NDK 阻塞）
 - **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
 - **M8 · Scene3D（P2，进行中）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
   + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
@@ -1953,16 +1954,21 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
   + z-order 可控双层合成（F2，blit 预乘 alpha 混合 + 2D 打透明洞使 3D 穿透）
   + 多窗口健壮性（F5，视口收集器按 window_id 路由，window_id 流经 Render 单源）
   + 可选 MSAA 与分数缩放折算（G2/G4：`msaa: 1|4` 双管线 + resolve 降级；`physical_size`/`visible_scissor`
-  单源化并修正高 DPI scissor 越界）已交付；剩余 G4 实机回归与 G2 GL 真机矩阵（用户侧验收）
+  单源化并修正高 DPI scissor 越界）已交付并归档（第十一档）；实机取证也已归档（第十二档）：
+  **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
+  `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
+  剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
 - **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
   无损往返与代码生成、工程化接入四大域 14 子项
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
   命名内容模板池 + `type` 键数据驱动动态页，及 `×` 关闭按钮命中缺陷修复
-- **M12 · Web 字体外置与呈现层遗留成本（P2）**：字体字节多份驻留、明文分发阻塞首屏、
+- **M12 · Web 字体外置与呈现层遗留成本（P2，已关闭）**：字体字节多份驻留、明文分发阻塞首屏、
   缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
-  26.7MB→7.9MB（本轮已交付）带出的五项代价，均非阻塞、待浏览器基线数据后排序
+  26.7MB→7.9MB 带出的五项代价，均非阻塞；五项代码/单测已全部交付且拿到运行时实测，
+  整章已归档（强制 GC 后 JS 堆 64.4→45.1MB、双窗口取数恒为 1、首屏 26.98→14.26MB(br)、
+  空清单首条报错即根因、遮罩命中率 98.9%）；仅剩非阻塞的逐帧节奏基线（需可见前台浏览器跑探针页）
 - **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
   桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
   iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/usb.md)、示例 `ac/usb`）

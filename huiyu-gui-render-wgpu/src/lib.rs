@@ -45,3 +45,18 @@ pub mod render3d;
 
 pub use gpu_context::GpuContext;
 pub use wgpu_render::WgpuRender;
+
+/// M8·G2：按 `WGPU_BACKEND` 环境变量建 `wgpu::Instance`（未设置时与 `Instance::default()` 逐位等价）。
+///
+/// 此前建窗与 headless 测试一律 `Instance::default()`（= 全后端、由 wgpu 自行挑选），导致
+/// `WGPU_BACKEND=gl` 之类的指定**被静默忽略** —— GL 后端矩阵（`msaa: 4` 的 resolve 表现、
+/// 各格式能力差异）在真机上根本没法复现，只能干等用户侧碰运气。走 `Backends::with_env()`
+/// 后，同一份产物即可按后端分别跑：
+/// `WGPU_BACKEND=vulkan|gl|dx12 cargo test -p huiyu-gui-render-wgpu --features 3d -- --nocapture`、
+/// `WGPU_BACKEND=gl cargo run -p huiyu-gui-example --features wgpu,3d`。
+/// 实现走 wgpu 自带的 `InstanceDescriptor::new_without_display_handle_from_env()`（等价于
+/// 对 `backends`/`flags` 逐字段 `with_env()`）；后端名语法见 `wgpu::Backends::from_comma_list`
+/// （`gl`/`gles`/`opengl`、`vk`/`vulkan`、`dx12`/`d3d12`…）。
+pub(crate) fn instance_from_env() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+}

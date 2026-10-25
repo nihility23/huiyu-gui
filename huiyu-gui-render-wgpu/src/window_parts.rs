@@ -18,6 +18,7 @@ use huiyu_gui_graphics::render::{PresentSurface, Render};
 
 use crate::gpu_present::GpuPresent;
 use crate::{GpuContext, WgpuRender};
+use crate::instance_from_env;
 
 /// GPU 直出建窗（桌面）：见模块注释。`width`/`height` 为物理像素（>0）。
 ///
@@ -34,7 +35,8 @@ where
 {
     let (width, height) = (width.max(1), height.max(1));
 
-    let instance = wgpu::Instance::default();
+    // G2：instance 走 `WGPU_BACKEND` 感知构造，未设置时与 `default()` 等价（全后端）。
+    let instance = instance_from_env();
     let surface = instance
         .create_surface(window)
         .expect("GpuPresent: create_surface 失败");
@@ -102,7 +104,7 @@ pub async fn create_gpu_window_parts_wasm(
 ) -> (Box<dyn Render>, Box<dyn PresentSurface>) {
     let (width, height) = (width.max(1), height.max(1));
 
-    let instance = wgpu::Instance::default();
+    let instance = instance_from_env();
     let surface = instance
         .create_surface(target)
         .expect("GpuPresent(wasm): create_surface 失败（canvas 无效）");

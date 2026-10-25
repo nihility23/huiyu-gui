@@ -2498,7 +2498,8 @@ mod readback_tests {
 
     /// 无头 `GpuContext`：无 surface 请求 adapter/device。无可用适配器时返回 None（测试 SKIP）。
     fn headless_ctx() -> Option<GpuContext> {
-        let instance = wgpu::Instance::default();
+        // G2：同 render3d——按 `WGPU_BACKEND` 选后端，矢量光栅测试也能逐后端复跑。
+        let instance = crate::instance_from_env();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .ok()?;
         let (device, queue) =

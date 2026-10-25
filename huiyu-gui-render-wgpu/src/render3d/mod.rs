@@ -234,9 +234,11 @@ pub struct GpuContext {
 
 /// M8·G2：可选 MSAA 的采样数上限（DSL `msaa: 4`）。默认 1（关闭）保持既有页面
 /// 逐位零回归；显式开启后还需设备/格式支持 4x，否则渲染层自动降级。
-/// 注：wgpu 的 OpenGL 后端对「多重采样 color + resolve_target 到可采样纹理」支持
-/// 不稳（resolve 可能不生效 → 合成只读到 clear 色），可用 `HYGUI_DISABLE_MSAA=1`
-/// 在此类环境统一降级为 1x。
+/// 后端矩阵（真机取证，`WGPU_BACKEND=<vk|dx12|gl>` 逐后端跑本测试模块）：
+/// Vulkan / DX12 下 4x 管线建成、resolve 回读与 1x 一致；GL 下根本走不到 MSAA——
+/// `pbr-pipeline` 创建即失败（naga 不能把「depth texture 的 `textureLoad`」翻成 GLSL），
+/// 故 Scene3D 在 GL 后端整体不可用，与采样数无关。`HYGUI_DISABLE_MSAA=1` 仍保留，
+/// 用于在「管线能建、但 resolve 实测不生效」的驱动上强制回 1x（已验证降级链路）。
 const MSAA_MAX_SAMPLE_COUNT: u32 = 4;
 
 /// G2：4x MSAA 能力判定——颜色/深度格式均需保证支持 4x，颜色格式还需支持
@@ -831,6 +833,14 @@ impl GpuContext {
             else {
                 continue;
             };
+            // M8·G4：实机 DPI 折算可观测点。分数缩放下的错位/越界裁剪只能从「逻辑 rect →
+            // 物理尺寸/scissor」这一跳看出，而 GPU 直出画面在远程/无桌面会话里抓不到
+            // （PrintWindow 只拿到空白客户区），故把四个量一起记进 DEBUG 日志。
+            tracing::debug!(
+                "Scene3D 视口 #{idx} 合成：rect={:?} clip={:?} scale={scale:.3} → 物理 {rw}x{rh} \
+                 scissor=({sx},{sy},{sw},{sh}) 目标={target_w}x{target_h}",
+                vp.rect, vp.clip
+            );
             pass.set_scissor_rect(sx, sy, sw, sh);
             let quad_data = QuadUniform {
                 // rect 折算到物理像素（与 target_w/h、离屏尺寸同一坐标系）。
@@ -856,14 +866,24 @@ mod readback_tests {
     use crate::render3d::types::{Camera, Entity3DData, EnvSky, Light, LightKind, PbrMaterial, Viewport3DEntry};
 
     fn headless_ctx() -> Option<GpuContext> {
-        let instance = wgpu::Instance::default();
+        // G2：尊重 `WGPU_BACKEND`，让 GL/Vulkan/DX12 各自跑一遍同一批 MSAA 回读测试。
+        let instance = crate::instance_from_env();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        // 后端矩阵登记用：`-- --nocapture` 时可见本次跑在哪个后端/设备上，
+        // 以及 4x 管线是否建成（None = 能力不足或被 HYGUI_DISABLE_MSAA 降级）。
+        let info = adapter.get_info();
+        eprintln!(
+            "adapter: backend={:?} device=\"{}\"",
+            info.backend, info.name
+        );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("3d-test"),
             ..Default::default()
         }))
         .ok()?;
-        Some(GpuContext::from_device(device, queue, wgpu::TextureFormat::Bgra8Unorm))
+        let ctx = GpuContext::from_device(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        eprintln!("msaa4 pipeline = {}", ctx.pipeline_msaa4.is_some());
+        Some(ctx)
     }
 
     /// 基线测试视口：全屏 rect + 前向相机 + 中心红立方体（clip 缺省＝全量可见）。

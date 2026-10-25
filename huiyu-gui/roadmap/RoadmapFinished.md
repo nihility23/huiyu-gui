@@ -23,6 +23,7 @@
 | Html/WebView 完善（原 M7，#1–#12/#14） | ✅ | 原生侧→DSL 事件总线（load/navigate/titlechange/message/evalresult/historystate）、new-window 策略、导航历史、JS↔Rust IPC、滚动跟随、免重加载；文档 html.md |
 | wgpu 3D 渲染（原 M6）+ Scene3D 两档能力（M8 第一/二档） | ✅ | render3d+scene3d 单测 21/21（含 headless 离屏回读）、三 feature 配置 check 零警告、示例重烤注册 11/11；剩余扩展见 M8 |
 | Web 端视频流（URL 直通 + HLS / FLV） | ✅ 实测 | 本地 Blob / 远程 mp4 直通 / 远程 `.m3u8`→hls.js / `.flv`→mpegts.js（vendored `assets/js/vendor/`，不进 Cargo 依赖树；触发来源：用户诉求 2026-10）；三源浏览器实测播放、切页归零、重复点击与 resize 不打断；文档 `documents/video.md` |
+| Web 资源预取与字体释放（原 M12） | ✅ 关闭 | 清单驱动字体外置 + 宿主 `hyguiReleaseAsset` 取完即释放 + 进程内 memo；传输层 brotli 实测首屏 26.98MB → 14.26MB；空清单诊断前置到渲染之前（Edge + CDP 实测）；详见 [M12 归档](#m12--web-字体外置与呈现层遗留成本p2已关闭) |
 
 ---
 
@@ -43,7 +44,7 @@
 
 ---
 
-## M8 · Scene3D 已交付部分（第一至十一档 + 实机补修）——里程碑仍在进行
+## M8 · Scene3D 已交付部分（第一至十二档 + 实机补修）——里程碑仍在进行
 
 > 完整进行中条目见 [Roadmap.md · M8](Roadmap.md#m8--scene3d-3d-渲染能力完善p2进行中)。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
@@ -257,6 +258,34 @@ MSAA 1x/4x 并排对比节；`documents/scene3d.md` 补 `msaa` 属性、4x 离�
 **待用户侧**：G4 实机回归（Windows 125%/150% 与 Android/iOS 高分屏）、G2 GL 后端真机矩阵
 （异常时 `HYGUI_DISABLE_MSAA=1` 验证降级后登记后端差异）。
 
+**第十二档（G2 + G4 实机取证，2026-10-24 交付）**：把第十一档登记的「待用户侧」两项推进到
+可结案——G2 全量后端矩阵取证完毕（就此关闭），G4 完成整数缩放 200% 取证（分数缩放仍留 Roadmap）。
+
+【G2 前置缺口修正】全仓从不读 `WGPU_BACKEND`，建窗与 headless 测试一律 `Instance::default()` →
+指定后端被静默忽略，GL 矩阵根本无法复现。新增 `render-wgpu/src/lib.rs::instance_from_env()`（走
+`InstanceDescriptor::new_without_display_handle_from_env()`；未设环境变量时与 `Instance::default()`
+逐位等价、零回归），建窗与两处 `headless_ctx()` 均改走它。
+
+【后端矩阵】Intel UHD，同一份产物逐后端跑：① 默认 Vulkan —— 59/59 通过、`msaa4 pipeline = true`、
+实际采样数 4、resolve 回读 40000/40000；② `WGPU_BACKEND=dx12` —— 59/59 通过（msaa 2/2）；
+③ `WGPU_BACKEND=gl` —— **Scene3D 整体不可用**：panic 于 `create_render_pipeline('pbr-pipeline')`，原因
+`WGSL textureLoad from depth textures is not supported in GLSL`（naga 无对应翻译），**与 MSAA/采样数无关**
+（主管线就建不出来），但不开 3d 的 2D 矢量光栅 16/16 通过；④ `HYGUI_DISABLE_MSAA=1`（Vulkan）——
+`msaa4 pipeline = false`、采样数回 1、回读仍 40000/40000 → 降级链路实测通过；
+⑤ `WGPU_BACKEND=nonexistent-backend` —— `SKIP: no wgpu adapter`（反证环境变量已被尊重）。
+另：DX12 全量首跑崩过一次 `STATUS_HEAP_CORRUPTION (0xc0000374)`，随后 7 次（含 `--nocapture`、
+单线程、连跑 4 次）全 59/59 → 判为不可复现的 Intel DX12 驱动偶发，已登记。
+「`msaa: 4` 边缘抗锯齿与 1x 并排目视可辨」一项因 GPU 直出下 `PrintWindow` 只拿到空白客户区而无法
+可视化取证，改由 headless 回读（40000/40000）+ 采样数断言（=4）覆盖。
+
+【G4 200% 实机取证】本机 `GetDpiForWindow=192` → scale 2.0（逻辑 1536x897 → 物理 3072x1795），
+Scene3D 页 6 个视口的合成日志给出 `rect=[248,235,320,240]` → 物理 640x480、
+scissor=(496,470,640,480)（248×2 / 235×2 精确）；被底边 2.0 逻辑 clip 切到的视口 scissor 高 4 物理、
+1790+4=1794 ≤ 1795 → **无越界裁剪、与 2D 像素对齐**。取证手段 = 为此在 `composite_into_pass` 新增一条
+G4 专用 DEBUG 可观测点（rect/clip/scale/物理尺寸/scissor/目标尺寸）——截图取证在 GPU 直出下不可行。
+
+**结论**：G2 就此关闭；G4 仅剩 Windows 125%/150% 分数缩放与 Android/iOS 高分屏实机回归（留在 Roadmap）。
+
 ---
 
 ## M11 · Tab 组件增强（P1）——已关闭
@@ -385,3 +414,92 @@ platform-android aarch64）；单测 microphone 3 + network 3 + 示例页注册 
 附带修正 if-addrs 在 Windows 上 `name` / `friendly_name` 错位；A2 用有界队列替代无界通道；A3 用实例 t0 +
 单调时钟而非 cpal 时间戳；B3 桌面/iOS 返回 `Prompt`；C3 原生暂返回 `None`；D2 原生用轮询而非
 `NotifyIpInterfaceChange`。
+
+---
+
+## M12 · Web 字体外置与呈现层遗留成本（P2）——已关闭
+
+> 触发来源：Web 性能优化交付后的遗留清单（用户要求登记，2026-10）。
+> W1–W5 已全部处置：W1/W2/W3/W5 附实测取证，W4 以桌面反证关闭。
+
+**背景与基线**：该轮已落三项优化（`Render::present_rgba` 零拷贝取帧、`ClipMaskCache.filled` 区域清理、
+字体外置使 wasm 27,353.6KB → 8,310,025B），但方案本身带出三项新增代价（W1–W3），另有两处受库/API
+约束、无法就地解决的残留开销（W4–W5），均为非阻塞项。探针已入库 =
+`scripts/web-probe/serve.js` + `probe.html`（COOP/COEP 开 `measureUserAgentSpecificMemory`、
+`--compress` 切 brotli 对照；结果走 `console` 的 `PROBE|` 行与标签页标题，跑法见 ReadMe §10.2）。
+**已实测基线**：① 画布 `3072x1666 @dpr2` = 5.1Mpx → 整幅 RGBA 一份 **20.5MB**（present 与 ImageData
+的成本基准面）；② 内存驻留：预取后 JS 堆 `19.8MB`（就是那份字体 `Uint8Array`），首帧后 wasm 线性内存
+`4.3 → 59.3MB`（含 5.1Mpx 的 20.5MB pixmap + 字体拷入份）、JS 堆 78–130MB；③ 本地回环冷启动：
+字体 fetch 19.7MB/274ms、与 wasm 8.31MB 下载并行，`init()` 152ms。
+
+- **W1 字体字节多份驻留**（外置方案的净增内存代价）：根因 = `platform-web/src/web_asset.rs` 的
+  `PrefetchAssetProvider::load` 每次命中预取表都 `Uint8Array::to_vec()`（拷 18.8MB），而宿主侧
+  `window.__hyguiAssets` 那份**无释放通道、永久驻留**；fontdb 经 `load_font_data(Vec<u8>)` 又自持一份，
+  且每新建一个窗口就多一套 `FontSystem` + 多一次读取（稳态 = JS 1 份 + fontdb N 份）。
+  **交付（2026-10-24）** = 宿主页补 `window.hyguiReleaseAsset(path)`（`delete` 表项），Rust 侧取数后立即
+  release 并把字节写入进程内 memo（实际实现为 `Mutex<HashMap<path, Vec<u8>>>` 而非单条 `OnceLock`——
+  同页可能要取多个资产），后续窗口/渲染器直接命中 memo、不再二次取数；新增 `js_fetch_count()` 探针
+  供双窗口断言；方案③（多窗口共享同一 `FontSystem`，改渲染层构造、风险面大）不做。
+  **浏览器实测取证**（Edge `--remote-debugging-port` + CDP，产物 `target/web/huiyu-gui-example`，
+  dpr 2 / canvas 2758x1768）：① `init` 后 `Object.keys(window.__hyguiAssets).length = 0` → 宿主表项已释放；
+  ② 连跑两次 `HeapProfiler.collectGarbage` 后 JS 堆 **64.4 → 45.1MB**（回收 19.3MB，与字体
+  19,704,352B 吻合）→ 字体 ArrayBuffer 真的被回收，不是「只是删了引用」；③ 双窗口 memo：点「新窗打开」
+  在页内构造第二个渲染器（JS 堆 64.4 → 106.9MB，两次跑数字完全一致），全程**无**「第 2 次从宿主页预取表
+  取数：memo 未命中」告警 → 取数次数恒为 1；堆仍跳 +42.5MB 同步证实了登记的原局限：fontdb 那份按窗口数
+  线性（方案③未做）。附带查明首屏控制台那条 404 是浏览器默认 `/favicon.ico`（模板无 `link rel=icon`），
+  非产物缺文件。
+- **W2 字体明文分发且阻塞 `init()`**：根因 = `stage_web_fonts` 原样 `fs::copy`（`assets/fonts/msyh.ttc`
+  19,704,352B 未压缩），宿主页虽与 wasm 下载**并行**发起 fetch，但必须 `await` 完才 `init()`，首屏时间
+  取决于「最慢那份」。**方案** = 传输层压缩（服务器开 gzip/brotli 即可，`index.html` 与 Rust 侧均无需改动）
+  + release 自动预压缩旁挂；可选离线子集化但**格式受限**（fontdb/ttf-parser 不认 woff2，外置只能是
+  `.ttf/.otf/.ttc`，缺字风险由示例页目视把关）；「字体未就绪先用后备」需把 shaping 改异步或留兜底，
+  改动面过大，**明确本期不做**、只登记。
+  **交付** = ReadMe §10.2 新增第 10 条「传输层压缩（强烈建议，零代码改动）」——实测数字、brotli q11 + gzip
+  旁挂（`HYGUI_NO_PRECOMPRESS` 可跳过）、nginx/Caddy 配置、curl 验证命令，以及字体格式约束。
+  **curl 实测取证**（同一批产物、`serve.js` 双实例：8290 明文 vs 8291 `--compress`，首屏 5 个文件合计）：
+  明文 **28,291,121B = 26.98MB** → brotli **14,957,250B = 14.26MB（-49.4%）** → gzip 16,515,852B = 15.75MB；
+  分项：wasm 8,458,130 → br 3,492,167（41.3%）/ gzip 3,929,310；字体 19,704,352 → br 11,336,444（57.5%）/
+  gzip 12,457,903（63.2%）。浏览器侧同数字（Edge 带 `Accept-Encoding: br`，服务端日志
+  `enc=br sent=11336444/3492167`）。
+- **W3 空清单缺字体的报错点离根因太远**：根因 = `assets/` 无字体时 `stage_web_fonts` 写 `[]`，宿主页
+  「预取 0 项」照常 `init()` → `load_msyh_font` 全部候选 miss → 空 fontdb → 文本 shaping 处
+  `expect("no default font found")` panic（与 cosmic-text 按 `Style` 硬过滤字面同一族坑），报错落在渲染层、
+  排查者看不到「清单里没字体」这一真实原因。桌面/Android 不受影响。
+  **交付** = `install_prefetched_assets` 末尾调 `preflight_fonts()`——复用 `FONT_CANDIDATE_PATHS`
+  （与 `load_msyh_font` 同源，5 项候选）比对清单，缺失即用 `web_sys::console::error_1` 打印清单内容/候选
+  路径/打包指引（wasm 无 tracing subscriber，必须走 console）；宿主页 `list.length === 0` 时 `console.error`
+  + `report()` 可见告警；不改「字体缺失必须失败」这一语义（空 fontdb 下任何文字都画不出，静默降级只会更糟）。
+  **实测取证**（产物副本 `target/web/huiyu-gui-w3`，其 `assets/hygui-assets.json` 改为 `[]`）：控制台**首条**
+  error 即宿主页「字体资源缺失：assets/hygui-assets.json 清单为空（0 项）。候选路径 assets/fonts/msyh.ttc；
+  请用 `cargo hygui web` 打包…」，且同一文案已写进页面 DOM（`body.innerText` 开头可见）；第二条 error 来自
+  `preflight_fonts()`（列 5 个候选路径）；在此之后才出现 cosmic-text panic → 验收成立。
+- **W4 `Render::present_rgba` 默认实现的全幅分配**：目前仅 tiny-skia 覆写了该方法；trait 默认实现每次调用
+  `vec![0u8; w*h*4]`（1080p 约 8MB）再走 `render_to_buffer_rgba` 整幅拷贝 → 任何新增 `Render` 实现都会
+  静默吃到这笔开销（无提示、无断言）。
+  **交付** = 默认实现内函数级 `static AtomicBool` 一次性 `tracing::warn!`（含尺寸），保留默认实现（兼容
+  第三方渲染器）、不在 trait 里挂内部状态（会破对象安全）；tiny-skia 覆写路径完全不受影响。
+  **桌面反证** = 实机 wgpu 全量运行日志（含 3d）中**无**该告警——该路径走 `render_to_rgba`、不调
+  `present_rgba`，与登记预期一致；本仓无未覆写的 `Render` 实现 → 不做运行时取证（如需钉死可补一个
+  假实现 + tracing subscriber 测试）。
+- **W5 clip 遮罩的剩余成本**：根因 = 该轮只消掉「切换 clip 时全屏 memset」（`Mask` 只有 `clear()`、无
+  `clear_rect`，故改按 `ClipMaskCache.filled` 逐行 `fill(0)`），但 `fill_path` 的**整幅遮罩重新光栅化**成本
+  仍在、且遮罩必须与 pixmap 同尺寸（tiny-skia 硬约束，做不了局部小遮罩）、缓存**只有单槽**——
+  页内 ScrollView / Table / Tab 多个不同视口交替裁剪时仍被打穿，每次打穿付一次全屏 fill。
+  **交付** = `clip_mask` 改 `Mutex<Vec<ClipMaskCache>>` 的 3 槽 LRU（命中零重建；未命中且满槽时只清最旧槽的
+  `filled` 区再重填）；全幅 clip 走免遮罩直绘；`clip_mask_stats()` 暴露命中/未命中并按周期上报命中率；
+  resize 清空缓存。单测 6 项：区域外扩/清理/防残影 3 项 + 真实 `draw_path` 端到端像素回归 3 项
+  （交替 clip 命中、槽驱逐后重建正确、全幅 clip 不触碰缓存）。
+  **插桩缺口修正** = `clip_mask()` 的命中率日志原先只在 Web `present_rgba` 路径调用，桌面 softbuffer/GPU
+  跑真实页面一条不打 → 抽出 `render_tiny_skia::report_clip_stats()`，在 softbuffer `render_to_buffer`、
+  GPU `render_to_rgba`、Web `present_rgba` 三处呈现路径统一调用；并新增环境变量 `HYGUI_CLIP_STATS_EVERY`
+  （默认 600 次访问一条 DEBUG，避免高频刷屏；取证时设 20）。
+  **真实页面取证**（桌面真实页面而非探针合成页，14 个采样点）：命中率区间 **98.0%–99.3%**、
+  累计 **701/709 = 98.9%**、槽数恒为 **3** → 多视口交替并未打穿，3 槽足够（无需再加）。
+
+**验证**：`cargo check --workspace --all-targets` 全绿（host）、wasm32 example + platform-web(soft)
+与 aarch64-linux-android 三配置 check 全绿；`huiyu-gui-render-tiny-skia` 单测 16/16（含 W5 新增 6 项）、
+`huiyu-gui-example` 16/16；本轮改动后的回归门禁重跑 `huiyu-gui-render-wgpu --features 3d` 59/59。
+**仍缺（非阻塞）**：逐帧节奏与长任务分布——本机自动化浏览器页面始终 `visibilityState=hidden`（rAF 实质
+冻结，8s 仅 2 帧，只有截图能顶出帧），帧类数据不可信；现有少量真实帧样本（同尺寸下帧内主线程耗时
+`p50 4.7–10.1ms / p95 14.6–19.3ms`）提示单帧已超 60fps 预算，但含事件+渲染+present 且无法区分空闲帧，
+需用户侧可见前台浏览器跑一次探针页才能归因。

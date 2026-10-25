@@ -306,16 +306,29 @@ impl TinySkiaRender {
         }
     }
 
-    /// 归一本帧的提交决策：取出并清空脏区登记，套用与历史一致的策略——
-    /// 首帧/resize/清屏（`full_damage`）或脏区面积超画布 60% 或脏区为空但画面不可复用 →
-    /// 整幅提交；无脏区且上一帧像素仍可复用 → 本帧无需提交；否则逐矩形局部提交。
-    /// 矩形在此统一裁剪到画布范围（越界/空矩形丢弃），调用方拿到的坐标可直接用。
-    fn take_frame_damage(&mut self) -> FrameDamage {
-        // M12·W5 插桩：每新增 600 次遮罩访问打一条命中率 debug（不刷屏），
-        // 用于确认 [`CLIP_MASK_SLOTS`] 是否够用（命中率低则加槽）。
+    /// 命中率日志间隔：每多少次遮罩访问打一条。默认 600（不刷屏）；
+    /// 真实页面取证时可用 `HYGUI_CLIP_STATS_EVERY=20` 降低门槛（取一次、全局缓存）。
+    fn clip_stats_interval() -> usize {
+        static INTERVAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *INTERVAL.get_or_init(|| {
+            std::env::var("HYGUI_CLIP_STATS_EVERY")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(600)
+        })
+    }
+
+    /// M12·W5 插桩：每新增一个间隔周期（默认 600 次）的遮罩访问打一条命中率 debug（不刷屏），
+    /// 用于确认 [`CLIP_MASK_SLOTS`] 是否够用（命中率低则加槽）。
+    ///
+    /// 三条呈现路径（softbuffer `render_to_buffer`、GPU `render_to_rgba`、
+    /// Web canvas `present_rgba`）都调用它：此前只在 Web 路径里报，桌面跑满
+    /// 一整页遮罩也不出一行日志，命中率在真实应用里根本无法观测。
+    fn report_clip_stats(&mut self) {
         let hits = self.clip_mask_hits.load(Ordering::Relaxed);
         let seen = hits + self.clip_mask_misses.load(Ordering::Relaxed);
-        if seen >= self.clip_stats_reported + 600 {
+        if seen >= self.clip_stats_reported + Self::clip_stats_interval() {
             self.clip_stats_reported = seen;
             tracing::debug!(
                 "clip_mask 缓存命中率 {}/{} ({:.1}%)，槽数 {}",
@@ -325,6 +338,14 @@ impl TinySkiaRender {
                 CLIP_MASK_SLOTS
             );
         }
+    }
+
+    /// 归一本帧的提交决策：取出并清空脏区登记，套用与历史一致的策略——
+    /// 首帧/resize/清屏（`full_damage`）或脏区面积超画布 60% 或脏区为空但画面不可复用 →
+    /// 整幅提交；无脏区且上一帧像素仍可复用 → 本帧无需提交；否则逐矩形局部提交。
+    /// 矩形在此统一裁剪到画布范围（越界/空矩形丢弃），调用方拿到的坐标可直接用。
+    fn take_frame_damage(&mut self) -> FrameDamage {
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
@@ -2184,6 +2205,7 @@ impl Render for TinySkiaRender {
 
         // 计算本帧脏区：full_damage（首帧/resize/清屏/矩形过多）或无脏区时整幅拷贝，
         // 否则只把变化的矩形从 pixmap 转换写入 buffer，供上层 present_with_damage 局部提交。
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
@@ -2293,6 +2315,7 @@ impl Render for TinySkiaRender {
 
         // 脏区记账与 render_to_buffer 完全同策略：无变化 → Some(空)（呈现层跳过提交）；
         // 整幅/超 60% → None（全量）；否则 Some(rects)（局部）。
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
