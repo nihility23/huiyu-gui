@@ -11,7 +11,7 @@
 #   .\huiyu-gui-build\assets\build_android.ps1 -RepoRoot <repoRoot>              # debug APK
 #   ...\build_android.ps1 -RepoRoot <r> -Release                                 # release (signed if keystore.properties exists)
 #   ...\build_android.ps1 -RepoRoot <r> -Aab -Release                             # AAB (Play Store format)
-#   ...\build_android.ps1 -RepoRoot <r> -Crate my_app                             # build a different crate (shell project under my_app\android)
+#   ...\build_android.ps1 -RepoRoot <r> -Crate my_app                             # build a different crate (shell project under target\android\my_app)
 #   ...\build_android.ps1 -RepoRoot <r> -Release -Fast                            # release-fast profile (thin LTO; faster to build, bigger .so)
 #   ...\build_android.ps1 -RepoRoot <r> -NdkHome D:\other\ndk                     # explicit NDK (default: $env:ANDROID_NDK_HOME)
 #   ...\build_android.ps1 -RepoRoot <r> -Orientation landscape                    # lock the Activity orientation
@@ -44,7 +44,16 @@ $ErrorActionPreference = 'Stop'
 # Repo root is passed in by the build tool (running from a temp file makes $PSScriptRoot useless);
 # manual runs fall back to the current directory.
 $repoRoot = if ($RepoRoot) { $RepoRoot } else { (Get-Location).Path }
-$androidDir = Join-Path $repoRoot "$Crate\android"
+# Shell project location: target\android\<crate> (same layout as the web/iOS pipelines, so the
+# source crate dir stays clean). A legacy <crate>\android dir is used AS-IS when present (never
+# migrated / never overwritten) because it may hold a hand-customized shell; huiyu-gui-build prints
+# the same precedence (android_shell_dir), so both paths agree for CLI and manual runs.
+$androidDir = Join-Path $repoRoot "target\android\$Crate"
+$legacyDir = Join-Path $repoRoot "$Crate\android"
+if (Test-Path $legacyDir) {
+    $androidDir = $legacyDir
+    Write-Host "Using legacy shell project at $legacyDir (new location: target\android\$Crate)"
+}
 # cdylib artifact name: crate name with '-' replaced by '_'
 $soName = "lib$($Crate -replace '-', '_').so"
 $target = 'aarch64-linux-android'
@@ -292,7 +301,7 @@ try {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $soItem = Get-Item $soSrc
     if ($newest -and $newest.LastWriteTime -gt $soItem.LastWriteTime) {
-        Write-Warning "target .so ($($soItem.LastWriteTime)) older than newest source '$($newest.Name)'; run 'cargo clean' for $target if unexpected."
+        Write-Warning "target .so ($($soItem.LastWriteTime)) older than newest source '$($newest.Name)'; run 'cargo clean -p $Crate --target $target' if unexpected (a full 'cargo clean' also drops the shell project under target\android)."
     }
     $jniDir = Join-Path $androidDir "app\src\main\jniLibs\$abi"
     New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
@@ -335,4 +344,4 @@ try {
 }
 finally { Pop-Location }
 
-Write-Host "==> Done. Artifacts under $Crate\android\app\build\outputs\ (apk or bundle)."
+Write-Host "==> Done. Artifacts under $androidDir\app\build\outputs\ (apk or bundle)."

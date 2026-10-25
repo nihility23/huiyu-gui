@@ -2,7 +2,9 @@
 //!
 //! 把各平台打包链路（cargo / wasm-pack / Android 交叉编译 + gradle / iOS 校验+出包脚本）收拢成一条命令。
 //! Android 的编排脚本与一份最小 Gradle 壳工程模板均以 `include_str!` 内嵌，Gradle Wrapper
-//! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入目标 `android/`；Web 宿主页
+//! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入 `target/android/<crate>/`（与
+//! Web/iOS 同处 target，不落地源码 crate 目录；遗留的 `<crate>/android/` 若存在则原样优先沿用、
+//! 不迁移不覆盖）；Web 宿主页
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
 //! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
 //! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
@@ -10,9 +12,11 @@
 //!
 //! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
 //! crate 根的 `build.rs` + `app.manifest`（Windows exe 的 PerMonitorV2 DPI 声明，见
-//! `assets/rust-template/`）、缺 `android/` 时的 Gradle 壳工程（含 SAF 回投 Activity）+ Wrapper，
-//! 以及 release **签名身份**——密钥与口令持久化在仓库外的用户目录（默认 `~/.huiyu-android/`），
-//! `<crate>/android/keystore.properties` 只是构建前重写的**指针文件**，被 `git clean -xdf` 删掉也不换签名。
+//! `assets/rust-template/`）、缺壳时的 Gradle 壳工程（含 SAF 回投 Activity）+ Wrapper（两者都落在
+//! `target/android/<crate>/`，会被 `cargo clean` 连带删掉，故机器本地的 `local.properties` 改由工具按
+//! `ANDROID_HOME`/`ANDROID_SDK_ROOT` 自动生成），以及 release **签名身份**——密钥与口令持久化在仓库外的
+//! 用户目录（默认 `~/.huiyu-android/`），壳内的 `keystore.properties` 只是构建前重写的**指针文件**，
+//! 被 `git clean -xdf`/`cargo clean` 删掉也不换签名。
 //! 因此被打包 crate 只需保留 `Cargo.toml` + `src/`；`cargo hygui init` 可一次性补齐上述文件。
 //!
 //! 用法（经仓根 `.cargo/config.toml` 别名，任意工作目录均可）：
@@ -35,8 +39,10 @@ use std::process::Command;
 const ANDROID_SCRIPT: &str = include_str!("../assets/build_android.ps1");
 
 /// 内嵌的 Gradle 壳工程模板（NativeActivity 子类 HuiyuActivity：带 dex 以承载 SAF 回投；
-/// HuiyuWebview：Html 组件的 WebView JNI 桥）。每项为 (相对路径, 内容)。
-/// 目标 crate 缺 `android/` 目录时，用它在写出前替换 `{{CRATE}}`/`{{CRATE_UNDER}}`/`{{PKG}}` 生成。
+/// HuiyuWebview：Html 组件的 WebView JNI 桥；HuiyuIme：软键盘代理与文本回传桥）。
+/// 每项为 (相对路径, 内容)。
+/// 目标 crate 缺壳工程目录时，用它在写出前替换 `{{CRATE}}`/`{{CRATE_UNDER}}`/`{{PKG}}` 生成
+/// （落点见 [`android_shell_dir`]）。
 /// 注：Java 源文件路径与类名是固定字面量（JNI 符号名由 platform-android 硬编码），不随包名变化。
 const ANDROID_TEMPLATE: &[(&str, &str)] = &[
     ("settings.gradle", include_str!("../assets/android-template/settings.gradle")),
@@ -55,6 +61,10 @@ const ANDROID_TEMPLATE: &[(&str, &str)] = &[
         "app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java",
         include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuWebview.java"),
     ),
+    (
+        "app/src/main/java/com/huiyu/gui/example/HuiyuIme.java",
+        include_str!("../assets/android-template/app/src/main/java/com/huiyu/gui/example/HuiyuIme.java"),
+    ),
 ];
 
 /// 内嵌的编译期输入模板：`build.rs` 把 `app.manifest`（PerMonitorV2 DPI 感知）经 link.exe 嵌入
@@ -66,9 +76,9 @@ const APP_MANIFEST: &str = include_str!("../assets/rust-template/app.manifest");
 const KEY_ALIAS: &str = "huiyu-release";
 const KEY_DNAME: &str = "CN=huiyu-gui,OU=dev,O=huiyu,L=SH,ST=SH,C=CN";
 
-/// 内嵌的 Gradle Wrapper 文件（字节级保真，含二进制 jar）：打包前统一注入目标
-/// `android/`，使 gradle 走 `gradlew.bat`（钉定 8.7）而非依赖本机安装的 gradle。
-/// 首次运行由 wrapper 联网下载钉定的发行包到 `~/.gradle/wrapper/dists`。每项为 (相对 android/ 的路径, 字节)。
+/// 内嵌的 Gradle Wrapper 文件（字节级保真，含二进制 jar）：打包前统一注入壳工程目录
+/// （见 [`android_shell_dir`]），使 gradle 走 `gradlew.bat`（钉定 8.7）而非依赖本机安装的 gradle。
+/// 首次运行由 wrapper 联网下载钉定的发行包到 `~/.gradle/wrapper/dists`。每项为 (相对壳目录的路径, 字节)。
 const GRADLE_WRAPPER: &[(&str, &[u8])] = &[
     ("gradlew", include_bytes!("../assets/android-wrapper/gradlew")),
     ("gradlew.bat", include_bytes!("../assets/android-wrapper/gradlew.bat")),
@@ -119,7 +129,7 @@ enum Platform {
     Android,
     Ios,
     All,
-    /// 不打包，只把工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）补齐。
+    /// 不打包，只把工具托管的生成物（build.rs / app.manifest / target/android 壳工程 + wrapper + 签名配置）补齐。
     Init,
 }
 
@@ -355,15 +365,47 @@ fn precompress_web(web_root: &Path) {
     }
 }
 
+/// Android 壳工程目录（**单一事实源**）：新路径 `target/android/<pkg>`，与 Web 的
+/// `target/web/<pkg>`、iOS 的 `target/ios-bundle` 同构，不再污染源码 crate 目录。
+///
+/// 兼容策略：旧路径 `<pkg>/android/` **只要存在就原样优先沿用**（不迁移、不覆盖）——它可能是用户
+/// 已定制的壳，自动搬动等于破坏「已存在视为定制」这条既有不变式；两处并存时以旧路径为准，
+/// 由 [`notice_legacy_android_dir`] 打一行提示。判据只看存在性，故同一进程内多次调用结果一致
+/// （脚手架/注入 wrapper 与下游函数拿到的是同一个目录）。
+fn android_shell_dir(root: &Path, pkg: &str) -> PathBuf {
+    let legacy = root.join(pkg).join("android");
+    if legacy.exists() {
+        return legacy;
+    }
+    root.join("target").join("android").join(pkg)
+}
+
+/// 遗留壳目录存在时提示一次：本次沿用它，迁入 target 由用户自行删除旧目录决定（工具不搬动）。
+fn notice_legacy_android_dir(root: &Path, pkg: &str) {
+    if root.join(pkg).join("android").is_dir() {
+        println!(
+            "   提示: 检测到遗留壳目录 {p}/android/，本次原样沿用它；新壳默认生成到 target/android/{p}/。\n\
+             \x20    如需迁入 target，自行删除 {p}/android/ 后重新打包即可（工具不会自动搬动定制壳）。",
+            p = pkg
+        );
+    }
+}
+
 fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
-    // 目标 crate 缺壳工程时，用内嵌模板脚手架生成（已存在则原样使用，视为定制壳不覆盖）。
-    let android_dir = root.join(&o.pkg).join("android");
+    // 缺壳工程时，用内嵌模板脚手架生成（已存在则原样使用，视为定制壳不覆盖）。
+    notice_legacy_android_dir(root, &o.pkg);
+    let android_dir = android_shell_dir(root, &o.pkg);
     if !android_dir.exists() {
         println!(
-            "   未检测到 {}/android/，从内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity）…",
-            o.pkg
+            "   未检测到 {}，从内嵌模板生成壳工程（NativeActivity 子类 + SAF 回投 Activity）…",
+            android_dir.display()
         );
         scaffold_android(root, &o.pkg)?;
+    } else {
+        // 已有壳（含遗留位置）不脚手架，但 `local.properties` 仍按「只补缺不覆盖」补上：
+        // 它是以往唯一工具不生成、丢了就要手补的文件（历史上 `git clean -xdf` 删掉它直接
+        // 导致 NDK not found），现已可按环境变量重建。
+        write_local_properties(&android_dir);
     }
     // 权限声明按打包参数重写清单（必须在 gradle 之前）：只改标记块，其余清单内容原样保留。
     if let Some(groups) = &o.permissions {
@@ -374,8 +416,8 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
             ),
             false => {
                 println!(
-                    "   警告: {}/android/app/src/main/AndroidManifest.xml 缺少 hygui:permissions 标记，",
-                    o.pkg
+                    "   警告: {}/app/src/main/AndroidManifest.xml 缺少 hygui:permissions 标记，",
+                    android_dir.display()
                 );
                 println!("         --permissions 未生效（老壳工程需自补标记行，见 ReadMe §10.3）");
             }
@@ -417,8 +459,8 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         // 方向经 gradle 属性 -> 清单占位符落地；老壳工程可能还没有占位符（模板加入前生成的）。
         if !manifest_has_orientation_placeholder(&android_dir) {
             println!(
-                "   警告: {}/android/app/src/main/AndroidManifest.xml 缺少 ${{screenOrientation}} 占位符，",
-                o.pkg
+                "   警告: {}/app/src/main/AndroidManifest.xml 缺少 ${{screenOrientation}} 占位符，",
+                android_dir.display()
             );
             println!("         --orientation 不会生效（老壳工程需自补，见 ReadMe §10.3）");
         }
@@ -426,25 +468,25 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     run(&mut cmd, "build_android.ps1（NDK 交叉编译 → jniLibs → gradle）")?;
     if !o.debug {
-        // 提示需与实际签名状态一致（AGP 只看 android/keystore.properties 是否存在）。
+        // 提示需与实际签名状态一致（AGP 只看壳目录里 keystore.properties 是否存在）。
         if generated_signing {
             println!(
                 "   release 已签名（工具生成的开发用身份，密钥持久化于 {}）",
                 signing_home().display()
             );
             println!(
-                "   正式发布请换自有密钥：删掉该目录与 {}/android/keystore.properties 后自写该文件。",
-                o.pkg
+                "   正式发布请换自有密钥：删掉该目录与 {}/keystore.properties 后自写该文件。",
+                android_dir.display()
             );
         } else if android_dir.join("keystore.properties").is_file() {
             println!(
-                "   release 已按 {}/android/keystore.properties 签名（升级安装需沿用同一 keystore，换密钥就得先卸载）",
-                o.pkg
+                "   release 已按 {}/keystore.properties 签名（升级安装需沿用同一 keystore，换密钥就得先卸载）",
+                android_dir.display()
             );
         } else {
             println!(
-                "   提示: release 未签名（--no-sign 或未能自动生成）；自备 {}/android/keystore.properties",
-                o.pkg
+                "   提示: release 未签名（--no-sign 或未能自动生成）；自备 {}/keystore.properties",
+                android_dir.display()
             );
             println!("         需含 storeFile/storePassword/keyAlias/keyPassword（PKCS12 的 key 口令需与 store 口令同值）。");
         }
@@ -667,16 +709,19 @@ fn report_artifacts(root: &Path, o: &Opts, name: &str) {
         exts.extend_from_slice(WEB_ASSET_EXTS);
         collect(&root.join("target").join("web").join(&o.pkg), &exts)
     } else if name == "android" {
-        let out = root
-            .join(&o.pkg)
-            .join("android")
+        let out = android_shell_dir(root, &o.pkg)
             .join("app")
             .join("build")
             .join("outputs");
         collect(&out, &["apk", "aab"])
     } else if name == "ios" {
-        // 非 Mac 侧产物是「Mac 一键包」目录（ios-shell + package_ios_mac.sh + 可选 .a）。
-        collect(&root.join("target").join("ios-bundle"), &["yml", "sh", "plist", "m", "h", "a", "entitlements"])
+        // 非 Mac 侧产物是「Mac 一键包」目录（ios-shell + package_ios_mac.sh + 可选 .a）；
+        // Mac 侧（含 repo 模式）的全部临时/最终产物也统一落在 target/ios-bundle/ 下
+        // （package_ios_mac.sh 先物化再构建），Mac 端产出的 .ipa 一并列入清单。
+        collect(
+            &root.join("target").join("ios-bundle"),
+            &["yml", "sh", "plist", "m", "h", "a", "entitlements", "ipa"],
+        )
     } else {
         vec![]
     };
@@ -734,11 +779,12 @@ fn materialize_android_script() -> Result<PathBuf, String> {
     Ok(p)
 }
 
-/// 用内嵌模板在 `<root>/<pkg>/android/` 生成壳工程（NativeActivity 子类 + SAF Activity，占位符替换后写出）。
+/// 用内嵌模板在 [`android_shell_dir`] 指定的目录生成壳工程（NativeActivity 子类 + SAF Activity，
+/// 占位符替换后写出）；仅在目标目录不存在时被调用，故不会覆盖定制壳。
 fn scaffold_android(root: &Path, pkg: &str) -> Result<(), String> {
     let crate_under = pkg.replace('-', "_");
     let package = android_package(root, pkg);
-    let dest = root.join(pkg).join("android");
+    let dest = android_shell_dir(root, pkg);
     for (rel, content) in ANDROID_TEMPLATE {
         let filled = content
             .replace("{{CRATE}}", pkg)
@@ -750,8 +796,46 @@ fn scaffold_android(root: &Path, pkg: &str) -> Result<(), String> {
         }
         fs::write(&out, filled.as_bytes()).map_err(|e| format!("写入 {} 失败: {e}", out.display()))?;
     }
+    write_local_properties(&dest);
     println!("   已生成壳工程: {}（package={package}）", dest.display());
     Ok(())
+}
+
+/// 按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 生成壳工程的 `local.properties`（已存在则不覆盖，所以下游
+/// 可当幂等的「只补缺」调用，包括已有的定制壳）。
+///
+/// 该文件原本是唯一「机器本地、工具不生成」的一项；壳工程搬进 `target/` 后会被 `cargo clean`
+/// 连带删掉，继要求手补 `sdk.dir` 就等于每次 clean 后重新配一次 SDK（历史上它被误删会直接报
+/// `NDK not found`），故改为自动生成。
+/// 两个环境变量都没时不写空文件：[`android_sdk_dir`] 与 `build_android.ps1` 本身都有 env 回退
+/// 与自动发现，缺该文件照常能跑。
+///
+/// 值按 Java properties 规则转义（`\` → `\\`、`:` → `\:`），与读取侧的反向还原互为逆操作；
+/// 内容保持纯 ASCII（`java.util.Properties` 按 ISO-8859-1 解码字节流）。
+fn write_local_properties(android_dir: &Path) {
+    let lp = android_dir.join("local.properties");
+    if lp.is_file() {
+        return;
+    }
+    let Some(sdk) = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .into_iter()
+        .find_map(|k| env::var_os(k).filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+    else {
+        println!("   提示: 无 local.properties 且未设 ANDROID_HOME / ANDROID_SDK_ROOT（脚本会自动发现 SDK）");
+        return;
+    };
+    let sdk = sdk.display().to_string();
+    // 先转义反斜杠、再转义冒号：颠倒会把 `\:` 的补符二次双转义。
+    let escaped = sdk.replace('\\', "\\\\").replace(':', "\\:");
+    let body = format!(
+        "# Generated by huiyu-gui-build (sdk.dir from ANDROID_HOME / ANDROID_SDK_ROOT).\nsdk.dir={escaped}\n"
+    );
+    match fs::write(&lp, body.as_bytes()) {
+        Ok(()) => println!("   local.properties <- sdk.dir={sdk}"),
+        Err(e) => println!("   提示: 写入 local.properties 失败 {}: {e}", lp.display()),
+    }
 }
 
 /// 补齐 crate 的编译期输入 `build.rs` 与 `app.manifest`（Windows 产物的 PerMonitorV2 DPI 声明）。
@@ -784,13 +868,16 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
 }
 
 /// `cargo hygui init`：一次补齐工具托管的全部生成物（build.rs / app.manifest 已由主流程保证，
-/// 这里再补 android/ 壳工程并注入 Gradle Wrapper），供「只用 cargo run / IDE 启动」的开发流程使用。
+/// 这里再补 `target/android/<pkg>/` 壳工程并注入 Gradle Wrapper），供「只用 cargo run / IDE 启动」的开发流程使用。
 fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
-    let android_dir = root.join(pkg).join("android");
+    notice_legacy_android_dir(root, pkg);
+    let android_dir = android_shell_dir(root, pkg);
+    let on_legacy = android_dir == root.join(pkg).join("android");
     if android_dir.exists() {
-        println!("   已存在 {}/android/，原样保留（不覆盖定制壳）", pkg);
+        println!("   已存在 {}，原样保留（不覆盖定制壳）", android_dir.display());
+        write_local_properties(&android_dir);
     } else {
-        println!("   未检测到 {}/android/，从内嵌模板生成壳工程…", pkg);
+        println!("   未检测到 {}，从内嵌模板生成壳工程…", android_dir.display());
         scaffold_android(root, pkg)?;
     }
     ensure_gradle_wrapper(root, pkg)?;
@@ -798,11 +885,16 @@ fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
     // 签名配置顺手补齐；失败（如找不到 keytool）只作提示、不阻断 init（真正打包时会重试并显式报错）。
     match ensure_signing(&android_dir) {
         Ok(true) => {}
-        Ok(false) => println!("   已存在 android/keystore.properties，原样保留（不覆盖人工签名配置）"),
+        Ok(false) => println!("   已存在 keystore.properties，原样保留（不覆盖人工签名配置）"),
         Err(msg) => println!("   提示: 未自动生成 release 签名配置——{msg}"),
     }
-    println!("   提示: local.properties（sdk.dir）属机器本地文件，需自行创建；");
-    println!("          SDK 位置也可由 ANDROID_HOME / ANDROID_SDK_ROOT 环境变量提供（脚本自动回退）");
+    if on_legacy {
+        println!("   提示: 本次沿用遗留壳目录（不受 `cargo clean` 影响，定制壳长期保留）；");
+        println!("          新壳位置为 target/android/{}/，删除遗留目录即自动迁回", pkg);
+    } else {
+        println!("   提示: 壳工程位于 target/ 下，`cargo clean` 会连带删除（签名身份在仓库外，不受影响）；");
+        println!("          local.properties 由脚手架按 ANDROID_HOME / ANDROID_SDK_ROOT 自动补齐，未设时脚本自行发现 SDK");
+    }
     Ok(())
 }
 
@@ -950,10 +1042,10 @@ fn stage_web_fonts(root: &Path, web_root: &Path) -> Result<usize, String> {
     Ok(keys.len())
 }
 
-/// 把内嵌的 Gradle Wrapper 写入 `<root>/<pkg>/android/`（字节原样写出，覆盖为钉定版本）。
+/// 把内嵌的 Gradle Wrapper 写入 [`android_shell_dir`] 指定的壳目录（字节原样写出，覆盖为钉定版本）。
 /// 存在则不依赖本机 gradle：脚本检测到 `gradlew.bat` 即走 wrapper（首次运行联网下载钉定发行包）。
 fn ensure_gradle_wrapper(root: &Path, pkg: &str) -> Result<(), String> {
-    let dest = root.join(pkg).join("android");
+    let dest = android_shell_dir(root, pkg);
     for (rel, bytes) in GRADLE_WRAPPER {
         let out = dest.join(rel);
         if let Some(d) = out.parent() {
@@ -990,7 +1082,7 @@ fn signing_home() -> PathBuf {
 }
 
 /// 解析 Android SDK 目录，供 keytool 发现复用（与 build_android.ps1 链路一致）：
-/// `<crate>/android/local.properties` 的 `sdk.dir` → `ANDROID_HOME` → `ANDROID_SDK_ROOT`。
+/// 壳目录 `local.properties` 的 `sdk.dir` → `ANDROID_HOME` → `ANDROID_SDK_ROOT`。
 /// Java properties 里反斜杠是转义符（Android Studio 会写成 `E\\:\\\\path`），取值后需还原。
 fn android_sdk_dir(android_dir: &Path) -> Option<PathBuf> {
     if let Ok(txt) = fs::read_to_string(android_dir.join("local.properties")) {
@@ -1088,7 +1180,7 @@ fn read_stored_secret(file: &Path) -> Option<String> {
 
 /// 确保 release 签名可用（工具托管的生成物之一）。返回 `true` 表示本次补齐了配置。
 ///
-/// - `<crate>/android/keystore.properties` 已存在 → 视为人工配置，原样尊重；
+/// - 壳目录里 `keystore.properties` 已存在 → 视为人工配置，原样尊重；
 /// - 缺失 → 复用（首次则 `keytool` 新建）用户目录下的持久身份，据此重写该文件。
 ///
 /// 密钥与口令只存在仓库外：`keystore.properties` 被删只是丢指针，重建后签名身份不变（换口令/换密钥
@@ -1344,7 +1436,7 @@ fn usage() {
     println!("用法: cargo hygui <platform> [crate] [选项]   # 仓内走别名 / 仓外全局（cargo install 后由 cargo-hygui 子命令命中）");
     println!();
     println!("平台:   init | windows | linux | mac | web | android | ios | all");
-    println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / android 壳工程 + wrapper + 签名配置）");
+    println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / target/android 壳工程 + wrapper + 签名配置）");
     println!("        ios       非 Mac 侧：cargo check 校验 + 生成 Mac 一键包（target/ios-bundle）；真出 .app/.ipa 需 Mac+Xcode");
     println!("crate:  被打包的 Cargo package 名（缺省取 workspace 根目录名）");
     println!("选项:   --release   默认档（速度优先：opt-level=3 + fat LTO + codegen-units=1；wasm 再经 wasm-opt -O3）");
@@ -1367,18 +1459,19 @@ fn usage() {
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
     println!("  cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（同一壳工程随参数切换方向）");
     println!("  cargo hygui android --permissions camera,microphone  # 只声明摄像头+麦克风（不声明网络）");
-    println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺 android/ 会用内嵌模板脚手架）");
+    println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺壳工程会用内嵌模板脚手架到 target/android/my_app/）");
     println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
-    println!("  注: 工具托管的生成物（build.rs / app.manifest / android/ / keystore.properties）只补缺失不覆盖");
-    println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/）");
+    println!("  注: 工具托管的生成物（build.rs / app.manifest / target/android/<crate>/ 壳 + keystore.properties）只补缺失不覆盖");
+    println!("      遗留的 <crate>/android/ 壳目录若仍存在，会被原样优先沿用（不迁移、不覆盖）");
+    println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/，不被 clean 影响）");
     println!();
     println!("环境变量:");
     println!("  HYGUI_ROOT   显式指定被打包仓根；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
     println!("  HYGUI_NO_PRECOMPRESS=1  跳过 web release 产物的 brotli/gzip 预压缩旁挂（缺 node 时也会自动跳过）");
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
     println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
-    println!("  local.properties 缺失时 SDK 回退读 ANDROID_HOME / ANDROID_SDK_ROOT（NDK 版本经 -PndkVersion 传 gradle）");
+    println!("  local.properties 由脚手架按 ANDROID_HOME / ANDROID_SDK_ROOT 自动生成；缺失时 SDK 仍回退读该两个变量");
 }
 
 #[cfg(test)]

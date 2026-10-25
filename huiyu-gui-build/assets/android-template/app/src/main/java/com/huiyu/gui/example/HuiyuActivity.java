@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -67,6 +68,10 @@ public class HuiyuActivity extends NativeActivity {
             @Override
             public void run() {
                 try {
+                    // 分段取证面包屑（诊断「选完图没回显」）：面板确实拉起才可能有后续回投；
+                    // 若无此行而 Rust 侧报了超 180s 未回投，断点在 Java UI 线程未执行本 Runnable。
+                    Log.i("HuiyuGui", "HuiyuActivity.openDocument 拉起 SAF 面板 mode=" + mode
+                            + " multiple=" + multiple + " mimes=" + mimeCsv);
                     String[] mimeTypes = splitMimes(mimeCsv);
                     Intent intent;
                     if (mode == MODE_DIR) {
@@ -90,6 +95,7 @@ public class HuiyuActivity extends NativeActivity {
                     activity.startActivityForResult(intent, REQ_PICK);
                 } catch (Throwable t) {
                     // 无法拉起（非前台/无 Activity）：以取消回投，避免 Rust 侧 future 挂起
+                    Log.w("HuiyuGui", "HuiyuActivity.openDocument 拉起面板失败，按取消回投", t);
                     safeDeliver(3, null, null, null);
                 }
             }
@@ -161,11 +167,15 @@ public class HuiyuActivity extends NativeActivity {
      * 时会抛 {@link UnsatisfiedLinkError}；异常若从 onActivityResult / openDocument 递出，
      * 会直接终止进程（表现为点开文件就闪退）。这里吞掉异常——牺牲一次回投（Rust 侧按取消
      * 结束）换取不崩溃。
+     * ⚠ 吞异常必须留痕（logcat tag 与 Rust 侧统一 HuiyuGui）：否则「选完图没回显、再点
+     * 没反应」这类断链在真机上完全不可见，只能靠此处堆栈定位壳 dex 与 .so 版本漂移。
      */
     private static void safeDeliver(int kind, String[] names, byte[][] datas, String extra) {
         try {
             nDeliver(kind, names, datas, extra);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e("HuiyuGui", "HuiyuActivity.nDeliver 回投失败（kind=" + kind
+                    + "）：壳 dex 与 .so 可能版本不匹配，本次选择结果丢失", t);
         }
     }
 
@@ -190,6 +200,10 @@ public class HuiyuActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQ_PICK) {
+            // 分段取证面包屑：若连此行都没有而面板确实弹过（有 openDocument 行），则 SAF 面板
+            // 期间 Activity 被重建/杀死，回调静默丢失——Rust 侧靠 180s 超时自愈收尾。
+            Log.i("HuiyuGui", "HuiyuActivity.onActivityResult REQ_PICK resultCode=" + resultCode
+                    + " mode=" + sMode + " data=" + (data == null ? "null" : "ok"));
             if (sMode == MODE_DIR) {
                 Uri tree = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
                 if (tree != null) {
@@ -221,6 +235,8 @@ public class HuiyuActivity extends NativeActivity {
                 try {
                     datas[i] = readBytes(uri);
                 } catch (Throwable t) {
+                    // 大图 OOM/权限失效等：置空后 Rust 侧跳过该项。留痕供定位「选了却没回显」。
+                    Log.w("HuiyuGui", "HuiyuActivity 读取选中文件失败：" + names[i], t);
                     datas[i] = new byte[0];
                 }
             }
@@ -228,6 +244,22 @@ public class HuiyuActivity extends NativeActivity {
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** 分段取证：Activity 创建/销毁面包屑。SAF 面板期间若出现 destroy→create 序列，
+     *  即坐实「旧实例死亡、onActivityResult 丢失」的断链场景（进程未死、Rust 态还在，
+     *  表现正是没回显且 pick_token 卡在途）。 */
+    @Override
+    protected void onCreate(android.os.Bundle savedInstanceState) {
+        Log.i("HuiyuGui", "HuiyuActivity.onCreate（实例=" + Integer.toHexString(System.identityHashCode(this))
+                + " 恢复=" + (savedInstanceState != null) + "）");
+        super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    protected void onDestroy() {
+        Log.w("HuiyuGui", "HuiyuActivity.onDestroy（实例=" + Integer.toHexString(System.identityHashCode(this)) + "）");
+        super.onDestroy();
     }
 
     /** 从结果 Intent 收集选中 URIs（兼容多选 ClipData 与单选 getData）。 */

@@ -47,6 +47,33 @@ fn pick_slot() -> &'static Mutex<Option<tokio::sync::oneshot::Sender<PickResult>
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
+/// SAF 回投等待上限（秒）：壳 dex 与 .so 版本不匹配（nDeliver 符号签名漂移）时 Java 侧
+/// safeDeliver 会静默吞掉 UnsatisfiedLinkError，本侧 await 永无结果——发起组件（Upload/
+/// FileDialog）的 pick_token 将**永久卡在途态**，幂等守卫从此挡住一切再次点击（表现为
+/// 「选完图没回显、再点没反应」）。超时按取消收尾：tokio time 特征已由 lib.rs 定时器在用。
+const PICK_DELIVER_TIMEOUT_SECS: u64 = 180;
+
+/// 等待 nDeliver 回投并记录收尾原因（诊断日志：真机「再点没反应」时据此分段定位断链位置）。
+async fn await_pick(rx: tokio::sync::oneshot::Receiver<PickResult>, kind: &str) -> Option<PickResult> {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(PICK_DELIVER_TIMEOUT_SECS),
+        rx,
+    )
+    .await
+    {
+        Ok(Ok(r)) => Some(r),
+        // 发送端被丢弃：仅可能是再次发起选择覆盖了在途认领（正常收尾），不是异常。
+        Ok(Err(_)) => {
+            debug!("[SAF] {kind} 回投通道被关闭（被后发起的选择覆盖）");
+            None
+        }
+        Err(_) => {
+            warn!("[SAF] {kind} 面板结果超 {PICK_DELIVER_TIMEOUT_SECS}s 未回投：壳 dex 与 .so 可能版本不匹配（nDeliver 签名漂移被静默吞掉），按取消收尾以防组件卡在途态");
+            None
+        }
+    }
+}
+
 /// `pick_save` 产出的可写文档 URI 表：`save://<token>` → content URI，供 `write_file` 取回。
 fn save_uris() -> &'static Mutex<HashMap<String, String>> {
     static MAP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -317,7 +344,7 @@ impl FilePickerOps for AndroidPicker {
         }
         // future 体内不再持有 JNIEnv/JObject（原生 BoxFuture 需 Send）
         Box::pin(async move {
-            let files = match rx.await.ok() {
+            let files = match await_pick(rx, "打开").await {
                 Some(PickResult::Files(f)) => f,
                 _ => return Vec::new(),
             };
@@ -348,7 +375,7 @@ impl FilePickerOps for AndroidPicker {
             return Box::pin(async move { None });
         }
         Box::pin(async move {
-            match rx.await.ok() {
+            match await_pick(rx, "目录").await {
                 Some(PickResult::Directory(p)) => Some(p),
                 _ => None,
             }
@@ -369,7 +396,7 @@ impl FilePickerOps for AndroidPicker {
             return Box::pin(async move { None });
         }
         Box::pin(async move {
-            match rx.await.ok() {
+            match await_pick(rx, "保存").await {
                 Some(PickResult::SaveUri(uri)) => {
                     // 用 core 的 token 计数器给可写 uri 一个唯一虚拟键，交给 write_file 认领。
                     let key = format!("save://{}", huiyu_gui_core::platform::next_pick_token());
@@ -492,7 +519,12 @@ pub unsafe extern "system" fn Java_com_huiyu_gui_example_HuiyuActivity_nDeliver(
     // 否则 panic 跨 FFI 展开会直接 abort 整个进程（表现为闪退）。
     if let Ok(mut slot) = pick_slot().lock() {
         if let Some(tx) = slot.take() {
+            debug!("[SAF] nDeliver 已回投 kind={kind}");
             let _ = tx.send(result);
+        } else {
+            // 槽为空 = 面板结果没人认领：要么发起了两次以上选择（前一次被覆盖后关闭，正常），
+            // 要么回投晚于超时收尾（罕见）。留痕供真机日志定位。
+            warn!("[SAF] nDeliver 回投时不在途（kind={kind}）：结果丢弃");
         }
     }
 }

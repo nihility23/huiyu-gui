@@ -759,6 +759,25 @@ impl AllComponents {
     #[callback]
     async fn on_button_click(&mut self) { debug!("[AllComponents] Button clicked"); }
 
+    /// 「嵌套滚动」页程序化跳转按钮：对上方两个演示 ScrollView 分别调 `animate_scroll_to`，
+    /// 左侧（scroll-easing 开）走 ease-out 缓动滑到位、右侧（scroll-easing 关）即时落位，
+    /// 直观对比程序化滚动在两种配置下的手感差异。底部用一个足够大的偏移，由容器内部钳到最大滚动量。
+    #[callback]
+    async fn on_demo_scroll_top(&mut self) { Self::demo_scroll_both(0.0); }
+    #[callback]
+    async fn on_demo_scroll_mid(&mut self) { Self::demo_scroll_both(220.0); }
+    #[callback]
+    async fn on_demo_scroll_bottom(&mut self) { Self::demo_scroll_both(1e9); }
+
+    /// 同时驱动左（渐进）/右（即时）两个演示 ScrollView 程序化跳到 `offset`。
+    /// `with_scrollview_by_id` 命中即自动标脏宿主并重绘；动画的逐帧推进由宿主 ScrollView
+    /// 的 tick 递归驱动（嵌套 SV 已常驻登记于 anim_children）。
+    fn demo_scroll_both(offset: f32) {
+        for id in ["demo_sv_easing", "demo_sv_instant"] {
+            global_api::with_scrollview_by_id(id, move |sv| sv.animate_scroll_to(offset));
+        }
+    }
+
     /// SwipeLayout 动作按钮（条目滑开后点击「删除」）→ `@click`：组件已内置收起该行，
     /// 事件携带 item_index=被操作行索引、item_data=该行文本，据此执行删除/提示等业务逻辑。
     #[callback]

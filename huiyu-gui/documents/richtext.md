@@ -67,6 +67,8 @@ RichEditor {
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | color | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+| scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位 | string | `on` / `off` | `on` |
+| scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
 
 > `RichEditor` 是 DSL 标签，同时接受别名 `RichText`（`create_widget` 内 `"RichEditor" | "RichText"`）。
 
@@ -195,6 +197,20 @@ async fn on_pick_image(&mut self, event: &huiyu_gui_core::event::Event) {
 - **标题级别** 为段落级字号倍率 + 加粗；与 run 级 `font_size` 叠加时，run 级字号优先。
 - **内联表格** 以独占一行的块（`TABLE_MARK`）呈现，参与滚动高度但不参与文本光标逐字命中；采用独立单元格编辑态（`table_focus`），**不支持合并单元格 / 单元格内换行 / 列宽拖拽**。
 - **撤销 / 重做** 以整份状态快照入栈（含文本/样式/段落/图片/表格），每次内容或样式变更前压入一步；历史深度上限 256 步。
+
+## 滚动渐进与惯性
+
+RichEditor 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮增量）默认接入与
+[ScrollView](scrollview.md) 同一套滚动动画状态机（FOLLOW 追及 + fling 惯性）：
+
+| 交互 | 行为 | 受控开关 |
+|------|------|----------|
+| 滚轮逐格 / 触屏拖动 | 增量先汇入动画目标，再沿指数平滑曲线追及到位 | `scroll-easing` |
+| 连续滚动后松手 | 采样末速度做惯性滑行，按指数衰减自然停下（撞边不反弹） | `scroll-inertia` |
+| 拖拽右侧滚动条滑块 | 1:1 直接落位，期间取消并吞弃滚动动画（防叠加 2 倍速） | — |
+
+`scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
+滚动上下界均按渲染实测的内容高度钳制：内容未溢出时滚轮不消费、留给外层页面滚动（此前旧实现只钳下界，滚到底会继续叠加偏移致正文滑出视图，已修复）；嵌套在 ScrollView 内时共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
 
 ## 相关组件
 

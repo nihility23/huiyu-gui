@@ -47,7 +47,10 @@ cd <仓根>
 TEAM_ID=<你的AppleTeamID> bash scripts/ios/package_ios_mac.sh
 ```
 
-产物：`scripts/ios/export/HuiyuApp.app` 与（设了 `TEAM_ID` 时）`HuiyuApp.ipa`。
+产物：`target/ios-bundle/export/HuiyuApp.app` 与（设了 `TEAM_ID` 时）`HuiyuApp.ipa`。
+> repo 模式下脚本会先把壳模板物化到 `target/ios-bundle/` 再在其中构建：临时产物
+> （`build/DerivedData`、`HuiyuApp.xcodeproj`、`rust/*.a`）与最终产物统一落 `target/` 下，
+> `scripts/ios/` 仅作只读模板、不被构建输出污染（结构与场景 B 的 bundle 同构）。
 > 未设 `TEAM_ID` 时脚本自动降级为仅出无签名 `.app`（真机安装需签名）。
 
 ---

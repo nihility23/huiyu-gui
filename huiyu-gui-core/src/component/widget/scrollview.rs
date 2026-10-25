@@ -24,6 +24,229 @@ const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
 
+// ======================== 滚动渐进曲线 / 惯性(momentum) ========================
+// 常量与 ScrollAnim 状态机为 pub(crate)：ScrollView 与 List 等多组件共用同一套
+// 滚动动画语义（单一事实源），各组件自持 Cell<ScrollAnim> 状态并驱动推进。
+
+/// 滚动动画状态机模式：空闲（无动画在跑）。
+pub(crate) const SCROLL_MODE_IDLE: u8 = 0;
+/// 滚动动画状态机模式：追及目标（滚轮逐格渐进 + 松手后惯性滑行）。
+pub(crate) const SCROLL_MODE_FOLLOW: u8 = 1;
+/// 滚动动画状态机模式：定时缓动（轨道点击 / 程序化跳转，走 ease-out 曲线）。
+pub(crate) const SCROLL_MODE_TWEEN: u8 = 2;
+
+/// Follow 模式下 scroll_offset 向 target 指数平滑的时间常数（毫秒）。越小跟得越紧、越大越顺滑。
+pub(crate) const SCROLL_FOLLOW_TAU: f32 = 55.0;
+/// 惯性速度衰减的时间常数（毫秒）。越大滑得越远（近似 iOS 减速曲线）。
+/// Android 收紧到 240：触屏拖动被合成为滚轮喂入的是**真实手指滑速**（桌面滚轮是离散格值），
+/// 同样的 τ 在手机上滑行距离≈vel×τ 会远大于桌面观感，用户反馈「惯性太大」。
+pub(crate) const SCROLL_FLING_TAU: f32 = if cfg!(target_os = "android") { 240.0 } else { 380.0 };
+/// 触发 / 维持惯性滑行的最小速度（像素/毫秒，≈30px/s）。低于此值判定手势已停，收敛到 Idle。
+pub(crate) const SCROLL_FLING_MIN_VEL: f32 = 0.03;
+/// 输入速度采样的限幅（像素/毫秒），防止极短 dt 或异常增量算出的爆炸速度把内容瞬间甩飞。
+/// Android 同步收紧到 2.0：配合更短的 τ 把最大滑行距离从 ~1520px 压到 ~480px，贴近原生列表观感。
+pub(crate) const SCROLL_FLING_MAX_VEL: f32 = if cfg!(target_os = "android") { 2.0 } else { 4.0 };
+/// offset 与 target 差小于此值（逻辑像素）即吸附收敛。
+pub(crate) const SCROLL_SETTLE_EPS: f32 = 0.5;
+/// fling 速度采样的最小时间窗口（毫秒）：累计位移满窗口才做一次 EMA 样本。
+/// 旧版逐事件采样（单步位移 ÷ 相邻事件间隔，间隔钳到最小 8ms）在高频输入下会碎：
+/// 快速滑动（触屏 120Hz move、同帧多格滚轮）时瞬时速度随单次切分粒度随机震荡，
+/// 松手瞬间的 fling 初速取的是“最后一样本”，内容/滚动条先猛甩或不动再衰减——
+/// 观感即“加速滚动时抖一下”。跨输入突发取窗口均速后采样稳定。
+pub(crate) const SCROLL_VEL_SAMPLE_MIN_MS: f32 = 10.0;
+/// 离散滚轮格判定阈值（逻辑像素/单事件）：桌面滚轮一格 LineDelta 折算 90px，经消息合并后
+/// 为 90 的整数倍——单事件步长达到此值即判定输入源是**离散滚轮**而非触屏/触控板连续小步。
+/// 滚轮格不参与惯性速度采样（清速度并重置窗口）：Windows 原生滚轮本就无惯性滑行，而给
+/// 滚轮格补惯性会把快轮的窗口均速（可达 3~4px/ms）按桌面 τ=380ms 积分成 1000px+ 的过冲
+/// 滑行，观感即「滚轮过于敏感、稍滚几下整页飞走」。
+/// 触屏（Android/iOS，及桌面触屏合成的连续滚轮）限流被击穿/掉帧时单步也可能超阈，
+/// 在触屏平台上禁用该判定（恒不触发）。
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) const SCROLL_WHEEL_NOTCH_STEP: f32 = f32::MAX;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const SCROLL_WHEEL_NOTCH_STEP: f32 = 80.0;
+/// 跳转缓动时长下限 / 上限（毫秒）与每像素耗时，按距离线性插值后钳制到区间。
+const SCROLL_JUMP_MIN_DUR: f32 = 140.0;
+const SCROLL_JUMP_MAX_DUR: f32 = 460.0;
+const SCROLL_JUMP_MS_PER_PX: f32 = 1.4;
+
+/// 单轴滚动动画状态。全部为 `Copy` 数值，存于 `Cell` 中以兼容 `&self`（探测活跃）与
+/// `&mut self`（每帧推进）两条访问路径。纵向 / 横向各持一份，互不干扰。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ScrollAnim {
+    /// 状态机模式（SCROLL_MODE_*）
+    pub(crate) mode: u8,
+    /// Follow：追及目标偏移；Tween：缓动终点
+    pub(crate) target: f32,
+    /// Follow：惯性速度（像素/毫秒，带符号；Tween 不使用）
+    pub(crate) vel: f32,
+    /// Tween：缓动起点
+    pub(crate) from: f32,
+    /// Tween：起始时刻（毫秒时间戳）
+    pub(crate) start_ms: u64,
+    /// Tween：缓动时长（毫秒）
+    pub(crate) dur_ms: f32,
+    /// 上一次输入 / 推进的时刻（毫秒时间戳，用于算 dt 与采样速度）
+    pub(crate) last_ms: u64,
+    /// 速度采样窗口参考点：上次 EMA 样本时刻的 target 值（窗口起点）
+    pub(crate) smp_from: f32,
+    /// 速度采样窗口起点时刻（毫秒时间戳）
+    pub(crate) smp_ms: u64,
+}
+
+impl ScrollAnim {
+    /// 空闲态（以当前 offset 为基准，等待首个输入激活）。
+    pub(crate) const fn idle() -> Self {
+        ScrollAnim { mode: SCROLL_MODE_IDLE, target: 0.0, vel: 0.0, from: 0.0, start_ms: 0, dur_ms: 0.0, last_ms: 0, smp_from: 0.0, smp_ms: 0 }
+    }
+}
+
+/// 单调毫秒时间戳（跨端走 time_compat，wasm 落到 performance.now/Date.now）。
+/// 与既有 `tick_animations` 同源，供滚动动画计算 dt。
+pub(crate) fn scroll_now_ms() -> u64 {
+    crate::common::time_compat::SystemTime::now()
+        .duration_since(crate::common::time_compat::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// 可复用单轴滚动动画器：与 ScrollView 内置 ScrollAnim 同一套 FOLLOW 追及 + fling 惯性
+/// 语义，供 Tree / Table / TextArea / RichEditor 等「自带滚动条」组件以最小侵入接入
+/// 渐进曲线与惯性滑行（List 已内联同构逻辑，保持不动）。
+///
+/// 与 ScrollView 的差异：offset 由宿主组件在 `step` 返回 Some 时代写裸字段（无网格吸附、
+/// 无 @scroll 冒泡等副作用）；这些组件没有轨道点击/程序化跳转，不使用 TWEEN 模式。
+/// 全部字段 `Copy`，宿主以 `Cell<ScrollAnimator>` 承载，兼容 `&self` 探测与 `&mut self`
+/// 推进两条访问路径。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollAnimator {
+    /// 状态机模式（SCROLL_MODE_*）
+    mode: u8,
+    /// Follow：追及目标偏移（宿主在 feed 返回立即贴位时读取）
+    pub(crate) target: f32,
+    /// Follow：惯性速度（像素/毫秒，带符号）
+    vel: f32,
+    /// 上一次输入 / 推进的时刻（毫秒时间戳，用于算 dt 与采样速度）
+    last_ms: u64,
+    /// 速度采样窗口参考点：上次 EMA 样本时刻的 target 值（窗口起点）
+    smp_from: f32,
+    /// 速度采样窗口起点时刻（毫秒时间戳）
+    smp_ms: u64,
+}
+
+impl Default for ScrollAnimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScrollAnimator {
+    /// 空闲态（首次 feed 以宿主传入的当前 offset 为基准，无需预置）。
+    pub(crate) const fn new() -> Self {
+        ScrollAnimator { mode: SCROLL_MODE_IDLE, target: 0.0, vel: 0.0, last_ms: 0, smp_from: 0.0, smp_ms: 0 }
+    }
+
+    /// 是否有动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub(crate) const fn is_active(&self) -> bool {
+        self.mode != SCROLL_MODE_IDLE
+    }
+
+    /// 取消动画（用户 1:1 拖拽滑块 / 跳轨落位 / 瞬时复位时调用，避免动画与拖拽互相拉扯）。
+    pub(crate) fn cancel(&mut self) {
+        self.mode = SCROLL_MODE_IDLE;
+        self.vel = 0.0;
+    }
+
+    /// 采捕一次滚动输入（step 正值 = 增大 offset），更新 Follow 目标与惯性速度。
+    /// base 取「上一帧动画目标（仍在动）」或「当前 offset（从静止接续）」；速度按
+    /// 窗口采样（见 SCROLL_VEL_SAMPLE_MIN_MS）：累计位移距窗口起点 ≥ 最小窗口时长才
+    /// 做一次 EMA，高频输入（快滑）下不再被单事件碎间隔带出震荡初速。返回 true
+    /// 表示宿主应立即把 offset 贴到 new_target（渐进关、仅惯性开时）。
+    pub(crate) fn feed(&mut self, cur: f32, max: f32, step: f32, smooth_enabled: bool, inertia_enabled: bool) -> bool {
+        let now = scroll_now_ms();
+        let base = if self.mode == SCROLL_MODE_FOLLOW { self.target } else { cur };
+        let new_target = (base + step).clamp(0.0, max);
+        // 离散滚轮格（见 SCROLL_WHEEL_NOTCH_STEP）：清惯性并重置采样窗，只靠渐进追及平滑落位。
+        if step.abs() >= SCROLL_WHEEL_NOTCH_STEP {
+            self.vel = 0.0;
+            self.smp_from = new_target;
+            self.smp_ms = now;
+        } else if inertia_enabled {
+            // 进入连续 Follow 时重建采样窗口（以本次 base 为起点）；孤立单格滚轮因窗口
+            // 未满不产生样本，天然不会触发误惯性（旧版靠“固定 16ms 典式间隔”估计，此处更准）。
+            if self.mode != SCROLL_MODE_FOLLOW {
+                self.smp_from = base;
+                self.smp_ms = now;
+            }
+            let elapsed = now.saturating_sub(self.smp_ms) as f32;
+            if elapsed >= SCROLL_VEL_SAMPLE_MIN_MS {
+                let v_inst = (new_target - self.smp_from) / elapsed;
+                // 方向反转时直接替换 EMA：保留旧方向残速会让 fling 先把 target 往
+                // 错方向顶一下再折回（变向时“抖一下”的另一来源）。
+                self.vel = if v_inst * self.vel < 0.0 {
+                    v_inst
+                } else {
+                    self.vel * 0.45 + v_inst * 0.55
+                }
+                .clamp(-SCROLL_FLING_MAX_VEL, SCROLL_FLING_MAX_VEL);
+                self.smp_from = new_target;
+                self.smp_ms = now;
+            }
+        } else {
+            self.vel = 0.0;
+        }
+        self.target = new_target;
+        self.mode = SCROLL_MODE_FOLLOW;
+        self.last_ms = now;
+        !smooth_enabled
+    }
+
+    /// 每帧推进一次。返回 Some(新 offset) 表示本帧有推进（宿主写回并标脏重绘），
+    /// None 表示已收敛（内部转 Idle）。先按惯性推 target 再让 offset 追及：
+    /// 渐进开=指数平滑，关=直接贴 target（与 ScrollView::step_scroll_anim 纵向分支同构）。
+    pub(crate) fn step(&mut self, cur: f32, max: f32, smooth_enabled: bool, inertia_enabled: bool) -> Option<f32> {
+        if self.mode == SCROLL_MODE_IDLE {
+            return None;
+        }
+        let now = scroll_now_ms();
+        let dt = if now > self.last_ms { (now - self.last_ms) as f32 } else { 1.0 };
+        let dt = dt.min(64.0); // 帧被拉长（后台/掉帧）时钳 dt，避免一步跳飞
+        self.last_ms = now;
+
+        // 先按惯性速度推进 target（若开惯性）
+        let mut moved = false;
+        if inertia_enabled && self.vel.abs() > SCROLL_FLING_MIN_VEL {
+            let ns = (self.target + self.vel * dt).clamp(0.0, max);
+            if (ns - self.target).abs() < 0.01 {
+                self.vel = 0.0; // 撞到边界，速度清零（不反弹）
+            } else {
+                moved = true;
+            }
+            self.target = ns;
+            self.vel *= (-dt / SCROLL_FLING_TAU).exp();
+            if self.vel.abs() <= SCROLL_FLING_MIN_VEL {
+                self.vel = 0.0;
+            }
+        }
+        // offset 追及 target
+        let diff = self.target - cur;
+        if !moved && diff.abs() <= SCROLL_SETTLE_EPS {
+            // 收敛：吸附到 target 并转 Idle
+            let val = self.target;
+            self.mode = SCROLL_MODE_IDLE;
+            self.vel = 0.0;
+            self.target = val;
+            return Some(val);
+        }
+        Some(if smooth_enabled {
+            let k = 1.0 - (-dt / SCROLL_FOLLOW_TAU).exp();
+            cur + diff * k
+        } else {
+            self.target
+        })
+    }
+}
+
 /// 条带 blit 滚动复用总开关（默认关闭，可用环境变量临时开启）。
 ///
 /// 开启后滚动只搬运已渲染像素、仅重绘新露出的窄条，避免每格滚轮都把整页内容（文本
@@ -250,6 +473,17 @@ pub struct ScrollView {
     dragging_canvas: RefCell<Option<(u64, WidgetPtr)>>,
     /// 内部 Canvas @mousedrag 上一次实际派发时刻，配合 event_throttle_ms 前缘节流。
     canvas_drag_last_at: RefCell<Option<crate::common::time_compat::Instant>>,
+
+    /// 纵向滚动动画状态（渐进曲线 + 惯性）。由 `advance_scroll_anim` 每帧推进。
+    y_anim: Cell<ScrollAnim>,
+    /// 横向滚动动画状态（与纵向独立）。
+    x_anim: Cell<ScrollAnim>,
+    /// 渐进曲线开关（默认开）：滚轮逐格补间 + 轨道点击/程序化跳转的 ease-out 缓动。
+    /// 关闭时滚轮/跳转回到旧的即时落位语义（零回归）。由 DSL `scroll-easing="off"` 关闭。
+    pub smooth_enabled: bool,
+    /// 惯性(momentum)开关（默认开）：连续滚轮/触屏拖动后按末速度做指数衰减滑行。
+    /// 由 DSL `scroll-inertia="off"` 关闭。
+    pub inertia_enabled: bool,
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -319,6 +553,10 @@ impl ScrollView {
             scrollbar_sig: RefCell::new(String::new()),
             dragging_canvas: RefCell::new(None),
             canvas_drag_last_at: RefCell::new(None),
+            y_anim: Cell::new(ScrollAnim::idle()),
+            x_anim: Cell::new(ScrollAnim::idle()),
+            smooth_enabled: true,
+            inertia_enabled: true,
         }
     }
 
@@ -394,16 +632,26 @@ impl ScrollView {
                     || (cfg!(feature = "3d") && c.tag == "Scene3D") {
                     return true;
                 }
-                // 嵌套 ScrollView：递归构建内层子件集，内部含动画时纳入本容器 anim 集。
-                // registry 的 tick 只扫顶层 widgets，内层 Scene3D/Loading 等必须由宿主
-                // tick_animations 递归驱动，否则内层动画永不停摆、3D 视口不被重收集。
+                // 嵌套 ScrollView：常驻登记于本容器 anim 集（不受采集瞬间 has_animation 约束）。
+                // registry 的 tick 只扫顶层 widgets，内层 SV 的滚动惯性/缓动、内部 Scene3D/Loading
+                // 等唯一驱动源是宿主 tick_animations 递归；若按采集瞬间 has_animation 过滤，空闲态
+                // 内层不会被登记，则运行期滚轮/触屏/程序 animate_scroll_to 激活后无人推进、动画
+                // 卡在第一帧。常驻登记后，是否需保持 LoadingTick 逐帧驱动交由 has_animation 递归判定，
+                // 空闲宿主（含无动画嵌套 SV）在 Web 端仍能关闭计时器。
                 if c.tag == "ScrollView" {
                     if let Ok(w) = c.widget.lock() {
                         if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
                             inner.ensure_content_widgets();
-                            return inner.has_animation();
+                            return true;
                         }
                     }
+                }
+                // 嵌套 List/Tree/Table/TextArea/RichEditor：同样常驻登记于本容器 anim 集（与嵌套
+                // ScrollView 同构）。其滚动渐进/惯性唯一驱动源是宿主 tick_animations 递归；空闲时
+                // 是否需保持 LoadingTick 逐帧驱动交由 has_animation 按 scroll_anim_active 判定。
+                if c.tag == "List" || c.tag == "Tree" || c.tag == "Table"
+                    || c.tag == "TextArea" || c.tag == "RichEditor" {
+                    return true;
                 }
                 if c.tag == "Progress" {
                     if let Ok(w) = c.widget.lock() {
@@ -1384,9 +1632,194 @@ impl ScrollView {
     }
 
     /// 处理滚动（delta 为已缩放的滚动量，正值向下滚动）；乘以本容器 scroll_speed 倍率后落位。
+    /// 开启渐进曲线时不即时落位，而是把增量并入纵向动画目标（由 advance_scroll_anim 逐帧追及/滑行）。
     pub fn handle_scroll(&mut self, delta: f32) {
         self.prepare_layout();
-        self.set_scroll_offset(self.scroll_offset + delta * self.scroll_speed);
+        let step = delta * self.scroll_speed;
+        if !self.smooth_enabled && !self.inertia_enabled {
+            // 两开关均关：回到旧的即时落位语义（零回归）。
+            self.set_scroll_offset(self.scroll_offset + step);
+            return;
+        }
+        self.feed_scroll_input(false, step);
+    }
+
+    /// 采捕一次滚动输入（正值=向下/向右），更新本轴 Follow 动画的目标与惯性速度。
+    /// `is_x`=false 走纵向、true 走横向。base 取「上一帧动画目标（仍在动）」或「当前 offset（从静止接续）」。
+    /// 速度按窗口采样（见 SCROLL_VEL_SAMPLE_MIN_MS）：快滑高频输入下不再被单事件碎间隔
+    /// 带出震荡的 fling 初速（旧版观感：加速滑动松手瞬间内容/滚动条“抖一下”）。
+    fn feed_scroll_input(&mut self, is_x: bool, step: f32) {
+        let now = scroll_now_ms();
+        let (max, cur) = if is_x {
+            ((self.content_total_width.get() - self.inner_width()).max(0.0), self.scroll_offset_x)
+        } else {
+            ((self.content_total_height.get() - self.height).max(0.0), self.scroll_offset)
+        };
+        let mut a = if is_x { self.x_anim.get() } else { self.y_anim.get() };
+        let base = if a.mode == SCROLL_MODE_FOLLOW { a.target } else { cur };
+        let new_target = (base + step).clamp(0.0, max);
+        // 离散滚轮格（见 SCROLL_WHEEL_NOTCH_STEP）：清惯性并重置采样窗，只靠渐进追及平滑落位。
+        if step.abs() >= SCROLL_WHEEL_NOTCH_STEP {
+            a.vel = 0.0;
+            a.smp_from = new_target;
+            a.smp_ms = now;
+        } else {
+            // 进入连续 Follow 时重建采样窗口；孤立单格滚轮窗口未满不产生样本，不误触发惯性。
+            if a.mode != SCROLL_MODE_FOLLOW {
+                a.smp_from = base;
+                a.smp_ms = now;
+            }
+            let elapsed = now.saturating_sub(a.smp_ms) as f32;
+            if elapsed >= SCROLL_VEL_SAMPLE_MIN_MS {
+                let v_inst = (new_target - a.smp_from) / elapsed;
+                // 方向反转直接替换 EMA：旧方向残速会把 target 先往错方向顶一下再折回。
+                a.vel = if v_inst * a.vel < 0.0 {
+                    v_inst
+                } else {
+                    a.vel * 0.45 + v_inst * 0.55
+                }
+                .clamp(-SCROLL_FLING_MAX_VEL, SCROLL_FLING_MAX_VEL);
+                a.smp_from = new_target;
+                a.smp_ms = now;
+            }
+        }
+        a.target = new_target;
+        a.mode = SCROLL_MODE_FOLLOW;
+        a.last_ms = now;
+        if is_x {
+            self.x_anim.set(a);
+            // 渐进关、仅惯性开：offset 直接贴 target（惯性由后续 tick 推 target）。
+            if !self.smooth_enabled {
+                self.set_scroll_offset_x(new_target);
+            }
+        } else {
+            self.y_anim.set(a);
+            if !self.smooth_enabled {
+                self.set_scroll_offset(new_target);
+            }
+        }
+    }
+
+    /// 轨道点击 / 程序化跳转：开启渐进曲线则起一段 ease-out 缓动到目标，否则即时落位。
+    fn begin_scroll_jump(&mut self, is_x: bool, target: f32) {
+        if !self.smooth_enabled {
+            if is_x { self.set_scroll_offset_x(target) } else { self.set_scroll_offset(target) }
+            return;
+        }
+        let now = scroll_now_ms();
+        let cur = if is_x { self.scroll_offset_x } else { self.scroll_offset };
+        let dist = (target - cur).abs();
+        let dur = (dist * SCROLL_JUMP_MS_PER_PX).clamp(SCROLL_JUMP_MIN_DUR, SCROLL_JUMP_MAX_DUR);
+        let a = ScrollAnim { mode: SCROLL_MODE_TWEEN, target, vel: 0.0, from: cur, start_ms: now, dur_ms: dur, last_ms: now, smp_from: cur, smp_ms: now };
+        if is_x { self.x_anim.set(a) } else { self.y_anim.set(a) }
+    }
+
+    /// 程序化纵向跳转（带渐进曲线，若开启）：供 View 经 `with_scrollview_by_id` 调用。
+    /// 先 prepare_layout 保证 content_total_height 已算，再钳到 [0, max] 缓动过去。
+    pub fn animate_scroll_to(&mut self, offset: f32) {
+        self.prepare_layout();
+        let max = (self.content_total_height.get() - self.height).max(0.0);
+        self.begin_scroll_jump(false, offset.clamp(0.0, max));
+    }
+
+    /// 程序化横向跳转（带渐进曲线，若开启）。
+    pub fn animate_scroll_to_x(&mut self, offset: f32) {
+        self.prepare_layout();
+        let max = (self.content_total_width.get() - self.inner_width()).max(0.0);
+        self.begin_scroll_jump(true, offset.clamp(0.0, max));
+    }
+
+    /// 取消本轴滚动动画（用户直接拖拽滑块 / 1:1 落位时调用，避免动画与拖拽互相拉扯）。
+    fn cancel_scroll_anim(&mut self, is_x: bool) {
+        if is_x {
+            self.x_anim.set(ScrollAnim { mode: SCROLL_MODE_IDLE, ..self.x_anim.get() });
+        } else {
+            self.y_anim.set(ScrollAnim { mode: SCROLL_MODE_IDLE, ..self.y_anim.get() });
+        }
+    }
+
+    /// 是否有滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().mode != SCROLL_MODE_IDLE || self.x_anim.get().mode != SCROLL_MODE_IDLE
+    }
+
+    /// 每帧推进两轴滚动动画（由 registry 在 LoadingTick 内以 `&mut` 调用）。
+    /// 返回 true 表示本帧有动画推进（需重绘），false 表示两轴均空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        if !self.scroll_anim_active() {
+            return false;
+        }
+        let now = scroll_now_ms();
+        let mut any = false;
+        let ay = self.y_anim.get();
+        if ay.mode != SCROLL_MODE_IDLE {
+            let max = (self.content_total_height.get() - self.height).max(0.0);
+            let na = self.step_scroll_anim(ay, max, now, false);
+            self.y_anim.set(na);
+            any = true;
+        }
+        let ax = self.x_anim.get();
+        if ax.mode != SCROLL_MODE_IDLE {
+            let max = (self.content_total_width.get() - self.inner_width()).max(0.0);
+            let na = self.step_scroll_anim(ax, max, now, true);
+            self.x_anim.set(na);
+            any = true;
+        }
+        any
+    }
+
+    /// 推进单轴一帧。Tween 走定时 ease-out；Follow 先按惯性推 target 再让 offset 追及
+    /// （渐进开=指数平滑，关=直接贴 target）。set_scroll_offset/_x 内部已做网格吸附与收边。
+    fn step_scroll_anim(&mut self, mut a: ScrollAnim, max: f32, now: u64, is_x: bool) -> ScrollAnim {
+        let dt = if now > a.last_ms { (now - a.last_ms) as f32 } else { 1.0 };
+        let dt = dt.min(64.0); // 帧被拉长（后台/掉帧）时钳 dt，避免一步跳飞
+        a.last_ms = now;
+        let cur = if is_x { self.scroll_offset_x } else { self.scroll_offset };
+
+        if a.mode == SCROLL_MODE_TWEEN {
+            let t = if a.dur_ms <= 0.0 { 1.0 } else { ((now - a.start_ms) as f32 / a.dur_ms).clamp(0.0, 1.0) };
+            let e = 1.0 - (1.0 - t).powi(3); // ease-out cubic
+            let val = a.from + (a.target - a.from) * e;
+            if is_x { self.set_scroll_offset_x(val) } else { self.set_scroll_offset(val) }
+            if t >= 1.0 {
+                a.mode = SCROLL_MODE_IDLE;
+            }
+            return a;
+        }
+
+        // SCROLL_MODE_FOLLOW：先按惯性速度推进 target（若开惯性）
+        let mut moved = false;
+        if self.inertia_enabled && a.vel.abs() > SCROLL_FLING_MIN_VEL {
+            let ns = (a.target + a.vel * dt).clamp(0.0, max);
+            if (ns - a.target).abs() < 0.01 {
+                a.vel = 0.0; // 撞到边界，速度清零（不反弹）
+            } else {
+                moved = true;
+            }
+            a.target = ns;
+            a.vel *= (-dt / SCROLL_FLING_TAU).exp();
+            if a.vel.abs() <= SCROLL_FLING_MIN_VEL {
+                a.vel = 0.0;
+            }
+        }
+        // offset 追及 target
+        let diff = a.target - cur;
+        if !moved && diff.abs() <= SCROLL_SETTLE_EPS {
+            // 收敛：吸附到 target 整数位并转 Idle
+            if is_x { self.set_scroll_offset_x(a.target) } else { self.set_scroll_offset(a.target) }
+            a.mode = SCROLL_MODE_IDLE;
+            a.vel = 0.0;
+            a.target = if is_x { self.scroll_offset_x } else { self.scroll_offset };
+            return a;
+        }
+        if self.smooth_enabled {
+            let k = 1.0 - (-dt / SCROLL_FOLLOW_TAU).exp();
+            let val = cur + diff * k;
+            if is_x { self.set_scroll_offset_x(val) } else { self.set_scroll_offset(val) }
+        } else {
+            if is_x { self.set_scroll_offset_x(a.target) } else { self.set_scroll_offset(a.target) }
+        }
+        a
     }
 
     /// 处理滚轮，优先转发给内部 List/Tree/Table/TextArea，否则自身滚动
@@ -1484,27 +1917,39 @@ impl ScrollView {
                     }
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    list.scroll_by(up_delta * speed);
+                    // 内层 List 滑块正被拖拽（触屏在滑块上合成滚轮）：吞增量但仍独占本次
+                    // 滚轮，避免与 1:1 拖拽落位叠加致 2 倍速（与外层 is_thumb_dragging 门控同构）。
+                    if !list.is_scrolling() {
+                        list.scroll_by(up_delta * speed);
+                    }
                     inner_scrolled = true;
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    tree.scroll_by(up_delta * speed);
+                    // 滑块正被拖拽时吞增量但仍独占本次滚轮（门控与内层 List 同构）
+                    if !tree.is_scrolling() {
+                        tree.scroll_by(up_delta * speed);
+                    }
                     inner_scrolled = true;
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    table.scroll_by(up_delta * speed);
+                    if !table.is_scrollbar_dragging() {
+                        table.scroll_by(up_delta * speed);
+                    }
                     inner_scrolled = true;
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    // 上界按渲染缓存的 max_scroll 钳制：内容未溢出（只读框等）时 max_scroll=0，
-                    // scroll_y 恒为 0，滚轮不改变其状态，避免因只钳下界把文字整体推出裁剪区
-                    // （表现为「滚动后文字消失」）。真有溢出才消费本次滚轮，否则留给外层页面滚动。
-                    let ms = textarea.max_scroll_cache.get();
-                    let ns = (textarea.scroll_y + delta * speed).clamp(0.0, ms);
-                    if (ns - textarea.scroll_y).abs() > 0.01 {
-                        textarea.scroll_y = ns;
+                    // 上界按渲染缓存的 max_scroll 钳制（经 handle_wheel_scroll，只钳下界会文字消失）：
+                    // 内容未溢出时返回 false 留给外层页面滚动；真有溢出（或动画待追及）才消费。
+                    // 滑块正被拖拽时吞增量但仍独占（门控与内层 List 同构）。
+                    if textarea.is_scrollbar_dragging {
+                        inner_scrolled = true;
+                    } else if textarea.handle_wheel_scroll(delta * speed) {
                         inner_scrolled = true;
                     }
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    rich.scroll_y = (rich.scroll_y + delta * speed).max(0.0);
-                    inner_scrolled = true;
+                    // 同上：旧实现只钳下界无上界，现经 handle_wheel_scroll 用渲染缓存钳双界并汇入动画
+                    if rich.is_scrollbar_dragging {
+                        inner_scrolled = true;
+                    } else if rich.handle_wheel_scroll(delta * speed) {
+                        inner_scrolled = true;
+                    }
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     // 标签条溢出滚动：光标在标签条带内且标签条已溢出时，滚轮推动标签条（正值=向下=向右）。
                     // 溢出即独占本次滚轮（到边界后也不外泄），否则用户在外层页面上滚标签
@@ -1563,8 +2008,9 @@ impl ScrollView {
                 return scrolled;
             }
             if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                // 横向增量正值=向右推，与 scroll_offset_x 增大同向（不需取反）
-                if table.scroll_x_by(delta_x) {
+                // 横向增量正值=向右推，与 scroll_offset_x 增大同向（不需取反）；
+                // 滑块正被拖拽时吞增量但仍独占本次横滚（门控与纵向同构，防触屏叠加 2 倍速）
+                if !table.is_scrollbar_dragging() && table.scroll_x_by(delta_x) {
                     self.mark_child_dirty(&widget_ptr);
                     return true;
                 }
@@ -1593,9 +2039,12 @@ impl ScrollView {
         if !self.is_hscrollbar_visible() {
             return false;
         }
-        let old = self.scroll_offset_x;
-        self.set_scroll_offset_x(self.scroll_offset_x + delta_x * self.scroll_speed);
-        (self.scroll_offset_x - old).abs() >= 0.01
+        if !self.smooth_enabled && !self.inertia_enabled {
+            self.set_scroll_offset_x(self.scroll_offset_x + delta_x * self.scroll_speed);
+            return true;
+        }
+        self.feed_scroll_input(true, delta_x * self.scroll_speed);
+        true
     }
 
     /// 内部 Table/TextArea/RichEditor 是否正在拖拽其自带滚动条或 resize 手柄：供 registry 在按下后将本 ScrollView
@@ -1674,7 +2123,7 @@ impl ScrollView {
             let track_y = self.y + 2.0;
             let usable = (track_h - thumb_h).max(1.0);
             let ratio = ((my - track_y - thumb_h / 2.0) / usable).clamp(0.0, 1.0);
-            self.set_scroll_offset(ratio * max_scroll);
+            self.begin_scroll_jump(false, ratio * max_scroll);
         }
     }
 
@@ -1683,6 +2132,8 @@ impl ScrollView {
         if !self.is_thumb_dragging {
             return;
         }
+        // 拖拽滑块为内容位置 1:1 映射，取消任何进行中的滚轮/惯性/跳转动画，避免互相拉扯。
+        self.cancel_scroll_anim(false);
         if let Some((_x, _thumb_y, thumb_h, track_h)) = self.scrollbar_geometry() {
             let content_h = self.height;
             let total = self.content_total_height.get();
@@ -1753,12 +2204,14 @@ impl ScrollView {
             let max_scroll = (total - track_w).max(0.0);
             let usable = (track_w - thumb_w).max(1.0);
             let ratio = ((mx - track_x - thumb_w * 0.5) / usable).clamp(0.0, 1.0);
-            self.set_scroll_offset_x(ratio * max_scroll);
+            self.begin_scroll_jump(true, ratio * max_scroll);
         }
     }
 
     /// 拖拽横向滑块（mx 为屏幕 x）
     pub fn handle_thumb_drag_x(&mut self, mx: f32) {
+        // 拖拽横向滑块为 1:1 映射，取消进行中的横向动画。
+        self.cancel_scroll_anim(true);
         if let Some((_thumb_x, thumb_w, track_x, track_w)) = self.scrollbar_geometry_x() {
             let total = self.content_total_width.get();
             let max_scroll = (total - track_w).max(0.0);
@@ -2127,29 +2580,10 @@ impl ScrollView {
                     return Some(String::new());
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                    // List 被包进 ScrollView 后走此转发路径：需与顶层 registry 一致地冒泡
-                    // 行级 @click（若声明）与行模板子件 @click（ListItemLayout 内 Button 等）。
-                    if let Some(clicked_index) = list.handle_mouse_pressed(mx, adjusted_y) {
-                        let tid = self.template_id_of(&widget_ptr);
-                        let data_str = list.get_item_display_value(clicked_index).unwrap_or_default();
-                        let mut event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
-                            .with_item(clicked_index, data_str.clone());
-                        if let Some(any) = list.get_item_cloned_any(clicked_index) {
-                            event = event.with_item_any(any);
-                        }
-                        self.pending_events.borrow_mut().push(event);
-
-                        if let Some((handler_name, _, _, _, _)) = list.get_clicked_child(mx, adjusted_y, clicked_index) {
-                            let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
-                                .with_item(clicked_index, data_str)
-                                .with_value(handler_name);
-                            if let Some(any) = list.get_item_cloned_any(clicked_index) {
-                                child_event = child_event.with_item_any(any);
-                            }
-                            self.pending_events.borrow_mut().push(child_event);
-                        }
-                    }
-                    self.mark_child_dirty(&widget_ptr);
+                    // List 被包进 ScrollView 后走此转发路径。按下仅记录命中项为待提交（不即时
+                    // 选中/派发），选中 + @click 延迟到抬起后的 MouseClickEvent 经本容器
+                    // commit_pending_list_clicks 提交——触屏滚动不产生该事件 → 不误触。
+                    list.handle_mouse_pressed(mx, adjusted_y);
                     return Some(String::new());
                 }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -3165,6 +3599,44 @@ impl ScrollView {
         std::mem::take(&mut *self.pending_events.borrow_mut())
     }
 
+    /// 复位本 ScrollView 内所有嵌套 List 的待提交点击（顶层 registry 每次按下前统一调用）。
+    pub fn cancel_pending_list_presses(&mut self) {
+        let lists: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "List").map(|c| c.widget.clone()).collect()
+        };
+        for wp in lists {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.cancel_pending_press();
+                }
+            }
+        }
+    }
+
+    /// 抬起提交：对本 ScrollView 内仍持有 pending 的 List 落定选中并生成 @click（含行模板
+    /// 子件 @click），返回收集到的事件；命中的子件登记为脏子组件以便增量重绘。由顶层
+    /// registry 处理 MouseClickEvent 时委托调用。
+    pub fn commit_pending_list_clicks(&mut self) -> Vec<crate::event::event::Event> {
+        let mut events = Vec::new();
+        let lists: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "List").map(|c| c.widget.clone()).collect()
+        };
+        for wp in lists {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    if list.has_pending_press() {
+                        let tid = self.template_id_of(&wp);
+                        events.extend(list.build_pending_click_events(tid));
+                        self.mark_child_dirty(&wp);
+                    }
+                }
+            }
+        }
+        events
+    }
+
     /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table/Canvas）
     /// `mx, my` 为屏幕坐标，供内部 Canvas 计算抬起时的画布局部坐标。
     pub fn handle_mouse_release(&mut self, mx: f32, my: f32) -> bool {
@@ -3867,6 +4339,16 @@ impl ScrollView {
         false
     }
 
+    /// 聚焦内容子组件的软键盘类型（1=单行 2=多行 3=数字 4=密码，0=无），供 registry 写入 ime_mode
+    pub fn ime_mode(&self) -> u8 {
+        if let Some(wp) = self.focused_child.borrow().as_ref() {
+            if let Ok(w) = wp.lock() {
+                return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
+            }
+        }
+        0
+    }
+
     /// 标记某个子组件需要重绘（用于局部重绘：内容区其余像素复用上一帧）
     pub fn mark_child_dirty(&self, child: &WidgetPtr) {
         let mut dirty = self.dirty_children.borrow_mut();
@@ -4038,9 +4520,51 @@ impl ScrollView {
         false
     }
 
-    /// 是否含有需要每帧驱动的动画子组件（供 registry 判定是否启用 LoadingTick）。
+    /// 是否含有需要每帧驱动的动画（自身滚动渐进/惯性在跑，或任一动画子件处于活跃态）。
+    /// 后者供 registry 判定是否启用 LoadingTick，保证松手后惯性/缓动逐帧得到推进。
+    ///
+    /// 嵌套 ScrollView 现已常驻登记于 anim_children（保证运行期激活后能被宿主递归驱动），
+    /// 故此处对 ScrollView 子件递归取其 liveness、其余动画类型仍按「存在即需驱动」原语义处理，
+    /// 使空闲宿主（无活动动画）在 Web 端仍能关闭 LoadingTick 计时器、避免常驻空转。
     pub fn has_animation(&self) -> bool {
-        !self.anim_children.borrow().is_empty()
+        if self.scroll_anim_active() {
+            return true;
+        }
+        for (wp, _) in self.anim_children.borrow().iter() {
+            if let Ok(w) = wp.lock() {
+                if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                    if inner.has_animation() {
+                        return true;
+                    }
+                } else if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>() {
+                    // 嵌套 List 常驻登记但仅在滚动动画真在跑时才要求驱动（按 liveness，
+                    // 不同于 Loading 等「存在即需驱动」），避免含 List 的空闲宿主常驻空转。
+                    if list.scroll_anim_active() {
+                        return true;
+                    }
+                } else if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+                    if tree.scroll_anim_active() {
+                        return true;
+                    }
+                } else if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+                    if table.scroll_anim_active() {
+                        return true;
+                    }
+                } else if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if ta.scroll_anim_active() {
+                        return true;
+                    }
+                } else if let Some(re) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if re.scroll_anim_active() {
+                        return true;
+                    }
+                } else {
+                    // Loading/Carousel/Video/PropertyAnimation… 等非嵌套 SV 动画子件：存在即需逐帧驱动。
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 驱动内容区内部动画（Loading 旋转 / 不确定态 Progress 滑动）。
@@ -4057,6 +4581,49 @@ impl ScrollView {
         for (wp, child_id) in self.anim_children.borrow().iter() {
             let child_id = *child_id;
             if let Ok(mut w) = wp.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    // 嵌套 List 滚动渐进/惯性：逐帧推进并登记脏区（offset 变化否则无人推进）。
+                    if list.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
+                // 嵌套 Tree/Table/TextArea/RichEditor 滚动渐进/惯性：与嵌套 List 同一惯例，
+                // 逐帧推进并登记脏区（这些组件无其它每帧动画，推进后直接 continue）。
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    if table.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
+                if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if ta.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
+                if let Some(re) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if re.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
                 if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
                     loading.tick();
                     drop(w);
@@ -4290,12 +4857,14 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // 嵌套 ScrollView：递归推进内部动画（Scene3D 自旋/Loading/Carousel 等）。
-                // 内层子件不在本容器扁平集合中，宿主 tick 是唯一驱动源；内部有推进即
+                // 嵌套 ScrollView：先推进内层自身滚动惯性/缓动，再递归驱动内层内部动画。
+                // 内层子件不在本容器扁平集合中，宿主 tick 是唯一驱动源；有推进即
                 // 标脏内层 SV 整体 → 宿主脏子件路径以叶子矩形全量重绘内层 → 内层 render
                 // 重新收集子件视口（present 侧 REFRESH 才能收到内层 Scene3D 新姿态）。
-                if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
-                    if inner.tick_animations() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<ScrollView>() {
+                    let a1 = inner.advance_scroll_anim();
+                    let a2 = inner.tick_animations();
+                    if a1 || a2 {
                         drop(w);
                         self.mark_child_dirty(wp);
                         any = true;
@@ -4909,7 +5478,9 @@ impl ScrollView {
             let track_rect = Rectangle::new(sb_x as i32, track_y, sb_w, track_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
-            let thumb_rect = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w, thumb_h as i32);
+            // 滑块坐标/尺寸 round 而非截断：与 offset 的取整/吸附节奏一致，快滑时不再
+            // 在「截断小数尾巴攒一步再跳」的错峰里拖内容一条。
+            let thumb_rect = Rectangle::new(sb_x as i32, thumb_y.round() as i32, sb_w, thumb_h.round() as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
         } else {
@@ -4931,7 +5502,7 @@ impl ScrollView {
             let track_rect = Rectangle::new(track_x as i32, track_y, track_w as i32, sb_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
-            let thumb_rect = Rectangle::new(thumb_x as i32, track_y, thumb_w as i32, sb_h);
+            let thumb_rect = Rectangle::new(thumb_x.round() as i32, track_y, thumb_w.round() as i32, sb_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
         }
@@ -4950,13 +5521,14 @@ impl ScrollView {
     }
 
     /// 滚动条的视觉状态签名。仅在滚动条"外挂"基线、容器竖向几何、是否显示或滑块几何变化时改变。
+    /// 取整与 render_scrollbar 的 round 保持一致（否则亚像素抖动会让签名逐帧变化、无谓重画）。
     fn scrollbar_signature(&self) -> String {
         let geom = self
             .scrollbar_geometry()
-            .map(|(x, ty, th, tr)| (x as i32, ty as i32, th as i32, tr as i32));
+            .map(|(x, ty, th, tr)| (x as i32, ty.round() as i32, th.round() as i32, tr as i32));
         let geom_x = self
             .scrollbar_geometry_x()
-            .map(|(tx, tw, kx, kw)| (tx as i32, tw as i32, kx as i32, kw as i32));
+            .map(|(tx, tw, kx, kw)| (tx.round() as i32, tw.round() as i32, kx as i32, kw as i32));
         format!(
             "{}|{}|{}|{:?}|{:?}",
             self.scrollbar_base_x() as i32,

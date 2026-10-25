@@ -25,6 +25,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::widget_trait::{Widget, Clickable};
 use crate::component::widget::list::FieldGettable;
+use crate::component::widget::scrollview::ScrollAnimator;
 use crate::operation::hoverable::Hoverable;
 
 use huiyu_gui_common::value::{Value, ItemValue};
@@ -64,7 +65,7 @@ pub trait TreeItemData: Send + Sync + 'static {
 
 use std::sync::RwLock;
 use std::sync::Arc;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// 类型转换函数类型：将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
@@ -698,6 +699,14 @@ pub struct Tree {
     scrollbar_drag_start_y: f32,
     scrollbar_drag_start_offset: f32,
 
+    /// 纵向滚动动画器（渐进曲线 + 惯性），与 ScrollView/List 共用同一套状态机语义；
+    /// 由帧驱动 `advance_scroll_anim` 逐帧推进，`Cell` 承载以兼容 `&self` 探测。
+    y_anim: Cell<ScrollAnimator>,
+    /// 渐进曲线开关（默认开，DSL `scroll-easing="off"` 可关）：关闭后滚轮即时落位。
+    pub smooth_enabled: bool,
+    /// 惯性(momentum)开关（默认开，DSL `scroll-inertia="off"` 可关）。
+    pub inertia_enabled: bool,
+
     /// 背景颜色（可选）
     pub background_color: Option<ColorStyle>,
     /// 边框宽度（可选）
@@ -743,6 +752,9 @@ impl Tree {
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
             scrollbar_drag_start_offset: 0.0,
+            y_anim: Cell::new(ScrollAnimator::new()),
+            smooth_enabled: true,
+            inertia_enabled: true,
             background_color: None,
             border_width: None,
             border_color: None,
@@ -1276,15 +1288,49 @@ impl Tree {
         }
     }
 
-    /// 滚动指定像素量
+    /// 滚动指定像素量（正值=向上滚，scroll_offset 减小）。默认汇入渐进/惯性动画追及，
+    /// 两开关均关时回到旧的即时落位语义（零回归）。
     pub fn scroll_by(&mut self, delta: f32) {
-        let max_offset = self.get_max_scroll_offset();
-        self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+        if !self.smooth_enabled && !self.inertia_enabled {
+            let max_offset = self.get_max_scroll_offset();
+            self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+            return;
+        }
+        let mut a = self.y_anim.get();
+        let snap = a.feed(self.scroll_offset, self.get_max_scroll_offset(), -delta, self.smooth_enabled, self.inertia_enabled);
+        self.y_anim.set(a);
+        if snap {
+            self.scroll_offset = a.target;
+        }
+    }
+
+    /// 每帧推进滚动动画（由 registry 顶层驱动 / 宿主 ScrollView 递归调用）。
+    /// 返回 true 表示本帧有推进（需重绘），false 表示空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let mut a = self.y_anim.get();
+        if let Some(val) = a.step(self.scroll_offset, self.get_max_scroll_offset(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_offset = val;
+            self.y_anim.set(a);
+            return true;
+        }
+        false
+    }
+
+    /// 是否有滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().is_active()
+    }
+
+    /// 取消滚动动画（拖滑块为 1:1 落位语义，避免动画与拖拽互相拉扯）。
+    fn cancel_scroll_anim(&mut self) {
+        self.y_anim.get_mut().cancel();
     }
 
     /// 重建（resize/reload）后恢复滚动位置：按新可见行数与高度下的可滚范围钳制。
+    /// 属瞬时定位语义：同步复位动画，避免旧 target 在新 offset 基础上被继续追及。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
         self.scroll_offset = offset.clamp(0.0, self.get_max_scroll_offset());
+        self.y_anim.set(ScrollAnimator::new());
     }
 
     // ========== 模板辅助方法（与 List 一致） ==========
@@ -1903,6 +1949,9 @@ impl Tree {
     pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<TreeClickInfo> {
         if self.is_point_on_scrollbar(mx, my) {
             self.is_dragging_scrollbar = true;
+            // 拖滑块为 1:1 直接落位语义：取消进行中的渐进/惯性动画，并以当前视觉位置
+            // 为拖拽基准，否则动画与拖拽互相拉扯（表现为滑块跳跃/漂移）。
+            self.cancel_scroll_anim();
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset = self.scroll_offset;
             return None;
@@ -2024,6 +2073,8 @@ impl Tree {
     /// 处理滚动条拖拽
     pub fn handle_mouse_drag(&mut self, my: f32) {
         if self.is_dragging_scrollbar {
+            // 拖拽期间持续取消动画（幂等）：防 Android 触屏在滑块上合成的滚轮重新激活追及
+            self.cancel_scroll_anim();
             let total_height = self.visible_count() as f32 * self.row_height;
             if total_height > self.height && total_height > 0.0 {
                 let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
@@ -2243,7 +2294,8 @@ impl Tree {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
             let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
-            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            // 滑块坐标/尺寸 round 而非截断：与内容滚动的取整节奏一致，快滑时不出现错峰跳格。
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y.round() as i32, 6, scrollbar_height.round() as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }

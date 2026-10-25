@@ -1143,6 +1143,33 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                // 顶层 List 的滚动渐进/惯性动画在跑时需保持逐帧驱动（与 SV 同一惯例）。
+                if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>() {
+                    if list.scroll_anim_active() {
+                        return true;
+                    }
+                }
+                // 顶层 Tree/Table/TextArea/RichEditor 同理（与 SV/List 同一惯例）。
+                if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+                    if tree.scroll_anim_active() {
+                        return true;
+                    }
+                }
+                if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+                    if table.scroll_anim_active() {
+                        return true;
+                    }
+                }
+                if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if ta.scroll_anim_active() {
+                        return true;
+                    }
+                }
+                if let Some(re) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if re.scroll_anim_active() {
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -1475,22 +1502,57 @@ impl WidgetRegistry {
 
         // 驱动 ScrollView 内部（非顶层）动画组件：这些子组件不在 anim_widget_ids 中，
         // 上面的循环触达不到，需单独取出 ScrollView 推进其内部 Loading/Progress。
-        let scroll_entries: Vec<(u64, WidgetPtr)> = self.widgets.iter()
-            .filter_map(|(id, w)| {
-                let is_scroll = w.lock().ok()
-                    .map(|gw| gw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>().is_some())
-                    .unwrap_or(false);
-                if is_scroll { Some((*id, w.clone())) } else { None }
-            })
-            .collect();
+        // 同一次扫描顺带收集顶层 List（其滚动渐进/惯性动画需逐帧推进，与 SV 同一惯例）。
+        let mut scroll_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        let mut list_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        // 顶层 Tree/Table/TextArea/RichEditor：滚动渐进/惯性动画同样需逐帧推进（与 SV/List 同一惯例）
+        let mut scroll_adv_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (id, w) in self.widgets.iter() {
+            if let Ok(gw) = w.lock() {
+                if gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                    .is_some()
+                {
+                    scroll_entries.push((*id, w.clone()));
+                } else if gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::list::List>()
+                    .is_some()
+                {
+                    list_entries.push((*id, w.clone()));
+                } else if gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::tree::Tree>()
+                    .is_some()
+                    || gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::table::Table>()
+                    .is_some()
+                    || gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::textarea::TextArea>()
+                    .is_some()
+                    || gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::rich_text::RichEditor>()
+                    .is_some()
+                {
+                    scroll_adv_entries.push((*id, w.clone()));
+                }
+            }
+        }
         for (sid, sptr) in scroll_entries {
-            let (advanced, inner_events) = if let Ok(w) = sptr.lock() {
-                match w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            let (advanced, inner_events) = if let Ok(mut w) = sptr.lock() {
+                match w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     Some(scroll) => {
-                        let advanced = scroll.tick_animations();
-                        // 冒泡内部 FrameAnimation 的 @triggered 事件（其它点击事件已在
-                        // handle_mouse_click 内即时 drain，此处只会在交互间隙取到动画事件）
-                        (advanced, scroll.take_pending_events())
+                        // 先推进自身滚动渐进/惯性动画（改 scroll_offset），再驱动内部动画子组件。
+                        let mut adv = scroll.advance_scroll_anim();
+                        if scroll.tick_animations() {
+                            adv = true;
+                        }
+                        // 冒泡内部 FrameAnimation 的 @triggered 事件与滚动动画冒泡的 @scroll
+                        (adv, scroll.take_pending_events())
                     }
                     None => (false, Vec::new()),
                 }
@@ -1503,6 +1565,50 @@ impl WidgetRegistry {
             if advanced {
                 has_anim = true;
                 self.dirty_widgets.insert(sid);
+                // 滚动动画推进后，内嵌 Html/Video 叠加层需跟随平移（与滚轮/拖拽路径一致）
+                if let Ok(w) = sptr.lock() {
+                    if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        Self::update_html_overlay_for_scroll(scroll);
+                        Self::update_video_overlay_for_scroll(scroll);
+                    }
+                }
+            }
+        }
+
+        for (lid, lptr) in list_entries {
+            let advanced = if let Ok(mut w) = lptr.lock() {
+                match w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    Some(list) => list.advance_scroll_anim(),
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if advanced {
+                has_anim = true;
+                self.dirty_widgets.insert(lid);
+            }
+        }
+
+        for (aid, aptr) in scroll_adv_entries {
+            let advanced = if let Ok(mut w) = aptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.advance_scroll_anim()
+                } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    table.advance_scroll_anim()
+                } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    ta.advance_scroll_anim()
+                } else if let Some(re) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    re.advance_scroll_anim()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if advanced {
+                has_anim = true;
+                self.dirty_widgets.insert(aid);
             }
         }
 
@@ -1728,6 +1834,66 @@ impl WidgetRegistry {
             }
         }
         false
+    }
+
+    /// 重扫聚焦输入，写入 `Application::ime_mode` 软键盘类型信号（0=无 1=单行 2=多行 3=数字 4=密码）。
+    /// 由 core 在处理 MousePressedEvent 后调用（点击是焦点唯一入口），Android backend 主线程
+    /// 轮询该信号跃迁以弹/收软键盘。与 has_focused_input 同源遍历；各容器自报 ime_mode
+    ///（未聚焦返回 0，不中断扫描；首个非 0 即赢家——全局单一聚焦输入不变式）。
+    pub fn update_ime_mode(&self) {
+        let mut mode: u8 = 0;
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    if input.is_focused {
+                        mode = if input.is_password { 4 } else if input.is_number { 3 } else { 1 };
+                        break;
+                    }
+                }
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    if textarea.is_focused { mode = 2; break; }
+                }
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.is_focused { mode = 2; break; }
+                }
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    let m = tab.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
+                    if pg.is_jumper_focused() { mode = 3; break; }
+                }
+                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    let m = scroll.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    let m = dialog.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    let m = drawer.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                    let m = fl.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+            }
+        }
+        let app = huiyu_gui_core::common::global_api::get_instance();
+        let prev = app.ime_mode.swap(mode, std::sync::atomic::Ordering::Relaxed);
+        // Android 专属唤醒：本函数跑在 huiyu-ui-loop 线程，而跃迁轮询在休眠中的 winit 主线程
+        // `about_to_wait`。信号变化时必须投递一个空操作 UserEvent 把事件循环叫醒，否则键盘
+        // 要等到下一次触摸才弹/收（即「点 TextArea 获取焦点不出键盘」的根因）。其它平台零开销。
+        #[cfg(target_os = "android")]
+        if prev != mode {
+            if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                let _ = proxy.send_event(huiyu_gui_core::app::app::UserEvent::ImePoll);
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = prev;
     }
 
     /// 帧同步驱动光标闪烁（由 tick_loading_widgets 调用）
@@ -1964,6 +2130,11 @@ impl WidgetRegistry {
         // 点击时先清除所有组件的焦点和 hover 状态
         // 后续的点击处理会为被点击的组件重新设置焦点
         self.clear_base_layer_focus_and_hover(&mut events, None);
+
+        // 每次按下先复位所有 List 的待提交点击（独立 + ScrollView 内嵌套），随后本轮命中的
+        // List 会在各自按下处理里重新记录 pending。抬起后的 MouseClickEvent 只在本轮 pending
+        // 上提交——保证上一次手势（拖动滚动未产生点击）残留的 pending 不会被后续无关轻点误提交。
+        self.reset_all_list_pending();
 
         // 1. 最高优先级：全局通知处理
         // 检查点击是否在通知区域内
@@ -3123,28 +3294,10 @@ impl WidgetRegistry {
                             }
                         }
                         if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                            if let Some(clicked_index) = list.handle_mouse_pressed(x, y) {
-                                let item_data = list.get_item_display_value(clicked_index);
-                                let data_str = item_data.clone().unwrap_or_default();
-                                let cloned_any = list.get_item_cloned_any(clicked_index);
-                                let mut event = Event::new(EventType::Click, *id)
-                                    .with_item(clicked_index, data_str.clone());
-                                if let Some(any) = cloned_any {
-                                    event = event.with_item_any(any);
-                                }
-                                events.push(event);
-
-                                if let Some((handler_name, _, _, _, _)) = list.get_clicked_child(x, y, clicked_index) {
-                                    let mut child_event = Event::new(EventType::Click, *id)
-                                        .with_item(clicked_index, data_str)
-                                        .with_value(handler_name);
-                                    if let Some(any) = list.get_item_cloned_any(clicked_index) {
-                                        child_event = child_event.with_item_any(any);
-                                    }
-                                    events.push(child_event);
-                                }
-                            }
-                            self.dirty_widgets.insert(*id);
+                            // 按下仅记录命中项为待提交（不即时选中/派发）；选中 + @click 延迟到
+                            // 抬起后的 MouseClickEvent 经 commit_pending_list_clicks 提交——触屏
+                            // 「按下拖动滚动」不产生 MouseClickEvent，故滚动不再误触条目点击。
+                            list.handle_mouse_pressed(x, y);
                         }
                         if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                             if let Some(click_info) = tree.handle_mouse_pressed(x, y) {
@@ -3505,6 +3658,44 @@ impl WidgetRegistry {
 
         events
 
+    }
+
+    /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
+    /// 在每次按下起始处调用，保证只有本轮按下的 List 会持有 pending。
+    pub fn reset_all_list_pending(&mut self) {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    list.cancel_pending_press();
+                } else if let Some(sv) =
+                    w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                {
+                    sv.cancel_pending_list_presses();
+                }
+            }
+        }
+    }
+
+    /// 抬起提交：对所有仍持有 pending 的 List 落定选中并生成 @click，返回收集到的事件。
+    /// 由 app.rs 处理 `MouseClickEvent`（触屏仅轻点、桌面按下即发）时调用。顶层 List 用其
+    /// registry id；ScrollView 内嵌套 List 经容器提交（子件 dirty 由容器内部登记）。
+    pub fn commit_pending_list_clicks(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    if list.has_pending_press() {
+                        events.extend(list.build_pending_click_events(*id));
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(sv) =
+                    w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                {
+                    events.extend(sv.commit_pending_list_clicks());
+                }
+            }
+        }
+        events
     }
 
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
@@ -5790,7 +5981,11 @@ impl WidgetRegistry {
                     let (wx, wy) = (list.x, list.y);
                     let (ww, wh) = (list.width, list.height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        list.scroll_by(delta_y);
+                        // 滑块正被拖拽（Android 触屏在滑块上合成滚轮）：吞弃本次滚轮增量，
+                        // 避免与 1:1 拖拽落位叠加致 2 倍速（与 ScrollView is_thumb_dragging 门控同构）。
+                        if !list.is_scrolling() {
+                            list.scroll_by(delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -5798,7 +5993,11 @@ impl WidgetRegistry {
                     let (wx, wy) = (tree.x, tree.y);
                     let (ww, wh) = (tree.width, tree.height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        tree.scroll_by(delta_y);
+                        // 滑块正被拖拽（Android 触屏在滑块上合成滚轮）：吞弃本次滚轮增量，
+                        // 避免与 1:1 拖拽落位叠加致 2 倍速（与 List/ScrollView 门控同构）。
+                        if !tree.is_scrolling() {
+                            tree.scroll_by(delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -5807,10 +6006,13 @@ impl WidgetRegistry {
                     let (wx, wy) = (table.x, table.y);
                     let (ww, wh) = (table.width, table.height);
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        // scroll_by 语义为「正值=向上」，与 delta_y 同向，此前取反导致方向相反
-                        table.scroll_by(delta_y);
-                        // 触控板横向手势：同时推动表格自带的横向滚动条（无溢出时自然失效）
-                        table.scroll_x_by(delta_x);
+                        // 滑块正被拖拽时吞弃合成滚轮增量（门控同 List），防与 1:1 拖拽落位叠加 2 倍速
+                        if !table.is_scrollbar_dragging() {
+                            // scroll_by 语义为「正值=向上」，与 delta_y 同向，此前取反导致方向相反
+                            table.scroll_by(delta_y);
+                            // 触控板横向手势：同时推动表格自带的横向滚动条（无溢出时自然失效）
+                            table.scroll_x_by(delta_x);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -5859,10 +6061,12 @@ impl WidgetRegistry {
                     let (wx, wy) = textarea.get_position();
                     let (ww, wh) = textarea.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        // 上下界同时钳制：只钳下界会让内容未溢出的 TextArea 被滚轮无限推大
-                        // scroll_y，把文字整体推出裁剪区（表现为「滚动后文字消失」）。
-                        let ms = textarea.max_scroll_cache.get();
-                        textarea.scroll_y = (textarea.scroll_y - delta_y).clamp(0.0, ms);
+                        // 滑块正被拖拽时吞弃合成滚轮增量（门控同 List），防与 1:1 拖拽落位叠加 2 倍速
+                        if !textarea.is_scrollbar_dragging {
+                            // 汇入渐进/惯性动画：delta_y 正值=向上 → scroll_y 减小；
+                            // 内部含 max_scroll_cache 上下界钳制（只钳下界会文字消失）
+                            textarea.handle_wheel_scroll(-delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -5870,7 +6074,10 @@ impl WidgetRegistry {
                     let (wx, wy) = rich.get_position();
                     let (ww, wh) = rich.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        rich.scroll_y = (rich.scroll_y - delta_y).max(0.0);
+                        if !rich.is_scrollbar_dragging {
+                            // 同上：旧实现只钳下界（无上界），现经 handle_wheel_scroll 用渲染缓存钳双界
+                            rich.handle_wheel_scroll(-delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -9222,6 +9429,28 @@ impl Default for WidgetRegistry {
     }
 }
 
+/// 单个组件处于聚焦态时的软键盘类型（1=单行 2=多行 3=数字 4=密码；非聚焦文本件返 0）。
+/// 供各容器组件（ScrollView/Dialog/Drawer/FloatLayout/Tab）的 `ime_mode()` 复用，
+/// 与 `has_focused_input` 的聚焦判定口径一致。
+pub fn ime_mode_of_widget(w: &dyn Widget) -> u8 {
+    if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+        if input.is_focused {
+            return if input.is_password { 4 } else if input.is_number { 3 } else { 1 };
+        }
+    }
+    if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+        if ta.is_focused {
+            return 2;
+        }
+    }
+    if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+        if rich.is_focused {
+            return 2;
+        }
+    }
+    0
+}
+
 /// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
 /// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Tree/List/Tab/ScrollView/MenuBar/Canvas/
 /// Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带 `id: String` 字段的组件），
@@ -9643,6 +9872,22 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 textarea.maxlength = Some(maxlength as usize);
             }
 
+            // 滚动渐进曲线 / 惯性开关（与 ScrollView/List 同一套语义，默认开）：
+            // `scroll-easing="off"` 关闭补间追及，`scroll-inertia="off"` 关闭松手滑行；
+            // 两者同关时回到旧的即时落位。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                textarea.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                textarea.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
                            textarea.placeholder, textarea.is_readonly, textarea.border_radius);
             Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
@@ -9690,6 +9935,21 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(fg) = get_attr_color(component, "color") {
                 rich.foreground_color = fg;
+            }
+
+            // 滚动渐进曲线 / 惯性开关（与 ScrollView/List 同一套语义，默认开）：
+            // 两者同关时回到旧的即时落位。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                rich.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                rich.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
             }
 
             tracing::debug!("Created RichEditor: name={:?}, placeholder={:?}, readonly={}",
@@ -10927,6 +11187,22 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 list.border_radius = border_radius;
             }
 
+            // 滚动渐进曲线 / 惯性开关（与 ScrollView 同一套语义，默认开）：
+            // `scroll-easing="off"` 关闭补间追及，`scroll-inertia="off"` 关闭松手滑行；
+            // 两者同关时回到旧的即时落位。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                list.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                list.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
                 if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
@@ -11004,6 +11280,23 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 tree.border_radius = border_radius;
             }
+
+            // 滚动渐进曲线 / 惯性开关（与 ScrollView/List 同一套语义，默认开）：
+            // `scroll-easing="off"` 关闭补间追及，`scroll-inertia="off"` 关闭松手滑行；
+            // 两者同关时回到旧的即时落位。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                tree.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                tree.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+
             // 支持 `border: 1px solid #x` 简写：与 Layout 一致解析，避免简写在 Tree 上被忽略。
             // 仅当未显式写 border-width/border-color 时才用简写填充，二者共存时以显式单值为准。
             if tree.border_width.is_none() && tree.border_color.is_none() {
@@ -11058,6 +11351,22 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(header_height) = get_attr_float(component, "header-height") {
                 table.header_height = header_height;
+            }
+
+            // 滚动渐进曲线 / 惯性开关（与 ScrollView/List 同一套语义，默认开，双轴共用）：
+            // `scroll-easing="off"` 关闭补间追及，`scroll-inertia="off"` 关闭松手滑行；
+            // 两者同关时回到旧的即时落位。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                table.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                table.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
             }
 
             // 单元格合并：`span-method: "注册名"`，名字对应 register_table_span_method 登记的纯函数
@@ -11723,6 +12032,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 滚轮滚动速度倍率（默认 1.0）：乘到本容器及其内部 List/Tree/Table/TextArea 的滚轮增量上。
             if let Some(speed) = get_attr_float(component, "scroll-speed") {
                 scroll.scroll_speed = speed.max(0.0);
+            }
+            // 渐进曲线（默认开）：滚轮逐格补间 + 轨道点击/程序化跳转 ease-out。`scroll-easing="off"` 关闭。
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                scroll.smooth_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
+            }
+            // 惯性(momentum)（默认开）：连续滚轮/触屏拖动后按末速度指数衰减滑行。`scroll-inertia="off"` 关闭。
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                scroll.inertia_enabled = !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "none" | "false" | "no" | "0"
+                );
             }
 
             // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），

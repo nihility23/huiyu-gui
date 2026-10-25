@@ -203,6 +203,8 @@ Table {
 | editable | 是否让所有列变为可编辑 | boolean | true / false | false |
 | selectable | 是否显示最左侧复选框选择列（行勾选 + 表头全选） | boolean | true / false | false |
 | checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |
+| scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位（纵、横双轴共用） | string | `on` / `off` | `on` |
+| scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行（纵、横双轴共用） | string | `on` / `off` | `on` |
 
 ## Column Attributes（子节点）
 
@@ -242,6 +244,20 @@ Table {
 | `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
 | `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |
 | `scroll_by(delta_y)` / `scroll_x_by(delta_x) -> bool` | 命令式滚动：纵/横轴推进指定像素（钳制到可滚范围）；横向返回是否真的动了 |
+
+## 滚动渐进与惯性
+
+Table 自带的纵向与横向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮增量）默认接入与
+[ScrollView](scrollview.md) 同一套滚动动画状态机（FOLLOW 追及 + fling 惯性），双轴共用同一对开关：
+
+| 交互 | 行为 | 受控开关 |
+|------|------|----------|
+| 滚轮逐格 / 触屏拖动 | 增量先汇入动画目标，再沿指数平滑曲线追及到位 | `scroll-easing` |
+| 连续滚动后松手 | 采样末速度做惯性滑行，按指数衰减自然停下（撞边不反弹） | `scroll-inertia` |
+| 拖拽滚动条滑块（纵/横） | 1:1 直接落位，期间取消并吞弃滚动动画（防叠加 2 倍速） | — |
+
+`scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
+嵌套在 ScrollView 内的 Table 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其双轴滚动动画。
 
 ## 相关组件
 

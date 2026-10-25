@@ -35,6 +35,11 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// 软键盘跃迁轮询的上次信号快照（仅 winit 主线程读写，静态存放以免 NativeApp
+/// 结构与桌面 handler 分歧）。about_to_wait 比较 core 写入的 ime_mode，变化即调
+/// android_ime::apply_mode 弹/收键盘（见该模块注释）。初值 0 = 键盘收起态。
+static LAST_IME_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Android ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct NativeApp {
     pub(crate) executor: Executor,
@@ -335,6 +340,8 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // 软键盘唤醒空操作：作用已在唤醒事件循环本身（随后 about_to_wait 检测 ime_mode 跃迁）。
+            UserEvent::ImePoll => {}
             // Html 组件 webview 指令：本回调运行于 winit 主循环线程（android_native_app_glue 线程，
             // 非 Java UI 线程），据命令调 Java 桥 HuiyuWebview；桥内 runOnUiThread 落 UI 线程操作
             // 真实 WebView（桌面同位置直接操作主线程持有的 wry::WebView，Android 句柄全在 Java 侧）。
@@ -839,6 +846,18 @@ impl ApplicationHandler<UserEvent> for NativeApp {
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // 软键盘跃迁轮询：点击后 core（huiyu-ui-loop 线程）把聚焦输入的键盘类型写入
+        // ime_mode 原子信号，本线程（即 Java UI 线程，ControlFlow::Wait 下事件排空后
+        // 必达一次空闲）检测变化后经 HuiyuIme 桥弹/收键盘。不在事件回调里做：点
+        // 输入框的 MousePressed 经 ui_sender 异步排队，回调时刻信号尚未更新。
+        {
+            let mode = Application::get_ime_mode();
+            let last = LAST_IME_MODE.load(std::sync::atomic::Ordering::Relaxed);
+            if mode != last {
+                LAST_IME_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+                crate::android_ime::apply_mode(mode);
+            }
+        }
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()

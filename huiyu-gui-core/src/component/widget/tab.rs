@@ -1632,6 +1632,20 @@ impl TabControl {
         false
     }
 
+    /// 聚焦内容组件的软键盘类型（1=单行 2=多行 3=数字 4=密码，0=无），供 registry 写入 ime_mode
+    pub fn ime_mode(&self) -> u8 {
+        let interactive = self.find_interactive_widgets();
+        for widget_ptr in &interactive {
+            if let Ok(w) = widget_ptr.lock() {
+                let m = crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
+                if m != 0 {
+                    return m;
+                }
+            }
+        }
+        0
+    }
+
     /// 清除所有页面中 Input/TextArea 的焦点和 hover 状态
     /// 当外部组件（如 Select）获得焦点时调用
     pub fn clear_input_focus(&self) -> bool {

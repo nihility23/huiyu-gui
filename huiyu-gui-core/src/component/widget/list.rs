@@ -9,11 +9,16 @@ use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::scrollview::{
+    ScrollAnim, scroll_now_ms, SCROLL_MODE_FOLLOW, SCROLL_MODE_IDLE, SCROLL_FOLLOW_TAU,
+    SCROLL_FLING_TAU, SCROLL_FLING_MIN_VEL, SCROLL_FLING_MAX_VEL, SCROLL_SETTLE_EPS,
+    SCROLL_VEL_SAMPLE_MIN_MS, SCROLL_WHEEL_NOTCH_STEP,
+};
 use crate::operation::hoverable::Hoverable;
 
 /// List 数据项的统一访问接口
@@ -169,6 +174,26 @@ pub struct List {
     /// 拖拽开始时的滚动偏移量
     scrollbar_drag_start_offset: f32,
 
+    /// 抬起提交用的「待选中」暂存：按下命中某项时记录 `(索引, 按下点 cx, 按下点 cy)`，
+    /// **不在按下时刻就改选中/派发 @click**。真正的选中 + @click 延迟到抬起后的
+    /// `MouseClickEvent` 才提交（见 `WidgetRegistry::commit_pending_list_clicks`）。
+    /// 触屏「按下即拖动滚动」不会产生 `MouseClickEvent`（Android backend 仅在总位移
+    /// 小于轻点阈值时才发）→ 不提交，滚动不再误触点击；桌面按下即发 `MouseClickEvent`
+    /// → 提交时机与旧的「按下即选中」等效，行为不变。cx/cy 用按下时坐标系（独立 List 为
+    /// 窗口坐标、嵌套 ScrollView 为内容坐标）保存，供提交时行模板子件 @click 命中复用。
+    pending_press: Option<(usize, f32, f32)>,
+
+    /// 纵向滚动动画状态（渐进曲线 + 惯性），与 ScrollView 共用 ScrollAnim 状态机语义。
+    /// 由帧驱动 `advance_scroll_anim` 逐帧推进；`Cell` 承载以兼容 `&self` 探测与
+    /// `&mut self` 推进两条访问路径（List 无横向滚动，仅单轴）。
+    y_anim: Cell<ScrollAnim>,
+    /// 渐进曲线开关（默认开）：滚轮/触屏合成滚轮逐格补间追及目标。
+    /// 关闭时回到旧的即时落位语义。由 DSL `scroll-easing="off"` 关闭。
+    pub smooth_enabled: bool,
+    /// 惯性(momentum)开关（默认开）：连续滚动后按末速度指数衰减滑行。
+    /// 由 DSL `scroll-inertia="off"` 关闭。
+    pub inertia_enabled: bool,
+
     /// 背景颜色（可选）
     pub background_color: Option<ColorStyle>,
     /// 边框宽度（可选）
@@ -207,6 +232,10 @@ impl List {
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
             scrollbar_drag_start_offset: 0.0,
+            pending_press: None,
+            y_anim: Cell::new(ScrollAnim::idle()),
+            smooth_enabled: true,
+            inertia_enabled: true,
             background_color: None,
             border_width: None,
             border_color: None,
@@ -725,13 +754,134 @@ impl List {
     }
 
     pub fn scroll_by(&mut self, delta: f32) {
-        let max_offset = self.get_max_scroll_offset();
-        self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+        // 语义：delta 正值 = 向上滚（scroll_offset 减小），与 Tree/Table 一致。
+        if !self.smooth_enabled && !self.inertia_enabled {
+            // 两开关均关：回到旧的即时落位语义（零回归）。
+            let max_offset = self.get_max_scroll_offset();
+            self.scroll_offset = (self.scroll_offset - delta).max(0.0).min(max_offset);
+            return;
+        }
+        self.feed_scroll_input(-delta);
+    }
+
+    /// 采捕一次滚动输入（step 正值 = 向下/增大 offset），更新 Follow 动画目标与惯性速度。
+    /// base 取「上一帧动画目标（仍在动）」或「当前 offset（从静止接续）」；速度按窗口采样
+    /// （见 SCROLL_VEL_SAMPLE_MIN_MS，与 ScrollView::feed_scroll_input 同构），快滑高频输入下
+    /// 不再被单事件碎间隔带出震荡的 fling 初速（松手瞬间滚动条“抖一下”）。
+    fn feed_scroll_input(&mut self, step: f32) {
+        let now = scroll_now_ms();
+        let max = self.get_max_scroll_offset();
+        let cur = self.scroll_offset;
+        let mut a = self.y_anim.get();
+        let base = if a.mode == SCROLL_MODE_FOLLOW { a.target } else { cur };
+        let new_target = (base + step).clamp(0.0, max);
+        // 离散滚轮格（见 SCROLL_WHEEL_NOTCH_STEP）：清惯性并重置采样窗，只靠渐进追及平滑落位。
+        if step.abs() >= SCROLL_WHEEL_NOTCH_STEP {
+            a.vel = 0.0;
+            a.smp_from = new_target;
+            a.smp_ms = now;
+        } else {
+            // 进入连续 Follow 时重建采样窗口；孤立单格滚轮窗口未满不产生样本，不误触发惯性。
+            if a.mode != SCROLL_MODE_FOLLOW {
+                a.smp_from = base;
+                a.smp_ms = now;
+            }
+            let elapsed = now.saturating_sub(a.smp_ms) as f32;
+            if elapsed >= SCROLL_VEL_SAMPLE_MIN_MS {
+                let v_inst = (new_target - a.smp_from) / elapsed;
+                // 方向反转直接替换 EMA：旧方向残速会把 target 先往错方向顶一下再折回。
+                a.vel = if v_inst * a.vel < 0.0 {
+                    v_inst
+                } else {
+                    a.vel * 0.45 + v_inst * 0.55
+                }
+                .clamp(-SCROLL_FLING_MAX_VEL, SCROLL_FLING_MAX_VEL);
+                a.smp_from = new_target;
+                a.smp_ms = now;
+            }
+        }
+        a.target = new_target;
+        a.mode = SCROLL_MODE_FOLLOW;
+        a.last_ms = now;
+        self.y_anim.set(a);
+        // 渐进关、仅惯性开：offset 直接贴 target（惯性由后续 tick 推 target）。
+        if !self.smooth_enabled {
+            self.scroll_offset = new_target;
+        }
+    }
+
+    /// 每帧推进滚动动画（由 registry/宿主在 LoadingTick 内以 `&mut` 调用）。
+    /// 返回 true 表示本帧有动画推进（需重绘），false 表示空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let a = self.y_anim.get();
+        if a.mode == SCROLL_MODE_IDLE {
+            return false;
+        }
+        let now = scroll_now_ms();
+        let max = self.get_max_scroll_offset();
+        let na = self.step_scroll_anim(a, max, now);
+        self.y_anim.set(na);
+        true
+    }
+
+    /// 推进单轴一帧：先按惯性推 target（若开惯性）再让 offset 追及（渐进开=指数
+    /// 平滑，关=直接贴 target）。与 ScrollView::step_scroll_anim 纵向分支同构，但 List
+    /// 无轨道点击/程序化跳转，不含 TWEEN 分支；offset 写入即裸字段赋值（无网格吸附副作用）。
+    fn step_scroll_anim(&mut self, mut a: ScrollAnim, max: f32, now: u64) -> ScrollAnim {
+        let dt = if now > a.last_ms { (now - a.last_ms) as f32 } else { 1.0 };
+        let dt = dt.min(64.0); // 帧被拉长（后台/掉帧）时钳 dt，避免一步跳飞
+        a.last_ms = now;
+        let cur = self.scroll_offset;
+
+        // SCROLL_MODE_FOLLOW：先按惯性速度推进 target（若开惯性）
+        let mut moved = false;
+        if self.inertia_enabled && a.vel.abs() > SCROLL_FLING_MIN_VEL {
+            let ns = (a.target + a.vel * dt).clamp(0.0, max);
+            if (ns - a.target).abs() < 0.01 {
+                a.vel = 0.0; // 撞到边界，速度清零（不反弹）
+            } else {
+                moved = true;
+            }
+            a.target = ns;
+            a.vel *= (-dt / SCROLL_FLING_TAU).exp();
+            if a.vel.abs() <= SCROLL_FLING_MIN_VEL {
+                a.vel = 0.0;
+            }
+        }
+        // offset 追及 target
+        let diff = a.target - cur;
+        if !moved && diff.abs() <= SCROLL_SETTLE_EPS {
+            // 收敛：吸附到 target 并转 Idle
+            self.scroll_offset = a.target;
+            a.mode = SCROLL_MODE_IDLE;
+            a.vel = 0.0;
+            a.target = self.scroll_offset;
+            return a;
+        }
+        if self.smooth_enabled {
+            let k = 1.0 - (-dt / SCROLL_FOLLOW_TAU).exp();
+            self.scroll_offset = cur + diff * k;
+        } else {
+            self.scroll_offset = a.target;
+        }
+        a
+    }
+
+    /// 是否有滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().mode != SCROLL_MODE_IDLE
+    }
+
+    /// 取消滚动动画（用户直接拖拽滑块时调用，避免动画与拖拽 1:1 落位互相拉扯）。
+    fn cancel_scroll_anim(&mut self) {
+        self.y_anim.set(ScrollAnim { mode: SCROLL_MODE_IDLE, ..self.y_anim.get() });
     }
 
     /// 重建（resize/reload）后恢复滚动位置：按新高度下的可滚范围钳制，避免越界露出空白。
+    /// 属瞬时定位语义：同步复位动画，避免旧 target 在新 offset 基础上被继续追及。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
         self.scroll_offset = offset.clamp(0.0, self.get_max_scroll_offset());
+        self.y_anim.set(ScrollAnim::idle());
     }
 
     fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
@@ -756,19 +906,21 @@ impl List {
         }
     }
 
-    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) -> Option<usize> {
+    pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) {
         if self.is_point_on_scrollbar(mx, my) {
             self.is_dragging_scrollbar = true;
+            // 拖滑块为 1:1 直接落位语义：取消进行中的渐进/惯性动画，并以当前视觉位置
+            // 为拖拽基准，否则动画与拖拽互相拉扯（表现为滑块跳跃/漂移）。
+            self.cancel_scroll_anim();
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset = self.scroll_offset;
-            None
+            // 按在自身滚动条上：进入 1:1 拖拽，取消任何待提交点击（不选中）。
+            self.pending_press = None;
         } else {
-            // 检测点击了哪个列表项
+            // 命中某项只暂存为待提交，不即时改选中/派发——选中 + @click 延迟到抬起后的
+            // MouseClickEvent（见 build_pending_click_events）。触屏滚动不产生该事件→不误触。
             let clicked = self.get_clicked_item_index(mx, my);
-            if let Some(index) = clicked {
-                self.selected_index = Some(index);
-            }
-            clicked
+            self.pending_press = clicked.map(|index| (index, mx, my));
         }
     }
 
@@ -828,6 +980,47 @@ impl List {
         self.is_dragging_scrollbar = false;
     }
 
+    /// 抬起提交：若本次按下命中了某项（`pending_press` 有值），落定选中并生成该行的
+    /// @click（含行模板子件 @click，如 ListItemLayout 内 Button）。由 backend 在抬起后的
+    /// `MouseClickEvent`（触屏仅轻点触发、桌面按下即触发）经 registry/容器调用。
+    /// 返回构造好的事件；无待提交项时返回空。
+    pub fn build_pending_click_events(&mut self, id: u64) -> Vec<crate::event::event::Event> {
+        use crate::event::event::{Event, EventType};
+        let (index, cx, cy) = match self.pending_press.take() {
+            Some(p) => p,
+            None => return Vec::new(),
+        };
+        self.selected_index = Some(index);
+        let data_str = self.get_item_display_value(index).unwrap_or_default();
+        let mut events = Vec::new();
+        let mut event = Event::new(EventType::Click, id).with_item(index, data_str.clone());
+        if let Some(any) = self.get_item_cloned_any(index) {
+            event = event.with_item_any(any);
+        }
+        events.push(event);
+        if let Some((handler_name, _, _, _, _)) = self.get_clicked_child(cx, cy, index) {
+            let mut child_event = Event::new(EventType::Click, id)
+                .with_item(index, data_str)
+                .with_value(handler_name);
+            if let Some(any) = self.get_item_cloned_any(index) {
+                child_event = child_event.with_item_any(any);
+            }
+            events.push(child_event);
+        }
+        events
+    }
+
+    /// 是否存在待提交的按下命中项（供抬起提交时快速过滤）。
+    pub fn has_pending_press(&self) -> bool {
+        self.pending_press.is_some()
+    }
+
+    /// 清除待提交命中项：每次新按下前由 registry 统一复位所有 List，避免上一次手势
+    /// （如拖动滚动未产生点击）残留的 pending 被后续无关轻点误提交。
+    pub fn cancel_pending_press(&mut self) {
+        self.pending_press = None;
+    }
+
     pub fn is_scrolling(&self) -> bool {
         self.is_dragging_scrollbar
     }
@@ -857,7 +1050,8 @@ impl List {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
             let scrollbar_y = self.y + (self.scroll_offset / max_scroll) * (self.height - scrollbar_height);
-            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            // 滑块坐标/尺寸 round 而非截断：与内容滚动的取整节奏一致，快滑时不出现错峰跳格。
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y.round() as i32, 6, scrollbar_height.round() as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }

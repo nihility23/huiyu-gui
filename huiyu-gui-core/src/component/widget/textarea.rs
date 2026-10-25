@@ -11,6 +11,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::rect::Rect;
 use huiyu_gui_graphics::render::Render;
 use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::scrollview::ScrollAnimator;
 use crate::event::KeyMods;
 use std::cell::{Cell, RefCell};
 
@@ -84,6 +85,16 @@ pub struct TextArea {
     /// 「滚动后文字消失」。渲染每帧刷新，交互前必已就绪。
     #[bind(skip)]
     pub max_scroll_cache: Cell<f32>,
+    /// 滚动动画状态机（渐进曲线 + 惯性）。由帧驱动 `advance_scroll_anim` 逐帧推进，
+    /// `Cell` 承载以兼容 `&self` 探测；max 上下界用 `max_scroll_cache`（事件路径无 render 上下文）。
+    #[bind(skip)]
+    y_anim: Cell<ScrollAnimator>,
+    /// 是否启用滚动渐进曲线（DSL `scroll-easing="off"` 可关）
+    #[bind(skip)]
+    pub smooth_enabled: bool,
+    /// 是否启用滚动惯性（DSL `scroll-inertia="off"` 可关）
+    #[bind(skip)]
+    pub inertia_enabled: bool,
     /// IME预编辑文本
     #[bind(skip)]
     pub ime_preedit: Option<String>,
@@ -176,6 +187,9 @@ impl Default for TextArea {
             border_radius: 4.0,
             scroll_y: 0.0,
             max_scroll_cache: Cell::new(0.0),
+            y_anim: Cell::new(ScrollAnimator::new()),
+            smooth_enabled: true,
+            inertia_enabled: true,
             ime_preedit: None,
             rows: 0,
             wrap: true,
@@ -588,6 +602,8 @@ impl TextArea {
         let scroll = scroll.clamp(0.0, max_scroll);
         self.auto_scroll_cursor = self.cursor;
         self.scroll_y = scroll;
+        // 光标跟随为瞬时落位语义：取消动画避免旧 target 把视图拉回
+        self.y_anim.get_mut().cancel();
         scroll
     }
 
@@ -970,6 +986,8 @@ impl TextArea {
     /// 开始拖拽滚动条滑块
     pub fn begin_scrollbar_drag(&mut self, y: f32, render: &dyn Render) {
         if let Some((_, _, _, _, _, thumb_y)) = self.scrollbar_geom(render) {
+            // 拖拽为 1:1 直接落位：取消动画，防安卓触屏合成滚轮喂入的动画与拖拽叠加 2 倍速
+            self.y_anim.get_mut().cancel();
             self.is_scrollbar_dragging = true;
             self.scrollbar_drag_offset = y - thumb_y;
         }
@@ -984,6 +1002,8 @@ impl TextArea {
             let denom = (track_h - thumb_h).max(1.0);
             let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
             self.scroll_y = ratio * max_scroll;
+            // 拖拽直接落位：幂等取消动画（防拖拽中途新滑轮喂入动画后与拖拽互相拉扯）
+            self.y_anim.get_mut().cancel();
         }
     }
 
@@ -1111,6 +1131,47 @@ impl TextArea {
     /// 复位 resize 拖拽状态
     pub fn end_resize(&mut self) {
         self.is_resizing = false;
+    }
+
+    /// 汇入一次滚轮滚动输入（step_down 正值 = 向下，scroll_y 增大）。默认汇入渐进/惯性
+    /// 动画追及；无纵向溢出（未出现滚动条）时返回 false 留给外层滚动容器继续外抛。
+    /// 两开关均关时回到旧的即时落位语义（零回归）。
+    pub fn handle_wheel_scroll(&mut self, step_down: f32) -> bool {
+        // 上界用渲染缓存的 max_scroll_cache：只钳下界会让未溢出内容被无限推大 scroll_y（文字消失）
+        let max = self.max_scroll_cache.get();
+        if max <= 0.0 || step_down.abs() < 0.01 {
+            return false;
+        }
+        if !self.smooth_enabled && !self.inertia_enabled {
+            let old = self.scroll_y;
+            self.scroll_y = (self.scroll_y + step_down).clamp(0.0, max);
+            return (self.scroll_y - old).abs() > 0.01;
+        }
+        let mut a = self.y_anim.get();
+        let snap = a.feed(self.scroll_y, max, step_down, self.smooth_enabled, self.inertia_enabled);
+        self.y_anim.set(a);
+        if snap {
+            self.scroll_y = a.target;
+        }
+        // 真落位变化或「目标已偏离当前位（动画待追及）」都视为已消费，需重绘
+        snap || (a.target - self.scroll_y).abs() > 0.01
+    }
+
+    /// 每帧推进滚动动画（由 registry 顶层驱动 / 宿主 ScrollView 递归调用）。
+    /// 返回 true 表示本帧有推进（需重绘），false 表示空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let mut a = self.y_anim.get();
+        if let Some(val) = a.step(self.scroll_y, self.max_scroll_cache.get(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_y = val;
+            self.y_anim.set(a);
+            return true;
+        }
+        false
+    }
+
+    /// 是否有滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().is_active()
     }
 }
 
@@ -1469,7 +1530,7 @@ impl Widget for TextArea {
             use huiyu_gui_ui::style::unit::Unit as _Unit;
             let thumb_radius = _Radius::new_with_same(_Unit::Px(3));
             let thumb_rect = Rectangle::new_with_radius(
-                scrollbar_x as i32, thumb_y as i32, scrollbar_w as i32, thumb_h as i32, thumb_radius);
+                scrollbar_x as i32, thumb_y.round() as i32, scrollbar_w as i32, thumb_h.round() as i32, thumb_radius);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(60, 60, 70, 140))))

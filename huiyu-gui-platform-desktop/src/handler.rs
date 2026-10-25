@@ -424,6 +424,8 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // Android 软键盘唤醒专用空操作；桌面有物理键盘无 IME 轮询，兜底忽略。
+            UserEvent::ImePoll => {}
             // Html 组件 webview 指令：本回调运行于主线程，直接对真实 `WebView` 增删改查。
             // WebView2 要求 controller 与父窗口同一 UI 线程创建，故 `build_as_child` 必须在此调用；
             // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
