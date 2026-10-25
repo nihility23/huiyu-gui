@@ -593,6 +593,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                                 app.touch_start = Some(pos.clone());
                                 app.touch_prev = Some(pos.clone());
                                 app.touch_move_count = 0;
+                                app.touch_axis_lock = 0;
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos)));
                             }
@@ -614,12 +615,28 @@ impl ApplicationHandler<UserEvent> for IosApp {
                                 if want_move {
                                     let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                                 }
-                                // 拖动 dy → 滚轮 delta_y（winit 约定正值=向上）：手指向下拖，内容
-                                // 跟随手指下移 = 等效向上滚。阈值 2px 防抖；core coalesce_mouse_events 会合并逐帧增量。
+                                // 拖动逐帧增量 → 滚轮（winit 约定正值=向上）。方向锁定（axis_lock）：
+                                // 累计位移超过 8px 后判定主轴，整个手势只滚动该轴；未判定前默认竖向。
+                                // 横向增量取反：手指右移(dx>0)内容跟手右移 = offset_x 减小，
+                                // 下游约定正值向右推（增大偏移），故需 -dx。
                                 if let Some(prev) = app.touch_prev.clone() {
+                                    let dx = pos.x - prev.x;
                                     let dy = pos.y - prev.y;
-                                    if dy.abs() >= 2.0 {
-                                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, 0.0, dy)));
+                                    // 判向锁轴：累计位移超过死区时一次性确定主轴（0=未判定，1=纵，2=横）
+                                    if app.touch_axis_lock == 0 {
+                                        if let Some(ref s) = app.touch_start {
+                                            let total_dx = (pos.x - s.x).abs();
+                                            let total_dy = (pos.y - s.y).abs();
+                                            if total_dx.max(total_dy) >= 8.0 {
+                                                app.touch_axis_lock = if total_dx > total_dy { 2 } else { 1 };
+                                            }
+                                        }
+                                    }
+                                    let wheel_x = if app.touch_axis_lock == 2 { -dx } else { 0.0 };
+                                    let wheel_y = if app.touch_axis_lock != 2 { dy } else { 0.0 };
+                                    if wheel_x.abs() >= 2.0 || wheel_y.abs() >= 2.0 {
+                                        let _ = sender.send(UiMessage::InnerEvent(wid,
+                                            InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, wheel_x, wheel_y)));
                                     }
                                     app.touch_prev = Some(pos);
                                 }
@@ -659,6 +676,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                                 app.touch_start = None;
                                 app.touch_prev = None;
                                 app.touch_move_count = 0;
+                                app.touch_axis_lock = 0;
                             }
                         }
                     }
