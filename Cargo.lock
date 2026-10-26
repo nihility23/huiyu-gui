@@ -2344,6 +2344,7 @@ dependencies = [
  "huiyu-gui-common",
  "huiyu-gui-core",
  "huiyu-gui-ui",
+ "raw-window-handle",
  "tokio",
  "tracing",
  "winit",

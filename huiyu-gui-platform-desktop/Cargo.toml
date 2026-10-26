@@ -32,6 +32,8 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = { workspace = true }
 # dpi_awareness 的 #[ctor] CRT 启动期声明。
 ctor = { workspace = true }
+# 跨屏取权威 DPI 需经窗口原生句柄(HWND)调 GetDpiForWindow（winit 跨屏不更新 scale_factor 的绕障）。
+raw-window-handle = { workspace = true }
 # 系统 WebView（Html 组件）后端：仅当 "sys-webview" 开启时引入 wry。
 # WebView 创建/操作均在主线程完成（WebView2 要求 controller 与父窗口同 UI 线程），
 # parent 直接用 winit `Window`（其自身 impl `HasWindowHandle`），无需再单独引入 windows / raw-window-handle。

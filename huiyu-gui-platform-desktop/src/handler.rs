@@ -31,6 +31,42 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// 取窗口当前**权威** DPI 缩放因子。
+///
+/// 存在理由：实测 winit 0.30.13 跨屏（200% 主屏 → 100% 扩展屏）拖拽时既不派发
+/// `ScaleFactorChanged`、`Window::scale_factor()` 也卡在建立窗时的主屏值；若信之会把逻辑
+/// 尺寸算成一半、再按该比例放大渲染，界面在 100% 屏翻倍变大且稳态不纠正。故以 OS 真实 DPI 为准。
+///
+/// 取源优先级（针对"拖拽期窗口 DPI 上下文滞后"这一实测时序坑专门排序）：
+/// 1. **窗口当前所在显示器的 scale_factor**（`current_monitor()` → `GetDpiForMonitor`）：
+///    窗口中心一越过屏幕边界，`MonitorFromWindow` 即返回新屏，其 DPI 立刻是 96——不受 PMv2
+///    拖拽过程中窗口自身 DPI 上下文要等落位/松手才更新的滞后影响，是最早可用的权威信号。
+/// 2. `GetDpiForWindow`（经 HWND）：落位后精确，但拖拽期可能仍返回旧屏值，作次选兜底。
+/// 3. winit `scale_factor()`：前两者皆不可得（旧系统 / 非 Windows / 句柄异常）时的最终兜底。
+fn live_scale(win: &WinitWindow) -> f32 {
+    #[cfg(target_os = "windows")]
+    {
+        // 1) 所在显示器 DPI：跨屏瞬间即更新，优先采用。
+        if let Some(monitor) = win.current_monitor() {
+            let s = monitor.scale_factor() as f32;
+            if s > 0.0 {
+                return s;
+            }
+        }
+        // 2) GetDpiForWindow(HWND)。
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = win.window_handle() {
+            if let RawWindowHandle::Win32(w32) = handle.as_raw() {
+                if let Some(s) = crate::dpi_awareness::window_dpi_scale(w32.hwnd.get() as isize) {
+                    return s;
+                }
+            }
+        }
+    }
+    win.scale_factor() as f32
+}
+
+
 /// 由资源路径构造 winit 窗口图标（用于标题栏 / Windows 任务栏图标）。
 ///
 /// 经 core 的 `asset_image::load_rgba` 解码为 straight RGBA8（走平台 `AssetProvider`，
@@ -511,7 +547,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                         // （handle_window_resize 内的 draw 会自行按 0 尺寸跳过）。
                                         (pw, ph, psf)
                                     } else {
-                                        let logical = inner.to_logical::<f32>(win.winit_window.scale_factor());
+                                        // 用 win.scale_factor（Resized 已借 GetDpiForWindow 校正），
+                                        // 不用 winit 的 scale_factor()（跨屏卡在陈旧值）。
+                                        let logical = inner.to_logical::<f32>(win.scale_factor as f64);
                                         (logical.width, logical.height, win.scale_factor)
                                     }
                                 }
@@ -620,12 +658,50 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // 亦已渲染在内），无需重跑渲染树。故仅置 needs_full_present，令随后 RedrawRequested
                 // 走轻量 republish_existing()（force_full_damage + present 整幅上传）补齐新暴露区，
                 // 相比旧的 needs_full_redraw 全量 draw() 省去每帧 clear + 整树重建的开销。
+                //
+                // 跨屏 DPI 及时纠正（关键补充）：winit 0.30.13 跨屏不发 ScaleFactorChanged，其
+                // scale_factor() 卡在建窗屏值；而真正伴随「窗口刚落到异 DPI 屏」的高频信号是 Moved
+                // （拖动期间每帧都发，远早于/多于带尺寸变化的 Resized）。故每次 Moved 都用 live_scale
+                // （GetDpiForWindow）核对权威 DPI，一旦发现与存储值不符——即窗口刚越屏、物理尺寸可能
+                // 尚未通过 Resized 送达——立即按新 DPI 用当前 inner_size 反推逻辑尺寸并走与 Resized
+                // 相同的去抖重排，使界面在「第一次拖过去」即刻自适应，无需等二次拖动。
                 let wid: u64 = window_id.into();
-                let windows = app.windows.blocking_read();
-                if let Some(window) = windows.get(&wid) {
-                    let mut win = window.lock().unwrap();
-                    win.needs_full_present = true;
-                    win.winit_window.request_redraw();
+                let mut dpi_reflow: Option<(f32, f32, f32, Option<ViewId>)> = None;
+                {
+                    let windows = app.windows.blocking_read();
+                    if let Some(window) = windows.get(&wid) {
+                        let mut win = window.lock().unwrap();
+                        let live = live_scale(&win.winit_window);
+                        let changed = (live - win.scale_factor).abs() > 1e-3;
+                        if changed {
+                            win.scale_factor = live;
+                            win.render.set_scale_factor(live);
+                            // 用当前真实物理尺寸与新 DPI 反推逻辑尺寸（0 尺寸瞬间忽略，交后续事件）。
+                            let inner = win.winit_window.inner_size();
+                            if inner.width != 0 && inner.height != 0 {
+                                let logical = inner.to_logical::<f32>(live as f64);
+                                dpi_reflow = Some((logical.width, logical.height, live, win.view_id));
+                            }
+                            win.needs_full_redraw = true;
+                            win.winit_window.request_redraw();
+                        } else {
+                            win.needs_full_present = true;
+                            win.winit_window.request_redraw();
+                        }
+                    }
+                }
+                if let Some((lw, lh, sf, view_id)) = dpi_reflow {
+                    if let Some(view_id) = view_id {
+                        WidgetFactory::set_view_dpi(view_id, sf);
+                    }
+                    {
+                        let windows = app.windows.blocking_read();
+                        if let Some(window) = windows.get(&wid) {
+                            let mut win = window.lock().unwrap();
+                            win.pending_resize = Some((lw, lh, sf));
+                            win.sync_surface_transition();
+                        }
+                    }
                 }
             }
             WindowEvent::Resized(physical_size) => {
@@ -638,16 +714,34 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // 获取逻辑尺寸用于布局计算
                 // resize 为离散事件且最终尺寸不可丢弃（否则布局停留旧大小），此处在 winit 主线程
                 // （非 tokio 异步上下文）用 blocking_read 阻塞等待写锁释放，替代会 panic 的 try_read().unwrap()
-                let (logical_width, logical_height, scale_factor) = {
+                //
+                // 关键修复：winit 0.30.13 跨屏拖拽时不发 ScaleFactorChanged、其 scale_factor() 卡在
+                // 建窗时（主屏）值。这里改用 live_scale()（Win32 GetDpiForWindow）取权威 DPI 反推逻辑
+                // 尺寸，并在 DPI 变化时就地把新值写回 win.scale_factor / 渲染层，使随后的
+                // sync_surface_transition、Redraw(pending 分支)、handle_window_resize、输入坐标换算全部
+                // 以正确 DPI 为准——彻底修复"主屏 200% 拖到扩展屏 100% 后界面翻倍变大且稳态不纠正"。
+                let (logical_width, logical_height, scale_factor, dpi_changed, view_id_for_dpi) = {
                     let windows = app.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {
-                        let win = window.lock().unwrap();
-                        let logical = physical_size.to_logical::<f32>(win.winit_window.scale_factor());
-                        (logical.width, logical.height, win.scale_factor)
+                        let mut win = window.lock().unwrap();
+                        let live = live_scale(&win.winit_window);
+                        let changed = (live - win.scale_factor).abs() > 1e-3;
+                        let logical = physical_size.to_logical::<f32>(live as f64);
+                        if changed {
+                            win.scale_factor = live;
+                            win.render.set_scale_factor(live);
+                        }
+                        (logical.width, logical.height, live, changed, win.view_id)
                     } else {
                         return;
                     }
                 };
+                if dpi_changed {
+                    if let Some(view_id) = view_id_for_dpi {
+                        WidgetFactory::set_view_dpi(view_id, scale_factor);
+                    }
+                }
+
                 
                 tracing::debug!("=== Window Resized ===");
                 tracing::debug!("Physical size: {}x{}, Logical size: {}x{}, Scale factor: {}", 
