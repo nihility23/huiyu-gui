@@ -1,6 +1,6 @@
 # Huiyu GUI Roadmap
 
-> 本文件是**进行中**路线图的唯一维护处；[ReadMe §11](../../ReadMe.md#11-roadmap) 仅留摘要链接。
+> 本文件是**进行中**路线图的唯一维护处；[ReadMe §12](../../ReadMe.md#12-roadmap) 仅留摘要链接。
 > 已完成基线与已关闭里程碑全部归档于 **[RoadmapFinished.md](RoadmapFinished.md)**（本文件对应位置只留指针）。
 > 原则：条目必须可验收（勾完即事实），不写无排期依据的空想项；状态变化随开发同步更新。
 
@@ -11,6 +11,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
+> → **M15 拖拽体系与类 IDEA 交互**（框架级新基座，A 组可先行独立交付，B/C 组价值随 M9 放大）
+> → **M16 Splitter 容器化与多面板分隔**（组件级快赢项，与 M15 解耦可穿插先行）
+> → **M17 应用层能力下沉**（designer/example 越界手写的通用件回收进框架，L1/L2 并轨 M9）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
 
 ---
@@ -91,13 +94,13 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - [ ] A1 `.ui` 无损 AST：现 tokenizer/parser（`huiyu-gui-ui/src/tree/`）只产出丢弃位置的求值树，
       需补**源码区间（行列）、注释附着、属性原始顺序**三类保真信息；Include 展开发生在其后
       （设计器编辑未展开原文，展开树仅用于预览）。
-      验收 = `parse → serialize` 对 `assets/ac/*.ui` 全集字节级 diff-free 回归测试
+      验收 = `parse → serialize` 对 `huiyu-gui-example/assets/ui/ac/*.ui` 全集字节级 diff-free 回归测试
 - [ ] A2 组件元数据注册表（catalog）：逐 tag 登记——可构造性、可容纳子标签集、属性表
       （名称/值类型/枚举域/默认值/单位）、事件表（`@event`）、绑定约定（`{{field}}`/`$field`）。
       权威源 = `create_widget` 工厂臂 + `EventType::from_str`；登记方式=Rust 侧声明宏集中声明 +
       **一致性单测**（catalog 属性与工厂臂 attr_keys 逐项比对，防漂移）。
       验收 = 50+ DSL 组件全量登记、一致性测试进常驻门禁
-- [ ] A3 示例模板索引：`assets/ac/*.ui` 整理为可按组件/场景检索的片段库（页内节级切分 + 标签登记），
+- [ ] A3 示例模板索引：`huiyu-gui-example/assets/ui/ac/*.ui` 整理为可按组件/场景检索的片段库（页内节级切分 + 标签登记），
       供设计器「插入现成示例」；验收 = 每组件至少一个可直插片段
 
 **B 编辑器核心**
@@ -141,7 +144,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 **F 设备调试工作台（类 HBuilder 真机调试，先行批次，2026-10-25 启动）**
 
 > 载体即 D1 约定的 workspace 成员 `huiyu-gui-designer`（纯桌面 bin，`app_main!` 入口，
-> UI 全部自家 DSL：`assets/designer/main.ui` + `view/workbench.rs`）。所有 adb 行为以
+> UI 全部自家 DSL：`huiyu-gui-designer/assets/ui/main.ui` + `view/workbench.rs`）。所有 adb 行为以
 > OPPO 真机 + AVD 实战验证过的路径为准。首期打包目标固定 `huiyu-gui-example`。
 
 - [x] F1 设备自动发现（S1，2026-10-25 交付）：adb 定位链 Rust 复刻打包脚本候选顺序
@@ -178,6 +181,214 @@ F 组与 A–C 组无依赖，按用户诉求先行）。
 **验收**：A 组以 diff-free 往返与一致性单测为准（无头可验）；B/C 组以设计器实机操作可用性为准
 （交用户确认）；D3 全流程通过即里程碑最低验收线；F 组以真机（OPPO 无线 + AVD）双目标实操
 可用性为准，F1/F2 单测进常驻门禁。E 组与 F6 不计入本期验收。
+
+---
+
+## M15 · 拖拽体系与类 IDEA 交互（P2）
+
+> 触发来源：用户诉求（2026-10-26）——优化拖拽等交互，对齐 IntelliJ IDEA 的拖拽能力
+> （标签页拖出分屏、项目树/列表行拖拽重排、组件箱拖入画布等）。
+>
+> **现状缺口**（源码为准）：框架**没有内部拖拽（DnD）子系统**——`EventType` 无
+> `dragstart/dragover/drop/dragend` 事件族（`event.rs` `from_str` 全集不含拖拽语义）；
+> 既有"拖"能力全部是**组件内自理**的局部实现：FloatLayout 拖拽吸边、SwipeLayout 横滑、
+> ScrollView 滚动、Canvas `@mousedrag`、Splitter 拖动，彼此不可组合，无统一的拖拽源 /
+> 落点命中 / 幽灵影像 / 插入指示线。故必须先建基座（A 组），再组件接入（B 组），
+> 最后到 IDE 场景（C 组）。
+
+**A 拖拽基座（一切的前提）**
+
+- [ ] A1 拖拽事件族与语义：`EventType` 新增 `DragStart / DragOver / Drop / DragEnd` 四变体，
+      `from_str` 同步映射（DSL `@dragstart/@dragover/@drop/@dragend`，注册与派发链复用
+      `callback_handlers`，见 ReadMe §11.5，无需新登记点）；起拖阈值（按下后移动超 ~4px
+      才判定为拖，与既有点击判定同源）；Escape / 移出窗口取消拖拽。
+      验收 = 事件时序单测（start→over×N→drop 或 dragend 收尾）、慢点/快点不误触发
+- [ ] A2 注册表层拖拽总线：`WidgetRegistry` 鼠标移动链识别"拖拽进行中"（扩展既有
+      `dragging_widget_id`，避免与 FloatLayout/Splitter 自理拖拽冲突——被识别为 DnD 的
+      组件类型显式白名单），每帧命中候选落点组件（含 ScrollView/Tab 内部下钻，复用
+      `is_interactive` 能力门禁范式），落点高亮经 Overlay 层绘制幽灵影像；悬停容器边缘
+      自动滚动（tick 驱动）。
+      验收 = FloatLayout/SwipeLayout/Scrollview/Splitter 既有回归全绿（零回归硬线）+
+      跨容器落点命中单测
+- [ ] A3 组件接入协议：DSL 声明 `draggable: true` / `drop-target: true`（create_widget 分支
+      读取 + `set_attr` 运行期可绑，两处都接——遵循 ReadMe §11.3 双路径铁律）；`Event` 拖拽
+      载荷携带源组件 id、`item_index/item_data_any`（行数据）；List/Tree/Table/Tab 首批接入。
+      验收 = List→Tree 跨组件拖一行，`@drop` 回调拿到完整行数据（downcast 回原结构体）
+
+**B 组件级拖拽交互（类 IDEA 行为）**
+
+- [ ] B1 Tab 拖拽排序与分屏：拖动 TabBar 标签实时插入位指示、松手重排；拖标签到内容区
+      四缘/中心落点即**嵌套 Tab 分栏**（左右/上下 split，IDEA editor split 同款语义，
+      结构上是把被拖 TabPage 包进新 Tab 容器——DSL 无原生 Dock，分屏由嵌套 Tab 表达）；
+      拖出窗口浮为独立顶层窗（复用 Window 根开窗路径）列为后续增强。
+      验收 = 设计器/示例页实测排序+分屏+合回，往返不破坏数据绑定
+- [ ] B2 List/Tree/Table 行拖拽：行内重排（插入线）、Tree 节点落入改父子（复用 M9 B2 的
+      容器规则校验思路：非法落点拒绝并提示）；Table 行拖到表头=按列分组占位登记不展开
+- [ ] B3 OS 跨应用拖放（桌面优先）：接入 winit 窗口级文件拖放事件（DroppedFile 系），
+      首期只做**只进不出的 Drop 目标**——文件拖入窗口 → 组件/视图 `@drop` 回调携带路径
+      （IDEA "拖文件进编辑器"最小链路）；拖出到 OS 登记不做（平台差异大）
+- [ ] B4 文字选区拖拽（登记后续）：TextArea/RichEditor 选区同控件拖动、跨控件复制——
+      依赖 A3 且文本控件命中链复杂，本里程碑不排期
+
+**C IDE 场景接入（huiyu-gui-designer，与 M9 协同）**
+
+- [ ] C1 组件箱拖入画布：palette List 行拖到设计器预览落点插入组件（M9 B1 画布命中反查
+      AST 后即为落点；在 M9 A/B 组就绪前，可先落「拖到 preview_slot 区域→追加进画布
+      节点树」的简化版，走既有 `update_region` 片段注入）
+- [ ] C2 项目树文件拖到编辑区：Tree 节点拖到中心 Tab 标签条/四缘 → 打开文件 / 分屏打开
+      （依赖 B1 + B3 的落点路由）
+- [ ] C3 可停靠面板范式：侧面板/底部输出面板拖缘改尺寸与停靠位（Qt Creator 工具窗风格）
+      ——依赖 B1 分屏机制验证成功后再立项，本期仅登记
+
+**建议交付序**：A1 → A2 → A3 → B1 → B2 → B3 → C1 → C2；B4/C3 登记不展开。
+A 组与 M9 无依赖可先行独立交付；C 组随 M9 B1 就绪后合流。
+
+**验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准（无头可验部分）；
+B/C 组以设计器与示例工程实机操作可用性为准（交用户确认）；B1 完成即可对外宣称
+"类 IDEA 标签分屏"能力，作为本里程碑核心验收线。
+
+---
+
+## M16 · Splitter 容器化与多面板分隔（P2）
+
+> 触发来源：用户诉求（2026-10-26）——优化 Splitter，支持方向与多条可拖拽分隔条等。
+>
+> **现状缺口**（源码为准，`splitter.rs` + `create_widget` "Splitter" 臂）：
+> `direction: horizontal|vertical` **已实现**（非缺口）；真正欠缺的是——
+> ① Splitter **不容纳子组件**：`first/second_panel_rect` 无人消费，面板只是硬编码
+> `rgb(42,42,48)` 背景矩形，拖拽无法改变真实内容区；
+> ② 仅**单条**分隔条、二段面板；约束只有 `min-ratio/max-ratio` 比例，无 px 下限；
+> ③ 拖拽过程**不派发事件**：仅按下瞬间在 registry 派发一条 `@change`（值=按下时 ratio），
+> 拖动连续变化与抬起定值均无通知；
+> ④ 无 `BindableWidget`/`set_attr` 覆写：`ratio` 等属性**不支持 `{{field}}` 数据绑定**，
+> View 无法程序化改比例；
+> ⑤ 面板/分隔条配色硬编码（违反「禁硬编码底色」惯例），未走主题。
+> 既有约束不得破坏：拖拽重绘**必须保持全量重绘**（增量渲染因 `as i32` 截断致残留轨迹，
+> 已定案移除）；ScrollView/Tab 内转发链路（`find_drag_candidates` 白名单等四处接线）已通，
+> 改造需保持零回归。与 M15 关系：Splitter 属指针跟随的"自理拖拽"，不是 DnD
+> （源-落点）语义，二者解耦；M15 A2 扩 `dragging_widget_id` 时须兼容 Splitter 既有白名单。
+
+- [ ] S1 容器化（核心前提）：Splitter 容纳子组件——DSL 子标签按序映射进两面板
+      （建议 `SplitterPanel` 显式标签，容纳任意子件），拖拽时按面板 rect 对子件
+      `set_position/set_size` 并全量重绘；内部子件的 `{{}}` 绑定与 `@event` 按子组件 id
+      穿透登记（参照 `register_dialog_inner_bindings` 范式）。
+      验收 = 示例页左右面板放真实 List/编辑区，拖动即时改尺寸且内部交互、绑定全部正常；
+      整树重建（resize）后面板比例与子件状态不丢
+- [ ] S2 多条分隔条多面板：支持 N 个面板 + N−1 条拖拽条（声明式子件序列即可，无需嵌套）；
+      每面板 `min-width/min-height`（px）与比例双约束，相邻条不交叉；双击分隔条复位默认
+      比例；面板折叠/展开按钮（IDEA 工具窗风格）登记为后续增强
+      验收 = 三面板横分示例，每条独立拖拽、夹在区间内、双击复位
+- [ ] S3 事件与数据绑定：struct 加 `#[derive(BindableWidget)]` 并覆写 `set_attr`
+      （`ratio/min-ratio/max-ratio/bar-thickness`，create 臂 + 绑定**两处都接**，
+      遵循 ReadMe §11.3 双路径铁律）；事件语义修正——拖动过程按节流派发 `@input`
+      （实时值），抬起派发 `@change`（定值），按下不再发 `@change`；
+      View 可经 `ratio: {{split_ratio}}` 绑定回写程序化复位
+      验收 = 示例状态栏实时显示拖动比例、抬起后 View 字段与组件一致、绑定回写生效
+- [ ] S4 方向增强（双向混合）：单控件双向混排**明确不做**（由嵌套表达）——验证横竖
+      Splitter 互相嵌套即可拼 L 形/T 形布局（S1 就绪后属示例级工作，含 ScrollView 内
+      嵌套回归）；验收 = 一个示例页呈现三层嵌套四区域布局且各条拖拽互不干扰
+- [ ] S5 样式主题化：面板底色/分隔条色/悬停与拖拽态色改走主题派生 + DSL
+      `background-color`/`bar-color` 覆写（去除硬编码灰）；悬停光标形状
+      （col-resize/row-resize）视平台层光标 API 支持接入，不支持则退化为高亮反馈（登记）
+
+**建议交付序**：S1 → S2 → S3 → S4 → S5（S1 是一切的地基：不容器化则多面板/事件值都无意义）。
+
+**验收**：S1–S3 以示例页实拖可用 + 既有 Splitter 在 ScrollView/Tab 内转发回归全绿为准；
+S4 以嵌套示例可跑为准；拖拽残留轨迹回归专项确认（任何重绘优化不得回到增量路径）。
+
+---
+
+## M17 · 应用层能力下沉（应归框架、却写在 designer/example 的代码）（P2）
+
+> 触发来源：用户诉求（2026-10-26）——盘点「本该由框架（core/ui/graphics/common/build）实现、
+> 却在应用工程里手写」的代码，登记下沉项。
+> 判据（越界线）：能力与具体业务（设备调试、设计器交互编排）无关、任何宿主 app 都需要；
+> 或框架已有权威源而应用侧只是复制/影子实现（双份维护必漂移）。
+> **边界**：adb 子命令封装、`logcat` 行解析、设备轮询业务逻辑、画布增删改的交互编排等**属应用域**，
+> 不下沉；本里程碑只收其中越界的通用件。L1/L2 与 **M9 A1/A2/C1** 是同一目标的两侧——M9 是「框架该长出」，
+> L1/L2 是「应用已抢先手搓了影子实现、待框架落地后拆除」，合并推进不重复立项。
+
+- [ ] L1 `.ui` 有损序列化器 → 框架无损 AST + 序列化器（并轨 M9 A1/C1）：
+      `huiyu-gui-designer/src/design.rs` 自造了一整套「结构树 ↔ `.ui` 文本」双向逻辑——
+      `Prop`/`DesignNode` AST、`ser_props`/`ser_node`/`serialize_fragment` 序列化、
+      `node_at_mut`/`flatten_tree`/`describe` 路径定位与展平。tokenizer/parser/AST 的权威家在
+      `huiyu-gui-ui/src/tree/`，而应用侧序列化器写死单根 `VLayout` + 固定 4 空格缩进、
+      不保留注释/属性顺序/源码位置（与 M9 A1「往返无损」硬目标冲突），本质是与未来框架 C1 序列化器
+      **并行运转的第二套**——双份维护、必然漂移，且当前无法对真实 `.ui` 做 diff-free 往返。
+      验收 = 框架侧 A1/C1 落地后 designer 删除本地 AST/序列化器改调框架门面；canvas 往返 diff-free
+      测试进框架门禁
+- [ ] L2 组件元数据目录（属性表/默认模板/事件）→ 框架 catalog（并轨 M9 A2）：
+      `design.rs` 的 `PALETTE`（9 条手写清单）+ `make_template`（逐 tag 硬编码默认属性，如 Button 的
+      `width:120px`/`background-color:#0a7fd4`）复制了框架 `create_widget` 工厂臂才拥有的「组件能有哪些
+      属性、默认值几何、发什么事件」知识。框架组件/属性增减时应用清单不随之同步 → 工具箱与真实能力脱节。
+      应由框架 catalog（M9 A2，源=`create_widget` 臂 + `EventType::from_str`，声明宏集中登记 + 一致性单测）
+      派生工具箱、默认模板与属性面板选项，落实「零手工同步」。
+      验收 = designer 工具箱/模板/属性面板全部读 catalog，仓内不再有手写 `PALETTE`/`make_template`；
+      catalog 与工厂臂一致性单测常驻门禁
+- [x] L3 后台任务 → 帧 tick 回投基座 → 框架并发投递原语：
+      `device/mod.rs`（`run_in_bg`/`PENDING_MSG`/`take_pending_msg`/`ensure_polling`/
+      `DEVICES_DIRTY`+`take_devices_dirty`）与 `device/logcat.rs`（代际号 `GEN`/累计计数 `TOTAL`/
+      交付位 `SENT`/`snapshot` 节流）各写一套「后台线程 → 进程级 static 缓存 + 原子脏标记 →
+      `FrameAnimation @triggered` → tick 取回写字段 → 框架重绘」的样板；`example/usb.rs` 注释自陈
+      「同法」——同一模式已在 ≥2 个应用各自独立复刻。框架有 `FrameAnimation` 与 `update_region`，
+      却缺「后台任务结果投递回指定视图字段/槽、内置脏标记与节流」的结构化原语，逼每个 app 手搓
+      线程 + static + 代际号 + SENT 节流。
+      验收 = 框架提供通用异步任务投递门面（spawn→结果回投视图字段，含无变化早退/节流），
+      designer+example 迁移后删除自造 `run_in_bg`/快照节流样板
+      > ✅ 已交付（2026-10-26）：新增框架原语 `huiyu-gui-core/src/common/task.rs`
+      > （`spawn`→FIFO 队列→`take_result`/`take_all_results`，panic 安全、wasm 下 `spawn` no-op），
+      > 经 `huiyu_gui::core::common::task` 可达。designer 删 `run_in_bg`/`PENDING_MSG`/`take_pending_msg`
+      > 改调 `task::spawn`/`task::take_result`；example/usb.rs 删 `IO_RESULT`/`IO_DONE`+`thread::spawn`
+      > 样板改调同原语。**边界**：设备轮询（`ensure_polling`/`DEVICES_DIRTY`）与 logcat 流（代际/节流）
+      > 属域内 adb 高频持续协议，保留在 designer 自管；primitive 不代管重绘（沿用既有帧 tick 排空）。
+- [x] L4 Windows DPI 清单烘焙 build 脚本 → 框架构建助手：
+      `huiyu-gui-designer/build.rs` 与 `huiyu-gui-example/build.rs` 逐字复制同一段
+      「Windows/MSVC 下 `/MANIFEST:EMBED` + `/MANIFESTINPUT` 注入 Per-MonitorV2」逻辑
+      （designer 注释自陈「与 example 同源」）。DPI 感知是框架交付基线，不该每个桌面 bin 手抄链接器咒语
+      ——漏抄即多屏缩放错乱。应由 `huiyu-gui-build`（或 `app_main!` 构建约定/脚手架模板）统一提供。
+      验收 = 两 app crate build.rs 删除复制体改调框架构建助手；多屏 DPI 行为不回退
+      > ✅ 已交付（2026-10-26）：新增 `huiyu_gui_build::embed_windows_dpi_manifest()`（lib 层，见
+      > 本 crate `src/lib.rs`），designer/build.rs 收缩为一行调用（经 `[build-dependencies]` 引入
+      > 仓内 `huiyu-gui-build`，仅 std）。多屏 DPI 行为不回退（判据/命令逐字同源）。
+      > **边界（架构约束）**：脚手架复制给下游独立 crate 的 `rust-template/build.rs`（含 example 现用副本）
+      > 必须保持**自包含内联**——工具 `ensure_compile_inputs` 只写模板、不注入 `[build-dependencies]`，
+      > `cargo install` 场景下游拿不到本 lib，故不能改调；这条「模板内联 / 仓内 crate 调 lib」的双轨是
+      > 有意为之，非遗留重复。
+- [x] L5 语言/文件 IO 去重（小项）：
+      `project.rs::lang_for_path`（扩展名→语言键）与框架 `CodeLang::from_str`（`code.rs` 已直接认
+      `rs`/`rust`、`ui`/`huiyu`/`dsl`、`toml`/`cargo`）重复同一决策——应用侧只是把 `rs` 改写成 `rust`
+      再喂给框架、框架又 `from_str` 解析回来。文件扫描的体积守卫（`read_text_file` 2MB 上限）、
+      `SKIP_DIRS` 目录黑名单属通用桌面 IO。宜由框架 `Code` 组件按文件名/扩展直接定语言，通用文本读取
+      下沉 `huiyu-gui-common`。
+      验收 = `Code` 接受路径自动定语言；designer 删 `lang_for_path`，文本读取改调 common 门面
+      > ✅ 已交付（2026-10-26）：框架 `CodeLang` 新增 `from_path()`（按扩展名定语言，复用 `from_str` 别名表）
+      > 与 `key()`；`Code::set_attr` 增认 `path`/`file`/`source-file` 属性直接按路径定语言。designer 删
+      > `lang_for_path`（`open_file` 改 `CodeLang::from_path(path).key()`）；`read_text_file` 下沉
+      > `huiyu-gui-common::util::file_util`（2MB 体积守卫 + 二进制兜底），designer 改调之。
+      > **边界**：`SKIP_DIRS` 目录黑名单是设计器工程扫描的域内策略，保留在 `project.rs`（不属通用件）。
+- [x] L6 Android SDK/adb 定位链统一（候选，落地前需核实）：
+      `device/adb.rs::resolve_adb` 手写 SDK 根发现链（手填覆盖 > `ANDROID_HOME`/`ANDROID_SDK_ROOT` >
+      `%LOCALAPPDATA%\Android\Sdk` > 各盘 `X:\Android\Sdk` > `$HOME/Android/Sdk`），注释自陈
+      「定位链与打包脚本 build_android.ps1 的已验证逻辑对齐」——同一「SDK/adb 在哪」的知识散落在
+      应用侧与 `huiyu-gui-build` 打包链路两处。宜由框架 build 层单一发现源，应用与打包脚本同调
+      （与 ReadMe 记录的资源层 crate-roots 发现属同族问题）。
+      验收 = SDK/adb 定位归 `huiyu-gui-build` 门面一处，designer 与 android 打包脚本同调、无重复候选表
+      > ✅ 已交付（2026-10-26，核实后修正原表述）：`resolve_adb` 从 designer 移入框架
+      > `huiyu_gui_build` lib 层（`src/lib.rs`）为单一 Rust 发现源；designer `adb.rs` 改
+      > `pub use huiyu_gui_build::resolve_adb`、删本地候选表，designer 加 `[dependencies] huiyu-gui-build`。
+      > **核实修正**：原条目暗示 designer 与打包「两处 Rust 重复」——实为打包侧 SDK 发现只在
+      > `build_android.ps1`（跨语言 PowerShell），Rust 侧唯一实现即 designer 这一份。故本项实际交付
+      > =「把唯一 Rust 实现归位框架共享层」；**跨语言 ps1 与 Rust 候选表对齐**不属本 Rust 去重范围，
+      > 留作后续（若做宜由 CLI 读出 lib 的候选再注入 ps1，而非双向复制）。
+
+**建议交付序**：L4 → L5 → L3（前两项是纯去重/复制消除，快赢低风险；L3 需框架新增原语、体量大）；
+L1/L2 随 M9 A1/A2/C1 主体落地时顺带拆除应用影子实现（不单列排期）；L6 先核实再定。
+
+**交付状态（2026-10-26）**：L3/L4/L5/L6 全部落地并通过 designer(9)+example(16)+core/common/build
+单测回归（编译干净）；L1/L2 仍为待框架地基（M9 A1/A2/C1）的绿地项，随其主体推进。
+
+**验收**：L1–L6 均以「应用侧删除越界实现 + 框架侧对应门面落地 + 原功能回归全绿」为准；
+其中 L1/L2 复用 M9 的 diff-free 与 catalog 一致性门禁，L3/L4 以 designer+example 双宿主迁移后行为不回退为线。
 
 ---
 

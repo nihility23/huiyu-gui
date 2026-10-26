@@ -75,7 +75,7 @@ fn round1(v: f32) -> f32 {
 }
 
 /// 麦克风采集视图模型
-#[view("ac/microphone.ui")]
+#[view("ui/ac/microphone.ui")]
 pub struct MicrophoneView {
     /// 顶栏：采集后端能力（`{{support_text}}` 绑定）
     pub support_text: String,
@@ -251,7 +251,7 @@ impl MicrophoneView {
     async fn goto_examples_home(&mut self) {
         // 先关流并结束录音，再回启动中心（on_leave 会再兜一次，close 幂等）
         global_api::microphone_close(MIC_ID);
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：给出操作引导并做一次设备枚举
@@ -506,12 +506,12 @@ mod tests {
 
     #[test]
     fn microphone_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/microphone")
+        let v = global_api::create_view("ui/ac/microphone")
             .expect("view 'ac/microphone' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "microphone empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/microphone"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/microphone"));
         for cb in [
             "refresh_devices",
             "open_microphone",

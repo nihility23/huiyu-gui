@@ -15,6 +15,12 @@ autobins = false
 name = "cargo-hygui"
 path = "src/main.rs"
 
+# 库层：跨 crate 共享的工具链定位 helper（如 adb/SDK 发现），供打包 CLI 自身与
+# designer 设备工作台在运行期复用；仍刻意零外部依赖（仅 std）。
+[lib]
+name = "huiyu_gui_build"
+path = "src/lib.rs"
+
 [dependencies]
 # 刻意零依赖：仅用 std::env/std::process 编排外部工具链（cargo / wasm-pack / powershell+gradle），
 # 不重复实现任何打包细节。Android 编排脚本、Gradle 壳工程模板（含 SAF Activity）与编译期输入模板

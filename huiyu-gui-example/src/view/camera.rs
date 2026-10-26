@@ -17,7 +17,7 @@
 //!    刷新进度，不会把停止后的路径刷掉）；
 //! 5. 「关闭摄像头」→ `camera_close` 停线程并释放设备（进行中的录像一并封盘）；
 //!    设备回收另有生命周期钩子 `on_leave`（导航离开 / 关窗）兜住；
-//! 6. 「← 返回首页」→ `navigate_to_view_in_place("ac/launcher")`：本页根为 `VLayout`（非
+//! 6. 「← 返回首页」→ `navigate_to_view_in_place("ui/ac/launcher")`：本页根为 `VLayout`（非
 //!    Window），原地进入、原地返回，不会额外弹窗。
 //!
 //! 状态文本经 `{{status_label}}` 属性绑定动态更新（回调后框架自动 apply_attr_bindings）。
@@ -56,7 +56,7 @@ fn record_path() -> String {
 }
 
 /// 摄像头预览视图模型
-#[view("ac/camera.ui")]
+#[view("ui/ac/camera.ui")]
 pub struct CameraView {
     /// 底部状态文本（`{{status_label}}` 绑定）
     pub status_label: String,
@@ -86,7 +86,7 @@ impl CameraView {
         // 先封盘/释放设备，再去首页——on_leave 也会兜一次，此处提前做是为了让用户
         // 一回首页就能找到刚录好的 MP4
         global_api::camera_close(CAM_ID);
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 「打开摄像头」：发出打开请求并绑定预览曲面
@@ -221,12 +221,12 @@ mod tests {
 
     #[test]
     fn camera_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/camera")
+        let v = global_api::create_view("ui/ac/camera")
             .expect("view 'ac/camera' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "camera empty content");
         // 根为 VLayout（非 Window）：原地导航进入/返回，不新开窗口
-        assert!(!global_api::check_ui_is_window_root("ac/camera"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/camera"));
         // 预览曲面、录像入口与返回首页回调齐备
         assert!(ui.contains("cam_surface"), "missing cam_surface");
         for cb in [

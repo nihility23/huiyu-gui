@@ -1,12 +1,11 @@
-//! adb 可执行定位与命令封装（设备工作台的地基层）。
+//! adb 命令封装与设备寻址（设备工作台的地基层）。
 //!
-//! 全部子进程调用均为**阻塞式**（`Command::output`），只允许在后台线程经
-//! [`crate::device::run_in_bg`] / [`crate::device::logcat`] 调度，绝不在 UI 回调里直调
+//! 全部子进程调用均为**阻塞式**（`Command::output`），只允许在后台线程经框架并发投递原语
+//! [`huiyu_gui::core::common::task::spawn`] / [`crate::device::logcat`] 调度，绝不在 UI 回调里直调
 //! （约定同 example/usb.rs「不在 UI 消息循环里同步阻塞」）。
 //!
-//! 定位链与打包脚本 build_android.ps1 的已验证逻辑对齐：
-//! 手填覆盖 > `ANDROID_HOME` / `ANDROID_SDK_ROOT` > `%LOCALAPPDATA%\Android\Sdk`
-//! > 各盘符根 `X:\Android\Sdk`（Windows）/ `$HOME/Android/Sdk`（类 Unix）。
+//! `adb` 可执行定位链（候选 SDK 根优先级）已归框架构建 crate `huiyu_gui_build::resolve_adb`
+//! （与打包脚本 build_android.ps1 的 SDK 发现同源），本模块直接复用，不再自造。
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -79,42 +78,9 @@ impl DeviceInfo {
     }
 }
 
-/// 探测 adb 可执行文件路径（定位链见模块注释）；找不到返回 `None`，由 UI 给指引文案。
-pub fn resolve_adb() -> Option<PathBuf> {
-    // 候选 SDK 根（顺序即优先级）。
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT", "HUIYU_ANDROID_SDK"] {
-        if let Some(p) = std::env::var_os(var).map(PathBuf::from) {
-            roots.push(p);
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            roots.push(PathBuf::from(local).join("Android").join("Sdk"));
-        }
-        // 各盘符根 X:\Android\Sdk（用户常把 SDK 放数据盘；不存在的盘符 exists() 快速为 false）。
-        for drive in b'A'..=b'Z' {
-            roots.push(PathBuf::from(format!(
-                "{}:\\Android\\Sdk",
-                (drive as char).to_ascii_uppercase()
-            )));
-        }
-    }
-    #[cfg(unix)]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            roots.push(PathBuf::from(home).join("Android").join("Sdk"));
-        }
-        roots.push(PathBuf::from("/opt/android-sdk"));
-    }
-
-    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-    roots
-        .into_iter()
-        .map(|r| r.join("platform-tools").join(exe))
-        .find(|p| p.is_file())
-}
+// 探测 adb 可执行文件路径。定位链（候选 SDK 根优先级）已归框架构建 crate，
+// 与打包链路同源，此处仅复用 `huiyu_gui_build::resolve_adb`（找不到返回 `None`）。
+pub use huiyu_gui_build::resolve_adb;
 
 /// 跑一条 adb 子命令并合并捕获 stdout+stderr（`adb_args` 不含 adb 自身）。
 /// Err 只表示「拉不起来进程」；命令本身的失败文本以 Ok 原文返回，由调用方判词。

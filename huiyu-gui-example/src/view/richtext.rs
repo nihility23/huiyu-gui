@@ -23,7 +23,7 @@ use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 富文本编辑器演示视图模型
-#[view("ac/richtext.ui")]
+#[view("ui/ac/richtext.ui")]
 pub struct RichTextDemo {
     /// 底部状态文本（`{{status_label}}` 绑定），展示当前纯文本字数
     pub status_label: String,
@@ -34,7 +34,7 @@ impl RichTextDemo {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：初始化状态文本
@@ -108,12 +108,12 @@ mod tests {
 
     #[test]
     fn richtext_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/richtext")
+        let v = global_api::create_view("ui/ac/richtext")
             .expect("view 'ac/richtext' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "richtext empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/richtext"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/richtext"));
         // 编辑器与回调齐备
         assert!(ui.contains("RichEditor"), "missing RichEditor");
         assert!(ui.contains("editor"), "missing editor name");

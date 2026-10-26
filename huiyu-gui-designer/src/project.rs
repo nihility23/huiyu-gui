@@ -1,0 +1,101 @@
+//! 项目文件系统浏览（Phase 3）：用 `std::fs` 递归扫描选定目录，产出可在 Tree 组件
+//! 渲染的 [`ProjectNode`] 树。语言推断与文本读取已归框架（`CodeLang::from_path` /
+//! `common::util::file_util::read_text_file`），本模块不再自造。
+//!
+//! 桌面运行期有 `FsAssetProvider`，进程可直接读磁盘，无需资源内嵌。为避免 `target/`
+//! `.git/` 等巨型目录拖垮 UI，扫描时跳过这些目录、限制递归深度与单目录条目数。
+
+use std::path::{Path, PathBuf};
+
+/// Tree 组件的行节点数据（`#[derive(FieldAccessor)]` 生成 `FieldGettable`，经 tree.rs 的
+/// blanket `impl<T: FieldGettable> TreeItemData for T` 自动获得树节点能力）。
+/// 约定：`key()` 取名为 `id`（或 `key`）的字段、`display_value()` 取名为 `name` 的字段——
+/// 故 `#[key] id` 存绝对路径（点击回调回传，用于打开文件），`name` 存带类型前缀的显示文本。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct ProjectNode {
+    #[key]
+    pub id: String,
+    pub name: String,
+    pub children: Vec<ProjectNode>,
+}
+
+/// 需要跳过的目录名（版本库/构建产物/依赖缓存等，扫描代价大且非用户工程内容）。
+const SKIP_DIRS: &[&str] = &[
+    "target", ".git", ".idea", ".vscode", "node_modules", "dist", "build",
+    "__pycache__", ".cargo", "out", ".next",
+];
+
+/// 递归深度上限与单目录条目上限，双约束防止极端目录把侧栏卡死。
+const MAX_DEPTH: usize = 6;
+const MAX_ENTRIES: usize = 200;
+
+/// 扫描目录生成节点树（目录在前、文件在后，各按名称排序）。
+pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
+    let mut nodes = Vec::new();
+    if depth > MAX_DEPTH {
+        return nodes;
+    }
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return nodes,
+    };
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = match p.file_name().map(|n| n.to_string_lossy().to_string()) {
+            Some(n) => n,
+            None => continue,
+        };
+        if p.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+                continue;
+            }
+            dirs.push((name, p));
+        } else {
+            files.push((name, p));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+
+    for (name, p) in dirs.into_iter().take(MAX_ENTRIES) {
+        let children = scan_dir(&p, depth + 1);
+        nodes.push(ProjectNode {
+            id: p.to_string_lossy().to_string(),
+            name: format!("📂 {}", name),
+            children,
+        });
+    }
+    for (name, p) in files.into_iter().take(MAX_ENTRIES) {
+        nodes.push(ProjectNode {
+            id: p.to_string_lossy().to_string(),
+            name: format!("📄 {}", name),
+            children: Vec::new(),
+        });
+    }
+    nodes
+}
+
+/// 打开文档列表项（编辑器页顶部「已打开编辑器」List 的数据）。
+/// List 显示走 `display_value()` → 约定读取 `value` 字段（见 list.rs），故文件名放 `value`；
+/// `path` 存绝对路径，点击回传 index 后据此重新载入文件内容到 Code。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct OpenFileItem {
+    pub value: String,
+    pub path: String,
+}
+impl OpenFileItem {
+    pub fn new(name: &str, path: &str) -> OpenFileItem {
+        OpenFileItem { value: name.to_string(), path: path.to_string() }
+    }
+}
+
+/// 从路径取文件名（末段），无路径分隔时返回原串。
+pub fn file_name_of(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+

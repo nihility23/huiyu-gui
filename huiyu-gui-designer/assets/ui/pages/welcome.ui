@@ -1,0 +1,126 @@
+# 页面片段：欢迎 / 主页 —— 中心 Tab「欢迎」页内容（对齐原型屏5）。
+# 由 assets/ui/main.ui 的 TabPage「欢迎」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
+# 结构：左导航栏（欢迎/项目管理/示例与教程/更新与公告/社区与文档 + 最近会话）| 右内容区（标题 + 快速入口卡 + 最近项目 + 示例教程）。
+HLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #1e1e1e
+
+    # ===== 左导航栏 =====
+    VLayout {
+        width: 200px
+        height: match_parent
+        space: 2px
+        padding-top: 12px
+        background-color: #252526
+        Button { text: "欢迎" icon: "assets/image/welcome-2.png" icon-width: 18px icon-height: 18px width: match_parent height: 38px font-size: 13px color: #4aa3ff background-color: #2d2d31 border-width: 0 border-radius: 6px @click: "mode_welcome" }
+        Button { text: "项目管理" icon: "assets/image/project-manager-2.png" icon-width: 18px icon-height: 18px width: match_parent height: 38px font-size: 13px color: #c8c8d0 background-color: #252526 border-width: 0 border-radius: 6px :hover { background-color: #2d2d31 } @click: "mode_editor" }
+        Button { text: "示例与教程" icon: "assets/image/tutorial-2.png" icon-width: 18px icon-height: 18px width: match_parent height: 38px font-size: 13px color: #c8c8d0 background-color: #252526 border-width: 0 border-radius: 6px :hover { background-color: #2d2d31 } @click: "welcome_help_components" }
+        Button { text: "更新与公告" icon: "assets/image/announcement-2.png" icon-width: 18px icon-height: 18px width: match_parent height: 38px font-size: 13px color: #c8c8d0 background-color: #252526 border-width: 0 border-radius: 6px :hover { background-color: #2d2d31 } @click: "on_menu_about" }
+        Button { text: "社区与文档" icon: "assets/image/community-2.png" icon-width: 18px icon-height: 18px width: match_parent height: 38px font-size: 13px color: #c8c8d0 background-color: #252526 border-width: 0 border-radius: 6px :hover { background-color: #2d2d31 } @click: "on_menu_about" }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        Label { text: "最近会话" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content padding-left: 10px padding-top: 8px padding-bottom: 4px }
+        List {
+            width: match_parent
+            height: 0
+            weight: 1
+            item-height: 30px
+            data: {{recent_projects}}
+            hover-bg-color: #2d2d31
+            @click: "open_recent"
+            ListItemLayout {
+                HLayout { width: match_parent height: 30px padding-left: 12px v-align: center
+                    Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #b0b0b8 }
+                }
+            }
+        }
+    }
+
+    # ===== 右内容区 =====
+    ScrollView {
+        width: 0
+        height: match_parent
+        weight: 1
+        background-color: #1e1e1e
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 18px
+            padding: 32px
+            background-color: #1e1e1e
+
+            # 标题行
+            HLayout { width: match_parent height: wrap_content space: 12px v-align: center
+                Label { text: "欢迎使用 Huiyu Studio" font-size: 26px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
+                Label { text: "Huiyu GUI · 桌面 Debug" font-size: 12px color: #7a7a85 width: wrap_content height: wrap_content }
+            }
+            Label { text: "创建新项目、继续最近的工作，或从示例开始学习 Huiyu DSL 与 Rust。" font-size: 13px color: #8a8a95 width: match_parent height: wrap_content }
+
+            # 快速入口（左三竖卡）+ 最近项目（右）
+            HLayout { width: match_parent height: wrap_content space: 18px
+                VLayout { width: 300px height: wrap_content space: 12px
+                    Button { text: "新建项目" icon: "assets/image/add-2.png" icon-width: 20px icon-height: 20px width: match_parent height: 64px font-size: 15px font-weight: bold color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 10px :hover { background-color: #2b97e6 } @click: "on_menu_new" }
+                    Button { text: "打开项目" icon: "assets/image/open-2.png" icon-width: 20px icon-height: 20px width: match_parent height: 64px font-size: 15px color: #e6e6ea background-color: #26262c border: 1px solid #33333a border-radius: 10px :hover { background-color: #2d2d31 } @click: "on_menu_open" }
+                    Button { text: "打开最近项目" icon: "assets/image/history-clock.png" icon-width: 20px icon-height: 20px width: match_parent height: 64px font-size: 15px color: #e6e6ea background-color: #26262c border: 1px solid #33333a border-radius: 10px :hover { background-color: #2d2d31 } @click: "welcome_open_example" }
+                }
+
+                # 最近项目区
+                VLayout { width: 0 weight: 1 height: wrap_content space: 10px
+                    HLayout { width: match_parent height: wrap_content space: 8px v-align: center
+                        Label { text: "最近项目" font-size: 15px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
+                        Button { text: "查看全部" icon: "assets/image/arrow-right-2.png" icon-width: 12px icon-height: 12px width: 100px height: 26px font-size: 12px color: #9a9aa5 background-color: #26262c border-width: 0 border-radius: 6px :hover { color: #4aa3ff } @click: "mode_editor" }
+                    }
+                    List {
+                        width: match_parent
+                        height: wrap_content
+                        item-height: 46px
+                        data: {{recent_projects}}
+                        @click: "open_recent"
+                        ListItemLayout {
+                            HLayout { width: match_parent height: 46px space: 10px padding-left: 12px v-align: center
+                                Image { src: "assets/image/huiyu.png" width: 20px height: 20px }
+                                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #e6e6ea }
+                                Label { text: "Rust" font-size: 11px color: #9a9aa5 width: wrap_content height: match_parent v-align: center }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+
+            # 示例与教程
+            HLayout { width: match_parent height: wrap_content space: 8px v-align: center
+                Label { text: "示例与教程" font-size: 15px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
+                Label { text: "浏览全部示例" font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
+            }
+            HLayout { width: match_parent height: wrap_content space: 14px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 14px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                    Image { src: "assets/image/tutorial-2.png" width: 26px height: 26px }
+                    Label { text: "快速开始：状态与布局" font-size: 13px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
+                    Label { text: "布局与状态切换示例" font-size: 11px color: #9a9aa5 width: match_parent height: wrap_content }
+                    Label { text: "入门 · 20 分钟" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 14px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                    Image { src: "assets/image/appstore.png" width: 26px height: 26px }
+                    Label { text: "控件速览" font-size: 13px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
+                    Label { text: "全组件属性与用法" font-size: 11px color: #9a9aa5 width: match_parent height: wrap_content }
+                    Label { text: "入门 · 25 分钟" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 14px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                    Image { src: "assets/image/debug.png" width: 26px height: 26px }
+                    Label { text: "设备调试示例" font-size: 13px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
+                    Label { text: "logcat 与设备管理" font-size: 11px color: #9a9aa5 width: match_parent height: wrap_content }
+                    Label { text: "中级 · 35 分钟" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 14px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                    Image { src: "assets/image/code.png" width: 26px height: 26px }
+                    Label { text: "数据绑定" font-size: 13px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
+                    Label { text: "FieldAccessor 用法" font-size: 11px color: #9a9aa5 width: match_parent height: wrap_content }
+                    Label { text: "中级 · 40 分钟" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
+                }
+            }
+        }
+    }
+}

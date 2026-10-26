@@ -35,7 +35,7 @@ Carousel {
 
 ### 图片轮播
 
-`CarouselItem` 配上 `image`（或 `src`）即成为图片幻灯片：图片以 **Cover** 方式铺满轮播区域（等比放大并裁剪溢出），`text` 作为叠加在左下角的标题，页码显示在右下角。路径解析与 `Image` 控件一致（相对工作区根，如 `assets/image/a.jpg`）。
+`CarouselItem` 配上 `image`（或 `src`）即成为图片幻灯片：图片以 **Cover** 方式铺满轮播区域（等比放大并裁剪溢出），`text` 作为叠加在左下角的标题，页码显示在右下角。路径解析与 `Image` 控件一致（引用串写 `assets/...`，如 `assets/image/a.jpg`；运行期由 `FsAssetProvider` 依次按工作目录、exe 各级祖先、各成员 crate 内 `assets/` 解析——资源已随应用 crate 归档在 `<crate>/assets/`）。
 
 ```qml
 Carousel {

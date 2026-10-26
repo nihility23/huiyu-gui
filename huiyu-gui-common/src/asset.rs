@@ -79,7 +79,55 @@ fn exe_dir() -> Option<PathBuf> {
 ///    拼接查找。这样双击产物（CWD=exe 目录）、IDE 运行（CWD=模块目录）等场景下，即使
 ///    `assets/` 未随产物分发，也能从 `target/debug` 逐级上溯到仓根的 `assets/` 命中，
 ///    根治「工作目录不对 → 资源全 miss → 每帧重试读盘导致卡顿」。
+/// 3. 若仍失败且为相对路径，回退到「工作区各成员 crate 的资源根」（其下有 `assets/` 目录，
+///    见 [`crate_asset_roots`]）逐个拼接查找。适配资源随 crate 归档（`<crate>/assets/...`）
+///    而引用串仍为 `assets/...` 的布局约定。
 pub struct FsAssetProvider;
+
+/// 工作区内各「成员 crate 的资源根」（其下存在 `assets/` 目录）的惰性发现结果。
+///
+/// 布局约定变更后，示例/应用把 `assets/`（image/fonts/video）归档进自己的 crate 目录
+/// （如 `huiyu-gui-example/assets/`），而非 workspace 根。但 DSL/代码里的引用串仍沿用
+/// `assets/...` 约定不变——桌面运行期据此回退：在「可执行文件各级祖先」中找到第一个含
+/// 带 `assets/` 子目录的成员目录的那一层（即 workspace 根），把这些兄弟 crate 目录登记为
+/// 候选资源根，`load`/`exists` 在原样路径、exe 直接拼接均 miss 后逐个探测。
+///
+/// 用 `OnceLock` 缓存：目录发现只做一次，之后每帧资源读取不再扫盘（延续本模块「根治资源
+/// 全 miss → 每帧重试读盘卡顿」的初衷）。找不到任何候选时返回空表，行为回退为原样未命中。
+fn crate_asset_roots() -> &'static [PathBuf] {
+    static ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    ROOTS.get_or_init(discover_crate_asset_roots).as_slice()
+}
+
+/// 从可执行文件目录逐级上溯，收集「最近的、其下有带 `assets/` 的成员目录」的那一层的这些成员目录。
+fn discover_crate_asset_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(exe) = exe_dir() else { return roots };
+    for base in exe.ancestors() {
+        let Ok(rd) = std::fs::read_dir(base) else { continue };
+        let mut found_here = false;
+        for entry in rd.flatten() {
+            let sub = entry.path();
+            // 跳过隐藏目录与构建/依赖噪音目录，避免误入 target 等巨型目录树。
+            let name = match sub.file_name().and_then(|s| s.to_str()) {
+                Some(n) => n,
+                None => continue,
+            };
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            if sub.is_dir() && sub.join("assets").is_dir() {
+                roots.push(sub);
+                found_here = true;
+            }
+        }
+        // 最近的含成员 crate 资源根的祖先即 workspace 根；更上层无意义，停止上溯。
+        if found_here {
+            break;
+        }
+    }
+    roots
+}
 
 impl FsAssetProvider {
     fn read_bytes(file: &Path) -> Option<Vec<u8>> {
@@ -94,6 +142,17 @@ impl FsAssetProvider {
         let dir = exe_dir()?;
         for base in dir.ancestors() {
             if let Some(bytes) = Self::read_bytes(&base.join(p)) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
+    /// 在工作区各成员 crate 的资源根（见 [`crate_asset_roots`]）下依次拼接相对 `path` 查找，
+    /// 命中第一个即返回。用于资源已归档进 crate（`<crate>/assets/...`）而引用串仍为 `assets/...` 的场景。
+    fn search_from_crate_roots(p: &Path) -> Option<Vec<u8>> {
+        for root in crate_asset_roots() {
+            if let Some(bytes) = Self::read_bytes(&root.join(p)) {
                 return Some(bytes);
             }
         }
@@ -117,6 +176,10 @@ impl AssetProvider for FsAssetProvider {
             if let Some(bytes) = Self::search_from_exe_dir(p) {
                 return Ok(bytes);
             }
+            // 3) 相对路径：回退到工作区各成员 crate 的资源根（资源已归档进 crate/assets 的场景）
+            if let Some(bytes) = Self::search_from_crate_roots(p) {
+                return Ok(bytes);
+            }
         }
         Err(format!("asset not found: {}", path))
     }
@@ -129,7 +192,15 @@ impl AssetProvider for FsAssetProvider {
         if p.exists() {
             return true;
         }
-        !p.is_absolute() && exe_dir().is_some_and(|dir| dir.ancestors().any(|base| base.join(p).exists()))
+        if !p.is_absolute() {
+            if exe_dir().is_some_and(|dir| dir.ancestors().any(|base| base.join(p).exists())) {
+                return true;
+            }
+            if crate_asset_roots().iter().any(|root| root.join(p).exists()) {
+                return true;
+            }
+        }
+        false
     }
 }
 

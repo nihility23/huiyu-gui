@@ -44,16 +44,16 @@ fn nav_in_place(ui_name: &str) {
 // ===================== 医生端 =====================
 
 /// 医生首页
-#[view("exam/exam_home.ui")]
+#[view("ui/exam/exam_home.ui")]
 pub struct ExamHome;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamHome {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
     #[callback]
     pub async fn fill_report(&mut self) {
         debug!("exam home: fill report");
@@ -67,17 +67,17 @@ impl ExamHome {
 }
 
 /// 预约周视图
-#[view("exam/exam_appointment.ui")]
+#[view("ui/exam/exam_appointment.ui")]
 pub struct ExamAppointment;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamAppointment {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
-    #[callback] pub async fn goto_exam_appointment_list(&mut self) { nav("exam/exam_appointment_list"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_appointment_list(&mut self) { nav("ui/exam/exam_appointment_list"); }
     #[callback] pub async fn switch_day(&mut self) { debug!("appointment: switch to day view"); }
     #[callback] pub async fn switch_week(&mut self) { debug!("appointment: switch to week view"); }
     #[callback] pub async fn prev_week(&mut self) { debug!("appointment: previous week"); }
@@ -85,42 +85,42 @@ impl ExamAppointment {
 }
 
 /// 预约列表表格
-#[view("exam/exam_appointment_list.ui")]
+#[view("ui/exam/exam_appointment_list.ui")]
 pub struct ExamAppointmentList;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamAppointmentList {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
 }
 
 /// 我的排班
-#[view("exam/exam_schedule.ui")]
+#[view("ui/exam/exam_schedule.ui")]
 pub struct ExamSchedule;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamSchedule {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
 }
 
 /// 报告列表
-#[view("exam/exam_report.ui")]
+#[view("ui/exam/exam_report.ui")]
 pub struct ExamReport;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamReport {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
     #[callback] pub async fn filter_all(&mut self) { debug!("report: filter all"); }
     #[callback] pub async fn filter_done(&mut self) { debug!("report: filter done"); }
     #[callback] pub async fn filter_undone(&mut self) { debug!("report: filter undone"); }
@@ -132,16 +132,16 @@ impl ExamReport {
 }
 
 /// 设置（个人信息）
-#[view("exam/exam_settings.ui")]
+#[view("ui/exam/exam_settings.ui")]
 pub struct ExamSettings;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamSettings {
-    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("exam/exam_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("exam/exam_schedule"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { nav_in_place("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_schedule(&mut self) { nav("ui/exam/exam_schedule"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
     #[callback] pub async fn goto_password(&mut self) { debug!("settings: change password"); }
     #[callback] pub async fn goto_logout(&mut self) { debug!("settings: logout"); }
     #[callback]
@@ -154,31 +154,31 @@ impl ExamSettings {
 // ===================== 导检员端 =====================
 
 /// 导检员首页（柱状图）
-#[view("exam/exam_guide_home.ui")]
+#[view("ui/exam/exam_guide_home.ui")]
 pub struct ExamGuideHome;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamGuideHome {
-    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("exam/exam_guide_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
-    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("ui/exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("ui/exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("ui/exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
 }
 
 /// 人员今日预约
-#[view("exam/exam_personnel.ui")]
+#[view("ui/exam/exam_personnel.ui")]
 pub struct ExamPersonnel;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamPersonnel {
-    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("exam/exam_guide_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
-    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("ui/exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("ui/exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("ui/exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
     #[callback] pub async fn dispatch(&mut self) { debug!("personnel: dispatch"); }
     #[callback]
     pub async fn start_exam(&mut self) {
@@ -194,17 +194,17 @@ impl ExamPersonnel {
 }
 
 /// 科室排队情况 + 调度弹窗
-#[view("exam/exam_department.ui")]
+#[view("ui/exam/exam_department.ui")]
 pub struct ExamDepartment;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl ExamDepartment {
-    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("exam/exam_guide_home"); }
-    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("exam/exam_appointment"); }
-    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("exam/exam_personnel"); }
-    #[callback] pub async fn goto_exam_department(&mut self) { nav("exam/exam_department"); }
-    #[callback] pub async fn goto_exam_report(&mut self) { nav("exam/exam_report"); }
-    #[callback] pub async fn goto_exam_settings(&mut self) { nav("exam/exam_settings"); }
+    #[callback] pub async fn goto_exam_guide_home(&mut self) { nav_in_place("ui/exam/exam_guide_home"); }
+    #[callback] pub async fn goto_exam_appointment(&mut self) { nav("ui/exam/exam_appointment"); }
+    #[callback] pub async fn goto_exam_personnel(&mut self) { nav("ui/exam/exam_personnel"); }
+    #[callback] pub async fn goto_exam_department(&mut self) { nav("ui/exam/exam_department"); }
+    #[callback] pub async fn goto_exam_report(&mut self) { nav("ui/exam/exam_report"); }
+    #[callback] pub async fn goto_exam_settings(&mut self) { nav("ui/exam/exam_settings"); }
     #[callback]
     pub async fn confirm_dispatch(&mut self) {
         debug!("department: confirm dispatch");
@@ -219,15 +219,15 @@ mod tests {
     #[test]
     fn exam_views_are_registered() {
         for name in [
-            "exam/exam_home",
-            "exam/exam_appointment",
-            "exam/exam_appointment_list",
-            "exam/exam_schedule",
-            "exam/exam_report",
-            "exam/exam_settings",
-            "exam/exam_guide_home",
-            "exam/exam_personnel",
-            "exam/exam_department",
+            "ui/exam/exam_home",
+            "ui/exam/exam_appointment",
+            "ui/exam/exam_appointment_list",
+            "ui/exam/exam_schedule",
+            "ui/exam/exam_report",
+            "ui/exam/exam_settings",
+            "ui/exam/exam_guide_home",
+            "ui/exam/exam_personnel",
+            "ui/exam/exam_department",
         ] {
             let v = global_api::create_view(name)
                 .unwrap_or_else(|| panic!("view '{}' not registered", name));
@@ -238,9 +238,9 @@ mod tests {
     #[test]
     fn exam_home_and_guide_are_window_roots() {
         // 首页根为 Window，可独立启动（按规则经 navigate_to_view 新开窗口）；其余页面根为 VLayout。
-        assert!(global_api::check_ui_is_window_root("exam/exam_home"));
-        assert!(global_api::check_ui_is_window_root("exam/exam_guide_home"));
-        assert!(!global_api::check_ui_is_window_root("exam/exam_appointment"));
-        assert!(!global_api::check_ui_is_window_root("exam/exam_department"));
+        assert!(global_api::check_ui_is_window_root("ui/exam/exam_home"));
+        assert!(global_api::check_ui_is_window_root("ui/exam/exam_guide_home"));
+        assert!(!global_api::check_ui_is_window_root("ui/exam/exam_appointment"));
+        assert!(!global_api::check_ui_is_window_root("ui/exam/exam_department"));
     }
 }

@@ -88,7 +88,7 @@ async fn loopback_io(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/usb.ui` + `view/usb.rs`（启动中心「USB 设备」页：枚举 / 选中切换 / 打开关闭 / 热插拔监听 / 后台端点读写）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/usb.ui` + `view/usb.rs`（启动中心「USB 设备」页：枚举 / 选中切换 / 打开关闭 / 热插拔监听 / 后台端点读写）。
 
 ## Usb API（global_api 门面函数）
 

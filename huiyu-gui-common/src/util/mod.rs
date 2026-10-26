@@ -8,3 +8,5 @@ pub mod time_util;
 pub mod str_util;
 /// 字体加载工具函数（从文件路径加载字体数据）
 pub mod font_util;
+/// 文件系统文本读取工具（带体积守卫/二进制兜底的 read_text_file）
+pub mod file_util;

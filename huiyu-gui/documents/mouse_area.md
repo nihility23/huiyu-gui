@@ -92,7 +92,7 @@ async fn on_area_drag(&mut self, event: &Event) {
 
 ## 可运行示例
 
-启动中心「MouseArea 鼠标交互」卡片（`assets/ac/mouse_area.ui` + `huiyu-gui-example/src/view/mouse_area_demo.rs`）演示了**覆盖层拖拽**（把小球拖到光标处）、滚轮缩放半径、双击复位居中、悬停进入/离开高亮描边与实时光标坐标回报。
+启动中心「MouseArea 鼠标交互」卡片（`huiyu-gui-example/assets/ui/ac/mouse_area.ui` + `huiyu-gui-example/src/view/mouse_area_demo.rs`）演示了**覆盖层拖拽**（把小球拖到光标处）、滚轮缩放半径、双击复位居中、悬停进入/离开高亮描边与实时光标坐标回报。
 
 > 与 `Canvas` 鼠标交互的区别：`Canvas` 既绘制又接收鼠标；`MouseArea` **只接收鼠标、不绘制**，适合把「交互层」与「可视内容」解耦（如覆盖在任意组件树 / 图片 / 表格上方做框选、拖放、手势热区）。改 `.ui` 资源后需 `cargo clean -p huiyu-gui-example` 强制重烤。
 

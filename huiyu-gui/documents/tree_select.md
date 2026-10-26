@@ -35,7 +35,7 @@ async fn on_tree_select_change(&mut self, event: &Event) {
 }
 ```
 
-完整示例见 `assets/ac/tree_select.ui`（启动中心「下拉树 TreeSelect」分类页，复用「树形控件 / 级联选择」同款 `dept_tree` 部门数据）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/tree_select.ui`（启动中心「下拉树 TreeSelect」分类页，复用「树形控件 / 级联选择」同款 `dept_tree` 部门数据）。
 
 ## TreeSelect Attributes
 

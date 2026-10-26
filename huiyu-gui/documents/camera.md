@@ -66,7 +66,7 @@ async fn close_camera(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/camera.ui` + `view/camera.rs`（启动中心「摄像头 Camera」分类页：打开 / 截帧 / 关闭三按钮 + Surface 实时预览）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/camera.ui` + `view/camera.rs`（启动中心「摄像头 Camera」分类页：打开 / 截帧 / 关闭三按钮 + Surface 实时预览）。
 
 ## Camera API（global_api 门面函数，按 `id` 多路管理）
 

@@ -53,7 +53,7 @@ async fn on_float_submit(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/float_layout.ui`（说明页片段）+ `assets/ac/all_components.ui` 壳根部 `fl_demo` 面板（启动中心「悬浮窗 FloatLayout」分类页）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/float_layout.ui`（说明页片段）+ `huiyu-gui-example/assets/ui/ac/all_components.ui` 壳根部 `fl_demo` 面板（启动中心「悬浮窗 FloatLayout」分类页）。
 
 ## FloatLayout Attributes
 

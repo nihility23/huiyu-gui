@@ -62,7 +62,7 @@ fn apply_category(&mut self, index: usize) {
 
 按名命令式 API（`show_speed_dial_by_name` 等）仅用于无法用模型字段表达的临时触发场景。
 
-完整示例见 `assets/ac/speed_dial.ui`（说明页片段）+ `assets/ac/all_components.ui` 壳根部三个 FAB（`sd_linear` 线性圆钮 / `sd_pill` 胶囊+面板底 / `sd_grid` 网格排布，启动中心「悬浮按钮 SpeedDial」分类页）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/speed_dial.ui`（说明页片段）+ `huiyu-gui-example/assets/ui/ac/all_components.ui` 壳根部三个 FAB（`sd_linear` 线性圆钮 / `sd_pill` 胶囊+面板底 / `sd_grid` 网格排布，启动中心「悬浮按钮 SpeedDial」分类页）。
 
 ## SpeedDial Attributes
 

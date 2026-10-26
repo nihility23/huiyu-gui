@@ -14,7 +14,7 @@
 //! 片段内 `@click` 等回调一律解析到宿主视图 `AllComponents`。
 //!
 //! 页面根为 `VLayout`（非 `Window`），从示例首页 `examples_home` 经
-//! `Application::navigate_to_view("ac/all_components")` 在当前窗口内原地进入。
+//! `Application::navigate_to_view("ui/ac/all_components")` 在当前窗口内原地进入。
 
 use tracing::debug;
 use huiyu_gui::common::{value, Value};
@@ -218,57 +218,58 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 49 页）
-const PAGES: [&str; 49] = [
-    "ac/overview",
-    "ac/button",
-    "ac/label",
-    "ac/link",
-    "ac/input",
-    "ac/textarea",
-    "ac/choice",
-    "ac/select",
-    "ac/slider",
-    "ac/progress",
-    "ac/image",
-    "ac/code",
-    "ac/badge",
-    "ac/divider",
-    "ac/collapse",
-    "ac/list_tree",
-    "ac/table",
-    "ac/tab",
-    "ac/date",
-    "ac/tooltip",
-    "ac/canvas",
-    "ac/chart",
-    "ac/grid",
-    "ac/dialog",
-    "ac/carousel",
-    "ac/form",
-    "ac/nested_scrollview",
-    "ac/media",
-    "ac/animation",
-    "ac/nav_api",
-    "ac/menu_toolbar_api",
-    "ac/data_api",
-    "ac/dialog_api",
-    "ac/surface",
-    "ac/mask",
-    "ac/pagination",
-    "ac/color_picker",
-    "ac/cascader",
-    "ac/context_menu",
-    "ac/keyboard",
-    "ac/tree_select",
-    "ac/scene3d",
-    "ac/path_animation",
-    "ac/path_layout",
-    "ac/swipe_layout",
-    "ac/behavior_animation",
-    "ac/speed_dial",
-    "ac/float_layout",
-    "ac/drawer",
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 50 页）
+const PAGES: [&str; 50] = [
+    "ui/ac/overview",
+    "ui/ac/button",
+    "ui/ac/label",
+    "ui/ac/link",
+    "ui/ac/input",
+    "ui/ac/textarea",
+    "ui/ac/choice",
+    "ui/ac/select",
+    "ui/ac/slider",
+    "ui/ac/progress",
+    "ui/ac/image",
+    "ui/ac/code",
+    "ui/ac/badge",
+    "ui/ac/divider",
+    "ui/ac/collapse",
+    "ui/ac/list_tree",
+    "ui/ac/table",
+    "ui/ac/tab",
+    "ui/ac/date",
+    "ui/ac/tooltip",
+    "ui/ac/canvas",
+    "ui/ac/chart",
+    "ui/ac/grid",
+    "ui/ac/dialog",
+    "ui/ac/carousel",
+    "ui/ac/form",
+    "ui/ac/nested_scrollview",
+    "ui/ac/media",
+    "ui/ac/animation",
+    "ui/ac/nav_api",
+    "ui/ac/menu_toolbar_api",
+    "ui/ac/data_api",
+    "ui/ac/dialog_api",
+    "ui/ac/surface",
+    "ui/ac/mask",
+    "ui/ac/pagination",
+    "ui/ac/color_picker",
+    "ui/ac/cascader",
+    "ui/ac/context_menu",
+    "ui/ac/keyboard",
+    "ui/ac/tree_select",
+    "ui/ac/scene3d",
+    "ui/ac/path_animation",
+    "ui/ac/path_layout",
+    "ui/ac/swipe_layout",
+    "ui/ac/behavior_animation",
+    "ui/ac/speed_dial",
+    "ui/ac/float_layout",
+    "ui/ac/drawer",
+    "ui/ac/code_editor",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
@@ -278,7 +279,7 @@ const CANVAS_PAGE_INDEX: usize = 20;
 const SURFACE_PAGE_INDEX: usize = 33;
 
 /// 全部组件示例视图模型
-#[view("ac/all_components.ui")]
+#[view("ui/ac/all_components.ui")]
 pub struct AllComponents {
     /// 左侧分类导航数据（顺序须与 `PAGES` 一致）
     pub categories: Vec<ComponentItem>,
@@ -441,6 +442,7 @@ impl AllComponents {
             ("assets/image/徽标-copy.png", "悬浮按钮 SpeedDial"),
             ("assets/image/遮罩.png", "悬浮窗 FloatLayout"),
             ("assets/image/遮罩.png", "侧滑抽屉 Drawer"),
+            ("assets/image/多行文本.png", "代码编辑器 Code"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -705,10 +707,10 @@ impl AllComponents {
             // SpeedDial 为 shell 根浮层（不随 content_slot 重建），其显隐由 `visible: {{speed_dial_shown}}`
             // 声明式绑定驱动：只改字段，随后的绑定重放会按状态跃变自动注册/注销三个 FAB 的常驻 Overlay
             // （UpdateRegion 消息在本回调返回后才处理，届时读到的是新值）。
-            self.speed_dial_shown = PAGES.get(index).map(|p| *p == "ac/speed_dial").unwrap_or(false);
+            self.speed_dial_shown = PAGES.get(index).map(|p| *p == "ui/ac/speed_dial").unwrap_or(false);
             // Drawer 同为 shell 根浮层（遮罩覆盖全窗）：切页时一律收起并复位状态，
             // 避免它继续遮住其它分类页。
-            global_api::hide_drawer_by_ui_name("ac/all_components");
+            global_api::hide_drawer_by_ui_name("ui/ac/all_components");
             self.drawer_status = "未打开（点「打开抽屉」）".to_string();
             global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
             // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
@@ -734,7 +736,7 @@ impl AllComponents {
     #[callback]
     pub async fn goto_examples_home(&mut self) {
         debug!("[AllComponents] Button[返回首页] @click -> goto_examples_home");
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）。
@@ -1259,7 +1261,7 @@ impl AllComponents {
     /// shell 根（不随 content_slot 局部重建被销毁），本回调直接透传即可。
     #[callback]
     async fn open_drawer(&mut self) {
-        global_api::show_drawer_by_ui_name("ac/all_components");
+        global_api::show_drawer_by_ui_name("ui/ac/all_components");
         self.drawer_status = format!(
             "已打开（姓名：{}，接收通知：{}）",
             if self.drawer_name.is_empty() { "(空)" } else { &self.drawer_name },
@@ -1271,7 +1273,7 @@ impl AllComponents {
     /// 「编程关闭」：不经 ✕/遮罩/Esc，由 API 主动隐藏抽屉。
     #[callback]
     async fn close_drawer(&mut self) {
-        global_api::hide_drawer_by_ui_name("ac/all_components");
+        global_api::hide_drawer_by_ui_name("ui/ac/all_components");
         self.drawer_status = "已关闭（编程关闭）".to_string();
         debug!("[AllComponents] Drawer hide via API");
     }
@@ -1448,151 +1450,151 @@ impl AllComponents {
 // ============ 分类内容片段（仅提供 .ui 文本，经 update_region_from_view 注入 content_slot） ============
 
 /// 片段：总览
-#[view("ac/overview.ui")]
+#[view("ui/ac/overview.ui")]
 pub struct AcOverview;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcOverview {}
 
 /// 片段：按钮
-#[view("ac/button.ui")]
+#[view("ui/ac/button.ui")]
 pub struct AcButton;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcButton {}
 
 /// 片段：标签
-#[view("ac/label.ui")]
+#[view("ui/ac/label.ui")]
 pub struct AcLabel;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcLabel {}
 
 /// 片段：链接
-#[view("ac/link.ui")]
+#[view("ui/ac/link.ui")]
 pub struct AcLink;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcLink {}
 
 /// 片段：输入框
-#[view("ac/input.ui")]
+#[view("ui/ac/input.ui")]
 pub struct AcInput;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcInput {}
 
 /// 片段：多行文本
-#[view("ac/textarea.ui")]
+#[view("ui/ac/textarea.ui")]
 pub struct AcTextarea;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTextarea {}
 
 /// 片段：选择控件 CheckBox/Switch/Radio
-#[view("ac/choice.ui")]
+#[view("ui/ac/choice.ui")]
 pub struct AcChoice;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcChoice {}
 
 /// 片段：下拉选择
-#[view("ac/select.ui")]
+#[view("ui/ac/select.ui")]
 pub struct AcSelect;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSelect {}
 
 /// 片段：滑块
-#[view("ac/slider.ui")]
+#[view("ui/ac/slider.ui")]
 pub struct AcSlider;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSlider {}
 
 /// 片段：进度与加载
-#[view("ac/progress.ui")]
+#[view("ui/ac/progress.ui")]
 pub struct AcProgress;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcProgress {}
 
 /// 片段：图片
-#[view("ac/image.ui")]
+#[view("ui/ac/image.ui")]
 pub struct AcImage;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcImage {}
 
 /// 片段：二维码/条码
-#[view("ac/code.ui")]
+#[view("ui/ac/code.ui")]
 pub struct AcCode;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCode {}
 
 /// 片段：徽标
-#[view("ac/badge.ui")]
+#[view("ui/ac/badge.ui")]
 pub struct AcBadge;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcBadge {}
 
 /// 片段：分隔/分栏
-#[view("ac/divider.ui")]
+#[view("ui/ac/divider.ui")]
 pub struct AcDivider;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDivider {}
 
 /// 片段：折叠面板
-#[view("ac/collapse.ui")]
+#[view("ui/ac/collapse.ui")]
 pub struct AcCollapse;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCollapse {}
 
 /// 片段：列表/树形（Tree 行模板由外部 tree_item.ui 通过 Include 引入）
-#[view("ac/list_tree.ui")]
+#[view("ui/ac/list_tree.ui")]
 pub struct AcListTree;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcListTree {}
 
 /// 片段：表格
-#[view("ac/table.ui")]
+#[view("ui/ac/table.ui")]
 pub struct AcTable;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTable {}
 
 /// 片段：标签页
-#[view("ac/tab.ui")]
+#[view("ui/ac/tab.ui")]
 pub struct AcTab;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTab {}
 
 /// 片段：日期/日历
-#[view("ac/date.ui")]
+#[view("ui/ac/date.ui")]
 pub struct AcDate;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDate {}
 
 /// 片段：文字提示
-#[view("ac/tooltip.ui")]
+#[view("ui/ac/tooltip.ui")]
 pub struct AcTooltip;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTooltip {}
 
 /// 片段：悬浮按钮 SpeedDial
-#[view("ac/speed_dial.ui")]
+#[view("ui/ac/speed_dial.ui")]
 pub struct AcSpeedDial;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSpeedDial {}
 
 /// 片段：悬浮窗 FloatLayout
-#[view("ac/float_layout.ui")]
+#[view("ui/ac/float_layout.ui")]
 pub struct AcFloatLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcFloatLayout {}
 
 /// 片段：侧滑抽屉 Drawer（抽屉本体声明在 shell 根部，片段只放说明与触发按钮）
-#[view("ac/drawer.ui")]
+#[view("ui/ac/drawer.ui")]
 pub struct AcDrawer;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDrawer {}
 
 /// 片段：画布
-#[view("ac/canvas.ui")]
+#[view("ui/ac/canvas.ui")]
 pub struct AcCanvas;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCanvas {}
 
 /// 片段：图表
-#[view("ac/chart.ui")]
+#[view("ui/ac/chart.ui")]
 pub struct AcChart;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcChart {}
@@ -1698,7 +1700,7 @@ impl AcCanvas {
 }
 
 /// 片段：曲面 Surface
-#[view("ac/surface.ui")]
+#[view("ui/ac/surface.ui")]
 pub struct AcSurface;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSurface {}
@@ -1797,139 +1799,139 @@ impl AcSurface {
 }
 
 /// 片段：网格布局
-#[view("ac/grid.ui")]
+#[view("ui/ac/grid.ui")]
 pub struct AcGrid;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcGrid {}
 
 /// 片段：弹窗与通知
-#[view("ac/dialog.ui")]
+#[view("ui/ac/dialog.ui")]
 pub struct AcDialog;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDialog {}
 
 /// 片段：轮播
-#[view("ac/carousel.ui")]
+#[view("ui/ac/carousel.ui")]
 pub struct AcCarousel;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCarousel {}
 
 /// 片段：表单
-#[view("ac/form.ui")]
+#[view("ui/ac/form.ui")]
 pub struct AcForm;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcForm {}
 
 /// 片段：嵌套滚动
-#[view("ac/nested_scrollview.ui")]
+#[view("ui/ac/nested_scrollview.ui")]
 pub struct AcNestedScrollview;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcNestedScrollview {}
 
 /// 片段：音视频
-#[view("ac/media.ui")]
+#[view("ui/ac/media.ui")]
 pub struct AcMedia;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMedia {}
 
 /// 片段：动画
-#[view("ac/animation.ui")]
+#[view("ui/ac/animation.ui")]
 pub struct AcAnimation;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcAnimation {}
 
 /// 片段：导航与步骤 API
-#[view("ac/nav_api.ui")]
+#[view("ui/ac/nav_api.ui")]
 pub struct AcNavApi;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcNavApi {}
 
 /// 片段：菜单栏 MenuBar / 工具栏 ToolBar API
-#[view("ac/menu_toolbar_api.ui")]
+#[view("ui/ac/menu_toolbar_api.ui")]
 pub struct AcMenuToolbarApi;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMenuToolbarApi {}
 
 /// 片段：上传 Upload API
-#[view("ac/data_api.ui")]
+#[view("ui/ac/data_api.ui")]
 pub struct AcDataApi;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDataApi {}
 
 /// 片段：专用对话框 API
-#[view("ac/dialog_api.ui")]
+#[view("ui/ac/dialog_api.ui")]
 pub struct AcDialogApi;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDialogApi {}
 
 /// 片段：遮罩
-#[view("ac/mask.ui")]
+#[view("ui/ac/mask.ui")]
 pub struct AcMask;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMask {}
 
 /// 片段：分页 Pagination
-#[view("ac/pagination.ui")]
+#[view("ui/ac/pagination.ui")]
 pub struct AcPagination;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPagination {}
 
 /// 片段：颜色选择 ColorPicker
-#[view("ac/color_picker.ui")]
+#[view("ui/ac/color_picker.ui")]
 pub struct AcColorPicker;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcColorPicker {}
 
 /// 片段：级联选择 Cascader
-#[view("ac/cascader.ui")]
+#[view("ui/ac/cascader.ui")]
 pub struct AcCascader;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCascader {}
 
 /// 片段：右键菜单 ContextMenu
-#[view("ac/context_menu.ui")]
+#[view("ui/ac/context_menu.ui")]
 pub struct AcContextMenu;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcContextMenu {}
 
 /// 片段：键盘事件 Keyboard（组合键 / 快捷键）
-#[view("ac/keyboard.ui")]
+#[view("ui/ac/keyboard.ui")]
 pub struct AcKeyboard;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcKeyboard {}
 
 /// 片段：下拉树选择 TreeSelect
-#[view("ac/tree_select.ui")]
+#[view("ui/ac/tree_select.ui")]
 pub struct AcTreeSelect;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTreeSelect {}
 
 /// 片段：三维场景 Scene3D（wgpu PBR 渲染；需 --features 3d，否则显示占位提示）
-#[view("ac/scene3d.ui")]
+#[view("ui/ac/scene3d.ui")]
 pub struct AcScene3D;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcScene3D {}
 
 /// 片段：M10 路径动画 PathAnimation
-#[view("ac/path_animation.ui")]
+#[view("ui/ac/path_animation.ui")]
 pub struct AcPathAnimation;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPathAnimation {}
 
 /// 片段：M10 路径布局 PathLayout
-#[view("ac/path_layout.ui")]
+#[view("ui/ac/path_layout.ui")]
 pub struct AcPathLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPathLayout {}
 
 /// 片段：M10 滑动操作 SwipeLayout
-#[view("ac/swipe_layout.ui")]
+#[view("ui/ac/swipe_layout.ui")]
 pub struct AcSwipeLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSwipeLayout {}
 
 /// 片段：M10 行为联动动画 BehaviorAnimation
-#[view("ac/behavior_animation.ui")]
+#[view("ui/ac/behavior_animation.ui")]
 pub struct AcBehaviorAnimation;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcBehaviorAnimation {}
@@ -1942,25 +1944,25 @@ mod tests {
     #[test]
     fn ac_views_are_registered() {
         let names = [
-            "ac/all_components",
-            "ac/overview", "ac/button", "ac/label", "ac/link", "ac/input", "ac/textarea",
-            "ac/choice", "ac/select", "ac/slider", "ac/progress", "ac/image", "ac/code",
-            "ac/badge", "ac/divider", "ac/collapse", "ac/list_tree", "ac/table", "ac/tab",
-            "ac/date", "ac/tooltip", "ac/canvas", "ac/chart", "ac/grid", "ac/dialog",
-            "ac/carousel", "ac/form", "ac/nested_scrollview", "ac/media", "ac/animation",
-            "ac/nav_api", "ac/menu_toolbar_api", "ac/data_api", "ac/dialog_api",
-            "ac/surface", "ac/mask", "ac/pagination", "ac/color_picker", "ac/cascader",
-            "ac/context_menu",
-            "ac/keyboard",
-            "ac/tree_select",
-            "ac/scene3d",
-            "ac/path_animation",
-            "ac/path_layout",
-            "ac/swipe_layout",
-            "ac/behavior_animation",
-            "ac/speed_dial",
-            "ac/float_layout",
-            "ac/drawer",
+            "ui/ac/all_components",
+            "ui/ac/overview", "ui/ac/button", "ui/ac/label", "ui/ac/link", "ui/ac/input", "ui/ac/textarea",
+            "ui/ac/choice", "ui/ac/select", "ui/ac/slider", "ui/ac/progress", "ui/ac/image", "ui/ac/code",
+            "ui/ac/badge", "ui/ac/divider", "ui/ac/collapse", "ui/ac/list_tree", "ui/ac/table", "ui/ac/tab",
+            "ui/ac/date", "ui/ac/tooltip", "ui/ac/canvas", "ui/ac/chart", "ui/ac/grid", "ui/ac/dialog",
+            "ui/ac/carousel", "ui/ac/form", "ui/ac/nested_scrollview", "ui/ac/media", "ui/ac/animation",
+            "ui/ac/nav_api", "ui/ac/menu_toolbar_api", "ui/ac/data_api", "ui/ac/dialog_api",
+            "ui/ac/surface", "ui/ac/mask", "ui/ac/pagination", "ui/ac/color_picker", "ui/ac/cascader",
+            "ui/ac/context_menu",
+            "ui/ac/keyboard",
+            "ui/ac/tree_select",
+            "ui/ac/scene3d",
+            "ui/ac/path_animation",
+            "ui/ac/path_layout",
+            "ui/ac/swipe_layout",
+            "ui/ac/behavior_animation",
+            "ui/ac/speed_dial",
+            "ui/ac/float_layout",
+            "ui/ac/drawer",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);
@@ -1970,7 +1972,7 @@ mod tests {
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {
-        let shell = global_api::create_view("ac/all_components").unwrap();
+        let shell = global_api::create_view("ui/ac/all_components").unwrap();
         let ui = shell.get_ui_content();
         assert!(ui.contains("content_slot"), "all_components missing content_slot");
         assert!(!ui.contains("StackedWidget"), "all_components shell should not use StackedWidget");
@@ -1978,7 +1980,7 @@ mod tests {
         // 从而首屏直接完整呈现（旧稀疏占位写法此处只会「欢迎来到」、无分组按钮）。
         assert!(ui.contains("on_overview_jump"), "overview not inlined into shell slot");
         assert!(ui.contains("基础组件"), "overview groups not inlined into shell slot");
-        for name in ["ac/button", "ac/canvas", "ac/dialog"] {
+        for name in ["ui/ac/button", "ui/ac/canvas", "ui/ac/dialog"] {
             let v = global_api::create_view(name).unwrap();
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);
         }

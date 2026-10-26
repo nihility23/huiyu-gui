@@ -11,7 +11,10 @@ build = "build.rs"
 # 纯桌面 bin：设计器只在桌面运行（首期 Windows），不进三端发布链路，
 # 故无 lib/bin 拆分、无资源内嵌 build.rs（桌面走运行期 FsAssetProvider）。
 # 但仍保留一个仅烘焙 Windows DPI 清单（app.manifest / PerMonitorV2）的 build.rs：
-# 缺它则多屏不同缩放下拖到扩展屏界面会被位图放大约 2 倍且永不重排。
+# 它是逐屏 DPI 感知的【必要前提】——缺它 Windows 只按主屏 DPI 位图缩放、不派发 WM_DPICHANGED，
+# 整条 DPI 重排链路根本不触发。但清单充分【不】：实测 winit 0.30.13 即便清单生效，跨屏仍不发
+# ScaleFactorChanged、Window::scale_factor() 卡在建窗屏值；运行时的逐屏即时重排由共享后端
+# huiyu-gui-platform-desktop 的 live_scale（current_monitor/GetDpiForWindow + Moved 校正）兜住。
 [[bin]]
 name = "huiyu-gui-designer"
 path = "src/main.rs"
@@ -19,5 +22,13 @@ path = "src/main.rs"
 # 门面走 workspace 默认（windows/linux/mac 桌面 feature，事件循环经 platform_desktop）。
 [dependencies]
 huiyu-gui = { workspace = true }
+# 框架构建 crate 的库层：复用统一的 SDK/adb 定位 helper（`huiyu_gui_build::resolve_adb`），
+# 不再在设计器内自造候选路径链。零外部依赖、仅 std。
+huiyu-gui-build = { path = "../huiyu-gui-build" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# build.rs 复用框架统一的 Windows DPI 清单烘焙助手（`huiyu_gui_build::embed_windows_dpi_manifest`），
+# 不再自造 bespoke 子集。与上面的运行期依赖同一 crate，仅 std、零外部依赖。
+[build-dependencies]
+huiyu-gui-build = { path = "../huiyu-gui-build" }

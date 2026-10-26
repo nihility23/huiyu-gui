@@ -5,8 +5,8 @@
 //!    manifest 声明 Per-Monitor V2 DPI 感知，由 OS 加载器在进程启动前生效，是高分屏（尤其
 //!    多屏不同缩放）下避免系统位图拉伸导致文字发虚的最可靠手段。其他平台 / 非 MSVC 不处理。
 //! 2. **编译期资源内嵌（仅 Web/Android）**：浏览器与 Android native-activity 无可靠工作目录
-//!    文件系统，图片须在编译期以 `include_bytes!` 内嵌。本脚本扫描 `<crate>/../assets`
-//!    （与 `#[view]` 宏同一目录约定），把命中的二进制资源生成到 `$OUT_DIR/hygui_assets.rs`
+//!    文件系统，图片须在编译期以 `include_bytes!` 内嵌。本脚本扫描 `<crate>/assets`
+//!    （资源随 crate 归档，与 `#[view]` 宏的 crate 内 assets 回退同一约定），把命中的二进制资源生成到 `$OUT_DIR/hygui_assets.rs`
 //!    （定义 `__hygui_install_embedded_assets`），并置 `cfg(hygui_embedded_assets)` 供
 //!    `app_main!` 自动 include 接线。桌面走运行期 `FsAssetProvider`，不生成、不置 cfg。
 //!    `.ui` 已由 `#[view]` 宏单独烤入，此处按扩展名白名单排除（同时排除视频等大文件）。
@@ -64,10 +64,8 @@ fn collect(assets_root: &Path, dir: &Path, embed_fonts: bool, out: &mut Vec<(Str
 /// Web/Android：扫描 assets/ 生成 `$OUT_DIR/hygui_assets.rs` 资源表并置 cfg。
 fn emit_embedded_assets(embed_fonts: bool) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let assets_root = match manifest_dir.parent() {
-        Some(p) => p.join("assets"),
-        None => return,
-    };
+    // 资源随 crate 归档：<crate>/assets（image/fonts/video 与 ui 同在；.ui 由 #[view] 宏另行烤入，此处白名单排除）。
+    let assets_root = manifest_dir.join("assets");
     // 资源目录整体作为变更依赖：增删改任一资源都触发重跑（顺带解决改资源不重编的老坑）。
     println!("cargo:rerun-if-changed={}", assets_root.display());
     if !assets_root.is_dir() {

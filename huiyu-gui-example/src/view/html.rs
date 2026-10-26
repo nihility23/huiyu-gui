@@ -27,7 +27,7 @@ use huiyu_gui::huiyu_gui_macros::view;
 const HANDLE: &str = "demo_web";
 
 /// Html 网页嵌入视图模型
-#[view("ac/html.ui")]
+#[view("ui/ac/html.ui")]
 pub struct HtmlView {
     /// 底部状态文本（`{{status_label}}` 绑定）
     pub status_label: String,
@@ -40,7 +40,7 @@ impl HtmlView {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：提示叠加模型与当前后端可用性。
@@ -235,12 +235,12 @@ mod tests {
 
     #[test]
     fn html_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/html")
+        let v = global_api::create_view("ui/ac/html")
             .expect("view 'ac/html' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "html empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/html"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/html"));
         // Html 句柄与交互回调齐备
         assert!(ui.contains("demo_web"), "missing demo_web handle");
         assert!(ui.contains("eval_bg"), "missing eval_bg callback");

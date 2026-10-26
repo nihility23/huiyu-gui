@@ -1,20 +1,50 @@
-//! 设备调试工作台主视图（`designer/main`）。
+//! 设备调试工作台主视图（`ui/main`，crate 内 `assets/ui/main.ui`）。
 //!
 //! 首期（M9·F 先行批次）承载 S1 设备发现 + S3 实时 logcat：
-//! - 设备表 / logcat 缓冲 / 后台任务结果都住在 [`crate::device`] 的静态量里，
+//! - 设备表 / logcat 缓冲住在 [`crate::device`] 的静态量里，后台任务结果走框架投递队列，
 //!   本视图只做「tick 取回 → 写字段 → 框架重绘」（与 example/usb.rs 同法）；
-//! - 所有 adb 阻塞调用经 [`crate::device::run_in_bg`] 落后台线程，UI 回调零系统调用；
+//! - 所有 adb 阻塞调用经框架并发投递原语 [`task::spawn`] 落后台线程，UI 回调零系统调用；
 //! - Input 一律用 `@confirm` 把文本存进视图字段，动作按钮读字段执行——
 //!   避免在回调里同步跑子进程。
 
 use tracing::debug;
+use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::common::task;
+use huiyu_gui::core::component::widget::code::CodeLang;
 use huiyu_gui::core::event::Event;
+use huiyu_gui::common::util::file_util;
+use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::device::{self, logcat};
+use crate::device::{self, logcat, DeviceItem};
+use crate::design::{self, DesignNode, DesignTreeNode, PaletteItem};
+use crate::project::{self, OpenFileItem, ProjectNode};
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
 const DEFAULT_PKG: &str = "com.huiyu.gui.example";
+
+/// Phase 2 编辑器页演示用的 Rust 源码样例（覆盖 fn/let/关键字/类型/字符串/注释/数字）。
+const CODE_SAMPLE_RUST: &str = r#"//! Huiyu Studio · 代码编辑器演示（Phase 2）
+use std::collections::HashMap;
+
+/// 一个简单的 greet 函数，展示关键字 / 类型 / 字符串高亮。
+pub fn greet(name: &str) -> String {
+    let count = 42;
+    let mut map: HashMap<String, u32> = HashMap::new();
+    map.insert("answer".to_string(), count);
+    if name.is_empty() {
+        return String::from("Hello, world");
+    }
+    // 行注释：数字 3.14 与布尔 true / false 也会着色
+    let ok = count > 10 && true;
+    format!("Hello, {}! ({} 条)", name, map.len())
+}
+
+fn main() {
+    let msg = greet("Huiyu");
+    println!("{}", msg);
+}
+"#;
 
 /// 从 `event.value` 取输入框文本（@confirm/@change 载荷）。
 fn event_text(event: &Event) -> String {
@@ -37,7 +67,7 @@ fn parse_level(text: &str) -> Option<char> {
 }
 
 /// 设备工作台视图模型
-#[view("designer/main.ui")]
+#[view("ui/main.ui")]
 pub struct WorkbenchView {
     /// 顶栏 adb 定位状态（`{{adb_status}}`）
     pub adb_status: String,
@@ -45,6 +75,10 @@ pub struct WorkbenchView {
     pub devices_text: String,
     /// 设备台数（`{{count_text}}`）
     pub count_text: String,
+    /// 设备行列表（`{{device_list}}` 绑定到设备页 List.data；Phase 6 点击行选中）
+    pub device_list: Vec<DeviceItem>,
+    /// 无在线可用设备时为 true（`{{device_disabled}}` 绑定到操作按钮 disabled 即时置灰）
+    pub device_disabled: bool,
     /// logcat 采集状态（`{{log_status}}`）
     pub log_status: String,
     /// logcat 面板文本（`{{log_text}}`）
@@ -71,6 +105,59 @@ pub struct WorkbenchView {
     pub adb_override_input: String,
     /// 「暂停/恢复」按钮文案（`{{pause_text}}`）
     pub pause_text: String,
+    /// log_status 重算节流：上次采集运行态（仅状态变化时重算文案，Phase 6 空闲早退）
+    pub log_status_running: bool,
+    /// log_status 重算节流：上次设备序列号
+    pub log_status_serial: String,
+    /// log_status 重算节流：上次 tag 过滤
+    pub log_status_tag: String,
+
+    // ===== 以下为 IDE 外壳（Phase 1）新增绑定字段 =====
+    /// 左侧面板标题（随模式切换：项目 / 组件箱 / …）
+    pub side_title: String,
+    /// 左侧面板提示文本（Phase 3/4 换成项目树 / 组件箱）
+    pub side_hint: String,
+    /// 编辑器页占位提示（Phase 2/3 换成 Code 组件）
+    pub editor_hint: String,
+    /// 设计器页占位提示（Phase 4 换成预览 + 属性编辑）
+    pub designer_hint: String,
+    /// 右侧属性面板占位提示（Phase 4 换成属性编辑器）
+    pub prop_hint: String,
+    /// 底部输出面板文本（构建/运行/操作日志汇聚）
+    pub output_text: String,
+    /// 状态栏当前模式标签
+    pub status_mode: String,
+    /// 编辑器页当前文档文本（`{{current_code_text}}` 绑定到 Code.text；初始为内置 Rust 样例）
+    pub current_code_text: String,
+    /// 编辑器页当前文档语言（`{{current_code_lang}}` 绑定到 Code.language：rust/ui/toml/plain）
+    pub current_code_lang: String,
+    /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
+    pub current_file_path: String,
+    /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
+    pub project_tree: Vec<ProjectNode>,
+    /// 已打开编辑器列表（`{{open_files}}` 绑定到编辑器页 Tab 条 List.data）
+    pub open_files: Vec<OpenFileItem>,
+    /// 最近项目列表（`{{recent_projects}}` 绑定到欢迎页 List.data；点击回开对应工程目录）
+    pub recent_projects: Vec<OpenFileItem>,
+    /// 工程根路径手填暂存（不绑定展示，Input 自持文本，@confirm 存值）
+    pub project_root_input: String,
+
+    // ===== 以下为设计器模式（Phase 4）绑定/内部字段 =====
+    /// 组件箱条目（`{{palette}}` 绑定到设计器页左 List.data）
+    pub palette: Vec<PaletteItem>,
+    /// 对象树行（`{{design_tree}}` 绑定到设计器页右 Tree.data；由 design_nodes 展平）
+    pub design_tree: Vec<DesignTreeNode>,
+    /// 选中节点属性清单文本（`{{prop_desc}}`，供属性面板展示当前属性）
+    pub prop_desc: String,
+    /// 画布节点树（内部状态，不绑定展示；序列化片段驱动预览与回写 canvas.ui）
+    /// 注：`#[view]` 宏会为所有 `Vec<T>` 字段生成数据同步代码，故 `DesignNode` 需实现 `FieldGettable`。
+    pub design_nodes: Vec<DesignNode>,
+    /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）
+    pub selected_path: String,
+    /// 属性名暂存（@confirm 存值，「应用属性」读取）
+    pub prop_key: String,
+    /// 属性值暂存（@confirm 存值，「应用属性」读取）
+    pub prop_value: String,
 }
 
 impl WorkbenchView {
@@ -79,6 +166,9 @@ impl WorkbenchView {
         device::clamp_selected();
         let idx = device::SELECTED.load(std::sync::atomic::Ordering::Relaxed);
         self.devices_text = device::render_devices(idx);
+        // Phase 6：同步可点击设备行列表（选中行前缀 ▶）与「无在线设备」置灰位。
+        self.device_list = device::device_rows(idx);
+        self.device_disabled = !device::has_online_device();
         let n = device::DEVICES.lock().map(|g| g.len()).unwrap_or(0);
         self.count_text = format!("共 {n} 台");
     }
@@ -87,6 +177,114 @@ impl WorkbenchView {
     /// 同步推进 SENT 节流位：快照与视图一致性由 render_tail 单源保证。
     fn refresh_log_text(&mut self) {
         self.log_text = logcat::render_tail(parse_level(&self.level), &self.keyword);
+    }
+
+    /// 向底部输出面板追加一行（带简单时间戳，保留最近若干行）。
+    fn push_output(&mut self, line: &str) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 86400)
+            .unwrap_or(0);
+        let (h, m, s) = (stamp / 3600, (stamp % 3600) / 60, stamp % 60);
+        let entry = format!("[{:02}:{:02}:{:02}] {}", h, m, s, line);
+        if self.output_text.is_empty() || self.output_text == "Huiyu Studio 就绪。" {
+            self.output_text = entry;
+        } else {
+            // 仅保留最近 200 行，避免无限增长。
+            let mut lines: Vec<&str> = self.output_text.lines().collect();
+            lines.push(entry.as_str());
+            let start = lines.len().saturating_sub(200);
+            self.output_text = lines[start..].join("\n");
+        }
+    }
+
+    /// 命令式切换中心 Tab 到指定页索引，并同步状态栏模式名 / 侧栏标题。
+    fn switch_mode(&mut self, index: usize, mode: &str, side_title: &str) {
+        global_api::with_tab_by_id("center_tab", |tab| {
+            tab.selected_index = index;
+        });
+        self.status_mode = mode.to_string();
+        self.side_title = side_title.to_string();
+    }
+
+    /// 打开一个文件到编辑器：读文本 → 按扩展名设语言 → 追加到已打开列表 → 切到编辑器模式。
+    fn open_file(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        self.current_code_text = file_util::read_text_file(path);
+        self.current_code_lang = CodeLang::from_path(path).key().to_string();
+        self.current_file_path = path.to_string();
+        if !self.open_files.iter().any(|f| f.path == path) {
+            self.open_files.push(OpenFileItem::new(&project::file_name_of(path), path));
+        }
+        self.push_output(&format!("已打开：{}", project::file_name_of(path)));
+        self.status_label = format!("已打开 {}", path);
+        self.switch_mode(1, "编辑器", "项目");
+    }
+
+    /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
+    fn do_open_project(&mut self) {
+        let root = if self.project_root_input.trim().is_empty() {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string())
+        } else {
+            self.project_root_input.trim().to_string()
+        };
+        let nodes = project::scan_dir(std::path::Path::new(&root), 0);
+        let n = nodes.len();
+        self.project_tree = nodes;
+        self.side_hint = format!(
+            "工程根：{}\n共 {} 个顶层条目；点文件打开、点目录展开/折叠。",
+            root, n
+        );
+        self.status_label = format!("已打开工程：{}", root);
+        self.push_output(&format!("扫描工程目录 {} → {} 个顶层条目", root, n));
+        self.switch_mode(1, "编辑器", "项目");
+    }
+
+    /// 画布 `.ui` 落盘路径：优先 crate 内 `huiyu-gui-designer/assets/ui/canvas.ui`（相对当前工作目录），
+    /// 该目录不存在时回退 `target/canvas.ui`（保证保存总能成功）。
+    fn canvas_ui_path() -> std::path::PathBuf {
+        let primary = std::path::Path::new("huiyu-gui-designer/assets/ui/canvas.ui");
+        if primary.parent().map(|p| p.exists()).unwrap_or(false) {
+            primary.to_path_buf()
+        } else {
+            std::path::Path::new("target/canvas.ui").to_path_buf()
+        }
+    }
+
+    /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
+    fn rebuild_design(&mut self) {
+        // 1. 对象树展平（绑定 {{design_tree}} 由框架在回调后同步到 Tree）。
+        let mut rows = Vec::new();
+        design::flatten_tree(&self.design_nodes, "", &mut rows);
+        self.design_tree = rows;
+        // 2. 选中节点属性描述（路径失效则清空选择）。
+        if self.selected_path.is_empty() {
+            self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
+        } else {
+            match design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
+                Some(node) => self.prop_desc = design::describe(node),
+                None => {
+                    self.selected_path = String::new();
+                    self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
+                }
+            }
+        }
+        // 3. 预览：把当前画布序列化片段注入 preview_slot 插槽（运行期局部重建，无需重编）。
+        let fragment = design::serialize_fragment(&self.design_nodes);
+        global_api::get_instance().update_region("preview_slot", &fragment);
+    }
+
+    /// 进入设计器模式：首次进入用默认画布播种，随后重建派生态。
+    fn enter_designer(&mut self) {
+        if self.design_nodes.is_empty() {
+            self.design_nodes = design::default_canvas();
+            self.push_output("设计器：已播种默认画布（Label/Button/Divider/Input）");
+        }
+        self.rebuild_design();
     }
 }
 
@@ -103,6 +301,31 @@ impl WorkbenchView {
         self.pause_text = "暂停".to_string();
         self.status_label = "欢迎使用设备工作台：设备每 2s 自动刷新；无线调试先在手机开发者选项开启「无线调试」".to_string();
         self.refresh_devices_text();
+        // IDE 外壳初始态（Phase 1）：默认停在「欢迎」模式。
+        self.status_mode = "欢迎".to_string();
+        self.side_title = "工程".to_string();
+        self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
+        self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
+        self.designer_hint = "可视化设计器即将上线（Phase 4：.ui 预览 + 属性编辑）。\n当前为占位页。".to_string();
+        self.prop_hint = "选中设计器节点后，此处显示其属性编辑器。".to_string();
+        self.output_text = "Huiyu Studio 就绪。".to_string();
+        // 编辑器初始文档：内置 Rust 样例（未打开真实工程时的演示/占位，Phase 3 打开文件后被替换）。
+        self.current_code_text = CODE_SAMPLE_RUST.to_string();
+        self.current_code_lang = "rust".to_string();
+        self.current_file_path = String::new();
+        self.editor_hint = "在左侧「项目」面板打开一个工程目录，点击文件即可在此编辑。".to_string();
+        // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
+        self.palette = design::PALETTE
+            .iter()
+            .map(|(label, tag)| PaletteItem::new(label, tag))
+            .collect();
+        self.prop_hint = "属性名/值按 DSL 字面量填写：文本类含引号（如 \"确定\"），尺寸带单位（如 120px），颜色 #rrggbb。".to_string();
+        // 欢迎页（Phase 5）：最近项目播种为工作区内真实 crate 目录（相对运行 cwd），点击即扫描打开。
+        self.recent_projects = vec![
+            OpenFileItem::new("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer"),
+            OpenFileItem::new("huiyu-gui-example（组件示例集）", "huiyu-gui-example"),
+            OpenFileItem::new("huiyu-gui-core（GUI 框架核心）", "huiyu-gui-core"),
+        ];
     }
 
     /// 帧 tick：取回设备表脏标记 / log 新行 / 后台任务结果。
@@ -113,17 +336,25 @@ impl WorkbenchView {
         if let Some(text) = logcat::snapshot(parse_level(&self.level), &self.keyword) {
             self.log_text = text;
         }
-        if let Some(msg) = device::take_pending_msg() {
+        if let Some(msg) = task::take_result() {
             self.status_label = msg;
         }
+        // 采集状态文案：仅当运行态/序列号/tag 变化时才重算并写字段（Phase 6 空闲早退，
+        // 避免每帧 format! 与无条件写字段触发绑定重放/重绘）。
         let running = logcat::is_running();
-        let want = if running {
-            format!("采集中 · {} · tag={}", logcat::current_serial(), if self.log_tag.is_empty() { "全量" } else { &self.log_tag })
-        } else {
-            "未采集".to_string()
-        };
-        if self.log_status != want {
-            self.log_status = want;
+        let serial = logcat::current_serial();
+        if running != self.log_status_running
+            || serial != self.log_status_serial
+            || self.log_tag != self.log_status_tag
+        {
+            self.log_status_running = running;
+            self.log_status_serial = serial.clone();
+            self.log_status_tag = self.log_tag.clone();
+            self.log_status = if running {
+                format!("采集中 · {serial} · tag={}", if self.log_tag.is_empty() { "全量" } else { &self.log_tag })
+            } else {
+                "未采集".to_string()
+            };
         }
     }
 
@@ -132,7 +363,7 @@ impl WorkbenchView {
     async fn refresh_devices(&mut self) {
         debug!("[Workbench] refresh_devices");
         self.adb_status = device::adb_status_text();
-        device::run_in_bg(|| {
+        task::spawn(|| {
             device::poll_once();
             let n = device::DEVICES.lock().map(|g| g.len()).unwrap_or(0);
             format!("设备刷新完成：共 {n} 台")
@@ -151,7 +382,7 @@ impl WorkbenchView {
         debug!("[Workbench] apply_adb_path: {:?}", self.adb_override_input);
         device::set_adb_path_override(&self.adb_override_input.clone());
         self.adb_status = device::adb_status_text();
-        device::run_in_bg(|| {
+        task::spawn(|| {
             device::poll_once();
             "adb 路径已应用，设备表重探完成".to_string()
         });
@@ -176,7 +407,7 @@ impl WorkbenchView {
         }
         debug!("[Workbench] do_pair {addr} {code}");
         self.status_label = format!("正在配对 {addr} …");
-        device::run_in_bg(move || match device::adb_path() {
+        task::spawn(move || match device::adb_path() {
             None => "配对失败：未找到 adb".to_string(),
             Some(adb) => {
                 let out = device::adb::pair(&adb, &addr, &code).unwrap_or_else(|e| e);
@@ -204,7 +435,7 @@ impl WorkbenchView {
         } else {
             format!("正在连接 {addr} …")
         };
-        device::run_in_bg(move || match device::adb_path() {
+        task::spawn(move || match device::adb_path() {
             None => "连接失败：未找到 adb".to_string(),
             Some(adb) => {
                 let out = device::adb::connect(&adb, &addr).unwrap_or_else(|e| e);
@@ -229,6 +460,14 @@ impl WorkbenchView {
         self.refresh_devices_text();
     }
 
+    /// 设备行点击（Phase 6）：按行索引直接选中该设备（取代仅游标 prev/next）。
+    #[callback]
+    async fn select_device(&mut self, index: usize, _item_value: value::ItemValue<DeviceItem>) {
+        device::set_selected(index);
+        self.refresh_devices_text();
+        self.status_label = format!("已选中第 {} 台设备", index + 1);
+    }
+
     #[callback]
     async fn cb_log_tag(&mut self, event: &Event) {
         self.log_tag = event_text(event);
@@ -249,7 +488,7 @@ impl WorkbenchView {
     #[callback]
     async fn start_log(&mut self) {
         let Some(dev) = device::selected_device() else {
-            self.status_label = "先选中一台在线设备（▶ 游标用「上一台/下一台」移动）".to_string();
+            self.status_label = "先选中一台在线设备（用「上一台/下一台」移动选中）".to_string();
             return;
         };
         debug!("[Workbench] start_log -> {}", dev.serial);
@@ -292,7 +531,7 @@ impl WorkbenchView {
     #[callback]
     async fn save_log(&mut self) {
         debug!("[Workbench] save_log");
-        device::run_in_bg(|| {
+        task::spawn(|| {
             let name = format!(
                 "target/designer_logcat_{}.txt",
                 std::time::SystemTime::now()
@@ -322,7 +561,7 @@ impl WorkbenchView {
         let pkg = self.pkg.clone();
         debug!("[Workbench] uninstall {pkg} from {}", dev.serial);
         self.status_label = format!("正在卸载 {pkg} …");
-        device::run_in_bg(move || match device::adb_path() {
+        task::spawn(move || match device::adb_path() {
             None => "卸载失败：未找到 adb".to_string(),
             Some(adb) => {
                 let _ = device::adb::force_stop(&adb, &dev.serial, &pkg);
@@ -334,5 +573,302 @@ impl WorkbenchView {
                 }
             }
         });
+    }
+
+    // ===== IDE 外壳（Phase 1）：模式切换与菜单/工具栏回调 =====
+
+    /// 活动栏/菜单「欢迎」：切中心 Tab 到第 0 页。
+    #[callback]
+    async fn mode_welcome(&mut self) {
+        self.switch_mode(0, "欢迎", "工程");
+    }
+    /// 活动栏/菜单「编辑器」：切到第 1 页。
+    #[callback]
+    async fn mode_editor(&mut self) {
+        self.switch_mode(1, "编辑器", "项目");
+    }
+    /// 活动栏/菜单「设计器」：切到第 2 页。
+    #[callback]
+    async fn mode_designer(&mut self) {
+        self.switch_mode(2, "设计器", "组件箱");
+        self.enter_designer();
+    }
+    /// 活动栏/菜单「设备」：切到第 3 页。
+    #[callback]
+    async fn mode_device(&mut self) {
+        self.switch_mode(3, "设备", "设备");
+    }
+    /// 活动栏/菜单「新建项目」：切到第 3 页（向导）。
+    #[callback]
+    async fn mode_wizard(&mut self) {
+        self.switch_mode(3, "新建项目", "工程");
+    }
+    /// 活动栏/菜单「调试」：切到第 4 页（调试模式）。
+    #[callback]
+    async fn mode_debug(&mut self) {
+        self.switch_mode(4, "调试", "调试");
+    }
+
+    // ===== IDE 外壳（Phase 5）：欢迎页 —— 最近项目 / 快速入口 =====
+
+    /// 最近项目点击：按 index 取目录路径，设为工程根并扫描打开（切到编辑器模式）。
+    #[callback]
+    async fn open_recent(&mut self, index: usize, _item_value: value::ItemValue<OpenFileItem>) {
+        let path = match self.recent_projects.get(index) {
+            Some(p) => p.path.clone(),
+            None => return,
+        };
+        self.project_root_input = path.clone();
+        self.push_output(&format!("欢迎页：打开最近项目 {}", path));
+        self.do_open_project();
+    }
+
+    /// 「组件速览」：在编辑器打开组件示例 `.ui`（语法高亮浏览 Huiyu DSL）。
+    #[callback]
+    async fn welcome_help_components(&mut self) {
+        self.open_file("huiyu-gui-example/assets/ui/ac/all_components.ui");
+        self.push_output("欢迎页：打开组件速览 all_components.ui");
+    }
+
+    /// 「打开示例工程目录」：扫描 huiyu-gui-example 目录到项目树。
+    #[callback]
+    async fn welcome_open_example(&mut self) {
+        self.project_root_input = "huiyu-gui-example".to_string();
+        self.push_output("欢迎页：打开示例工程 huiyu-gui-example");
+        self.do_open_project();
+    }
+
+    #[callback]
+    async fn on_menu_new(&mut self) {
+        self.status_label = "新建工程：工程向导将于后续阶段提供（当前为占位）".to_string();
+        self.push_output("菜单：新建工程（占位）");
+    }
+    #[callback]
+    async fn on_menu_open(&mut self) {
+        // 「打开工程」：默认扫描当前工作目录（可在侧栏路径框覆写后点「打开工程」）。
+        self.project_root_input = String::new();
+        self.do_open_project();
+    }
+    #[callback]
+    async fn on_menu_save(&mut self) {
+        self.status_label = "保存当前文件（Phase 3 接入编辑器后生效）".to_string();
+    }
+    #[callback]
+    async fn on_menu_undo(&mut self) {
+        self.status_label = "撤销（Phase 3 接入编辑器后生效）".to_string();
+    }
+    #[callback]
+    async fn on_menu_redo(&mut self) {
+        self.status_label = "重做（Phase 3 接入编辑器后生效）".to_string();
+    }
+    #[callback]
+    async fn on_menu_options(&mut self) {
+        self.status_label = "选项设置（占位）".to_string();
+    }
+    #[callback]
+    async fn on_menu_about(&mut self) {
+        self.status_label = "Huiyu Studio · 基于 Huiyu GUI 的跨平台界面设计器".to_string();
+    }
+    #[callback]
+    async fn on_build(&mut self) {
+        self.status_label = "构建：调用 cargo build（后续阶段接入真实构建）".to_string();
+        self.push_output("构建请求已记录（当前为占位，未执行 cargo）");
+    }
+    #[callback]
+    async fn on_run(&mut self) {
+        self.status_label = "运行：调用 cargo run（后续阶段接入真实运行）".to_string();
+        self.push_output("运行请求已记录（当前为占位，未执行 cargo）");
+    }
+    #[callback]
+    async fn on_stop(&mut self) {
+        self.status_label = "停止运行（占位）".to_string();
+        self.push_output("停止请求已记录（占位）");
+    }
+
+    // ===== IDE 外壳（Phase 3）：项目树 / 文件打开 / 多标签 =====
+
+    /// 侧栏工程路径框 `@confirm`：存暂存路径（供「打开工程」读取）。
+    #[callback]
+    async fn cb_project_root(&mut self, event: &Event) {
+        self.project_root_input = event_text(event);
+    }
+
+    /// 侧栏「打开工程」按钮：按暂存路径（空=当前目录）扫描目录生成项目树。
+    #[callback]
+    async fn open_project(&mut self) {
+        self.do_open_project();
+    }
+
+    /// 项目树节点点击：`key` 为节点 `#[key] id`（绝对路径）。文件→打开；目录→Tree 自行展开/折叠。
+    #[callback]
+    async fn click_tree_item(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
+        let path = key.as_str().unwrap_or("").to_string();
+        if path.is_empty() {
+            return;
+        }
+        if std::path::Path::new(&path).is_file() {
+            self.open_file(&path);
+        } else {
+            self.status_label = format!("目录：{}（展开/折叠）", project::file_name_of(&path));
+        }
+    }
+
+    /// 已打开编辑器条（List）点击：按 index 反查路径并切到该文档。
+    #[callback]
+    async fn open_editor_tab(&mut self, index: usize, _item_value: value::ItemValue<OpenFileItem>) {
+        if let Some(f) = self.open_files.get(index) {
+            let path = f.path.clone();
+            self.open_file(&path);
+        }
+    }
+
+    /// Code 编辑器 `@input`：把编辑后的全文回写视图字段 `current_code_text`。
+    /// 关键——绑定 `text: {{current_code_text}}` 在每次回调后会被重放推回 Code，
+    /// 若不回写则以旧值覆盖用户刚敲入的字符；回写后二者一致，`Code::set_text` 对相同文本为 no-op，光标不受扰。
+    #[callback]
+    async fn on_code_input(&mut self, event: &Event) {
+        self.current_code_text = event_text(event);
+    }
+
+    // ===== IDE 外壳（Phase 4）：设计器 —— 组件箱 / 预览 / 对象树 / 属性编辑 =====
+
+    /// 组件箱点击：按 index 取标签，追加一个模板节点到画布根，重建预览与对象树。
+    #[callback]
+    async fn add_design_node(&mut self, index: usize, _item_value: value::ItemValue<PaletteItem>) {
+        let tag = match self.palette.get(index) {
+            Some(p) => p.tag.clone(),
+            None => return,
+        };
+        self.design_nodes.push(design::make_template(&tag));
+        self.status_label = format!("已添加组件：{}", tag);
+        self.rebuild_design();
+    }
+
+    /// 清空画布（保留对象树占位提示）。
+    #[callback]
+    async fn clear_canvas(&mut self) {
+        self.design_nodes.clear();
+        self.selected_path = String::new();
+        self.status_label = "已清空画布".to_string();
+        self.push_output("设计器：清空画布");
+        self.rebuild_design();
+    }
+
+    /// 手动刷新预览（重新序列化片段并注入插槽）。
+    #[callback]
+    async fn refresh_preview(&mut self) {
+        self.rebuild_design();
+        self.status_label = "已刷新预览".to_string();
+    }
+
+    /// 保存画布：把序列化片段回写磁盘 canvas.ui（真实 `.ui` 文件，供后续编译/复用）。
+    #[callback]
+    async fn save_canvas(&mut self) {
+        let fragment = design::serialize_fragment(&self.design_nodes);
+        let path = Self::canvas_ui_path();
+        match std::fs::write(&path, fragment) {
+            Ok(_) => {
+                let s = path.to_string_lossy().to_string();
+                self.status_label = format!("已保存到 {}", s);
+                self.push_output(&format!("设计器：画布回写 .ui → {}", s));
+            }
+            Err(e) => {
+                self.status_label = format!("保存失败：{}", e);
+                self.push_output(&format!("设计器保存失败：{}", e));
+            }
+        }
+    }
+
+    /// 对象树节点点击：`key` 为节点路径 id，选中后展示其属性清单。
+    #[callback]
+    async fn select_design_node(&mut self, key: Value, _item_value: value::ItemValue<DesignTreeNode>) {
+        self.selected_path = key.as_str().unwrap_or("").to_string();
+        self.prop_key = String::new();
+        self.prop_value = String::new();
+        self.rebuild_design();
+    }
+
+    /// 属性名 Input `@confirm` 存值。
+    #[callback]
+    async fn cb_prop_key(&mut self, event: &Event) {
+        self.prop_key = event_text(event);
+    }
+    /// 属性值 Input `@confirm` 存值。
+    #[callback]
+    async fn cb_prop_value(&mut self, event: &Event) {
+        self.prop_value = event_text(event);
+    }
+
+    /// 应用属性：对选中节点 set(prop_key, prop_value)，重建预览/对象树。
+    #[callback]
+    async fn apply_prop(&mut self) {
+        if self.selected_path.is_empty() {
+            self.status_label = "先在右侧对象树选中一个节点".to_string();
+            return;
+        }
+        let key = self.prop_key.trim().to_string();
+        let value = self.prop_value.clone();
+        if key.is_empty() {
+            self.status_label = "属性名不能为空".to_string();
+            return;
+        }
+        let hit = if let Some(node) = design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
+            node.set(&key, &value);
+            true
+        } else {
+            false
+        };
+        if hit {
+            self.status_label = format!("已设置 {} = {}", key, value);
+            self.push_output(&format!("设计器：节点[{}] 设置 {} = {}", self.selected_path, key, value));
+            self.rebuild_design();
+        } else {
+            self.status_label = "选中节点已失效，请重新选择".to_string();
+        }
+    }
+
+    /// 删除选中节点（从其父列表移除），重建预览/对象树。
+    #[callback]
+    async fn delete_selected(&mut self) {
+        if self.selected_path.is_empty() {
+            self.status_label = "先在右侧对象树选中一个节点".to_string();
+            return;
+        }
+        let idx: Vec<usize> = self.selected_path.split('.').filter_map(|s| s.parse::<usize>().ok()).collect();
+        if idx.is_empty() {
+            return;
+        }
+        // 逐层下钻到父级 children 列表，删除目标索引。
+        let removed = if idx.len() == 1 {
+            let top = idx[0];
+            if top < self.design_nodes.len() {
+                self.design_nodes.remove(top);
+                true
+            } else {
+                false
+            }
+        } else {
+            let parent_path = self.selected_path.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
+            match design::node_at_mut(&mut self.design_nodes, &parent_path) {
+                Some(parent) => {
+                    let li = *idx.last().unwrap();
+                    if li < parent.children.len() {
+                        parent.children.remove(li);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            }
+        };
+        if removed {
+            self.status_label = "已删除选中节点".to_string();
+            self.push_output(&format!("设计器：删除节点[{}]", self.selected_path));
+            self.selected_path = String::new();
+            self.rebuild_design();
+        } else {
+            self.status_label = "删除失败：目标索引越界".to_string();
+        }
     }
 }

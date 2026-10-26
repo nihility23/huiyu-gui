@@ -21,7 +21,7 @@ use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 无边框窗口演示视图模型
-#[view("ac/borderless_window.ui")]
+#[view("ui/ac/borderless_window.ui")]
 pub struct BorderlessWindow;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -68,11 +68,11 @@ mod tests {
 
     #[test]
     fn borderless_window_view_is_registered_and_window_root() {
-        let v = global_api::create_view("ac/borderless_window")
+        let v = global_api::create_view("ui/ac/borderless_window")
             .expect("view 'ac/borderless_window' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "borderless_window empty content");
-        assert!(global_api::check_ui_is_window_root("ac/borderless_window"));
+        assert!(global_api::check_ui_is_window_root("ui/ac/borderless_window"));
         // 无边框属性 + 图标声明 + 拖动/关闭/换图标回调齐备
         assert!(ui.contains("borderless"), "missing borderless attr");
         assert!(ui.contains("icon"), "missing icon attr");

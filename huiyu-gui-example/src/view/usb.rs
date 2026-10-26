@@ -9,8 +9,8 @@
 //! 3. 「端点读写演示」向 OUT 端点 `0x01` 写一小段字节、再从 IN 端点 `0x81` 读一次
 //!    （800ms 超时）。端点地址因设备而异，这里只为演示 API 形状：设备固件不配合时，
 //!    写失败或读超时都属正常，页面上照实标注；
-//! 4. 读写在**后台线程**执行，结果经原子标记由帧 tick 回投（与 `ac/network` 的探测同法），
-//!    不在 UI 消息循环里同步阻塞；
+//! 4. 读写在**后台线程**执行，结果经框架并发投递原语（`core::common::task`：`spawn` 入队、
+//!    帧 tick `take_result` 取回）回投，不在 UI 消息循环里同步阻塞；
 //! 5. 「热插拔监听」注册 core 的 2 秒轮询回调，事件先在回调里计数，再由帧 tick 取回并刷新清单；
 //!    注册时已有的设备不算「刚插入」。
 //!
@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::common::task;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 清单最多展开的设备条数（每台 2 行，过多会溢出卡片）
@@ -29,9 +30,6 @@ const MAX_LISTED: usize = 6;
 
 /// 最近一次枚举结果（`reload` 写、回调按 `selected` 读；视图字段不持有设备表）
 static DEVICES: Mutex<Vec<global_api::UsbDeviceInfo>> = Mutex::new(Vec::new());
-/// 后台端点读写结果与完成标记（由帧 tick 取回）
-static IO_RESULT: Mutex<Option<String>> = Mutex::new(None);
-static IO_DONE: AtomicBool = AtomicBool::new(false);
 /// 热插拔事件计数与最近一条文案（回调在 core 的轮询线程执行，不得触碰视图）
 static HOTPLUG_COUNT: AtomicU32 = AtomicU32::new(0);
 static HOTPLUG_LAST: Mutex<Option<String>> = Mutex::new(None);
@@ -82,7 +80,7 @@ fn render_devices(list: &[global_api::UsbDeviceInfo], selected: usize) -> String
 }
 
 /// USB 设备视图模型
-#[view("ac/usb.ui")]
+#[view("ui/ac/usb.ui")]
 pub struct UsbView {
     /// 顶栏：设备总数（`{{count_text}}` 绑定）
     pub count_text: String,
@@ -202,7 +200,7 @@ impl UsbView {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：进入即枚举一次并注册热插拔监听
@@ -380,18 +378,16 @@ impl UsbView {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            IO_DONE.store(false, Ordering::Relaxed);
-            if let Ok(mut guard) = IO_RESULT.lock() {
-                *guard = None;
-            }
             self.io_text =
                 "后台线程：先向 OUT 0x01 写 9 字节，再从 IN 0x81 读一次（800ms 超时）".to_string();
             self.status_label = "端点读写已启动（不阻塞 UI 消息循环）".to_string();
             let id = device.id.clone();
-            std::thread::spawn(move || {
+            // 结果经框架并发投递原语回投：闭包返回文本入队，on_frame_tick 逐帧取回（不再自造
+            // IO_RESULT/IO_DONE + thread::spawn 样板）。
+            task::spawn(move || {
                 let payload = b"HUIYU-USB";
                 let written = global_api::usb_write(&id, 0x01, payload);
-                let text = if !written {
+                if !written {
                     format!(
                         "写入端点 0x01 失败：{}",
                         global_api::usb_error(&id).unwrap_or_else(|| "未知原因".to_string())
@@ -414,11 +410,7 @@ impl UsbView {
                             data
                         ),
                     }
-                };
-                if let Ok(mut guard) = IO_RESULT.lock() {
-                    *guard = Some(text);
                 }
-                IO_DONE.store(true, Ordering::Relaxed);
             });
         }
     }
@@ -426,11 +418,9 @@ impl UsbView {
     /// 逐帧轮询：只读原子标记，取回后台读写结果与热插拔事件（后者顺带刷新清单）
     #[callback]
     async fn on_frame_tick(&mut self) {
-        if IO_DONE.swap(false, Ordering::Relaxed) {
-            if let Some(text) = IO_RESULT.lock().ok().and_then(|mut g| g.take()) {
-                self.io_text = text;
-                self.status_label = "端点读写演示结束".to_string();
-            }
+        if let Some(text) = task::take_result() {
+            self.io_text = text;
+            self.status_label = "端点读写演示结束".to_string();
         }
         let events = HOTPLUG_COUNT.swap(0, Ordering::Relaxed);
         if events > 0 {
@@ -448,11 +438,11 @@ mod tests {
 
     #[test]
     fn usb_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/usb").expect("view 'ac/usb' not registered");
+        let v = global_api::create_view("ui/ac/usb").expect("view 'ac/usb' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "usb empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/usb"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/usb"));
         for cb in [
             "refresh_usb",
             "select_prev",

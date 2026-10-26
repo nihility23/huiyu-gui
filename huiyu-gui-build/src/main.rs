@@ -307,7 +307,7 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     let out_dir = web_root.join("assets").join("js");
     write_web_host(&web_root, pkg)?;
     // 字体不进 wasm（体积大头），拷到产物目录并写清单供宿主页 init() 前预取。
-    let staged = stage_web_fonts(root, &web_root)?;
+    let staged = stage_web_fonts(root, pkg, &web_root)?;
     println!("   外置资源: {staged} 项随产物分发（assets/hygui-assets.json）");
     let mut cmd = Command::new("wasm-pack");
     cmd.current_dir(root)
@@ -992,8 +992,9 @@ fn strip_source_map(bytes: &[u8]) -> &[u8] {
 /// 清单是相对 URL 的 JSON 数组（键与 build.rs 的内嵌键一致，均为 `assets/<相对路径>`），
 /// 宿主页据此逐个 fetch 进 `window.__hyguiAssets`，wasm 内 `PrefetchAssetProvider` 同步取字节。
 /// 没有字体时仍写空清单——宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
-fn stage_web_fonts(root: &Path, web_root: &Path) -> Result<usize, String> {
-    let assets_root = root.join("assets");
+fn stage_web_fonts(root: &Path, pkg: &str, web_root: &Path) -> Result<usize, String> {
+    // 资源随 crate 归档：<crate>/assets（与 build.rs 内嵌、#[view] 宏同一目录约定）。
+    let assets_root = root.join(pkg).join("assets");
     let mut keys: Vec<String> = Vec::new();
     if assets_root.is_dir() {
         for path in collect(&assets_root, WEB_ASSET_EXTS) {

@@ -408,6 +408,16 @@ impl Widget for Button {
             self.set_icon(value);
             return;
         }
+        // 禁用/启用：`is_disabled` 字段名与 DSL 属性名 `disabled`/`enabled` 不一致，
+        // 派生宏白名单不覆盖，故显式处理（支持 `disabled: {{field}}` 数据绑定即时置灰）。
+        if attr_name == "disabled" {
+            self.is_disabled = matches!(value.trim(), "true" | "1" | "on");
+            return;
+        }
+        if attr_name == "enabled" {
+            self.set_enabled(!matches!(value.trim(), "false" | "0" | "off"));
+            return;
+        }
         // 其余可解析字段交由派生宏统一绑定。
         if self.set_bound_attr(attr_name, value) {
             return;

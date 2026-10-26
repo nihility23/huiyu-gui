@@ -1,0 +1,208 @@
+# Huiyu Studio · IDE 工作台外壳
+# 根为 Window 作启动页（app_main! start_view = "ui/main"）。
+# 结构：菜单栏 → 工具栏 → 主体(活动栏 | 侧面板 | 中心Tab+输出 | 属性面板) → 状态栏。
+# 中心 Tab 五页内容各自独立成 .ui 片段，于 assets/ui/pages/ 下，由 Include 编译期内联展开烤入：
+#   欢迎(welcome.ui) / 编辑器(editor.ui) / 设计器(designer.ui) / 新建项目(wizard.ui) / 调试(debug.ui)。
+# 本文件仅保留工作台外壳与各页占位 Include；交互逻辑见 huiyu-gui-designer/src/view/workbench.rs（WorkbenchView）。
+Window {
+    title: "Huiyu Studio"
+    width: 1280px
+    height: 840px
+    min-width: 1020px
+    min-height: 680px
+    background-color: #1e1e1e
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #1e1e1e
+
+        # ===== 菜单栏 =====
+        MenuBar {
+            id: "main_menu"
+            width: match_parent
+            height: 30px
+            background-color: #2b2b30
+            Menu { label: "文件"
+                MenuItem { label: "新建工程" shortcut: "Ctrl+N" @click: "on_menu_new" }
+                MenuItem { label: "打开工程" shortcut: "Ctrl+O" @click: "on_menu_open" }
+                MenuItem { label: "保存" shortcut: "Ctrl+S" @click: "on_menu_save" }
+                MenuSeparator { }
+                MenuItem { label: "退出" shortcut: "Alt+F4" @click: "on_menu_exit" }
+            }
+            Menu { label: "编辑"
+                MenuItem { label: "撤销" shortcut: "Ctrl+Z" @click: "on_menu_undo" }
+                MenuItem { label: "重做" shortcut: "Ctrl+Y" @click: "on_menu_redo" }
+            }
+            Menu { label: "视图"
+                MenuItem { label: "欢迎" @click: "mode_welcome" }
+                MenuItem { label: "编辑器" @click: "mode_editor" }
+                MenuItem { label: "设计器" @click: "mode_designer" }
+                MenuItem { label: "新建项目" @click: "mode_wizard" }
+                MenuItem { label: "调试" @click: "mode_debug" }
+            }
+            Menu { label: "工具"
+                MenuItem { label: "选项" @click: "on_menu_options" }
+            }
+            Menu { label: "构建"
+                MenuItem { label: "构建" shortcut: "Ctrl+B" @click: "on_build" }
+                MenuItem { label: "运行" shortcut: "Ctrl+R" @click: "on_run" }
+                MenuItem { label: "停止" @click: "on_stop" }
+            }
+            Menu { label: "帮助"
+                MenuItem { label: "关于 Huiyu Studio" @click: "on_menu_about" }
+            }
+        }
+
+        # ===== 工具栏 =====
+        ToolBar {
+            width: match_parent
+            height: 40px
+            button-width: 96px
+            background-color: #2d2d31
+            ToolButton { label: "打开" icon: "assets/image/open.png" @click: "on_menu_open" }
+            ToolButton { label: "新建" icon: "assets/image/add.png" @click: "on_menu_new" }
+            ToolButton { label: "运行" icon: "assets/image/run.png" @click: "on_run" }
+            ToolButton { label: "停止" icon: "assets/image/stop.png" @click: "on_stop" }
+            ToolButton { label: "构建" icon: "assets/image/hammer.png" @click: "on_build" }
+            ToolButton { label: "调试" icon: "assets/image/debug.png" @click: "mode_debug" }
+            ToolButton { label: "刷新设备" icon: "assets/image/refresh.png" @click: "refresh_devices" }
+        }
+
+        # ===== 主体：活动栏 | 侧面板 | 中心区 | 属性面板 =====
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 0
+
+            # ---- 活动栏（竖排模式按钮，命令式切中心 Tab）----
+            VLayout {
+                width: 56px
+                height: match_parent
+                space: 4px
+                padding-top: 10px
+                background-color: #181818
+                Button { text: "" icon: "assets/image/welcome.png" icon-width: 24px icon-height: 24px width: 44px height: 44px background-color: #26262c border-width: 0 border-radius: 8px :hover { background-color: #333340 } @click: "mode_welcome" }
+                Button { text: "" icon: "assets/image/code.png" icon-width: 24px icon-height: 24px width: 44px height: 44px background-color: #26262c border-width: 0 border-radius: 8px :hover { background-color: #333340 } @click: "mode_editor" }
+                Button { text: "" icon: "assets/image/appstore.png" icon-width: 24px icon-height: 24px width: 44px height: 44px background-color: #26262c border-width: 0 border-radius: 8px :hover { background-color: #333340 } @click: "mode_designer" }
+                Button { text: "" icon: "assets/image/add.png" icon-width: 24px icon-height: 24px width: 44px height: 44px background-color: #26262c border-width: 0 border-radius: 8px :hover { background-color: #333340 } @click: "mode_wizard" }
+                Button { text: "" icon: "assets/image/debug.png" icon-width: 24px icon-height: 24px width: 44px height: 44px background-color: #26262c border-width: 0 border-radius: 8px :hover { background-color: #333340 } @click: "mode_debug" }
+            }
+
+            # ---- 侧面板（项目树：路径框 + 打开工程 + Tree）----
+            VLayout {
+                width: 240px
+                height: match_parent
+                space: 8px
+                padding: 10px
+                background-color: #252526
+                Label { text: {{side_title}} font-size: 13px font-weight: bold color: #d0d0d5 width: match_parent height: wrap_content }
+                Input { placeholder: "工程目录路径（留空=当前目录）" width: match_parent height: 30px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 4px @confirm: "cb_project_root" }
+                Button { text: "打开工程" width: match_parent height: 30px font-size: 12px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "open_project" }
+                Tree {
+                    id: "project_tree"
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    data: {{project_tree}}
+                    @click: "click_tree_item"
+                    TreeItemLayout {
+                        HLayout { width: match_parent height: 28px space: 4px padding-left: 4px v-align: center
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #d0d0d5 }
+                        }
+                    }
+                }
+                Label { text: {{side_hint}} font-size: 11px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
+            }
+
+            # ---- 中心区：模式 Tab + 底部输出面板 ----
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 0
+                background-color: #1e1e1e
+
+                Tab {
+                    id: "center_tab"
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    tab-height: 34
+                    tab-style: "line"
+                    background-color: #1e1e1e
+
+                    # ---- 欢迎页（内容见 pages/welcome.ui）----
+                    TabPage { title: "欢迎"
+                        Include { src: "pages/welcome.ui" }
+                    }
+
+                    # ---- 编辑器页（内容见 pages/editor.ui）----
+                    TabPage { title: "编辑器"
+                        Include { src: "pages/editor.ui" }
+                    }
+
+                    # ---- 设计器页（内容见 pages/designer.ui）----
+                    TabPage { title: "设计器"
+                        Include { src: "pages/designer.ui" }
+                    }
+
+                    # ---- 新建项目向导页（内容见 pages/wizard.ui）----
+                    TabPage { title: "新建项目"
+                        Include { src: "pages/wizard.ui" }
+                    }
+
+                    # ---- 调试模式页（内容见 pages/debug.ui）----
+                    TabPage { title: "调试"
+                        Include { src: "pages/debug.ui" }
+                    }
+                }
+
+                # ---- 底部输出面板 ----
+                VLayout {
+                    width: match_parent
+                    height: 160px
+                    space: 6px
+                    padding: 8px
+                    background-color: #181818
+                    Label { text: "输出" font-size: 12px font-weight: bold color: #8a8a95 width: match_parent height: wrap_content }
+                    ScrollView {
+                        width: match_parent
+                        height: 0
+                        weight: 1
+                        background-color: #141417 border-radius: 6px padding: 8px
+                        VLayout { width: match_parent height: wrap_content space: 0
+                            Label { text: {{output_text}} font-size: 12px color: #9fd08a width: match_parent height: wrap_content multiline: true }
+                        }
+                    }
+                }
+            }
+
+            # ---- 属性 / 大纲面板（占位）----
+            VLayout {
+                width: 260px
+                height: match_parent
+                space: 8px
+                padding: 10px
+                background-color: #252526
+                Label { text: "属性" font-size: 13px font-weight: bold color: #d0d0d5 width: match_parent height: wrap_content }
+                Label { text: {{prop_hint}} font-size: 12px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
+            }
+        }
+
+        # ===== 底部状态栏 =====
+        HLayout {
+            width: match_parent
+            height: 26px
+            space: 14px
+            padding-left: 12px
+            padding-right: 12px
+            v-align: center
+            background-color: #0a7fd4
+            Label { text: {{status_mode}} font-size: 12px color: #ffffff width: wrap_content height: wrap_content }
+            Label { text: {{status_label}} font-size: 12px color: #eaf4ff width: 0 height: wrap_content weight: 1 multiline: true }
+        }
+    }
+}

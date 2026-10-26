@@ -72,7 +72,7 @@ async fn refresh_network(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/network.ui` + `view/network.rs`（启动中心「网卡与网络状态」页：概要三卡 + 快照属性 + 接口详情清单 + 重新枚举 + 后台网络探测）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/network.ui` + `view/network.rs`（启动中心「网卡与网络状态」页：概要三卡 + 快照属性 + 接口详情清单 + 重新枚举 + 后台网络探测）。
 
 ## Network API（global_api 门面函数，全部为静态查询）
 

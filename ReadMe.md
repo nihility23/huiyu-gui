@@ -19,8 +19,9 @@
 8. [动画驱动模型](#8-动画驱动模型)
 9. [典型模式小结](#9-典型模式小结)
 10. [打包发布](#10-打包发布)
-11. [Roadmap](#11-roadmap)
-12. [相关资源](#12-相关资源)
+11. [自定义扩展组件](#11-自定义扩展组件)
+12. [Roadmap](#12-roadmap)
+13. [相关资源](#13-相关资源)
 
 ---
 
@@ -1055,7 +1056,7 @@ if set_theme_by_name("ocean") {
 `huiyu-gui-example` 的 `ac/launcher` 起始页演示了两种方式：
 
 - Rust 侧：`main.rs` 注册 `rose`（克隆 `light_theme` 改色）。
-- DSL 侧：`assets/ac/launcher.ui` 顶部声明 `Theme { name: "ocean" ... }`。
+- DSL 侧：`huiyu-gui-example/assets/ui/ac/launcher.ui` 顶部声明 `Theme { name: "ocean" ... }`。
 - 顶部主题条 5 个按钮分别 `set_theme_by_name` 到 `light`/`gray`/`dark_gray`/`ocean`/`rose`，并在回调里 `request_redraw()`。
 
 ---
@@ -1391,7 +1392,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
 5. **弹窗 / 通知**：`Dialog` / `Popup` / `Drawer` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name` / `show_drawer_by_ui_name`（反操作 `hide_*`）；通知用 `Application::notification(...)`。
 6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片 / 精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
-7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `assets/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
+7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `huiyu-gui-example/assets/ui/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
 
 ---
 
@@ -1408,7 +1409,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | Rust 工具链 | edition 2024 → 需 **Rust ≥ 1.85** |
 | release 编译档 | 工作区根已配好 `opt-level=3` + `lto="fat"` + `codegen-units=1` + `panic="unwind"` + `strip=false`（**速度优先、保留符号以便回溯/profiling**），无需额外配置；另有体积/编译速度权衡用的 `release-fast`（thin LTO + `codegen-units=16`，经 `--fast` 选用，见 §10.0.1） |
 | dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
-| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫 `assets/` 经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2）；**iOS 两个分支都不命中**（`build.rs` 只认 wasm32/android），见图资源缺口 §10.4 |
+| UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫**应用 crate 内 `assets/`**（资源随 crate 归档，如 `huiyu-gui-example/assets/{image,fonts,video}`；桌面运行期由 `FsAssetProvider` 回退到各成员 crate 的 `assets/` 解析，引用串仍写 `assets/...`）经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2）；**iOS 两个分支都不命中**（`build.rs` 只认 wasm32/android），见图资源缺口 §10.4 |
 | 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`；iOS：`cargo check -p huiyu-gui-platform-ios --target aarch64-apple-ios`（均需 EXIT=0） |
 
 #### 首次环境前置安装清单（按平台）
@@ -1979,7 +1980,226 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 
 ---
 
-## 11. Roadmap
+## 11. 自定义扩展组件
+
+本章说明如何**新增一个带 `.ui` 标签的自绘组件**（下文以虚构的 `Led` 指示灯为例：标签 `Led`、
+属性 `on` / `on-color` / `radius-ratio`，支持 `{{字段}}` 参数绑定与 `@click` 事件回调）。
+全部接线点与源码现成组件（`badge.rs` / `code.rs` 等）的实际做法一致。
+
+> 自定义组件须落在 **`huiyu-gui-core`** 内：`create_widget_inner` 的 `match tag` 是 DSL 标签的
+> 唯一注册点，框架暂无第三方组件工厂注册 API。若不改 core 也能满足需求，优先考虑
+> 「既有 DSL 组件组合 + `Canvas` 自绘」的轻量替代（见 [§2.3](#23-自绘组件重绘契约canvas--surface)）。
+
+### 11.1 接线总览（五步）
+
+| 步骤 | 位置 | 做什么 |
+|------|------|--------|
+| ① 组件本体 | `huiyu-gui-core/src/component/widget/led.rs`（新建） | struct + `impl Widget`（+ 可选 `impl Clickable`） |
+| ② 模块注册 | `component/widget/mod.rs` | 加 `pub mod led;` |
+| ③ 标签工厂 | `widget_trait.rs` 的 `create_widget_inner` `match tag` | 新增 `"Led" =>` 分支：解析 DSL 属性、构建初始状态 |
+| ④ 事件命中 | `widget_trait.rs` 的 `WidgetRegistry` 鼠标处理链 | 新增 downcast 分支：改状态 → 标脏 → 推 `Event` |
+| ⑤ 文档（可选） | `huiyu-gui/documents/led.md` + 本文 §2.1 索引表 | 补组件分文档与总索引行 |
+
+### 11.2 组件本体与渲染
+
+```rust
+// huiyu-gui-core/src/component/widget/led.rs
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::style::color::Color;
+use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget};
+
+/// 自定义组件：LED 指示灯。点击切换亮/灭并派发 @click。
+#[derive(huiyu_gui_macros::BindableWidget)]   // 生成 set_bound_attr：{{}} 绑定的字段自动回填（见 §11.3）
+pub struct Led {
+    // 几何四件套：命名约定 pub x/y/width/height: f32（派生宏自动跳过，由布局系统统管）
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    // 以下均为「可绑定字段」：类型在派生宏白名单内即可自动接入 {{}} 绑定
+    pub on: bool,
+    pub on_color: Option<Color>,
+    pub radius_ratio: f32,
+    click_callback: Option<ClickCallback>,     // 私有 / 非白名单类型字段不参与绑定
+}
+
+impl Led {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self { x, y, width, height, on: false, on_color: None, radius_ratio: 0.4,
+               click_callback: None }
+    }
+}
+
+impl Widget for Led {
+    fn render(&self, render: &mut dyn Render) {
+        // 渲染契约：render 只读状态、只画，绝不修改自身字段
+        //（画圆用 render.draw_shape(Shape::…) 系 API，写法参照 badge.rs / progress.rs）。
+    }
+    fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
+    fn set_size(&mut self, width: f32, height: f32) { self.width = width; self.height = height; }
+    fn get_position(&self) -> (f32, f32) { (self.x, self.y) }
+    fn get_size(&self) -> (f32, f32) { (self.width, self.height) }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { Some(self) }
+    /// 交互能力自述：ScrollView / Tab 等容器据此把本组件自动纳入命中集合，
+    /// 纯展示组件保持默认 false（避免抢占子组件点击）。
+    fn is_interactive(&self) -> bool { true }
+
+    /// {{field}} 绑定唯一入口：框架在每次事件回调后把模型字段以字符串推回来。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 惯例模板：先交派生宏生成的 set_bound_attr 识别自有字段，
+        // 未识别的回落公共 width/height 兜底。
+        if self.set_bound_attr(attr_name, value) {
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+impl Clickable for Led {
+    fn on_click(&mut self) {
+        if let Some(cb) = &mut self.click_callback { cb(); }
+    }
+    fn set_click_callback(&mut self, callback: ClickCallback) {
+        self.click_callback = Some(callback);
+    }
+}
+```
+
+### 11.3 标签工厂：构建期属性解析
+
+```rust
+// widget_trait.rs · create_widget_inner 的 match tag 中新增分支：
+"Led" => {
+    let mut led = crate::component::widget::led::Led::new(layout.x, layout.y, layout.width, layout.height);
+    // 构建期初值：用 builder 的 get_attr_* 家族手读 DSL 属性
+    if let Some(on) = get_attr_bool(component, "on") { led.on = on; }
+    if let Some(c) = get_attr_color(component, "on-color") { led.on_color = Some(c); }
+    if let Some(r) = get_attr_float(component, "radius-ratio") { led.radius_ratio = r; }
+    Some(Arc::new(Mutex::new(Box::new(led) as Box<dyn Widget>)))
+}
+```
+
+可用的取值辅助（`huiyu-gui-core/src/ui/builder.rs`）：`get_attr_string` / `get_attr_float`
+（兼容 `12px` 等单位）/ `get_attr_bool` / `get_attr_color`（`#rrggbb` 等）/ `get_attr_color_style`
+（渐变）/ `get_attr_url`（资源路径）。
+
+> ⚠️ **双路径铁律**：构建初值（本分支手写）与运行期 `{{}}` 绑定（`set_bound_attr`）是**两条
+> 独立路径**。组件新增一个属性必须**两处都接**，否则表现为「静态写 `on: true` 生效但
+> `{{on}}` 绑定不动」或反之（框架内 `Button` 的 `disabled` 曾踩此坑，后在
+> `Widget::set_attr` 显式补分支修复）。
+
+### 11.4 参数绑定（`{{field}}` 数据绑定）
+
+组件侧**零额外代码**——链路全部由框架承担：
+
+1. `.ui` 里 `on: {{led_on}}` → 视图注册时登记 `attr_bindings`（widget_id → 属性名 + 字段名；
+   排查可开 tracing debug 看 `Registered binding` / `Applied attr binding` 日志）。
+2. 每次 `#[callback]` 方法执行完毕，框架自动跑 `apply_attr_bindings`：经 `#[view]` 宏生成的
+   `get_field("led_on")` 取字段最新值（字符串）。
+3. 对目标组件调用 `Widget::set_attr("on", "true")` → 上面的 override → `set_bound_attr` 回填字段
+   并标脏重绘。
+
+`#[derive(BindableWidget)]` 的匹配规则（`huiyu-gui-macros/src/lib.rs`）：
+
+| 规则 | 说明 |
+|------|------|
+| 类型白名单 | `f32/f64/bool/String/Color/ColorStyle` 及各 `Option<…>`、全部整数类型；白名单外类型的字段自动跳过 |
+| 名称匹配 | 字段原名 + 蛇形转 kebab 双拼法（`radius_ratio` 同时匹配 `radius_ratio` 与 `radius-ratio`） |
+| `#[bind("别名")]` | 追加 DSL 属性名别名（如 Badge 的 `badge_type` ↔ `type`） |
+| `#[bind(skip)]` | 显式排除某字段不参与绑定 |
+| 自动跳过 | `x/y/width/height`（几何归布局系统管；`width: {{w}}` 这类**布局绑定**走独立 layout_bindings 通道触发重排，组件无需处理） |
+
+> `Vec<T>` 数据集绑定（`data: {{list}}` / `options: {{opts}}`）依赖 List/Table/Select 等组件的
+> 专用接收通道（`set_list_data_any` 等），自定义组件首期建议只绑标量属性；确需列表型再参照
+> `list.rs` 实现。视图侧 `Vec` 元素类型需 `#[derive(FieldAccessor)]`（`#[view]` 宏对每个 `Vec`
+> 字段生成同步代码的硬性要求）。
+
+### 11.5 事件回调
+
+- **事件名全集**由 `EventType::from_str`（`huiyu-gui-core/src/event/event.rs`）定义：`click` /
+  `change` / `input` / `confirm` / `focus` / `blur` / `keydown` / `wheel` 等。`.ui` 里 `@xxx` 的
+  `xxx` 必须在该表内；**新增事件类型 = 扩 `EventType` 枚举 + `from_str` 映射**，无需动其他登记处。
+- **注册**：视图构建时框架把 `@click: "toggle_led"` 收进 `callback_handlers`（`(组件 id, 事件类型) → 处理函数名`）。
+- **派发链**：
+
+```
+组件鼠标处理分支推 Event
+  → WidgetFactory::trigger_event_with_callback（按 (widget_id, event_type) 查 handler 名）
+  → view.handle_callback("toggle_led", &event)（#[view] 宏生成的路由）
+  → View 的 #[callback] 方法执行
+  → 自动 apply_attr_bindings / apply_layout_bindings（模型 → 组件回推，见 §11.4）
+```
+
+- **组件侧推事件**：在 `WidgetRegistry` 的鼠标命中链（`handle_mouse_down` 的 `as_clickable`
+  分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件：
+
+```rust
+if let Some(led) = w.as_any_mut().downcast_mut::<crate::component::widget::led::Led>() {
+    led.on = !led.on;                                                            // 1. 改状态
+    self.dirty_widgets.insert(*id);                                              // 2. 标脏 → 增量重绘
+    events.push(Event::new(EventType::Click, *id).with_value(led.on));           // 3. 派发 @click，value 带最新态
+}
+```
+
+- **事件载荷约定**（`Event` 结构，`event.rs`）：当前值放 `value`（View 侧从 `event.value`
+  取，`Value` 支持 `as_str()` 等）；列表型交互另填 `item_index` / `item_data`（显示文本）/
+  `item_data_any`（整行数据，回调参数可 downcast 回具体结构体）。
+- **重绘契约**：状态变化只走事件/回调路径（`render` 内禁改状态）；若命中区或覆盖范围发生
+  增减（如高亮扩散），追加 `self.needs_full_render = true` 擦除旧像素（参照 Pagination /
+  DatePicker 的注释与做法）。
+
+### 11.6 视图侧完整用法
+
+```qml
+// demo.ui
+Led {
+    id: "net_led"
+    width: 24px
+    height: 24px
+    on: {{led_on}}
+    on-color: "#00e676"
+    @click: "toggle_led"
+}
+```
+
+```rust
+// view/demo.rs
+#[view("demo.ui")]
+pub struct DemoView {
+    pub led_on: bool,    // #[view] 宏据此生成 get_field("led_on")，供 {{led_on}} 回推
+}
+
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl DemoView {
+    async fn on_create(&mut self) {
+        self.led_on = true;
+    }
+
+    /// @click 路由到此；回调结束后框架自动把 led_on 最新值经 set_attr 推回 Led。
+    #[callback]
+    async fn toggle_led(&mut self, _event: &Event) {
+        self.led_on = !self.led_on;
+    }
+}
+```
+
+命令式访问（可选）：若希望不经绑定、由 Rust 侧直接驱动组件，给组件加 `pub id: String` 字段并
+覆写 `Widget::dsl_id` / `set_dsl_id`，即自动接入 `global_api::with_widget_by_id`（`id: "net_led"`
+命中，范式见 Tree / List / Canvas）。
+
+### 11.7 编译与验证注意
+
+- `.ui` 文件在**编译期烤入**二进制：改了 `.ui` 而同轮未改该包任何 `.rs` 时，cargo 不会重编，
+  须 `cargo clean -p <包名>` 强制重烤。
+- DSL 双引号字符串**不支持转义引号**（`"[^"]*"` 正则解析），属性值内不得内嵌 `"`。
+- 验证顺序：`cargo build -p huiyu-gui-core` → 在 `huiyu-gui-example` 加样例页跑通显示/交互/绑定
+  三态 → 纯逻辑（属性解析、状态机）补单元测试。
+
+---
+
+## 12. Roadmap
 
 完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，
 已完成基线与已关闭里程碑归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
@@ -2021,8 +2241,15 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
   `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
   网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
   [`network.md`](huiyu-gui/documents/network.md)）
+- **M15 · 拖拽体系与类 IDEA 交互（P2，进行中）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
+  与注册表拖拽总线基座、List/Tree/Table/Tab 行拖拽与 Tab 拖拽分屏（类 IDEA editor split）、
+  桌面文件拖入窗口（winit DroppedFile 只进 Drop 目标）、设计器组件箱拖入画布；
+  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+- **M16 · Splitter 容器化与多面板分隔（P2，进行中）**：Splitter 容纳真实子面板（现为硬编码
+  背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
+  `ratio` 数据绑定、样式走主题派生；详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
 
-**文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](site/book.toml)，章节索引
+**文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
 
 ```powershell
@@ -2036,9 +2263,9 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 
 ---
 
-## 12. 相关资源
+## 13. 相关资源
 
-- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§11](#11-roadmap)）
+- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§12](#12-roadmap)）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`
 - 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

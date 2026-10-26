@@ -38,7 +38,7 @@ BoxLayout {
 }
 ```
 
-完整示例见 `assets/ac/path_animation.ui`（启动中心「路径动画 PathAnimation」分类页，两条路径两种目标）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/path_animation.ui`（启动中心「路径动画 PathAnimation」分类页，两条路径两种目标）。
 
 ## PathAnimation Attributes
 
